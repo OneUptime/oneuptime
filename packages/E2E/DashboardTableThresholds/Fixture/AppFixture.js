@@ -2,7 +2,9 @@
  * The dashboard inside OneUptime, as a signed-in member opens it: the real
  * view layout (Pages/Dashboards/View/Layout) around the real Dashboard page
  * (Pages/Dashboards/View/Index -> Components/Dashboard/DashboardView), with
- * only the data boundary replaced: ModelAPI, AnalyticsModelAPI and API.
+ * only the data boundary replaced: ModelAPI, AnalyticsModelAPI and API. The
+ * dashboard is the one the address names (BOARDS); /metrics/promql is the
+ * Metrics page's PromQL tab, on the third one's metrics.
  *
  * Every metric read is answered NEWEST bucket first, as the metrics API
  * answers it (Boards.js). A save (Save Changes) is kept for the tab
@@ -18,10 +20,11 @@
  *
  * Everything the page asks for is recorded on
  * window.__dashboardTableThresholdsFixture: every metric read with its
- * window and grouping (aggregates), every read of the followed monitor
- * (monitorReads), every save (saves), and every read the fixture does not
- * model (unexpected - the suite fails on any). setMonitor() on it changes
- * the monitor's status for the reads that follow.
+ * window and grouping (aggregates), every query of a widget (asked), every
+ * query whose empty result it asks about (explained), every read of the
+ * followed monitor (monitorReads), every save (saves), and every read the
+ * fixture does not model (unexpected - the suite fails on any). setMonitor()
+ * on it changes the monitor's status for the reads that follow.
  */
 import "Common/UI/Styles/Theme.css";
 import React from "react";
@@ -39,6 +42,7 @@ import { followLanguageForDates } from "Common/UI/Utils/DateDisplayLanguage";
 import { initReactI18next } from "react-i18next";
 import DashboardViewLayout from "../../../App/FeatureSet/Dashboard/src/Pages/Dashboards/View/Layout";
 import DashboardViewPage from "../../../App/FeatureSet/Dashboard/src/Pages/Dashboards/View/Index";
+import MetricsPromQLPage from "../../../App/FeatureSet/Dashboard/src/Pages/Metrics/PromQL";
 import Dashboard from "Common/Models/DatabaseModels/Dashboard";
 import DatabaseBaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import MetricType from "Common/Models/DatabaseModels/MetricType";
@@ -67,6 +71,15 @@ import {
   pointsFor,
 } from "./Boards";
 import {
+  EMPTY_QUERIES_DASHBOARD_ID,
+  EMPTY_QUERIES_DATA_SOURCES,
+  EMPTY_QUERIES_METRIC_NAMES,
+  buildEmptyQueriesConfig,
+  emptyQueriesAnswer,
+  emptyQueryReasons,
+  prometheusAnswer,
+} from "./EmptyQueriesBoard";
+import {
   MONITOR_ID,
   PORTS_DASHBOARD_ID,
   PORT_METRIC_TYPES,
@@ -78,14 +91,48 @@ import {
 
 const USER_ID = "40000000-0000-4000-8000-000000005231";
 
-// Which of the two dashboards the page opens, by its address.
-const isPorts = window.location.pathname
-  .toLowerCase()
-  .includes(PORTS_DASHBOARD_ID);
+const BOARDS = [
+  {
+    id: DASHBOARD_ID,
+    key: "dashboard-table-thresholds-fixture-board",
+    name: "Fleet health",
+    description: "CPU, memory and disk, per host",
+    buildConfig: buildConfig,
+    metricTypes: METRIC_TYPES,
+    pointsFor: pointsFor,
+  },
+  {
+    id: PORTS_DASHBOARD_ID,
+    key: "dashboard-table-thresholds-fixture-ports-board",
+    name: "Firewall ports",
+    description: "Every interface, in a word where a number says little",
+    buildConfig: buildPortsConfig,
+    metricTypes: PORT_METRIC_TYPES,
+    pointsFor: portPointsFor,
+    queryAnswer: portsQueryAnswer,
+    dataSources: [],
+  },
+  {
+    id: EMPTY_QUERIES_DASHBOARD_ID,
+    key: "dashboard-table-thresholds-fixture-empty-queries-board",
+    name: "Checkout",
+    description: "Orders and payments, by service",
+    buildConfig: buildEmptyQueriesConfig,
+    metricTypes: EMPTY_QUERIES_METRIC_NAMES.map((name) => {
+      return [name, ""];
+    }),
+    queryAnswer: emptyQueriesAnswer,
+    dataSources: EMPTY_QUERIES_DATA_SOURCES,
+  },
+];
 
-const BOARD_KEY = isPorts
-  ? "dashboard-table-thresholds-fixture-ports-board"
-  : "dashboard-table-thresholds-fixture-board";
+const address = window.location.pathname.toLowerCase();
+const isPromQLTab = address.endsWith("/metrics/promql");
+// The dashboard that the page opens, or whose metrics the PromQL tab reads.
+const board =
+  BOARDS.find((candidate) => {
+    return address.includes(candidate.id);
+  }) || BOARDS[isPromQLTab ? 2 : 0];
 
 const params = new URLSearchParams(window.location.search);
 const language = ["de", "fa", "ar"].includes(params.get("lang"))
@@ -96,6 +143,8 @@ let monitorState = params.get("monitor") || "down";
 
 const record = {
   aggregates: [],
+  asked: [],
+  explained: [],
   monitorReads: 0,
   setMonitor: (state) => {
     monitorState = state;
@@ -127,7 +176,7 @@ function idOf(value) {
 // The board as last saved in this tab, or as the fixture ships it.
 function storedConfig() {
   try {
-    const stored = window.sessionStorage.getItem(BOARD_KEY);
+    const stored = window.sessionStorage.getItem(board.key);
 
     if (stored) {
       return JSON.parse(stored);
@@ -136,11 +185,11 @@ function storedConfig() {
     // A board that cannot be read is the shipped one.
   }
 
-  return isPorts ? buildPortsConfig() : buildConfig();
+  return board.buildConfig();
 }
 
 function storeConfig(config) {
-  window.sessionStorage.setItem(BOARD_KEY, JSON.stringify(config));
+  window.sessionStorage.setItem(board.key, JSON.stringify(config));
 }
 
 // ---- who is signed in -------------------------------------------------------
@@ -193,17 +242,12 @@ function tableOf(options) {
 ModelAPI.getItem = async (options) => {
   const table = tableOf(options);
 
-  if (
-    table === "Dashboard" &&
-    idOf(options.id) === (isPorts ? PORTS_DASHBOARD_ID : DASHBOARD_ID)
-  ) {
+  if (table === "Dashboard" && idOf(options.id) === board.id) {
     const dashboard = new Dashboard();
-    dashboard._id = isPorts ? PORTS_DASHBOARD_ID : DASHBOARD_ID;
+    dashboard._id = board.id;
     dashboard.projectId = new ObjectID(PROJECT_ID);
-    dashboard.name = isPorts ? "Firewall ports" : "Fleet health";
-    dashboard.description = isPorts
-      ? "Every interface, in a word where a number says little"
-      : "CPU, memory and disk, per host";
+    dashboard.name = board.name;
+    dashboard.description = board.description;
     dashboard.isArchived = false;
     dashboard.dashboardViewConfig = storedConfig();
     return dashboard;
@@ -256,26 +300,33 @@ ModelAPI.getList = async (options) => {
     return { data, count: data.length, skip: 0, limit: data.length };
   }
 
+  // The outside systems that a widget's settings offer.
+  if (board.dataSources && table === "DataSource") {
+    const data = board.dataSources.map((row) => {
+      return DatabaseBaseModel.fromJSON(row, options.modelType);
+    });
+
+    return { data, count: data.length, skip: 0, limit: data.length };
+  }
+
   /*
-   * What the second dashboard's widgets look for besides: the changes a
-   * chart marks, and the other choices of the settings. None.
+   * What the widgets of a Data Source's dashboard look for besides: the
+   * changes a chart marks, and the other choices of the settings. None.
    */
   if (
-    isPorts &&
-    ["Alert", "DataSource", "Incident", "TelemetryService"].includes(table)
+    board.queryAnswer &&
+    ["Alert", "Incident", "TelemetryService"].includes(table)
   ) {
     return { data: [], count: 0, skip: 0, limit: 10 };
   }
 
   if (table === "MetricType") {
-    const data = (isPorts ? PORT_METRIC_TYPES : METRIC_TYPES).map(
-      ([name, unit]) => {
-        const metricType = new MetricType();
-        metricType.name = name;
-        metricType.unit = unit;
-        return metricType;
-      },
-    );
+    const data = board.metricTypes.map(([name, unit]) => {
+      const metricType = new MetricType();
+      metricType.name = name;
+      metricType.unit = unit;
+      return metricType;
+    });
 
     return { data, count: data.length, skip: 0, limit: data.length };
   }
@@ -311,7 +362,10 @@ function timestampOf(value) {
 
 AnalyticsModelAPI.getList = async (options) => {
   // What a chart looks for beside its series: changes and exemplars. None.
-  if (isPorts && ["ChangeEventV1", "MetricItemV3"].includes(tableOf(options))) {
+  if (
+    board.queryAnswer &&
+    ["ChangeEventV1", "MetricItemV3"].includes(tableOf(options))
+  ) {
     return { data: [], count: 0, skip: 0, limit: 10 };
   }
 
@@ -330,7 +384,7 @@ AnalyticsModelAPI.aggregate = async (options) => {
   const end = timestampOf(aggregateBy.endTimestamp);
   const metricName =
     (aggregateBy.query && aggregateBy.query.name) || "unknown.metric";
-  const points = (isPorts ? portPointsFor : pointsFor)({
+  const points = board.pointsFor({
     start: start || Date.now() - 60 * 60 * 1000,
     end: end || Date.now(),
     metricName,
@@ -360,6 +414,8 @@ AnalyticsModelAPI.aggregate = async (options) => {
   };
 };
 
+const PROMETHEUS_API = "/prometheus/api/v1";
+
 API.post = async (options) => {
   const url = String(options && options.url);
 
@@ -372,19 +428,47 @@ API.post = async (options) => {
     return new HTTPResponse(200, { values: [] }, {});
   }
 
-  if (isPorts && url.indexOf("/telemetry/metrics/has-exemplars") >= 0) {
+  if (
+    board.queryAnswer &&
+    url.indexOf("/telemetry/metrics/has-exemplars") >= 0
+  ) {
     return new HTTPResponse(200, { hasExemplars: false }, {});
   }
 
-  if (isPorts && url.indexOf("/data-source/query") >= 0) {
+  if (board.queryAnswer && url.indexOf("/data-source/query") >= 0) {
+    record.asked.push(options.data.query);
     return new HTTPResponse(
       200,
       {
-        result: portsQueryAnswer({
+        result: board.queryAnswer({
           query: options.data.query,
+          resultKind: options.data.resultKind,
           now: Date.now(),
         }),
       },
+      {},
+    );
+  }
+
+  // Why a query came back empty.
+  if (url.indexOf("/telemetry/metrics/explain-empty-query") >= 0) {
+    record.explained.push(options.data.query);
+    return new HTTPResponse(
+      200,
+      { reasons: emptyQueryReasons(options.data.query) },
+      {},
+    );
+  }
+
+  // A query of the PromQL tab.
+  if (isPromQLTab && url.indexOf(PROMETHEUS_API) >= 0) {
+    return new HTTPResponse(
+      200,
+      prometheusAnswer({
+        path: url.slice(url.indexOf(PROMETHEUS_API) + PROMETHEUS_API.length),
+        query: options.data.query,
+        now: Date.now(),
+      }),
       {},
     );
   }
@@ -394,7 +478,18 @@ API.post = async (options) => {
 };
 
 API.get = async (options) => {
-  unexpected(`API.get ${String(options && options.url)}`);
+  const url = String(options && options.url);
+
+  // The metrics that the PromQL tab offers, by their PromQL names.
+  if (isPromQLTab && url.endsWith(`${PROMETHEUS_API}/label/__name__/values`)) {
+    return new HTTPResponse(
+      200,
+      { status: "success", data: EMPTY_QUERIES_METRIC_NAMES },
+      {},
+    );
+  }
+
+  unexpected(`API.get ${url}`);
   return new HTTPResponse(200, {}, {});
 };
 
@@ -440,23 +535,43 @@ document.documentElement.dir =
 // ---- the page ------------------------------------------------------------------
 
 /*
- * The dashboard's real view layout around its page, as the Dashboard draws
- * it, once the router's hooks are handed to Navigation (App.tsx does that
- * for every page).
+ * Around a page, once the router's hooks are handed to Navigation (App.tsx
+ * does that for every page).
  */
-function LayoutShell() {
+function Shell(props) {
   Navigation.setNavigateHook(useNavigate());
   Navigation.setLocation(useLocation());
   Navigation.setParams(useParams());
 
   return (
     <main className="mx-auto max-w-[1440px] px-4 py-6 sm:px-8">
+      {props.children}
+    </main>
+  );
+}
+
+// The dashboard's real view layout around its page, as the Dashboard draws it.
+function LayoutShell() {
+  return (
+    <Shell>
       <DashboardViewLayout
         pageRoute={Navigation.getCurrentRoute()}
         currentProject={project}
         hasPaymentMethod={true}
       />
-    </main>
+    </Shell>
+  );
+}
+
+function PromQLTab() {
+  return (
+    <Shell>
+      <MetricsPromQLPage
+        pageRoute={Navigation.getCurrentRoute()}
+        currentProject={project}
+        hasPaymentMethod={true}
+      />
+    </Shell>
   );
 }
 
@@ -484,6 +599,10 @@ createRoot(document.getElementById("root")).render(
         >
           <PageRoute index element={<Page />} />
         </PageRoute>
+        <PageRoute
+          path="/dashboard/:projectId/metrics/promql"
+          element={<PromQLTab />}
+        />
       </Routes>
     </BrowserRouter>
     <ToastRegion />

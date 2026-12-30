@@ -479,6 +479,7 @@ jobs:
               test-event-overview-ui
               test-navigation-search-ui
               test-dashboard-widget-sizes-ui
+              test-fleet-ui
               test-security-events-empty-states-ui
               test-website-down-guided-setup-ui
               test-llm-connect-ui
@@ -724,6 +725,8 @@ jobs:
             output/playwright/vmware-host-page-ui/test-results
             output/playwright/vmware-pages-ui/*.png
             output/playwright/vmware-pages-ui/test-results
+            output/playwright/fleet-ui/*.png
+            output/playwright/fleet-ui/test-results
             output/playwright/acknowledgement-timeout-ui/*.png
             output/playwright/acknowledgement-timeout-ui/test-results
             output/playwright/test-page-ui/*.png

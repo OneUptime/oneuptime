@@ -98,6 +98,9 @@ import parseGridAxisValues from "Common/Utils/StatusPage/GridAxisValues";
 import StatusPageGroupNestingLayoutUtil, {
   StatusPageGroupRollupKind,
 } from "Common/Utils/StatusPage/GroupNestingLayout";
+import ServiceHoursNote from "Common/UI/Components/ServiceHours/ServiceHoursNote";
+import { translationKey } from "Common/Types/Translator";
+import { ServiceHoursOfRecord } from "Common/Utils/ServiceHours";
 import ResourceGroupSection from "Common/UI/Components/StatusPage/ResourceGroupSection";
 import {
   getPublicResourceGridClassNames,
@@ -180,6 +183,11 @@ const tintFromHex: (hex: string, alpha: number) => string = (
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 };
 
+// The words of the line that says which hours the page's uptime is of.
+const UPTIME_DURING_SERVICE_HOURS: string = translationKey(
+  "Uptime is measured during service hours: {{hours}}",
+);
+
 const Overview: FunctionComponent<PageComponentProps> = (
   props: PageComponentProps,
 ): ReactElement => {
@@ -220,6 +228,10 @@ const Overview: FunctionComponent<PageComponentProps> = (
     setScheduledMaintenanceEventsPublicNotes,
   ] = useState<Array<ScheduledMaintenancePublicNote>>([]);
   const [statusPage, setStatusPage] = useState<StatusPage | null>(null);
+  // The hours the page's uptime is measured over; null around the clock.
+  const [serviceHours, setServiceHours] = useState<ServiceHoursOfRecord | null>(
+    null,
+  );
   const [
     activeScheduledMaintenanceEvents,
     setActiveScheduledMaintenanceEvents,
@@ -384,7 +396,8 @@ const Overview: FunctionComponent<PageComponentProps> = (
   const uptimeStripEndDate: Date = uptimeBucketWindow?.endDate || endDate;
   /*
    * The visitor's own zone, which the page asked for, unless the server
-   * could not cut days in it and said UTC instead.
+   * could not cut days in it and said UTC instead, or the page has service
+   * hours: its days are then those of their zone, for every visitor (#1599).
    */
   const uptimeStripTimezone: string | undefined = monitorBucketWindow
     ? UptimeDailyAggregateUtil.getTimezone(uptimeDailyAggregate)
@@ -797,6 +810,7 @@ const Overview: FunctionComponent<PageComponentProps> = (
       setResourceGroups(resourceGroups);
       setMonitorStatuses(monitorStatuses);
       setStatusPage(statusPage);
+      setServiceHours((data["statusPage"] as ServiceHoursOfRecord) || null);
       setStatusPageResources(statusPageResources);
       setIncidentStateTimelines(incidentStateTimelines);
       setScheduledMaintenanceStateTimelines(scheduledMaintenanceStateTimelines);
@@ -1560,6 +1574,18 @@ const Overview: FunctionComponent<PageComponentProps> = (
     startDate,
     endDate,
   ]);
+
+  // Whether anything on the page is measured: a percentage, or a history.
+  const showsUptime: boolean =
+    Boolean(statusPage?.showOverallUptimePercentOnStatusPage) ||
+    resourceGroups.some((group: StatusPageGroup): boolean => {
+      return Boolean(group.showUptimePercent);
+    }) ||
+    statusPageResources.some((resource: StatusPageResource): boolean => {
+      return Boolean(
+        resource.showUptimePercent || resource.showStatusHistoryChart,
+      );
+    });
 
   if (isLoading) {
     return (
@@ -2883,6 +2909,20 @@ const Overview: FunctionComponent<PageComponentProps> = (
                 />
               )}
             </div>
+          )}
+
+          {/*
+           * One line over the resources, for the overall uptime above it and
+           * every percentage and bar below (#1599).
+           */}
+          {showsUptime ? (
+            <ServiceHoursNote
+              record={serviceHours}
+              template={UPTIME_DURING_SERVICE_HOURS}
+              className="mt-2"
+            />
+          ) : (
+            <></>
           )}
 
           {/*

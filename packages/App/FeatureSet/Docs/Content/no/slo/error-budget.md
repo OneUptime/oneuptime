@@ -37,6 +37,10 @@ I modusen **Gjennomsnitt av monitorsekunder** telles budsjettet i monitorsekunde
 
 Et SLO med kalendermåned har hele månedens budsjett fra første dag: et SLO på 99,9 % i en måned med 31 dager har alle sine 44 min, 38 sek den 1. Budsjettet beregnes ikke forholdsmessig etter hvor mye av måneden som har gått, så et brudd på ett minutt om morgenen den 1. bruker ett minutt av månedens budsjett.
 
+### Servicetidens budsjett
+
+Et SLO med [servicetid](/docs/slo/introduction#servicetid) har bare et budsjett for servicetiden sin: `(100% − target) × service hours in the window`. Tretti dager rommer omtrent 170 timer servicetid mandag til fredag fra 09:00 til 17:00, så et mål på 99,9 % tillater omtrent 10 minutter nedetid i dem, ikke 43. Nedetid utenfor koster ingenting. Hvor mange timer et vindu rommer, endrer seg med helgene og helligdagene i det, så **Innstillinger** oppgir budsjettet som en andel: «0,1 % av servicetiden».
+
 ## Gjenværende budsjett
 
 Etter hvert som nedetiden øker, viser **Oversikt** det gjenværende budsjettet i flisen **Feilbudsjett igjen**:
@@ -68,7 +72,7 @@ runway = budget left ÷ (burn rate × (100% − target))
 
 For SLO-er med kalendermåned sier flisen også når budsjettet nullstilles.
 
-Rekkevidden er en lineær framskrivning. I et rullerende vindu gir gammel nedetid som faller ut av vinduet, budsjett tilbake, noe framskrivningen ser bort fra: les den som den minste tiden du har igjen. Den vises ikke før den første evalueringen, og heller ikke for SLO-er i modusen **Gjennomsnitt av monitorsekunder**, der budsjettet telles i monitorsekunder og ikke i klokketid.
+Rekkevidden er en lineær framskrivning. I et rullerende vindu gir gammel nedetid som faller ut av vinduet, budsjett tilbake, noe framskrivningen ser bort fra: les den som den minste tiden du har igjen. Den vises ikke før den første evalueringen, og heller ikke for SLO-er i modusen **Gjennomsnitt av monitorsekunder**, der budsjettet telles i monitorsekunder og ikke i klokketid. For et SLO med [servicetid](/docs/slo/introduction#servicetid) telles den i servicetid: 16 timer er to dager fra 09:00 til 17:00.
 
 ## Forbruket av feilbudsjettet
 

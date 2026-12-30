@@ -165,7 +165,7 @@ Some changes ask you to confirm it's you first, even though you are signed in, s
 
 Once you have confirmed, you are not asked again for 10 minutes in that browser. Five wrong attempts sign that browser out, but never lock your account: sign in again and try once more. OneUptime emails you when this happens, and whenever a backup code confirms it's you.
 
-On a self-hosted server, master admins confirm it's them in the same way before they change how someone else signs in, delete someone else's account, make someone a master admin, change the server's single sign-on providers or email settings, or create a master API key or turn it back on. The master API key cannot make these changes.
+On a self-hosted server, master admins confirm it's them in the same way before they change how someone else signs in, delete someone else's account, make someone a master admin, change the server's single sign-on providers or email settings, have people added to teams without an invitation, or create a master API key or turn it back on. The master API key cannot make these changes.
 
 Signing in again counts only when your identity provider says you signed in after OneUptime sent you to it. If the provider signs you in with a session it already has, without asking for your password, that confirms nothing: sign out of the provider first, then click **Sign In Again**. Where your server lets you sign in with an emailed link, **Sign In Another Way** does that instead. What OneUptime asks each provider for, and what an administrator can change when signing in again does not confirm:
 

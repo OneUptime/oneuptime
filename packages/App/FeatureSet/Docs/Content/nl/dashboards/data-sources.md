@@ -181,6 +181,10 @@ De query begint niet met `SELECT`, `WITH`, `SHOW`, `EXPLAIN`, `DESCRIBE` of `DES
 Een woord dat schrijft, staat buiten een string, vaak als kolomnaam, zoals `delete` of `set`. Zet het tussen aanhalingstekens zoals de database dat doet: `"delete"` in PostgreSQL, `[delete]` in SQL Server, en tussen backticks in MySQL en ClickHouse.
 :::
 
+:::details Een widget zegt dat er geen gegevens zijn
+Bij **Metrieken van dit project (PromQL)** zegt de widget waarom: een metriek of een label dat niet bestaat, of niets in het tijdsbereik. In de instellingen staat het onder de query, waar u hem kunt verbeteren: zie [Wanneer een query niets vindt](/docs/telemetry/promql#wanneer-een-query-niets-vindt). Voer bij een extern systeem de query in dat systeem uit.
+:::
+
 :::details De grafiek blijft leeg, maar de tabel toont rijen
 De query geeft rijen terug, maar geen tijdreeksen. Noem de tijdkolom `time` en het getal `value` in SQL, voeg een aggregatie `date_histogram` toe in Elasticsearch, of maak van een Loki-logquery een metric-query met `rate()` of `count_over_time()`.
 :::

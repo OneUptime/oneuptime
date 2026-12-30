@@ -271,11 +271,18 @@ export const ALLOWED_CLOCK_PINS: ReadonlyArray<AllowedClockPin> = [
       "The clock widget's face reads only the day period's word from it (getClockMeridiemInLocale), for a face its dashboard's editor set to 12-hour; its digits are written apart.",
   },
   {
-    file: "packages/App/FeatureSet/Dashboard/src/Components/OnCallRule/WorkingHoursText.ts",
+    file: "packages/Common/UI/Utils/HoursText.ts",
     kind: "intl",
     detail: "hour12: true",
     reason:
       "The 12-hour branch of a clock its caller chose and hands it (options.use12HourFormat): the 24-hour branch returns before it.",
+  },
+  {
+    file: "packages/App/FeatureSet/Dashboard/src/Components/Slo/SloMonthlyReportText.ts",
+    kind: "literal",
+    detail: "use12HourFormat: false",
+    reason:
+      "A monthly report's CSV file names its service hours in English, as its headers are, for a spreadsheet and for everyone it is sent to: one 24-hour clock for all of them.",
   },
   {
     file: "ee/AdminDashboard/Backups/BackupFormat.ts",

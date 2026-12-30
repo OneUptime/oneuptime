@@ -39,6 +39,7 @@ import React, {
  */
 
 export const INVITATION_LINK_COPY: {
+  inviteDescription: string;
   inviteDescriptionForAdmin: string;
   invitedPill: string;
   notSignedUpPill: string;
@@ -57,7 +58,11 @@ export const INVITATION_LINK_COPY: {
   bouncedMemberDescription: string;
   notSentFailed: string;
 } = {
-  // What a master admin's invite dialog says before Invite is pressed.
+  // What an invite dialog says before Invite is pressed.
+  inviteDescription: translationKey(
+    "This server cannot send email yet, so they get no invitation email. The invitation is still created: ask your server's admin to set up email.",
+  ),
+  // The same, for a master admin.
   inviteDescriptionForAdmin: translationKey(
     "This server cannot send email yet, so they get no invitation email. The invitation is still created, and you get a link to send them yourself.",
   ),

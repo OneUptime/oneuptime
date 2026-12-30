@@ -3,9 +3,9 @@
 Run `npm run test-dashboard-table-thresholds-ui` from `packages/E2E` after installing its,
 `Common`'s, `App`'s and the Dashboard's dependencies and Playwright Chromium.
 
-This suite covers a dashboard's metric tables colored by thresholds (issue #5231), and
-numbers said in words and colors (issues #16498 and #22006), on both of a dashboard's
-surfaces:
+This suite covers a dashboard's metric tables colored by thresholds (issue #5231), numbers
+said in words and colors (issues #16498 and #22006), and why a PromQL query comes back
+empty (issue #22007), on both of a dashboard's surfaces:
 
 - the dashboard inside OneUptime: the real view layout (`Pages/Dashboards/View/Layout`)
   around the real Dashboard page, with only `ModelAPI`, `AnalyticsModelAPI` and `API`
@@ -13,8 +13,10 @@ surfaces:
 - the public dashboard: its own `views/index.ejs` and its own app, with only the public
   dashboard API answered (`Fixture/PublicFixture.js`).
 
-Both are bundled with the app's esbuild config by `Fixture/server.js`. It needs no
-database or running OneUptime services. The fixture listens only on `127.0.0.1:4452`.
+The first also draws the Metrics page's PromQL tab (`Pages/Metrics/PromQL`), at
+`/dashboard/<project>/metrics/promql`. Both are bundled with the app's esbuild config by
+`Fixture/server.js`. It needs no database or running OneUptime services. The fixture
+listens only on `127.0.0.1:4452`.
 
 ## Tables colored by thresholds (`DashboardTableThresholds.spec.ts`)
 
@@ -79,7 +81,29 @@ fits in force, in a value's settings and in a column's card, whose own order sta
 monitor picked; all of it drawn in the Live Preview as it changes, kept by Save Changes
 and a reload, and laid out in a window 390px wide.
 
-Screenshots of both specs are under `output/playwright/dashboard-table-thresholds-ui`.
+## Why a query comes back empty (`DashboardEmptyQueries.spec.ts`)
+
+A third dashboard, **Checkout** (`Fixture/EmptyQueriesBoard.js`), has seven widgets whose
+PromQL query over the project's metrics finds nothing, each for a reason of its own: a name
+typed wrong, with and without names like it, a label the metric does not have, no data in
+the time range, a range too short for `rate()`, a label value nothing has, and a percentile
+without its buckets; and three that nothing is asked about: one with a result, one with
+words of its own for no data, and one on an outside system. The reasons are answered in the
+shape the server's tests hold them to
+(`rust/crates/ou-analytics-api/tests/fixtures/empty_promql_reasons.json`). The page's
+record has every query a widget sent (`asked`) and every one whose empty result was asked
+about (`explained`). The public page's fixture answers no such question: a page that asked
+would fail the suite.
+
+Both projects cover: each reason whole inside its widget, at 4.5:1 in the light and the
+dark theme, asked for once and not again by a refresh; German and Persian boards; the
+PromQL tab, whose suggested metrics are buttons that put the name into the query and run
+it, 44px tall under a finger; and the public dashboard, which says that there is no data
+and nothing else. Desktop also covers a widget's settings: the reason under the query, a
+suggested metric put into it, its number in the Live Preview at once, and the query kept by
+Save Changes and a reload.
+
+Screenshots of the three specs are under `output/playwright/dashboard-table-thresholds-ui`.
 
 This checks real browser rendering and the widgets' handling of what they read; the API,
 the database and the deployed app's routing are outside this fixture. What the server

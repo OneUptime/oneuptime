@@ -335,11 +335,15 @@ export const getRequestBudgetRemainingSecondsEquivalent: (
   data: SloRequestCountingData & {
     targetPercentage: number | undefined | null;
     errorBudgetRemainingPercentage: number | undefined | null;
+    // Under 1 for an SLO that counts only the requests of its service hours.
+    shareOfTimeCounted: number;
   },
 ) => number | null = (
   data: SloRequestCountingData & {
     targetPercentage: number | undefined | null;
     errorBudgetRemainingPercentage: number | undefined | null;
+    // Under 1 for an SLO that counts only the requests of its service hours.
+    shareOfTimeCounted: number;
   },
 ): number | null => {
   const remainingPercentage: number | null = toFinite(
@@ -368,5 +372,10 @@ export const getRequestBudgetRemainingSecondsEquivalent: (
     return null;
   }
 
-  return (remainingPercentage / 100) * (1 - target / 100) * coveredSeconds;
+  return (
+    (remainingPercentage / 100) *
+    (1 - target / 100) *
+    coveredSeconds *
+    data.shareOfTimeCounted
+  );
 };

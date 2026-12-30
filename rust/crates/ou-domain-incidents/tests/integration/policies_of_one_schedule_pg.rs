@@ -397,14 +397,12 @@ async fn an_override_of_the_schedule_is_told_for_each_policy_and_changes_no_othe
         ["Dan", "Bob"].map(|name| Some(name.to_string()))
     );
 
-    // Nobody books it again for a policy that pages Nights from now on.
+    // Nobody books it again for a policy that pages Nights from now on: Dan is told of the policy,
+    // as whoever is on call in a schedule is.
     let billing = w.policy("Billing", &[(&[ADA], 5)]).await?;
-    let before = w.mail.sent().len();
     nights.is_paged_by(billing).await?;
-    assert_eq!(
-        nights.told_since(before).await,
-        [told("dan", "You are now on-call for Billing")]
-    );
+    let added = "You have been added to the on-call policy Billing for schedule Nights";
+    assert_eq!(w.told_of_policies().await?, [told("dan", added)]);
     assert_eq!(
         on_call_time(w).await?,
         [

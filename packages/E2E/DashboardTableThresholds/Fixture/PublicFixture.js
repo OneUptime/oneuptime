@@ -6,9 +6,10 @@
  * is answered from Boards.js, NEWEST bucket first, as the public metrics
  * route answers it.
  *
- * The second dashboard (PortsBoard.js) is answered by the server's rules: a
- * widget's query by the widget's id, without the columns it hides, and the
- * status of the one monitor a widget follows.
+ * The second dashboard (PortsBoard.js) and the third (EmptyQueriesBoard.js)
+ * are answered by the server's rules: a widget's query by the widget's id,
+ * without the columns it hides, and the status of the one monitor a widget
+ * follows. Why a query came back empty is not answered: no page may ask it.
  *
  * ?publicTheme=Dark serves the dashboard with its Dark theme;
  * ?monitor=down|up|unread is the status of that monitor.
@@ -33,6 +34,12 @@ import {
   pointsFor,
 } from "./Boards";
 import {
+  EMPTY_QUERIES_DASHBOARD_ID,
+  EMPTY_QUERIES_METRIC_NAMES,
+  buildPublicEmptyQueriesConfig,
+  publicEmptyQueriesAnswer,
+} from "./EmptyQueriesBoard";
+import {
   MONITOR_ID,
   PORTS_DASHBOARD_ID,
   PORT_METRIC_TYPES,
@@ -43,27 +50,41 @@ import {
   publicPortsQueryAnswer,
 } from "./PortsBoard";
 
-// Which of the two dashboards the page opens, by its address.
-const isPorts = window.location.pathname
-  .toLowerCase()
-  .includes(PORTS_DASHBOARD_ID);
-const BOARD = isPorts
-  ? {
-      id: PORTS_DASHBOARD_ID,
-      name: "Firewall ports",
-      description: "Every interface, in a word where a number says little",
-      buildConfig: buildPublicPortsConfig,
-      metricTypes: PORT_METRIC_TYPES,
-      pointsFor: portPointsFor,
-    }
-  : {
-      id: DASHBOARD_ID,
-      name: "Fleet health",
-      description: "CPU, memory and disk, per host",
-      buildConfig: buildConfig,
-      metricTypes: METRIC_TYPES,
-      pointsFor: pointsFor,
-    };
+const BOARDS = [
+  {
+    id: DASHBOARD_ID,
+    name: "Fleet health",
+    description: "CPU, memory and disk, per host",
+    buildConfig: buildConfig,
+    metricTypes: METRIC_TYPES,
+    pointsFor: pointsFor,
+  },
+  {
+    id: PORTS_DASHBOARD_ID,
+    name: "Firewall ports",
+    description: "Every interface, in a word where a number says little",
+    buildConfig: buildPublicPortsConfig,
+    metricTypes: PORT_METRIC_TYPES,
+    pointsFor: portPointsFor,
+    queryAnswer: publicPortsQueryAnswer,
+  },
+  {
+    id: EMPTY_QUERIES_DASHBOARD_ID,
+    name: "Checkout",
+    description: "Orders and payments, by service",
+    buildConfig: buildPublicEmptyQueriesConfig,
+    metricTypes: EMPTY_QUERIES_METRIC_NAMES.map((name) => {
+      return [name, ""];
+    }),
+    queryAnswer: publicEmptyQueriesAnswer,
+  },
+];
+
+// The dashboard that the page opens, by its address.
+const BOARD =
+  BOARDS.find((candidate) => {
+    return window.location.pathname.toLowerCase().includes(candidate.id);
+  }) || BOARDS[0];
 
 let monitorState =
   new URLSearchParams(window.location.search).get("monitor") || "down";
@@ -108,7 +129,7 @@ const answerList = (resourceType, body) => {
   });
 
   if (
-    !isPorts ||
+    BOARD.id !== PORTS_DASHBOARD_ID ||
     resourceType !== "monitor-status" ||
     component?.arguments.statusMonitorId !== MONITOR_ID
   ) {
@@ -223,8 +244,8 @@ const answer = (route, dashboardId, body, resourceType) => {
       };
     }
     case "promql-query": {
-      const result = isPorts
-        ? publicPortsQueryAnswer({
+      const result = BOARD.queryAnswer
+        ? BOARD.queryAnswer({
             componentId: String(body["componentId"]),
             sort: body["widgetSort"],
             now: Date.now(),

@@ -372,14 +372,45 @@ async fn the_remaining_setup_actions_run_end_to_end_with_all_domain_hooks() -> T
     // 1. invite_people: TeamMemberHooks creates placeholder User + pending TeamMember on Members.
     let outcome = run("invite_people", json!({ "emails": ["ana@ai-tools.test"] })).await?;
     assert!(outcome.success, "{outcome:?}");
-    let ana_id: Uuid = sqlx::query_scalar(
-        r#"SELECT u."_id" FROM "User" u
-             JOIN "TeamMember" tm ON tm."userId" = u."_id"
-            WHERE tm."projectId" = $1 AND u."email" = 'ana@ai-tools.test' AND tm."deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .fetch_one(&pool)
-    .await?;
+    assert!(
+        outcome.text.starts_with("Invited ana@ai-tools.test"),
+        "{}",
+        outcome.text
+    );
+    let membership = |email: &'static str| {
+        sqlx::query_as::<_, (Uuid, bool)>(
+            r#"SELECT u."_id", tm."hasAcceptedInvitation" FROM "User" u
+                 JOIN "TeamMember" tm ON tm."userId" = u."_id"
+                WHERE tm."projectId" = $1 AND u."email" = $2 AND tm."deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .bind(email)
+        .fetch_one(&pool)
+    };
+    let (ana_id, has_ana_joined) = membership("ana@ai-tools.test").await?;
+    assert!(!has_ana_joined);
+    // Where the server's master admin has it so, they join at once, and are said to (#14611).
+    let add_without_invitation = |on: bool| {
+        sqlx::query(
+            r#"INSERT INTO "GlobalConfig" ("_id", "version", "addTeamMembersWithoutInvitation")
+               VALUES ($1, 1, $2)
+               ON CONFLICT ("_id") DO UPDATE SET "addTeamMembersWithoutInvitation" = $2"#,
+        )
+        .bind(Uuid::nil())
+        .bind(on)
+        .execute(&pool)
+    };
+    add_without_invitation(true).await?;
+    let outcome = run("invite_people", json!({ "emails": ["ben@ai-tools.test"] })).await?;
+    assert!(outcome.success, "{outcome:?}");
+    assert!(
+        outcome.text.starts_with("Added ben@ai-tools.test"),
+        "{}",
+        outcome.text
+    );
+    assert!(membership("ben@ai-tools.test").await?.1);
+    assert!(!membership("ana@ai-tools.test").await?.1);
+    add_without_invitation(false).await?;
 
     // 2. set_up_paging: PolicyHooks creates Level 1 + catch-all incident/alert rules, and
     //    set_up_paging adds Level 2 for invited ana@ai-tools.test + sets repeatTimes.

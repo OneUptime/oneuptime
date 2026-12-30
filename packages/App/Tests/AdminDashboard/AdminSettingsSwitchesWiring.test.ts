@@ -93,9 +93,13 @@ function keysAskedFor(code: string, block: string): Array<string> {
 const AUTHENTICATION: string = readCode(
   "Pages/Settings/Authentication/Index.tsx",
 );
-// Its fourth switch, a card of its own, drawn off OneUptime Cloud (#9744).
+// A card of its own, drawn off OneUptime Cloud (#9744).
 const INVITE_SUGGESTIONS: string = readCode(
   "Pages/Settings/Authentication/InviteSuggestionsCard.tsx",
+);
+// Another, for people who join without an invitation (#14611).
+const JOIN_WITHOUT_INVITATION: string = readCode(
+  "Pages/Settings/Authentication/JoinWithoutInvitationCard.tsx",
 );
 // Two-factor authentication required of every master admin (#13125).
 const MASTER_ADMIN_TWO_FACTOR: string = readCode(
@@ -106,7 +110,7 @@ const USER_SETTINGS: string = readCode("Pages/Users/View/Settings.tsx");
 const PROJECT_SUPPORT: string = readCode("Pages/Projects/View/Support.tsx");
 
 describe("Settings > Authentication", () => {
-  test("is three switch cards on the one GlobalConfig row, through the admin API, and no Edit dialog, then Invite Suggestions'", () => {
+  test("is three switch cards on the one GlobalConfig row, through the admin API, and no Edit dialog, with the cards of their own", () => {
     expect(
       AUTHENTICATION.split("<ModelSwitchCard<GlobalConfig>").length - 1,
     ).toBe(3);
@@ -120,6 +124,16 @@ describe("Settings > Authentication", () => {
     ).toBe(1);
     expect(INVITE_SUGGESTIONS).toContain(
       'modelId={ObjectID.getZeroObjectID()} column="suggestServerAccountsWhenInviting" modelAPI={AdminModelAPI}',
+    );
+    expect(
+      AUTHENTICATION.split("<JoinWithoutInvitationCard />").length - 1,
+    ).toBe(1);
+    expect(
+      JOIN_WITHOUT_INVITATION.split("<ModelSwitchCard<GlobalConfig>").length -
+        1,
+    ).toBe(1);
+    expect(JOIN_WITHOUT_INVITATION).toContain(
+      'modelId={ObjectID.getZeroObjectID()} column="addTeamMembersWithoutInvitation" modelAPI={AdminModelAPI}',
     );
     expect(
       AUTHENTICATION.split("<MasterAdminTwoFactorCard />").length - 1,
@@ -150,7 +164,7 @@ describe("Settings > Authentication", () => {
     );
   });
 
-  test("in the order sign up, sign-in links, master admins' two-factor authentication, project creation, invite suggestions; Require SSO is not here", () => {
+  test("in the order sign up, sign-in links, master admins' two-factor authentication, project creation, invite suggestions, adding people to teams; Require SSO is not here", () => {
     const signUp: number = AUTHENTICATION.indexOf('column="disableSignup"');
     const signInLinks: number = AUTHENTICATION.indexOf(
       'column="disableMagicLinkLogin"',
@@ -165,13 +179,18 @@ describe("Settings > Authentication", () => {
       "<InviteSuggestionsCard />",
     );
 
+    const joinWithoutInvitation: number = AUTHENTICATION.indexOf(
+      "<JoinWithoutInvitationCard />",
+    );
+
     expect(signUp).toBeGreaterThan(-1);
     expect(signUp).toBeLessThan(signInLinks);
     expect(signInLinks).toBeLessThan(masterAdminTwoFactor);
     expect(masterAdminTwoFactor).toBeLessThan(projects);
     expect(projects).toBeLessThan(inviteSuggestions);
+    expect(inviteSuggestions).toBeLessThan(joinWithoutInvitation);
     expect(AUTHENTICATION).not.toContain('column="requireSsoForLogin"');
-    // None of the page's own asks; Invite Suggestions and two-factor do (below).
+    // None of the page's own asks; the cards of their own do (below).
     expect(AUTHENTICATION).not.toContain("getConfirmation=");
   });
 
@@ -200,6 +219,33 @@ describe("Settings > Authentication", () => {
 
     expect(copy).toContain(
       "return isTurningOn ? TURN_ON_INVITE_SUGGESTIONS_CONFIRMATION : undefined;",
+    );
+  });
+
+  /*
+   * #14611: on = people join at once, over a column that says so (not a
+   * disable column), asked before it turns on, and drawn only off OneUptime
+   * Cloud, where the server refuses it. Once saved, the forms that add
+   * people ask the server again, so they say what is now true.
+   */
+  test("Adding People to Teams reads on = without an invitation, asks before it turns on, and is not drawn on Cloud", () => {
+    expect(JOIN_WITHOUT_INVITATION).toMatch(
+      /column="addTeamMembersWithoutInvitation" (?!isInverted)/,
+    );
+    expect(JOIN_WITHOUT_INVITATION).toContain(
+      "getConfirmation={getJoinWithoutInvitationSwitchConfirmation}",
+    );
+    expect(JOIN_WITHOUT_INVITATION).toContain(
+      "dataTestId={JOIN_WITHOUT_INVITATION_SWITCH_TEST_ID}",
+    );
+    expect(JOIN_WITHOUT_INVITATION).toContain(
+      "if (BILLING_ENABLED) { return <></>; }",
+    );
+    expect(JOIN_WITHOUT_INVITATION).toContain("GlobalConfigUtil.clearCache();");
+    expect(
+      readCode("Pages/Settings/Authentication/AuthenticationSwitchesCopy.ts"),
+    ).toContain(
+      "return isTurningOn ? TURN_ON_JOIN_WITHOUT_INVITATION_CONFIRMATION : undefined;",
     );
   });
 
@@ -326,6 +372,7 @@ describe("the locale keys these pages ask for", () => {
   const asked: Array<string> = [
     ...keysAskedFor(AUTHENTICATION, "settings.authentication"),
     ...keysAskedFor(INVITE_SUGGESTIONS, "settings.authentication"),
+    ...keysAskedFor(JOIN_WITHOUT_INVITATION, "settings.authentication"),
     ...keysAskedFor(MASTER_ADMIN_TWO_FACTOR, "settings.authentication"),
     ...keysAskedFor(USER_SETTINGS, "userView"),
     ...keysAskedFor(PROJECT_SUPPORT, "projectSupport"),
@@ -346,6 +393,11 @@ describe("the locale keys these pages ask for", () => {
     "pages.settings.authentication.inviteSuggestionsSwitchTitle",
     "pages.settings.authentication.inviteSuggestionsSwitchOnDescription",
     "pages.settings.authentication.inviteSuggestionsSwitchOffDescription",
+    "pages.settings.authentication.joinWithoutInvitationCardTitle",
+    "pages.settings.authentication.joinWithoutInvitationCardDescription",
+    "pages.settings.authentication.joinWithoutInvitationSwitchTitle",
+    "pages.settings.authentication.joinWithoutInvitationSwitchOnDescription",
+    "pages.settings.authentication.joinWithoutInvitationSwitchOffDescription",
     "pages.settings.authentication.masterAdminTwoFactorCardTitle",
     "pages.settings.authentication.masterAdminTwoFactorCardDescription",
     "pages.settings.authentication.masterAdminTwoFactorSwitchTitle",

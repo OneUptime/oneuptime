@@ -186,7 +186,8 @@ test.describe("a monitor's menu folds its rarely used sections by their titles",
       menu.getByRole("link", { name: "Monitoring Logs", exact: true }),
     ).toBeVisible();
     await expect(
-      menu.getByRole("link", { name: "Incidents", exact: true }),
+      // Named with its count, where some are open.
+      menu.getByRole("link", { name: /^Incidents( \d+)?$/ }),
     ).toBeVisible();
   });
 

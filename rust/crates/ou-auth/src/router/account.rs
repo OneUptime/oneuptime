@@ -506,8 +506,11 @@ pub(super) fn extract_sign_up_profile(data: &Value) -> SignUpProfile {
     }
 }
 
-/// Best-effort completion email sent when sign-up is turned off and an invited
-/// person types their address into the sign-up form (`refuseWhileSignUpIsOff`).
+/// Best-effort completion email sent when sign-up is turned off and somebody
+/// who is in a team, or invited to one, types their address into the sign-up
+/// form before they have an account of their own (`refuseWhileSignUpIsOff`).
+/// They may have joined already: a master admin can accept an invitation for
+/// them, and a server can add people without one (#14611).
 pub(super) async fn refuse_while_sign_up_is_off_notify(
     state: &IdentityAppState,
     client: &str,
@@ -519,7 +522,7 @@ pub(super) async fn refuse_while_sign_up_is_off_notify(
     if !account.password_hash.is_empty() {
         return;
     }
-    let Ok(true) = state.store.has_pending_team_invitation(&account.id).await else {
+    let Ok(true) = state.store.has_any_membership(&account.id).await else {
         return;
     };
     if state

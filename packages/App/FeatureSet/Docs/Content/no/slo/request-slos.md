@@ -102,6 +102,7 @@ OneUptime teller de gode forespørslene og alle forespørslene til hvert SLO i s
 - Et nytt SLO starter med de siste 6 timene. Hver evaluering etter det teller opptil et døgn med eldre forespørsler, de nyeste først, til vinduet er dekket.
 - Bare forespørsler som fortsatt er innenfor [oppbevaringstiden for telemetri](/docs/telemetry/data-retention#hvor-lenge-telemetri-oppbevares), kan telles. Telte steg oppbevares i 400 dager, lenger enn noe samsvarsvindu, så et vindu som er lengre enn oppbevaringstiden, fylles etter hvert som SLO-et blir eldre.
 - Endrer du hva SLO-et måler, tjenestene, latensgrensen eller forespørselsfilteret, telles forespørslene på nytt fra starten. Et lengre samsvarsvindu fylles ved at det telles lenger tilbake.
+- For et SLO med [servicetid](/docs/slo/introduction#servicetid) telles fortsatt alle forespørslene, og det måles ut fra stegene som starter i servicetiden. Å endre den krever derfor ingen ny telling.
 
 Så lenge tellingene bare dekker en del av samsvarsvinduet, sier **Oversikt** fra med indikatoren **Vinduet er 23 % fylt**, og flisen **Feilbudsjett igjen** gjentar det under tallet sitt. Begge forsvinner når tellingene dekker hele vinduet.
 

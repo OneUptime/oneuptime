@@ -41,6 +41,12 @@ export const BADGE_TONES: Readonly<Record<BadgeType, PillTone>> = Object.freeze(
 export interface ComponentProps {
   badgeCount: number;
   badgeType?: undefined | BadgeType;
+  /*
+   * What the count means, in the reader's language already ("23 need
+   * attention"): a screen reader says it in place of the digits, which it
+   * reads as they stand otherwise.
+   */
+  label?: string | undefined;
   id?: string | undefined;
 }
 
@@ -59,22 +65,25 @@ const Badge: FunctionComponent<ComponentProps> = (
       : BADGE_TONES[props.badgeType];
 
   return (
-    <span
-      id={props.id}
-      data-testid={props.id}
-      data-tone={tone}
-      data-ou-pill=""
-      className="ml-auto min-w-[1.75rem] whitespace-nowrap rounded-full px-2 py-0.5 text-center text-xs font-semibold leading-4 tabular-nums"
-      style={getPillToneStyle(getPillColors(getPillToneColor(tone)))}
-      aria-hidden="true"
-    >
-      {/*
-       * Written as the reader's language writes a number, as every other
-       * count on the page is: "۱۲" on a Persian page - where "12" sat
-       * beside a side menu's Persian words - and "1,234" in English.
-       */}
-      {translator.formatNumber(props.badgeCount)}
-    </span>
+    <>
+      <span
+        id={props.id}
+        data-testid={props.id}
+        data-tone={tone}
+        data-ou-pill=""
+        className="ml-auto min-w-[1.75rem] whitespace-nowrap rounded-full px-2 py-0.5 text-center text-xs font-semibold leading-4 tabular-nums"
+        style={getPillToneStyle(getPillColors(getPillToneColor(tone)))}
+        aria-hidden={props.label ? "true" : undefined}
+      >
+        {/*
+         * Written as the reader's language writes a number, as every other
+         * count on the page is: "۱۲" on a Persian page - where "12" sat
+         * beside a side menu's Persian words - and "1,234" in English.
+         */}
+        {translator.formatNumber(props.badgeCount)}
+      </span>
+      {props.label ? <span className="sr-only">{props.label}</span> : <></>}
+    </>
   );
 };
 

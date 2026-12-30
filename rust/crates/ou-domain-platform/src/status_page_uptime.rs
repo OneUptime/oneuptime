@@ -13,6 +13,7 @@ use ou_domain_core::monitor_uptime::{
     days_json, read_status_periods, totals, uptime_of_group, uptime_of_monitor, Span, StatusPeriod,
     Uptime,
 };
+use ou_model_hooks::service_hours::{CountedTime, ServiceHours};
 use ou_tz::Tz;
 use ou_workers::uptime_precision::UptimePrecision;
 use serde_json::{json, Map, Value};
@@ -120,13 +121,15 @@ pub struct RangeUptime {
     pub monitor_groups: HashMap<Uuid, UptimeTotals>,
 }
 
-/// Measures `monitor_ids`, and each group of `monitor_groups` as one, from `start` to `end`, or to
-/// `now` when `end` lies ahead: time that has not come is neither up nor down.
+/// Measures `monitor_ids`, and each group of `monitor_groups` as one, over the page's
+/// `service_hours` from `start` to `end`, or to `now` when `end` lies ahead: time that has not
+/// come is neither up nor down.
 pub async fn measure_range(
     pool: &PgPool,
     monitor_ids: &[Uuid],
     monitor_groups: &[(Uuid, Vec<Uuid>)],
     downtime_status_ids: &HashSet<Uuid>,
+    service_hours: Option<&ServiceHours>,
     (start, end): (DateTime<Utc>, DateTime<Utc>),
     now: DateTime<Utc>,
 ) -> StoreResult<RangeUptime> {
@@ -144,6 +147,7 @@ pub async fn measure_range(
         .await
         .map_err(failed)?;
     let by_monitor = periods_by_monitor(&periods);
+    let counted = CountedTime::in_period(service_hours, (range.starts_at, range.ends_at));
     // A group is down while one of its monitors is: what counts as downtime is the worst.
     let statuses: HashSet<Uuid> = periods.iter().map(|period| period.status_id).collect();
     let mut worst_last: Vec<Uuid> = statuses.into_iter().collect();
@@ -151,12 +155,12 @@ pub async fn measure_range(
 
     let monitors = monitor_ids.iter().map(|id| {
         let periods = by_monitor.get(id).into_iter().flatten().copied();
-        let uptime = uptime_of_monitor(periods, &[range]);
+        let uptime = uptime_of_monitor(periods, &[range], &counted);
         (*id, UptimeTotals::of(&uptime, downtime_status_ids))
     });
     let monitor_groups = monitor_groups.iter().map(|(group_id, members)| {
         let periods = periods_of_group(&by_monitor, members);
-        let uptime = uptime_of_group(periods, &[range], &worst_last);
+        let uptime = uptime_of_group(periods, &[range], &worst_last, &counted);
         (*group_id, UptimeTotals::of(&uptime, downtime_status_ids))
     });
     Ok(RangeUptime {
@@ -178,6 +182,8 @@ pub struct UptimeHistoryQuery<'a> {
     pub ranked_status_ids: &'a [Uuid],
     /// Monitor status UUIDs considered downtime.
     pub downtime_status_ids: &'a HashSet<Uuid>,
+    /// The hours the page is measured over; `None` around the clock.
+    pub service_hours: Option<&'a ServiceHours>,
     /// Inclusive window start.
     pub start: DateTime<Utc>,
     /// Exclusive window end.
@@ -198,6 +204,7 @@ pub async fn compute_uptime_history(
         merged_downtime_group_ids,
         ranked_status_ids,
         downtime_status_ids,
+        service_hours,
         start,
         end,
         requested_timezone,
@@ -208,6 +215,7 @@ pub async fn compute_uptime_history(
         ends_at: end,
     };
     let days = history.days(tz);
+    let counted = CountedTime::in_period(service_hours, (start, end));
 
     let members = monitor_groups.iter().flat_map(|(_, members)| members);
     let monitors: HashSet<Uuid> = monitor_ids.iter().chain(members).copied().collect();
@@ -226,7 +234,7 @@ pub async fn compute_uptime_history(
         .iter()
         .map(|id| {
             let periods = by_monitor.get(id).into_iter().flatten().copied();
-            let uptime = uptime_of_monitor(periods, &days);
+            let uptime = uptime_of_monitor(periods, &days, &counted);
             json!({ "monitorId": id.to_string(), "buckets": days_json(&uptime) })
         })
         .collect();
@@ -242,7 +250,7 @@ pub async fn compute_uptime_history(
     let mut merged_downtime = Map::new();
     for (group_id, members) in monitor_groups {
         let periods = periods_of_group(&by_monitor, members);
-        let uptime = uptime_of_group(periods, &days, ranked_status_ids);
+        let uptime = uptime_of_group(periods, &days, ranked_status_ids, &counted);
         groups.push(json!({
             "monitorGroupId": group_id.to_string(),
             "buckets": days_json(&uptime),

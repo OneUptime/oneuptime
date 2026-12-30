@@ -9,6 +9,7 @@ import {
 } from "../../../Components/Slo/SloArchiveCopy";
 import SloEvaluationCard from "../../../Components/Slo/SloEvaluationCard";
 import SloNoticeBanner from "../../../Components/Slo/SloNoticeBanner";
+import ServiceHoursCard from "../../../Components/ServiceHours/ServiceHoursCard";
 import ArchiveResourceCard from "../../../Components/TelemetryResource/ArchiveResourceCard";
 import { UsedByImpactForRecord } from "../../../Components/UsedBy/UsedByImpact";
 import { UsedByRecordKind } from "Common/Types/UsedBy/UsedBy";
@@ -43,6 +44,7 @@ import {
 } from "Common/Utils/Slo/SloRequestSli";
 import SloMetricSummary from "../../../Components/Slo/SloMetricSummary";
 import { formatMilliseconds } from "Common/Utils/Milliseconds";
+import { isMeasuredInServiceHours } from "Common/Utils/ServiceHours";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Route from "Common/Types/API/Route";
 import ObjectID from "Common/Types/ObjectID";
@@ -245,6 +247,8 @@ const SloSettings: FunctionComponent<PageComponentProps> = (): ReactElement => {
    */
   const [sliType, setSliType] = useState<SliType | null>(null);
   const [measuresSaveCount, setMeasuresSaveCount] = useState<number>(0);
+  // The error budget the objective leaves is of the service hours, once they are saved.
+  const [objectiveRefresher, setObjectiveRefresher] = useState<boolean>(false);
 
   useEffect(() => {
     let isCurrent: boolean = true;
@@ -458,6 +462,7 @@ const SloSettings: FunctionComponent<PageComponentProps> = (): ReactElement => {
 
       <CardModelDetail<ServiceLevelObjective>
         name="SLO Objective"
+        refresher={objectiveRefresher}
         cardProps={{
           title: "Objective",
           description:
@@ -483,6 +488,8 @@ const SloSettings: FunctionComponent<PageComponentProps> = (): ReactElement => {
             windowDays: true,
             // A request SLO's budget is in requests, not downtime.
             sliType: true,
+            serviceHours: true,
+            serviceHoursTimezone: true,
           },
           fields: [
             {
@@ -562,6 +569,7 @@ const SloSettings: FunctionComponent<PageComponentProps> = (): ReactElement => {
                       targetPercentage: item.targetPercentage,
                       windowType: item.windowType,
                       windowDays: item.windowDays,
+                      hasServiceHours: isMeasuredInServiceHours(item),
                     },
                     translator,
                   ) || EMPTY_VALUE_MARK,
@@ -647,6 +655,18 @@ const SloSettings: FunctionComponent<PageComponentProps> = (): ReactElement => {
               },
             },
           ],
+        }}
+      />
+
+      <ServiceHoursCard<ServiceLevelObjective>
+        modelType={ServiceLevelObjective}
+        modelId={modelId}
+        name="SLO Service Hours"
+        onSaveSuccess={(): void => {
+          refreshBanner();
+          setObjectiveRefresher((refresher: boolean): boolean => {
+            return !refresher;
+          });
         }}
       />
 

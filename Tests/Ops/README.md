@@ -82,6 +82,15 @@ Test" workflow provides both:
   On a machine where others run Docker too, `OPS_RUNTIME_NAME_PREFIX` starts
   the names of what both suites create (default `oneuptime-ops` for the App's
   project, `oneuptime` for the Runner's container).
+- **docker, openssl, node:26-alpine3.24, and the agent's image.**
+  `RUN_AGENT_IMAGE_RUNTIME_TESTS=1` with `AGENT_IMAGE=<tag>` turns on
+  `AgentImageRuntime.test.js`, which starts the built image as the Kubernetes
+  agent's chart does, in a pod's world of its own (`Utils/AgentPodWorld.js`:
+  a name server, the cluster's API and OneUptime, in one container without a
+  network), has it send a pod's log and run a `kubectl` command, and looks for
+  a shell and a C library in it. The Build workflow's agent job builds the
+  image as `oneuptime-agent:ci` and runs it so, and the suite checks that it
+  does. `OPS_RUNTIME_NAME_PREFIX` starts its names too (default `oneuptime`).
 - **docker, and the browser runner's image.**
   `RUN_BROWSER_RUNNER_IMAGE_RUNTIME_TESTS=1` with `BROWSER_RUNNER_IMAGE=<tag>`
   turns on `BrowserRunnerImageRuntime.test.js`, and the Build workflow's

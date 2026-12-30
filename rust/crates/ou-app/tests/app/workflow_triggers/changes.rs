@@ -204,7 +204,7 @@ fn a_change_starts_its_workflow_once_whatever_it_meets() -> TestResult {
         };
         let comp = composition(&services, &[]).await?;
         let pool = comp.datastores.postgres.clone();
-        workers::ensure_queue(&pool).await?;
+        queue_without_a_clock(&pool).await?;
         let place = Place::seed(&pool).await?;
         let jobs = workers::start(&comp).await?;
         for change in [

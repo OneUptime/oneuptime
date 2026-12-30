@@ -111,6 +111,19 @@ export interface UptimeDayBucket {
   pausedSeconds?: number | undefined;
   // What paused it that day: an incident, maintenance, or both.
   pausedBy?: MonitorPausedBy | undefined;
+
+  /*
+   * Seconds of this bucket inside the page's service hours, on a page whose
+   * uptime is measured during them (StatusPage.serviceHours, issue #1599).
+   * Everything else the bucket counts is of that time alone. 0 is a day the
+   * page counts nothing of: a Sunday, a holiday, or today before it opens.
+   * The bars draw such a day as closed - neither up nor down, and not a day
+   * without data.
+   *
+   * Left out on a page measured around the clock, and on the days before
+   * anything was recorded of the monitor, which stay days without data.
+   */
+  serviceSeconds?: number | undefined;
 }
 
 /**

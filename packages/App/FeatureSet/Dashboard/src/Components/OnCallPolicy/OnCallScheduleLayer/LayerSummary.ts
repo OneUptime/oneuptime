@@ -13,6 +13,7 @@ import WorkingHours, {
 } from "Common/Types/OnCallDutyPolicy/WorkingHours";
 import { JSONObject } from "Common/Types/JSON";
 import Timezone from "Common/Types/Timezone";
+import { describeDays, formatClock } from "Common/UI/Utils/HoursText";
 import {
   getGlobalTranslator,
   PluralTemplate,
@@ -23,7 +24,6 @@ import {
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
 import { formatCompactDuration } from "../../../Utils/Milliseconds";
-import { describeDays, formatClock } from "../../OnCallRule/WorkingHoursText";
 
 /*
  * Small, pure helpers that turn the layer's rotation / restriction / start-time

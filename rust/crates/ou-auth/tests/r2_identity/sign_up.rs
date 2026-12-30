@@ -767,9 +767,10 @@ async fn a_password_the_rule_refuses_makes_no_account() -> TestResult {
 }
 
 /// While sign-up is turned off, everybody who fills in its form gets the same answer. Somebody
-/// with an invitation they have not answered is emailed the link to their account
-/// (`refuseWhileSignUpIsOff`), and nobody else is sent anything.
-async fn while_sign_up_is_off_only_somebody_invited_is_sent_a_link() -> TestResult {
+/// who is invited to a team is emailed the link to their account (`refuseWhileSignUpIsOff`), and
+/// so is somebody who is in one before they ever signed up: a master admin accepted for them, or
+/// the server adds people without an invitation (#14611). Nobody else is sent anything.
+async fn while_sign_up_is_off_only_somebody_of_a_team_is_sent_a_link() -> TestResult {
     let app = App::new()?;
     sends_email(&app);
     app.store.set_global_settings(GlobalAuthSettings {
@@ -778,10 +779,12 @@ async fn while_sign_up_is_off_only_somebody_invited_is_sent_a_link() -> TestResu
     });
     app.store
         .seed_project(PROJECT, vec![TEAM.to_string()], None);
-    for (address, has_password, is_invited) in [
-        ("member@example.com", true, true),
-        ("no-longer-invited@example.com", false, false),
-        ("invited@example.com", false, true),
+    let (invited, added) = (Some(false), Some(true));
+    for (address, has_password, has_accepted) in [
+        ("member@example.com", true, added),
+        ("no-longer-invited@example.com", false, None),
+        ("invited@example.com", false, invited),
+        ("added@example.com", false, added),
     ] {
         let mut account = user(address, &password())?;
         if !has_password {
@@ -789,13 +792,13 @@ async fn while_sign_up_is_off_only_somebody_invited_is_sent_a_link() -> TestResu
             account.password_salt = None;
         }
         app.store.upsert_user(account).await?;
-        if is_invited {
+        if let Some(accepted) = has_accepted {
             app.store.seed_invitation(InvitationRecord {
                 token: Uuid::new_v4().to_string(),
                 email: address.to_string(),
                 project_id: PROJECT.to_string(),
                 team_id: TEAM.to_string(),
-                accepted: false,
+                accepted,
             });
         }
     }
@@ -804,6 +807,7 @@ async fn while_sign_up_is_off_only_somebody_invited_is_sent_a_link() -> TestResu
         "member@example.com",
         "no-longer-invited@example.com",
         "invited@example.com",
+        "added@example.com",
     ] {
         let (status, _, answer) = app.post("/api/identity/signup", sign_up(address)).await?;
         assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -811,12 +815,15 @@ async fn while_sign_up_is_off_only_somebody_invited_is_sent_a_link() -> TestResu
         assert!(turned_off.starts_with("Sign up is turned off"), "{answer}");
     }
     let mail = app.outbox().await?;
-    let sent: Vec<_> = mail
+    let mut sent: Vec<_> = mail
         .iter()
-        .map(|mail| (mail.kind, mail.to.as_str()))
+        .map(|mail| (mail.to.as_str(), mail.kind))
         .collect();
+    // Each goes out on its own, in whichever order they are done.
+    sent.sort_unstable_by_key(|&(to, _)| to);
     let link = AccountMailKind::CompleteRegistration;
-    assert_eq!(sent, [(link, "invited@example.com")]);
+    let expected = [("added@example.com", link), ("invited@example.com", link)];
+    assert_eq!(sent, expected);
     Ok(())
 }
 
@@ -1297,7 +1304,7 @@ ou_auth::twin_tests!(
     self_hosted_with_email_set_by_environment_proves_address_by_email,
     a_sign_up_waits_while_the_servers_email_settings_cannot_be_read,
     an_invited_account_is_claimed_through_its_emailed_link_alone,
-    while_sign_up_is_off_only_somebody_invited_is_sent_a_link,
+    while_sign_up_is_off_only_somebody_of_a_team_is_sent_a_link,
     while_sign_up_is_off_an_invited_typed_email_envelope_still_gets_its_link,
     enterprise_seat_limit_refuses_signup_on_both_email_proved_and_immediate_paths,
 );

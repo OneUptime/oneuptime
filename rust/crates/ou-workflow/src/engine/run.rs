@@ -421,7 +421,11 @@ impl<'a> WorkflowRunState<'a> {
             waited.map_or("", |l| l.logs.as_str()),
             engine.config.max_log_chars,
         );
-        let trace = waited.map(|l| l.step_trace.clone()).unwrap_or_default();
+        let mut trace = waited.map(|l| l.step_trace.clone()).unwrap_or_default();
+        // Said before anything can stop the run: it says nothing of how the workflow does.
+        if let Some(only) = &req.run_only_component_id {
+            trace.single_step_component_id = Some(only.clone());
+        }
 
         let log_record = WorkflowLogRecord {
             id: log_id.clone(),
@@ -575,10 +579,7 @@ impl<'a> WorkflowRunState<'a> {
             return Ok(());
         }
         let first = match &self.req.run_only_component_id {
-            Some(only) if steps.contains_key(only) => {
-                self.trace.single_step_component_id = Some(only.clone());
-                only
-            }
+            Some(only) if steps.contains_key(only) => only,
             Some(only) => {
                 return Err(WorkflowError::BadData(format!(
                     "Cannot run step {only}: there is no step with that id in this workflow."

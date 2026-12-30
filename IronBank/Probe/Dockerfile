@@ -11,14 +11,16 @@
 # Iron Bank's Debian 12 slim image, with zero Node.js, Playwright, or Chromium.
 #
 # A COPY --from brings files and nothing else, so everything else the
-# release's Dockerfile sets is set again here: its Debian network packages,
-# the file capabilities of ping (cap_net_raw) and oneuptime-network-rights
-# (cap_net_raw, and cap_net_bind_service for SNMP traps on UDP 162), nonroot
-# user 65532:65532, the labels the manifest cannot carry, the environment, the
-# healthcheck, the entrypoint, and the default CMD. Tests/Ops/IronBankProjects.test.js holds
-# them to rust/Dockerfile.probe, and Scripts/IronBank/PinRelease.js moves the
-# release, its version and its commit together. IronBank/README.md describes
-# the whole process.
+# release's Dockerfile sets is set again here: the Debian packages with what
+# the probe starts and loads, the file capabilities of ping (cap_net_raw) and
+# oneuptime-network-rights (cap_net_raw, and cap_net_bind_service for SNMP
+# traps on UDP 162), the labels the manifest cannot carry, the environment, the
+# healthcheck, the entrypoint, and the default CMD. The release is on
+# distroless, which has the nonroot user 65532:65532 and no program with the
+# setuid or setgid bit; this makes that user, and takes those bits away.
+# Tests/Ops/IronBankProjects.test.js holds this to rust/Dockerfile.probe, and
+# Scripts/IronBank/PinRelease.js moves the release, its version and its commit
+# together. IronBank/README.md describes the whole process.
 
 ARG BASE_REGISTRY=registry1.dso.mil
 ARG BASE_IMAGE=ironbank/opensource/debian/debian
@@ -46,7 +48,7 @@ COPY --from=release /usr/src/DataSecurityModel /usr/src/DataSecurityModel
 # dashboard.
 RUN apt-get update \
     && apt-get upgrade -y \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates dnsutils iputils-ping krb5-user libcap2-bin libgssapi-krb5-2 tcpdump traceroute \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates iputils-ping libcap2-bin libgssapi-krb5-2 tcpdump traceroute \
     && update-ca-certificates \
     && setcap cap_net_raw+p /usr/bin/ping \
     && find / -xdev -type f -perm /6000 -exec chmod a-s {} + \
@@ -65,6 +67,7 @@ LABEL org.opencontainers.image.revision="cad2239d37b25a7ecb9ccdcf6f5dbf744ba58e6
 ENV GIT_SHA=cad2239d37b25a7ecb9ccdcf6f5dbf744ba58e6c
 ENV APP_VERSION=18.3.0
 ENV PORT=3874
+ENV SSL_CERT_DIR=/etc/ssl/certs
 
 WORKDIR /app
 

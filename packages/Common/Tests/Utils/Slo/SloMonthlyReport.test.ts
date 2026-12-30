@@ -4,6 +4,7 @@ import { Green, Red } from "../../../Types/BrandColors";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
+import WorkingHours from "../../../Types/OnCallDutyPolicy/WorkingHours";
 import SliType from "../../../Types/ServiceLevelObjective/SliType";
 import SloMultiMonitorMode from "../../../Types/ServiceLevelObjective/SloMultiMonitorMode";
 import {
@@ -1220,6 +1221,43 @@ describe("SloMonthlyReport", () => {
       expect(parseSloMonthlyReport(json)?.months[0]?.sliPercentage).toBeNull();
     });
 
+    // As the server tells them: in the answer beside the figures (#1599).
+    test("reads the service hours it was measured over", () => {
+      const told: JSONObject = {
+        serviceHours: WorkingHours.getDefaultHours({
+          timezone: "Europe/London",
+        }).toJSON(),
+        serviceHoursTimezone: "Europe/London",
+      };
+      const json: JSONObject = JSON.parse(
+        JSON.stringify({ ...sloMonthlyReportToJSON(report), ...told }),
+      );
+
+      expect(report.serviceHours).toBeNull();
+      expect(parseSloMonthlyReport(json)?.serviceHours).toEqual({
+        serviceHours: json["serviceHours"],
+        serviceHoursTimezone: "Europe/London",
+        serviceHoursExceptHolidays: false,
+      });
+      expect(
+        parseSloMonthlyReport({ ...json, serviceHoursExceptHolidays: true })
+          ?.serviceHours?.serviceHoursExceptHolidays,
+      ).toBe(true);
+    });
+
+    test("hours it cannot read are not said, and the figures stay", () => {
+      for (const serviceHours of ["09:00", [], {}, null]) {
+        const parsed: SloMonthlyReport | null = parseSloMonthlyReport({
+          ...sloMonthlyReportToJSON(report),
+          serviceHours,
+          serviceHoursTimezone: "Europe/London",
+        } as JSONObject);
+
+        expect(parsed?.serviceHours).toBeNull();
+        expect(parsed?.months).toEqual(report.months);
+      }
+    });
+
     test("an answer that is not a report is none", () => {
       expect(parseSloMonthlyReport(null)).toBeNull();
       expect(parseSloMonthlyReport("report")).toBeNull();
@@ -1330,6 +1368,42 @@ describe("SloMonthlyReport", () => {
         `2026-10,No,${(((31 * DAY - HOUR) / (31 * DAY)) * 100).toFixed(4)},99.9000,${31 * DAY},${HOUR},${((HOUR / (0.001 * 31 * DAY)) * 100).toFixed(2)},Missed,${(((31 * DAY - HOUR) / (31 * DAY)) * 100).toFixed(4)},100.0000`,
       );
     });
+
+    test("names the service hours in every row, before the monitors", () => {
+      const withHours: Array<string> = buildSloMonthlyReportCsv(
+        report,
+        "Mon-Fri 09:00-17:00 (Europe/London), except on holidays",
+      ).split("\r\n");
+
+      expect(withHours).toHaveLength(lines.length);
+      expect(withHours[0]).toContain(",Result,Service hours,\"'=HYPERLINK(");
+
+      for (const [index, line] of withHours.entries()) {
+        expect(
+          line
+            .replace(",Service hours", "")
+            .replace(
+              ',"Mon-Fri 09:00-17:00 (Europe/London), except on holidays"',
+              "",
+            ),
+        ).toBe(lines[index]);
+
+        if (index > 0) {
+          expect(line).toContain(
+            ',"Mon-Fri 09:00-17:00 (Europe/London), except on holidays",',
+          );
+        }
+      }
+    });
+
+    test.each([undefined, null])(
+      "is the file it always was around the clock (%p)",
+      (serviceHoursText: string | null | undefined) => {
+        expect(buildSloMonthlyReportCsv(report, serviceHoursText)).toBe(
+          lines.join("\r\n"),
+        );
+      },
+    );
 
     test("a request SLO's file counts requests", () => {
       const requests: string = buildSloMonthlyReportCsv(

@@ -960,6 +960,7 @@ mod tests {
                 is_calendar_month: false,
                 window_days: Some(30),
                 timezone: Some("UTC"),
+                service_hours_timezone: None,
                 policy_tier: None,
             },
             now,

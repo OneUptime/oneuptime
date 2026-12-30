@@ -102,6 +102,7 @@ OneUptime zählt die guten und alle Anfragen jedes SLO in Schritten von 5 Minute
 - Ein neues SLO beginnt mit den letzten 6 Stunden. Jede Auswertung danach zählt bis zu einen Tag älterer Anfragen, die neuesten zuerst, bis das Zeitfenster abgedeckt ist.
 - Gezählt werden können nur Anfragen, die noch innerhalb Ihrer [Telemetrie-Aufbewahrung](/docs/telemetry/data-retention#wie-lange-telemetrie-aufbewahrt-wird) liegen. Gezählte Schritte werden 400 Tage aufbewahrt, länger als jedes Compliance-Zeitfenster, sodass sich ein Zeitfenster, das länger ist als die Aufbewahrung, mit dem Alter des SLO füllt.
 - Eine Änderung daran, was das SLO misst, an seinen Diensten, an seiner Latenzschwelle oder an seinem Anfragefilter zählt seine Anfragen noch einmal von vorn. Ein längeres Compliance-Zeitfenster wird gefüllt, indem weiter zurück gezählt wird.
+- Bei einem SLO mit [Servicezeiten](/docs/slo/introduction#servicezeiten) werden weiterhin alle Anfragen gezählt, und gemessen wird es an den Schritten, die in seinen Servicezeiten beginnen. Sie zu ändern braucht deshalb keine neue Zählung.
 
 Solange die Zählungen nur einen Teil des Compliance-Zeitfensters abdecken, sagt die **Übersicht** das mit einem Chip **Fenster zu 23 % gefüllt**, und die Kachel **Verbleibendes Fehlerbudget** wiederholt ihn unter ihrer Zahl. Beide verschwinden, sobald die Zählungen das ganze Zeitfenster abdecken.
 

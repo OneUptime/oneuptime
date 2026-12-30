@@ -77,7 +77,7 @@ const RumApplicationViewSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.ChartBar}
+          icon={IconProp.Heartbeat}
         />
         <SideMenuItem
           link={{
@@ -235,7 +235,7 @@ const RumApplicationViewSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Heartbeat}
+          icon={IconProp.Heart}
         />
         <SideMenuItem
           link={{

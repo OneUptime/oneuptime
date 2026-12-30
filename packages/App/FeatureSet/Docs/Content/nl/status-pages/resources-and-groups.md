@@ -131,6 +131,8 @@ Elke balk is één dag. Wijs een balk aan of klik erop (tik erop op een telefoon
 
 Elke balk is een dag in de eigen tijdzone van de lezer, dezelfde waarin de pagina alle andere tijden toont, zodat de laatste balk zijn vandaag is. De balk van een monitorgroep laat zien hoe lang de groep zelf die dag in elke status was: op elk moment heeft de groep de slechtste status van haar monitoren, zodat de statussen van een dag optellen tot de tijd waarin minstens één van haar monitoren werd gecontroleerd, en nooit tot meer dan de dag.
 
+**Servicetijden.** De beschikbaarheid wordt de klok rond gemeten, tenzij u de pagina servicetijden geeft, zoals maandag tot en met zaterdag van 08:00 tot 20:00, in **Meer instellingen** → **Servicetijden** op dezelfde pagina **Instellingen**. Elk percentage en elke balk gaat dan alleen over die tijden, en een regel boven de resources vertelt bezoekers welke dat zijn. Elke balk is een dag in de tijdzone van de servicetijden, voor elke bezoeker dezelfde. Een dag zonder servicetijden, zoals een gesloten zondag of een feestdag, heeft een grijze balk met **Buiten de servicetijden**: niet beschikbaar en ook niet uitgevallen, en zijn incidenten blijven vermeld. Controles, incidenten, waarschuwingen en meldingen aan abonnees gaan de klok rond door. SLO's hebben eigen [servicetijden](/docs/slo/introduction#servicetijden).
+
 ## Groepen
 
 De meeste groepen hebben alleen een naam nodig.

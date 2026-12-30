@@ -1,4 +1,4 @@
-import { expect, Page } from "@playwright/test";
+import { expect, Locator, Page } from "@playwright/test";
 
 /*
  * A page's side menu at rest: every section drawn as its toggle says, and
@@ -21,8 +21,11 @@ import { expect, Page } from "@playwright/test";
  *
  * Waiting for running animations alone is not enough: the rules can be
  * written later than two frames after the h1, and then nothing runs yet.
- * A page with no side menu (a phone's, until its button opens it) is at
- * rest at once.
+ *
+ * A phone has a button in the menu's place until it is pressed. That button
+ * grows to its height the same way, by 22 px, and takes the page under it
+ * along: a page scrolled to 1500 was found at 1501, and up to 1522, in
+ * December 2026 (RecordNameInTopBar). A page with neither is at rest at once.
  */
 export type SideMenuAtRestFunction = (page: Page) => Promise<void>;
 
@@ -66,6 +69,13 @@ export const sideMenuAtRest: SideMenuAtRestFunction = async (
       },
     )
     .toEqual([]);
+
+  // A phone's button is a row, and an inline block until its rules are there.
+  const phonesButton: Locator = page.getByTestId("mobile-sidemenu-toggle");
+
+  if ((await phonesButton.count()) > 0) {
+    await expect(phonesButton).toHaveCSS("display", "flex");
+  }
 
   // Whatever else first paint set moving, such as the lit entry's rail.
   await page.evaluate(async (): Promise<void> => {

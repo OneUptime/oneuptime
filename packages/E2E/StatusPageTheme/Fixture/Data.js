@@ -27,6 +27,10 @@
  * With sendsReports (the query's reports=1, or reports=off for a page that
  * starts new subscribers without them) the page emails a report every month:
  * its Subscribe pages offer it as a choice of its own (#12474).
+ * With hasServiceHours (the query's serviceHours=1) its uptime is measured
+ * during a shop's service hours (ServiceHours.js), and its outages are two
+ * hours before the clock time it is opened at rather than twelve, so that at
+ * noon in the shop they fall in its hours, but for those on a Sunday (#1599).
  * Colours are the product's defaults for new projects.
  */
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
@@ -51,6 +55,7 @@ import Color from "Common/Types/Color";
 import ObjectID from "Common/Types/ObjectID";
 import StatusPageReportPeriodType from "Common/Types/StatusPage/StatusPageReportPeriodType";
 import { RECOMMENDED_HISTORY_CHART_BAR_COLOR_RULES } from "Common/Utils/StatusPage/HistoryChartBarColors";
+import { SERVICE_HOURS, dailyAggregateInServiceHours } from "./ServiceHours";
 // data: URLs (Common/UI/esbuild-config's file loader).
 import LOGO_DATA_URL from "./logo.svg";
 import DARK_LOGO_DATA_URL from "./logo-dark.svg";
@@ -274,7 +279,8 @@ const wideGridGroup = Object.assign(new StatusPageGroup(), {
  * One monitor per list resource, each with its own history: a quiet one, a
  * 10-minute outage (a pale yellow day), a 1-hour outage (dark orange) and a
  * 3-hour outage (very dark red), plus 20 days before the monitor existed,
- * which have no data and are drawn hatched.
+ * which have no data and are drawn hatched. The oldest outage comes first: a
+ * monitor is in one status at a time.
  */
 const LIST_RESOURCES = [
   { name: "API", outages: [], statusNow: OPERATIONAL },
@@ -282,16 +288,16 @@ const LIST_RESOURCES = [
   {
     name: "Webhooks",
     outages: [
-      [12, HOUR],
       [30, 3 * HOUR],
+      [12, HOUR],
     ],
     statusNow: DEGRADED,
   },
   {
     name: "Email delivery",
     outages: [
-      [3, 3 * HOUR],
       [45, 10 * 60 * 1000],
+      [3, 3 * HOUR],
     ],
     statusNow: OFFLINE,
   },
@@ -350,6 +356,7 @@ export const buildFixture = (data) => {
   const statusNowOf = (entry) => {
     return data.allOperational ? OPERATIONAL : entry.statusNow;
   };
+  const outagesBefore = (data.hasServiceHours ? 2 : 12) * HOUR;
   const gridGroupShown = data.wideGrid ? wideGridGroup : gridGroup;
   const gridResources = data.wideGrid ? WIDE_GRID_RESOURCES : GRID_RESOURCES;
   const monitors = [];
@@ -386,7 +393,7 @@ export const buildFixture = (data) => {
     const parts = [];
 
     for (const [daysAgo, length] of entry.outages) {
-      const start = now - daysAgo * DAY - 12 * HOUR;
+      const start = now - daysAgo * DAY - outagesBefore;
       parts.push([cursor, start, OPERATIONAL]);
       parts.push([start, start + length, OFFLINE]);
       cursor = start + length;
@@ -639,11 +646,24 @@ export const buildFixture = (data) => {
       allowStatusPageCustomizations: false,
     },
     overview: {
-      statusPage: json(statusPage, StatusPage),
+      statusPage: {
+        ...json(statusPage, StatusPage),
+        ...(data.hasServiceHours ? SERVICE_HOURS : {}),
+      },
       resourceGroups: jsonArray(groupsShown, StatusPageGroup),
       statusPageResources: sharedResources,
       monitorStatuses: jsonArray(STATUSES, MonitorStatus),
       monitorStatusTimelines: jsonArray(timelines, MonitorStatusTimeline),
+      ...(data.hasServiceHours
+        ? {
+            uptimeDailyAggregate: dailyAggregateInServiceHours({
+              monitors,
+              timelines,
+              start: now - 90 * DAY,
+              now,
+            }),
+          }
+        : {}),
       statusPageHistoryChartBarColorRules: jsonArray(
         barColorRules,
         StatusPageHistoryChartBarColorRule,

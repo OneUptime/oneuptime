@@ -9,6 +9,8 @@ import {
 import {
   DASHBOARD_WIDGET_EMPTY_LINE_CLASS_NAME,
   DASHBOARD_WIDGET_EMPTY_LINE_TEST_ID,
+  DASHBOARD_WIDGET_NO_DATA_REASON_CLASS_NAME,
+  DASHBOARD_WIDGET_NO_DATA_REASON_TEST_ID,
 } from "./DashboardWidgetSetupCopy";
 
 /*
@@ -44,7 +46,28 @@ export interface ComponentProps {
   message: string;
   // The line's test id, where a widget's own tests look for it.
   lineTestId?: string | undefined;
+  // Why there is nothing, in the reader's words (useWhyWidgetIsEmpty).
+  reason?: string | undefined;
 }
+
+/*
+ * Why there is no data, on a line of its own under the one that says so (issue
+ * #22007): in the same gray, as it is no error, and nothing until it is known.
+ */
+export const DashboardWidgetNoDataReason: FunctionComponent<{
+  reason: string | undefined;
+}> = (props: { reason: string | undefined }): ReactElement => {
+  return props.reason ? (
+    <p
+      className={DASHBOARD_WIDGET_NO_DATA_REASON_CLASS_NAME}
+      data-testid={DASHBOARD_WIDGET_NO_DATA_REASON_TEST_ID}
+    >
+      {props.reason}
+    </p>
+  ) : (
+    <></>
+  );
+};
 
 const DashboardWidgetEmpty: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -62,6 +85,7 @@ const DashboardWidgetEmpty: FunctionComponent<ComponentProps> = (
       >
         {translator.translateText(props.message) || props.message}
       </p>
+      <DashboardWidgetNoDataReason reason={props.reason} />
     </DashboardWidgetState>
   );
 };

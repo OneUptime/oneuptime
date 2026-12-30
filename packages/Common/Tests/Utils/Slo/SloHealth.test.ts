@@ -605,6 +605,31 @@ describe("SloHealth", () => {
         }
       });
 
+      // #1599: checked, but only while its service was closed.
+      it("says an SLO that was only measured outside its service hours waits for them", () => {
+        const waiting: SloNoticeData = {
+          ...MEASURING,
+          sloStatus: SloStatus.Waiting,
+          monitorCount: 2,
+          isWaitingForServiceHours: true,
+        };
+
+        expect(getSloNotice(waiting)).toEqual({
+          type: SloNoticeType.Info,
+          title: "Waiting for service hours",
+          body: "Nothing has been measured during this SLO's service hours yet. It is measured from the next ones.",
+          action: {
+            label: "Open Settings",
+            target: SloNoticeActionTarget.Settings,
+          },
+        });
+
+        // Once it is measured, its hours are no notice.
+        expect(
+          getSloNotice({ ...waiting, sloStatus: SloStatus.Healthy }),
+        ).toBeNull();
+      });
+
       it("still names archived and disabled before Waiting", () => {
         expect(
           getSloNotice({
@@ -771,6 +796,19 @@ describe("SloHealth", () => {
           targetPercentage: 99.9,
           errorBudgetTotalSeconds: 0.001 * 7 * SECONDS_PER_DAY,
           multiMonitorMode: SloMultiMonitorMode.MonitorSecondsAverage,
+        }),
+      ).toBe(false);
+    });
+
+    it("stays silent for an SLO measured during service hours, the only time its budget is made of", () => {
+      expect(
+        isRollingWindowNotYetFull({
+          windowType: SloWindowType.Rolling,
+          windowDays: 30,
+          targetPercentage: 99.9,
+          // Forty hours a week, for all of its 30 days.
+          errorBudgetTotalSeconds: THIRTY_DAY_999_BUDGET_SECONDS * (40 / 168),
+          hasServiceHours: true,
         }),
       ).toBe(false);
     });
@@ -1021,6 +1059,11 @@ describe("SloHealth notices are translation keys", () => {
       sloStatus: SloStatus.Misconfigured,
       isWaitingForFirstCheck: true,
     }),
+    getSloNotice({
+      ...BASE,
+      sloStatus: SloStatus.Waiting,
+      isWaitingForServiceHours: true,
+    }),
     getSloNotice({ ...BASE, sloStatus: SloStatus.Paused }),
     getSloNotice({ ...BASE, lastEvaluatedAt: null }),
     // A Metric SLO's own (#8445).
@@ -1094,6 +1137,7 @@ describe("SloHealth notices are translation keys", () => {
       "Waiting for requests",
       "Waiting for SLO evaluation",
       "Waiting for the first check",
+      "Waiting for service hours",
       "Measurement is paused",
       "Not evaluated yet",
       "No services chosen",

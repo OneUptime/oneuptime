@@ -46,6 +46,8 @@ sequenceDiagram
 - [メトリクス SLO](/docs/slo/request-slos#メトリクスに基づく-slo) は、時間枠内のメトリクスのイベントで判定されます。イベントは SLI と同じ方法で数えるため、`minimumRequestCount`、`goodRequestCount`、`totalRequestCount` はイベント数になります。`serviceVersion` を付けると、`service.version` リソース属性がその値のメトリクスのポイントだけを数えます。OpenTelemetry SDK は、この属性をスパンと同じようにメトリクスにも設定します。
 - モニターの稼働率の SLO は、時間枠内のモニターのステータスのタイムラインで判定されます。`minimumRequestCount` は適用されず、`serviceVersion` を付けたチェックは拒否されます。モニターにはバージョンがないためです。
 
+リリースチェックは、SLO の [サービス提供時間](/docs/slo/introduction#サービス提供時間) にかかわらず、時間枠を 24 時間読みます。夜間に出るリリースも判定されます。
+
 ## 始める前に
 
 リリースが影響するものを測定する SLO が必要です。カナリアを最もよく判定できるのは、リリースするサービスのリクエスト SLO です。そのサービス自身のリクエストを読み取るためです。

@@ -102,6 +102,7 @@ OneUptime räknar varje SLO:s bra begäranden och totala antal begäranden i ste
 - Ett nytt SLO börjar med de senaste 6 timmarna. Varje utvärdering därefter räknar upp till ett dygns äldre begäranden, de nyaste först, tills fönstret är täckt.
 - Bara begäranden som fortfarande ligger inom din [lagringstid för telemetri](/docs/telemetry/data-retention#hur-länge-telemetri-sparas) kan räknas. Räknade steg sparas i 400 dagar, längre än något efterlevnadsfönster, så ett fönster som är längre än lagringstiden fylls i takt med att SLO:et blir äldre.
 - Att ändra vad SLO:et mäter, dess tjänster, dess latensgräns eller dess begäransfilter gör att dess begäranden räknas om från början. Ett längre efterlevnadsfönster fylls genom att räkna längre bakåt.
+- För ett SLO med [servicetid](/docs/slo/introduction#servicetid) räknas fortfarande alla begäranden, och det mäts på de steg som börjar under dess servicetid. Att ändra den kräver därför ingen ny räkning.
 
 Så länge antalen bara täcker en del av efterlevnadsfönstret säger **Översikt** det med indikatorn **Fönstret är 23 % fyllt**, och rutan **Felbudget kvar** upprepar det under sin siffra. Båda försvinner när antalen täcker hela fönstret.
 

@@ -157,7 +157,7 @@ const SloViewSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           ]}
-          icon={IconProp.Graph}
+          icon={IconProp.Heartbeat}
         />
         {/*
          * How the SLO did each calendar month, for the review or the report

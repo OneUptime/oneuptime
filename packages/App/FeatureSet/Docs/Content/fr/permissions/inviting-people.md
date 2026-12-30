@@ -21,7 +21,7 @@ flowchart TB
 ```
 
 - **Son équipe décide de ce qu'elle peut faire.** Personne n'a d'autorisations propres : une personne peut faire ce que permettent les équipes dont elle fait partie. Voir [Utilisateurs, équipes et autorisations](/docs/permissions/index).
-- **Rien n'est accordé avant l'acceptation.** Une invitation en attente apparaît comme **Invitation envoyée** et ne donne aucun accès au projet.
+- **Rien n'est accordé avant l'acceptation.** Une invitation en attente apparaît comme **Invitation envoyée** et ne donne aucun accès au projet. Sur un serveur auto-hébergé, un administrateur principal peut [faire entrer des personnes sans invitation](#ajouter-des-personnes-sans-invitation).
 - **Une acceptation vaut pour tout le projet.** Accepter une invitation accepte toutes les autres invitations de la personne dans le même projet. Un membre que vous ajoutez plus tard à une autre équipe y est aussitôt, sans rien à accepter.
 
 ## Avant de commencer
@@ -75,6 +75,30 @@ Une personne qui se connecte, ou qui s'inscrit autrement, accepte à l'un de deu
 | Déjà dans un autre projet | L'invitation en attente sur la cloche en haut à droite, qui ouvre **Invitations au projet** | **Accepter**, ou **Rejeter** |
 
 L'acceptation la place aussitôt dans le projet, avec les autorisations de son équipe et la configuration de notifications avec laquelle tout membre commence : voir [Ce avec quoi vous commencez](/docs/notifications/index#ce-dont-vous-disposez-au-départ). Refuser supprime l'invitation : pour rejoindre plus tard, il en faut une nouvelle.
+
+## Ajouter des personnes sans invitation
+
+Sur un serveur auto-hébergé qu'une seule organisation utilise, un administrateur principal peut faire entrer tout le monde aussitôt : toute personne ajoutée à une équipe en fait partie immédiatement, dans tous les projets, sans invitation à accepter. C'est désactivé tant qu'un administrateur principal ne l'active pas, et OneUptime Cloud ne le propose pas.
+
+:::steps
+### Ouvrir les paramètres de connexion
+
+Dans l'Admin Dashboard, allez dans **Paramètres → Authentification**.
+
+### Activer le réglage
+
+Activez **Ajouter des personnes aux équipes sans invitation** et cliquez sur **Ajouter sans invitation**. OneUptime vous demande d'abord de [confirmer que c'est bien vous](/docs/introduction/your-account#confirmer-que-cest-bien-vous) : aucune clé API ne peut l'activer.
+:::
+
+Dès lors, cela vaut pour toutes les personnes ajoutées à une équipe, dans le tableau de bord, par l'API, avec Terraform ou par Demander à l'IA :
+
+- **Elles entrent aussitôt.** Elles apparaissent comme **Membre**, et un e-mail leur dit à quel projet elles ont été ajoutées. Une personne ajoutée à plusieurs équipes d'un projet en une heure reçoit un seul e-mail.
+- **Elles n'ont pas encore besoin d'un compte.** OneUptime en crée un pour l'adresse et lui envoie le lien pour terminer sa création, même quand l'inscription est désactivée. Seule une personne qui peut lire les e-mails de cette adresse peut utiliser le compte.
+- **Tout le reste continue de s'appliquer.** Vous ne pouvez ajouter des personnes que dans une équipe dont vous détenez vous-même les autorisations, et un projet qui exige le SSO le demande toujours avant de les laisser entrer.
+- **Les invitations déjà envoyées attendent toujours.** La personne les accepte comme avant. Elles sont aussi acceptées quand vous l'ajoutez à une autre équipe du projet.
+
+> [!WARNING]
+> Laissez ce réglage désactivé si le serveur héberge plus d'une organisation. Sinon, quiconque peut ajouter des personnes à une équipe pourrait faire entrer n'importe quel compte du serveur dans son projet sans demander à son titulaire. Le projet voit le nom et la photo de cette personne, et ses règles de connexion, comme l'obligation du SSO, s'appliquent à elle.
 
 ## Voir qui est dans le projet
 

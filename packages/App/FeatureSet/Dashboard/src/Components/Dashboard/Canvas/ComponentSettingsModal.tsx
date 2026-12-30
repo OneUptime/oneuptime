@@ -43,6 +43,7 @@ import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import { isDashboardComponentType } from "Common/Types/Dashboard/DashboardComponentType";
 import { getWidgetTypeBadgeText } from "../Toolbar/WidgetCatalog";
+import { EmptyWidgetQuery } from "../Utils/UseWhyWidgetIsEmpty";
 import ContainedErrorBoundary from "Common/UI/Components/ContainedErrorBoundary/ContainedErrorBoundary";
 
 /*
@@ -280,9 +281,15 @@ const ComponentSettingsModal: FunctionComponent<ComponentProps> = (
   const [previewTableResult, setPreviewTableResult] =
     useState<DataSourceTableResult | null>(null);
 
+  // Its queries that came back empty, for the note under each (issue #22007).
+  const [previewEmptyQueries, setPreviewEmptyQueries] = useState<
+    ReadonlyArray<EmptyWidgetQuery>
+  >([]);
+
   useEffect(() => {
     setPreviewSortColumns(null);
     setPreviewTableResult(null);
+    setPreviewEmptyQueries([]);
   }, [props.componentId.toString()]);
 
   /*
@@ -529,6 +536,7 @@ const ComponentSettingsModal: FunctionComponent<ComponentProps> = (
                       onWidgetSortChange={setPreviewWidgetSort}
                       onWidgetSortColumnsChange={setPreviewSortColumns}
                       onWidgetTableResultChange={setPreviewTableResult}
+                      onWidgetEmptyQueriesChange={setPreviewEmptyQueries}
                       dndActiveMode={null}
                       isAnyGestureActive={false}
                       onMovePointerDown={() => {}}
@@ -576,6 +584,7 @@ const ComponentSettingsModal: FunctionComponent<ComponentProps> = (
                   metrics={props.metrics}
                   widgetSortColumns={previewSortColumns}
                   widgetTableResult={previewTableResult}
+                  widgetEmptyQueries={previewEmptyQueries}
                 />
               </ContainedErrorBoundary>
             ) : (

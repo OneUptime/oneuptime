@@ -102,6 +102,7 @@ OneUptime telt de goede aanvragen en alle aanvragen van elke SLO in stappen van 
 - Een nieuwe SLO begint met de laatste 6 uur. Elke evaluatie daarna telt tot een dag aan oudere aanvragen, de nieuwste eerst, totdat het venster gedekt is.
 - Alleen aanvragen die nog binnen uw [bewaartermijn voor telemetrie](/docs/telemetry/data-retention#hoe-lang-telemetrie-wordt-bewaard) vallen, kunnen worden geteld. Getelde stappen worden 400 dagen bewaard, langer dan elk compliancevenster, dus een venster dat langer is dan de bewaartermijn vult zich naarmate de SLO ouder wordt.
 - Als u wijzigt wat de SLO meet, zijn services, zijn latentiedrempel of zijn aanvraagfilter, worden zijn aanvragen opnieuw vanaf het begin geteld. Een langer compliancevenster wordt gevuld door verder terug te tellen.
+- Bij een SLO met [servicetijden](/docs/slo/introduction#servicetijden) worden nog steeds alle aanvragen geteld, en gemeten wordt aan de stappen die in zijn servicetijden beginnen. Ze wijzigen vraagt dus geen nieuwe telling.
 
 Zolang de tellingen maar een deel van het compliancevenster dekken, zegt het **Overzicht** dat met een indicator **Venster 23% gevuld**, en de tegel **Foutbudget over** herhaalt het onder zijn getal. Beide verdwijnen zodra de tellingen het hele venster dekken.
 

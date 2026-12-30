@@ -335,8 +335,8 @@ pub(crate) fn read_chart_timezone(
     Ok(Some(zone))
 }
 
-/// Formats an in-memory [`SloRecord`] using strictly the 10 public SLO columns
-/// allowed by `PublicDashboardResourceListPolicy`.
+/// Formats an in-memory [`SloRecord`] using strictly the public SLO columns allowed by
+/// `PublicDashboardResourceListPolicy`.
 pub fn format_public_slo_record(slo: &SloRecord) -> Value {
     let slo_status = match slo.status {
         SloStatus::Healthy => "Healthy",
@@ -363,5 +363,7 @@ pub fn format_public_slo_record(slo: &SloRecord) -> Value {
         "sloStatus": slo_status,
         "sliType": sli_type,
         "errorBudgetRemainingEvents": Value::Null,
+        "serviceHours": Value::Null,
+        "serviceHoursTimezone": Value::Null,
     })
 }

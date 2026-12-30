@@ -49,6 +49,9 @@ export const SLO_WIDGET_SELECT: Select<ServiceLevelObjective> = {
   // A request SLO's budget line is in requests (#8441).
   sliType: true,
   errorBudgetRemainingEvents: true,
+  // The hours its numbers are measured over (#1599).
+  serviceHours: true,
+  serviceHoursTimezone: true,
 };
 
 /*

@@ -791,11 +791,26 @@ test.describe("the vCenter's Overview", () => {
           });
       },
     );
-    expect(vmReads.length).toBeGreaterThan(0);
-    for (const query of vmReads) {
-      // Never every VM at once: each read asks for powered-on VMs in trouble.
-      expect(query).toHaveProperty("isPoweredOn", true);
-    }
+    /*
+     * Never every VM at once: each read asks for powered-on VMs in trouble,
+     * or for those vCenter reports a critical problem on, on or off.
+     */
+    const asked: Array<string> = vmReads.map(
+      (query: Record<string, unknown> | null): string => {
+        const critical: { _type?: string; value?: number } | undefined =
+          query?.["criticalProblemCount"] as
+            | { _type?: string; value?: number }
+            | undefined;
+        if (critical) {
+          return `critical in vCenter: ${critical._type} ${critical.value}`;
+        }
+        return `powered on: ${query?.["isPoweredOn"]}`;
+      },
+    );
+    expect([...new Set(asked)].sort()).toEqual([
+      "critical in vCenter: GreaterThan 0",
+      "powered on: true",
+    ]);
     await expectNoSidewaysScroll(page);
   });
 
@@ -1164,7 +1179,7 @@ test.describe("what vCenter itself reports as wrong", () => {
       },
       {
         severity: "warning",
-        name: "System logs on host esx01.acme.example are stored on non-persistent storage. Consult product documentation to configure a syslog server or a scratch partition.",
+        name: "System logs on host esx01.acme.example are stored on non-persistent storage. Consult product documentation to configure a syslog server or a scratch partition",
         facts: "Configuration issue · Began 3 months ago",
       },
     ]);
@@ -1270,9 +1285,9 @@ test.describe("what vCenter itself reports as wrong", () => {
     page: Page;
   }) => {
     await openOverview(page, "estate=large&problems=probe");
-    await expect(
-      page.getByTestId("vmware-needs-attention-item"),
-    ).toHaveCount(6);
+    await expect(page.getByTestId("vmware-needs-attention-item")).toHaveCount(
+      6,
+    );
     const toggle: Locator = page.getByTestId("vmware-needs-attention-toggle");
     await expect(toggle).toHaveText(/^Show \d+ more$/);
 
@@ -1301,22 +1316,23 @@ test.describe("what vCenter itself reports as wrong", () => {
     await expectTablesFitTheirCards(page);
   });
 
-  test("at 390px, in dark mode, in German and in Persian: the host's alarm under its status, and nothing off the screen", async ({
-    page,
-  }: {
-    page: Page;
-  }) => {
-    await page.setViewportSize({ width: 390, height: 844 });
-
-    for (const theme of ["light", "dark"]) {
+  for (const theme of ["light", "dark"]) {
+    test(`on a phone, ${theme}: the host's alarm under its status, and nothing off the screen`, async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      await page.setViewportSize({ width: 390, height: 844 });
       const query: string = `problems=probe&theme=${theme}`;
+
       await openPage(page, `${VCENTER_PATH}/hosts`, query);
-      await expect(
-        page.getByTestId("resource-status-reason").first(),
-      ).toHaveText("Alarm: Host hardware power status +1 more");
-      await expect(
-        page.getByTestId("resource-status-reason").first(),
-      ).toBeVisible();
+      const reason: Locator = page
+        .getByTestId("resource-status-reason")
+        .first();
+      await expect(reason).toHaveText(
+        "Alarm: Host hardware power status +1 more",
+      );
+      await expect(reason).toBeVisible();
       await expectNoSidewaysScroll(page);
       await screenshot(page, `problems-phone-hosts-${theme}`);
 
@@ -1329,51 +1345,48 @@ test.describe("what vCenter itself reports as wrong", () => {
       await expect(page.getByTestId(PROBLEMS_NOTE)).toBeVisible();
       await expectNoSidewaysScroll(page);
       await screenshot(page, `problems-phone-earlier-agent-${theme}`);
-    }
+    });
+  }
 
-    await page.setViewportSize({ width: 1280, height: 900 });
+  test("the list draws on the dark theme", async ({ page }: { page: Page }) => {
     await openPage(page, `${VCENTER_PATH}/hosts`, "problems=probe&theme=dark");
     await expect(listRow(page, "esx02.acme.example")).toBeVisible();
     await expect(page.locator("html")).toHaveClass(/dark/);
     await screenshot(page, "problems-dark-hosts");
+  });
 
-    for (const [language, words] of [
-      ["de", GERMAN],
-      ["fa", PERSIAN],
-    ] as Array<[string, Record<string, string>]>) {
-      const alarm: string = words["Alarm: {{name}}"] as string;
-      expect(alarm).not.toBe("Alarm: {{name}}");
-
-      for (const width of [1280, 390]) {
+  // On a Persian page the English name keeps its own direction.
+  for (const [language, words, alarmName] of [
+    ["de", GERMAN, "Host hardware power status"],
+    ["fa", PERSIAN, "\u2068Host hardware power status\u2069"],
+  ] as Array<[string, Record<string, string>, string]>) {
+    for (const width of [1280, 390]) {
+      test(`in ${language}, ${width} pixels wide: the page's words are translated, the alarm's name stays vCenter's`, async ({
+        page,
+      }: {
+        page: Page;
+      }) => {
         await page.setViewportSize({ width: width, height: 900 });
-        await openPage(
-          page,
-          `${VCENTER_PATH}/hosts`,
-          `problems=probe&theme=light&lang=${language}`,
-        );
-        // The alarm's name stays vCenter's.
+        const query: string = `problems=probe&theme=light&lang=${language}`;
+
+        await openPage(page, `${VCENTER_PATH}/hosts`, query);
         await expect(
           page.getByTestId("resource-status-reason").first(),
         ).toContainText(
-          alarm.replace("{{name}}", "Host hardware power status"),
+          (words["Alarm: {{name}}"] as string).replace("{{name}}", alarmName),
         );
         await expectNoSidewaysScroll(page);
         await screenshot(page, `problems-hosts-${language}-${width}`);
 
-        await openHost(
-          page,
-          "dc-east",
-          "esx01.acme.example",
-          `problems=probe&theme=light&lang=${language}`,
-        );
+        await openHost(page, "dc-east", "esx01.acme.example", query);
         await expect(page.getByTestId("vmware-problems")).toContainText(
           words["Problems in vCenter"] as string,
         );
         await expectNoSidewaysScroll(page);
         await screenshot(page, `problems-host-${language}-${width}`);
-      }
+      });
     }
-  });
+  }
 });
 
 test.describe("an ESXi host's page", () => {

@@ -37,6 +37,10 @@ I tilstanden **Gennemsnit af monitorsekunder** tælles budgettet i monitorsekund
 
 Et SLO med kalendermåned har hele månedens budget fra første dag: et SLO på 99,9 % i en måned med 31 dage har alle sine 44 min. og 38 sek. den 1. Budgettet beregnes ikke forholdsmæssigt efter den del af måneden, der er gået, så et nedbrud på et minut om morgenen den 1. bruger et minut af månedens budget.
 
+### Servicetidens budget
+
+Et SLO med [servicetid](/docs/slo/introduction#servicetid) har kun et budget for sin servicetid: `(100% − target) × service hours in the window`. Tredive dage rummer omkring 170 timers servicetid mandag til fredag kl. 09:00 til 17:00, så et mål på 99,9 % tillader omkring 10 minutters nedetid i dem, ikke 43. Nedetid uden for dem koster intet. Hvor mange timer et vindue rummer, skifter med dets weekender og helligdage, så **Indstillinger** angiver budgettet som en andel: "0,1 % af servicetiden".
+
 ## Resterende budget
 
 Efterhånden som nedetiden løber op, viser **Oversigt** det resterende budget i feltet **Fejlbudget tilbage**:
@@ -68,7 +72,7 @@ runway = budget left ÷ (burn rate × (100% − target))
 
 For SLO'er med kalendermåned fortæller feltet også, hvornår budgettet nulstilles.
 
-Rækkevidden er en lineær fremskrivning. I et rullende vindue giver gammel nedetid, der falder ud af vinduet, budget tilbage, hvilket fremskrivningen ser bort fra: læs den som den mindste tid, du har tilbage. Den vises ikke før den første evaluering, og heller ikke for SLO'er i tilstanden **Gennemsnit af monitorsekunder**, hvis budget tælles i monitorsekunder og ikke i realtid.
+Rækkevidden er en lineær fremskrivning. I et rullende vindue giver gammel nedetid, der falder ud af vinduet, budget tilbage, hvilket fremskrivningen ser bort fra: læs den som den mindste tid, du har tilbage. Den vises ikke før den første evaluering, og heller ikke for SLO'er i tilstanden **Gennemsnit af monitorsekunder**, hvis budget tælles i monitorsekunder og ikke i realtid. For et SLO med [servicetid](/docs/slo/introduction#servicetid) tælles den i servicetid: 16 timer er to dage kl. 09:00 til 17:00.
 
 ## Fejlbudgettets forbrug
 

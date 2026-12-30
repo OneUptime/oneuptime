@@ -473,6 +473,8 @@ export const AI_ACTION_LINES: {
   invitationsToTeam: string;
   invitationsJoinTeam: string;
   invitationsWithoutEmail: string;
+  joinTeamAtOnce: string;
+  joinWithoutEmail: string;
   alreadyInProject: string;
   invitedPagedOnceTheyJoin: string;
   invitedEarlierPagedOnceTheyJoin: string;
@@ -674,6 +676,13 @@ export const AI_ACTION_LINES: {
   // The invite dialogs' own sentence (Dashboard Utils/ServerEmail), said as they say it.
   invitationsWithoutEmail: translationKey(
     "This server cannot send email yet, so they get no invitation email. The invitation is still created: ask your server's admin to set up email.",
+  ),
+  // On a server that adds people to a team without an invitation (#14611).
+  joinTeamAtOnce: translationKey(
+    "They join the {{team}} team at once, and each gets an email that says so.",
+  ),
+  joinWithoutEmail: translationKey(
+    "This server cannot send email yet, so they get no email about it. They are still added: ask your server's admin to set up email.",
   ),
   alreadyInProject: translationKey(
     "Already in this project, so not invited: {{names}}.",
@@ -1204,6 +1213,7 @@ export const AI_ACTION_CARD_KINDS: {
   statusPage: string;
   howToReachMe: string;
   invitation: string;
+  member: string;
   slo: string;
   setupHealthFix: string;
 } = {
@@ -1219,6 +1229,8 @@ export const AI_ACTION_CARD_KINDS: {
   howToReachMe: translationKey("How to Reach Me"),
   // People invited to the project (#7242).
   invitation: translationKey("Invitation"),
+  // People who joined at once, with no invitation to accept (#14611).
+  member: translationKey("Member"),
   // SLOs and Setup Health fixes (#11669).
   slo: translationKey("SLO"),
   setupHealthFix: translationKey("Setup Health"),
@@ -1257,6 +1269,8 @@ export const AI_ACTION_CARD_LINES: {
   reachAtOnce: string;
   invitedToTeam: string;
   invitedToTeamWithoutEmail: string;
+  addedToTeam: string;
+  addedToTeamWithoutEmail: string;
   opensAlertsForTeam: string;
   sloCreated: string;
   channelEnabled: string;
@@ -1344,6 +1358,10 @@ export const AI_ACTION_CARD_LINES: {
   invitedToTeam: translationKey("Invited to the {{team}} team, email sent"),
   invitedToTeamWithoutEmail: translationKey(
     "Invited to the {{team}} team, no email sent",
+  ),
+  addedToTeam: translationKey("Added to the {{team}} team, email sent"),
+  addedToTeamWithoutEmail: translationKey(
+    "Added to the {{team}} team, no email sent",
   ),
   opensAlertsForTeam: translationKey("Opens alerts for your team"),
   sloCreated: translationKey("Target {{target}} over {{days}} days"),

@@ -39,6 +39,27 @@ const PauseIcon: FunctionComponent<{ size: number; color: string }> = (props: {
   );
 };
 
+// A clock for a day outside service hours, drawn the way the pause is.
+const ClockIcon: FunctionComponent = (): ReactElement => {
+  return (
+    <svg
+      aria-hidden="true"
+      width="18"
+      height="18"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="var(--ou-text-subtle, #9ca3af)"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      style={{ margin: "0 auto 6px" }}
+    >
+      <circle cx="12" cy="12" r="10" />
+      <polyline points="12 7 12 12 15.5 14" />
+    </svg>
+  );
+};
+
 // A day nothing was measured on, with or without monitoring: one quiet block.
 const NO_READING_BLOCK_STYLE: React.CSSProperties = {
   backgroundColor: "var(--ou-surface-secondary, #f9fafb)",
@@ -102,6 +123,12 @@ export interface ComponentProps {
    */
   pausedSeconds?: number | undefined;
   pausedBy?: MonitorPausedBy | null | undefined;
+  /*
+   * Whether the day has no service hours in it, on a page measured during
+   * them (#1599): a closed day, which says so in place of "No monitoring
+   * data".
+   */
+  isOutsideServiceHours?: boolean | undefined;
   /* Defaults to English. The status page passes translated strings. */
   labels?: UptimeHistoryLabels | undefined;
 }
@@ -191,6 +218,12 @@ const UptimeDaySummary: FunctionComponent<ComponentProps> = (
     hasEvents: props.hasEvents,
     monitoringOffSeconds: monitoringOffSeconds,
   });
+
+  // Nothing of the day counts: it has no service hours in it.
+  const isClosedDay: boolean =
+    !props.hasEvents &&
+    !isMonitoringOffDay &&
+    Boolean(props.isOutsideServiceHours);
 
   // Checked for part of the day: the uptime is of that part.
   const isMonitoringOffForPart: boolean =
@@ -412,8 +445,19 @@ const UptimeDaySummary: FunctionComponent<ComponentProps> = (
         </div>
       )}
 
+      {/* ── Outside service hours (issue #1599) ── */}
+      {isClosedDay && (
+        <div
+          data-testid="uptime-day-outside-service-hours"
+          style={NO_READING_BLOCK_STYLE}
+        >
+          <ClockIcon />
+          <div style={NO_READING_TEXT_STYLE}>{labels.outsideServiceHours}</div>
+        </div>
+      )}
+
       {/* ── No data ── */}
-      {!props.hasEvents && !isMonitoringOffDay && (
+      {!props.hasEvents && !isMonitoringOffDay && !isClosedDay && (
         <div data-testid="uptime-day-no-data" style={NO_READING_BLOCK_STYLE}>
           <svg
             width="18"

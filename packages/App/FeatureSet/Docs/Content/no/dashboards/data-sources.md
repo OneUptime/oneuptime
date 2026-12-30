@@ -181,6 +181,10 @@ Spørringen begynner ikke med `SELECT`, `WITH`, `SHOW`, `EXPLAIN`, `DESCRIBE` el
 Et ord som skriver, står utenfor en streng, ofte som et kolonnenavn, for eksempel `delete` eller `set`. Sett det i anførselstegn slik databasen gjør: `"delete"` i PostgreSQL, `[delete]` i SQL Server, og i backticks i MySQL og ClickHouse.
 :::
 
+:::details En widget sier at den ikke har data
+Med **Målingene i dette prosjektet (PromQL)** sier widgeten hvorfor: en måling eller en etikett som ikke finnes, eller ingenting i tidsrommet. I innstillingene står årsaken under spørringen, der du kan rette den: se [Når en spørring ikke finner noe](/docs/telemetry/promql#når-en-spørring-ikke-finner-noe). Er det et eksternt system, kjører du spørringen i det systemet.
+:::
+
 :::details Diagrammet forblir tomt, men tabellen viser rader
 Spørringen returnerer rader, men ingen tidsserier. Gi tidskolonnen navnet `time` og tallet navnet `value` i SQL, legg til en aggregering `date_histogram` i Elasticsearch, eller gjør en Loki-loggspørring om til en målingsspørring med `rate()` eller `count_over_time()`.
 :::

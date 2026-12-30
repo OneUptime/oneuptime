@@ -50,6 +50,8 @@ flowchart TB
 
 En regel kan ikke udløse, før SLO'et har et helt langt vindue af overvågningshistorik: ellers ville en monitors allerførste mislykkede tjek, delt med få minutters historik, give en enorm forbrugsrate. Så et nyt SLO kan ikke udløse sin regel **Fast burn** i den første time, sin regel **Slow burn** i de første seks eller sin regel **Slow leak** i de første tre dage. Hvis et SLO senere ikke længere har så meget historik, for eksempel efter at dets monitorer er skiftet ud med nye, løser reglen det, den havde åbnet, i stedet for at lade det hænge. En regel udløser heller ikke, mens en af SLO'ets monitorer er i planlagt vedligeholdelse: se [Planlagt vedligeholdelse](#planlagt-vedligeholdelse).
 
+For et SLO med [servicetid](/docs/slo/introduction#servicetid) rummer begge vinduer kun servicetid. Med en servicetid kl. 09:00 til 17:00 når vinduet på 6 timer en tirsdag kl. 10:00 tilbage til mandag kl. 12:00. Uden for servicetiden står vinduerne stille: en regel udløser intet nyt, og det, den har åbent, forbliver åbent til den næste servicetid.
+
 ## Standardregler
 
 Hvert nyt SLO får tre forbrugsrateregler. For et vindue på 30 dage:

@@ -181,6 +181,10 @@ La query non inizia con `SELECT`, `WITH`, `SHOW`, `EXPLAIN`, `DESCRIBE` o `DESC`
 Una parola che scrive compare fuori da una stringa, spesso come nome di colonna, come `delete` o `set`. Mettila tra virgolette come fa il database: `"delete"` in PostgreSQL, `[delete]` in SQL Server, e tra apici inversi in MySQL e ClickHouse.
 :::
 
+:::details Un widget dice di non avere dati
+Con **Metriche di questo progetto (PromQL)** il widget dice perché: una metrica o un'etichetta che non esiste, oppure nulla nell'intervallo di tempo. Le sue impostazioni lo dicono sotto la query, dove puoi correggerla: vedi [Quando una query non trova nulla](/docs/telemetry/promql#quando-una-query-non-trova-nulla). Per un sistema esterno, esegui la query in quel sistema.
+:::
+
 :::details Il grafico resta vuoto, ma la tabella mostra righe
 La query restituisce righe, ma nessuna serie temporale. Chiama `time` la colonna temporale e `value` il numero in SQL, aggiungi un'aggregazione `date_histogram` in Elasticsearch, oppure trasforma una query di log di Loki in una query di metriche con `rate()` o `count_over_time()`.
 :::

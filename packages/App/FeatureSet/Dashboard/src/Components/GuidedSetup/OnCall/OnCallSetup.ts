@@ -146,10 +146,13 @@ export const ON_CALL_SETUP_COPY: {
   inviteByEmail: string;
   inviteEmailLabel: string;
   inviteDescription: string;
+  joinDescription: string;
   inviteSend: string;
   inviteCancel: string;
   inviteEmailError: string;
   invited: string;
+  joined: string;
+  joinSend: string;
   inviteNoTeam: string;
   whoCreateHelp: string;
   whoExistingHelp: string;
@@ -317,12 +320,18 @@ export const ON_CALL_SETUP_COPY: {
   inviteDescription: translationKey(
     "We email them an invitation to this project and add them here. A page reaches them once they accept and set up how they are reached.",
   ),
+  // On a server that adds people without an invitation (#14611).
+  joinDescription: translationKey(
+    "They join this project at once, get an email that says so, and are added here. A page reaches them once they set up how they are reached.",
+  ),
   inviteSend: translationKey("Send invitation"),
+  joinSend: translationKey("Add"),
   inviteCancel: translationKey("Cancel"),
   inviteEmailError: translationKey(
     "Enter an email address, such as ana@example.com.",
   ),
   invited: translationKey("{{email}} is invited and added here."),
+  joined: translationKey("{{email}} joined the project and is added here."),
   inviteNoTeam: translationKey(
     "No team could be picked for them here. Invite them from Users, where you choose their team.",
   ),

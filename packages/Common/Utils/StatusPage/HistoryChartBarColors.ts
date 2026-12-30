@@ -97,6 +97,20 @@ export const MONITORING_OFF_BAR_CLASS_NAME: string =
   "uptime-bar-monitoring-off";
 
 /*
+ * A day with no service hours in it, on a page whose uptime is measured
+ * during them (issue #1599): a Sunday, a holiday. Nothing is wrong and nothing
+ * is missing, so it is the quietest bar of the strip: the lightest grey, and
+ * plain. Lighter than every colour of the recommended rules, so no eye takes
+ * it for a good day, and without the stripes of the two days above. No rule
+ * and no default colour reaches it.
+ */
+export const OUTSIDE_SERVICE_HOURS_BAR_COLOR: Color = new Color("#E5E7EB");
+
+// Steps the bar back on the dark theme too (DayUptimeGraph.css).
+export const OUTSIDE_SERVICE_HOURS_BAR_CLASS_NAME: string =
+  "uptime-bar-outside-service-hours";
+
+/*
  * A day with scheduled maintenance: a blue band across the top of its bar
  * (DayUptimeGraph.css), whatever colour the day itself is drawn in. Blue is
  * what status pages use for planned work, and it is a colour none of the

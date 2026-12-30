@@ -21,7 +21,7 @@ flowchart TB
 ```
 
 - **Teamet bestämmer vad personen kan göra.** Ingen har egna behörigheter: en person kan göra det som teamen personen är med i tillåter. Se [Användare, team och behörigheter](/docs/permissions/index).
-- **Ingenting ges innan personen accepterar.** En väntande inbjudan visas som **Inbjudan skickad** och ger ingen åtkomst till projektet.
+- **Ingenting ges innan personen accepterar.** En väntande inbjudan visas som **Inbjudan skickad** och ger ingen åtkomst till projektet. På en egenvärdad server kan en huvudadministratör [låta personer gå med utan inbjudan](#lägg-till-personer-utan-inbjudan).
 - **En accept gäller hela projektet.** När en inbjudan accepteras, accepteras också alla personens andra inbjudningar till samma projekt. En medlem som du senare lägger till i ett annat team är med direkt, utan något att acceptera.
 
 ## Innan du börjar
@@ -75,6 +75,30 @@ Den som loggar in, eller registrerar sig på annat sätt, accepterar på ett av 
 | Redan med i ett annat projekt | Den väntande inbjudan vid klockan uppe till höger, som öppnar **Projektinbjudningar** | **Acceptera** eller **Avvisa** |
 
 När personen accepterar är den med i projektet direkt, med teamets behörigheter och de aviseringsinställningar som alla medlemmar börjar med: se [Det här börjar du med](/docs/notifications/index#det-här-börjar-du-med). Att avböja tar bort inbjudan, så det krävs en ny för att gå med senare.
+
+## Lägg till personer utan inbjudan
+
+På en egenvärdad server som bara en organisation använder kan en huvudadministratör låta alla gå med direkt: den som läggs till i ett team är med i det på en gång, i alla projekt, utan någon inbjudan att acceptera. Det är av tills en huvudadministratör slår på det, och OneUptime Cloud har det inte.
+
+:::steps
+### Öppna inställningarna för inloggning
+
+Gå till **Inställningar → Autentisering** i Admin Dashboard.
+
+### Slå på det
+
+Slå på **Lägg till personer i team utan inbjudan** och klicka på **Lägg till utan inbjudan**. OneUptime ber dig först [bekräfta att det är du](/docs/introduction/your-account#bekräfta-att-det-är-du): ingen API-nyckel kan slå på det.
+:::
+
+Från och med då gäller det alla som läggs till i ett team, i dashboarden, via API:et, med Terraform eller av Fråga AI:
+
+- **De är med direkt.** De visas som **Medlem**, och ett mejl berättar vilket projekt de har lagts till i. Den som inom en timme läggs till i flera av ett projekts team får ett enda mejl.
+- **De behöver inget konto ännu.** OneUptime skapar ett åt adressen och mejlar den länken för att slutföra kontot, även när registrering är avstängd. Bara den som kan läsa adressens e-post kan använda kontot.
+- **Allt annat gäller fortfarande.** Du kan bara lägga till personer i ett team där du själv har behörigheterna, och ett projekt som kräver SSO ber fortfarande om det innan det släpper in dem.
+- **Inbjudningar som redan har skickats väntar fortfarande.** Personen accepterar dem som förut. De accepteras också när du lägger till personen i ett annat av projektets team.
+
+> [!WARNING]
+> Låt det vara av om servern har mer än en organisation. Annars kan alla som får lägga till personer i ett team hämta in vilket konto som helst på servern i sitt projekt utan att fråga dess ägare. Projektet ser personens namn och bild, och projektets regler för inloggning, till exempel krav på SSO, gäller för personen.
 
 ## Se vem som är med i projektet
 

@@ -12,7 +12,13 @@ import {
   DashboardWidgetPreviewProvider,
   useIsDashboardWidgetPreview,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardWidgetPreview";
+import {
+  PublicDashboardContext,
+  setPublicDashboardContext,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Utils/PublicDashboardContext";
 import Route from "../../../Types/API/Route";
+import URL from "../../../Types/API/URL";
+import ObjectID from "../../../Types/ObjectID";
 import HtmlWidgetDocument from "../../../Utils/Dashboard/HtmlWidgetDocument";
 
 /*
@@ -106,13 +112,23 @@ const INVESTIGATION_DRAWER_OPENERS: ReadonlyArray<string> = [
  */
 const REVIEWED: Record<string, string> = {
   "Components/AppLink/AppLink.tsx":
-    "Draws a link as its words under AppLinkAsTextContext, which DashboardWidgetPreviewProvider gives the preview.",
+    "Draws a link as its words under AppLinkAsTextContext, which DashboardWidgetPreviewProvider gives the preview, and every widget on a public dashboard.",
   "Components/Metrics/MetricCharts.tsx":
     "Its series menu comes with enableSeriesActions and its exemplar menu with enableExemplarActions; every widget sets both from the preview, or off.",
   "Components/Metrics/Utils/ExplorerLink.ts":
     "Opens the explorer when called: by the chart widget's Open in Metric Explorer, never shown in the preview, and by MetricCharts' series menu (enableSeriesActions).",
   "Components/Metrics/Utils/UseEventTimeReferenceLines.ts":
     "An incident's or an alert's marker opens it unless opensEvents is false, which every widget sets from the preview.",
+};
+
+/*
+ * The widgets that can go to a page of the app and do not ask themselves
+ * whether a public dashboard shows them, each with what keeps its visitor
+ * on the board (issue #22101).
+ */
+const NOWHERE_ON_A_PUBLIC_DASHBOARD: Record<string, string> = {
+  "Components/Dashboard/Components/NetworkMapWidgetPicture.tsx":
+    "Is given each site's page by the widget (getSiteRoute), which has none there.",
 };
 
 type NavigationKind =
@@ -423,6 +439,18 @@ function readsPreview(file: string): boolean {
   });
 }
 
+// Whether links are words where it is drawn, or a public dashboard draws it.
+function knowsPublicDashboard(file: string): boolean {
+  return nodesOf(readSource(file)).some((node: ts.Node): boolean => {
+    return (
+      ts.isCallExpression(node) &&
+      (calledName(node) === "isPublicDashboard" ||
+        (calledName(node) === "useContext" &&
+          node.arguments[0]?.getText() === "AppLinkAsTextContext"))
+    );
+  });
+}
+
 /*
  * Whether an expression is the preview's, or off: `false`, an expression of
  * the file's isPreview (const isPreview = useIsDashboardWidgetPreview()),
@@ -593,6 +621,7 @@ function describeHit(hit: NavigationHit): string {
 
 afterEach(() => {
   cleanup();
+  setPublicDashboardContext(null);
 });
 
 describe("every file a widget is drawn from keeps the preview on the page", () => {
@@ -630,6 +659,39 @@ describe("every file a widget is drawn from keeps the preview on the page", () =
     }
 
     expect(unread).toEqual([]);
+  });
+
+  /*
+   * A public dashboard's visitor has no account (issue #22101). AppLink draws
+   * words there. A widget that goes to a page by itself, as a honeycomb's
+   * tile does, asks the same - or is no widget of a public dashboard.
+   */
+  test("a widget that can leave the page knows a public dashboard", () => {
+    const unread: Map<string, Array<string>> = new Map();
+
+    for (const file of files) {
+      if (path.dirname(file) !== WIDGETS_DIR || knowsPublicDashboard(file)) {
+        continue;
+      }
+
+      const hits: Array<NavigationHit> = navigationIn(file);
+
+      if (hits.length > 0) {
+        unread.set(relativeToApp(file), hits.map(describeHit));
+      }
+    }
+
+    // The ones listed with their reason, and no others.
+    expect(
+      Array.from(unread.entries()).filter(
+        ([file]: [string, Array<string>]): boolean => {
+          return !NOWHERE_ON_A_PUBLIC_DASHBOARD[file];
+        },
+      ),
+    ).toEqual([]);
+    expect(Object.keys(NOWHERE_ON_A_PUBLIC_DASHBOARD)).toEqual(
+      Array.from(unread.keys()),
+    );
   });
 
   test("any other part that can leave the page is reviewed, with its reason", () => {
@@ -886,6 +948,29 @@ describe("the dialog's preview reaches every widget", () => {
       expect(screen.getByTestId("probe-link").tagName).toBe(tagName);
     },
   );
+
+  test("the provider on a public dashboard: no preview, and a link is its words", () => {
+    setPublicDashboardContext({
+      dashboardId: ObjectID.generate(),
+      apiUrl: URL.fromString("https://status.example.com/public-dashboard-api"),
+      postJSON: async () => {
+        throw new Error("No link asks for anything.");
+      },
+      apiClient: {} as unknown as PublicDashboardContext["apiClient"],
+    });
+
+    render(
+      <MemoryRouter>
+        <DashboardWidgetPreviewProvider isPreview={false}>
+          <PreviewProbe />
+        </DashboardWidgetPreviewProvider>
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByTestId("preview-probe")).toHaveTextContent("false");
+    expect(screen.getByTestId("probe-link").tagName).toBe("SPAN");
+    expect(screen.getByTestId("probe-link")).toHaveTextContent("Monitors");
+  });
 
   test("with no provider, a part is not in a preview", () => {
     render(

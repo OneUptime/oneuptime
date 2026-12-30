@@ -85,7 +85,7 @@ const InventoryItemSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           },
-          icon: IconProp.Graph,
+          icon: IconProp.Heartbeat,
         },
         {
           link: {
@@ -105,7 +105,7 @@ const InventoryItemSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           },
-          icon: IconProp.Error,
+          icon: IconProp.Bug,
         },
       ],
     },

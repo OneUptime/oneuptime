@@ -32,6 +32,31 @@ fn oneuptime_binary_check_config_and_error_exit() -> Result<(), Box<dyn std::err
     Ok(())
 }
 
+/// The docs have people run it in the probe's container, whose image has no nslookup (#22068).
+#[test]
+fn lookup_prints_the_addresses_of_a_name_and_fails_without_any(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let look_up = |name: &str| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_oneuptime"))
+            .args(["lookup", name])
+            // It reads no setting, so one that stops the probe does not matter.
+            .env("PROBE_KEY_FILE", "/nonexistent/secret-file-path")
+            .output()
+    };
+
+    let found = look_up("localhost")?;
+    assert!(found.status.success());
+    assert!(String::from_utf8(found.stdout)?
+        .lines()
+        .any(|line| ["127.0.0.1", "::1"].contains(&line)));
+
+    let none = look_up(&"a".repeat(64))?;
+    assert_eq!(none.status.code(), Some(1));
+    assert!(none.stdout.is_empty());
+    assert!(String::from_utf8(none.stderr)?.contains(" has no address: "));
+    Ok(())
+}
+
 /// Docker and Kubernetes keep each line as it is printed, and the doctor reads it there: its
 /// level is a word of its own, and as JSON it names the process.
 #[test]

@@ -247,7 +247,7 @@ Klicken Sie in **Zu überwachende Metrik** auf **PromQL**. **Abfrage-Builder** f
 
 ### Den Ausdruck schreiben
 
-Tippen Sie ihn ein, etwa `sum by (job) (rate(http_requests_total{status=~"5.."}[5m]))`, oder beginnen Sie mit **Metriknamen einfügen**. Das Diagramm darunter zeichnet jede Reihe über das Zeitfenster und sagt, was an einem Ausdruck falsch ist, der nicht läuft.
+Tippen Sie ihn ein, etwa `sum by (job) (rate(http_requests_total{status=~"5.."}[5m]))`, oder beginnen Sie mit **Metriknamen einfügen**. Das Diagramm darunter zeichnet jede Reihe über das Zeitfenster und sagt, was an einem Ausdruck falsch ist, der nicht läuft, und [warum einer nichts findet](/docs/telemetry/promql#wenn-eine-abfrage-nichts-findet).
 
 ### Die Regel festlegen
 

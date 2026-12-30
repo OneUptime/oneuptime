@@ -247,7 +247,7 @@ En **Métrica que vigilar**, haz clic en **PromQL**. **Generador de consultas** 
 
 ### Escribir la expresión
 
-Escríbela, por ejemplo `sum by (job) (rate(http_requests_total{status=~"5.."}[5m]))`, o empieza por **Añadir un nombre de métrica**. El gráfico de debajo dibuja cada serie en la ventana de tiempo y dice qué falla en una expresión que no se ejecuta.
+Escríbela, por ejemplo `sum by (job) (rate(http_requests_total{status=~"5.."}[5m]))`, o empieza por **Añadir un nombre de métrica**. El gráfico de debajo dibuja cada serie en la ventana de tiempo y dice qué falla en una expresión que no se ejecuta y [por qué una no encuentra nada](/docs/telemetry/promql#cuando-una-consulta-no-encuentra-nada).
 
 ### Fijar la regla
 

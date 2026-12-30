@@ -2505,6 +2505,8 @@ async fn slo_widget_shows_its_one_slo() -> TestResult {
             "sloStatus",
             "sliType",
             "errorBudgetRemainingEvents",
+            "serviceHours",
+            "serviceHoursTimezone",
         ])
     );
     assert_eq!(rows(&body)[0]["currentSliPercentage"], 99.95);

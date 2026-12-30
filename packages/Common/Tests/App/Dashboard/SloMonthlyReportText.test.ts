@@ -19,15 +19,19 @@ import {
   getSloMonthlyReportPeriodChoices,
   getSloMonthlyReportPeriodSearch,
   getSloMonthlyReportPeriodValue,
+  getSloMonthlyReportServiceHoursForFile,
   getSloReportMonthName,
   readSloMonthlyReportPeriod,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Slo/SloMonthlyReportText";
 import { StatusBadgeType } from "../../../UI/Components/StatusBadge/StatusBadge";
+import WorkingHours from "../../../Types/OnCallDutyPolicy/WorkingHours";
 import { createTranslator, Translator } from "../../../Types/Translator";
 import { MEANING_KEYS } from "../../../Types/MeaningKeys";
+import { ServiceHoursOfRecord } from "../../../Utils/ServiceHours";
 import {
   SLO_MONTHLY_REPORT_MONTH_CHOICES,
   SloMonthVerdict,
+  SloMonthlyReport,
   SloMonthlyReportPeriodKind,
   SloMonthlyReportUnavailableReason,
 } from "../../../Utils/Slo/SloMonthlyReport";
@@ -381,5 +385,50 @@ describe("why there is nothing to report", () => {
         }).toEqual({ locale, reason, worded: true });
       }
     }
+  });
+});
+
+/*
+ * A report measured during service hours (#1599) says so in its file too, in
+ * English and in the plain hyphens every spreadsheet reads.
+ */
+describe("the service hours in the file", () => {
+  const reportOver: (
+    serviceHours: SloMonthlyReport["serviceHours"],
+  ) => SloMonthlyReport = (
+    serviceHours: SloMonthlyReport["serviceHours"],
+  ): SloMonthlyReport => {
+    return { serviceHours } as SloMonthlyReport;
+  };
+
+  const shopHours: ServiceHoursOfRecord = {
+    serviceHours: WorkingHours.fromRows({
+      rows: [
+        { days: [0, 1, 2, 3, 4, 5], from: "08:00", to: "20:00" },
+        { days: [6], from: "09:00", to: "19:00" },
+      ],
+      timezone: "America/Detroit",
+    }).toJSON(),
+    serviceHoursTimezone: "America/Detroit",
+  };
+
+  test("are the days, the hours and the zone", () => {
+    expect(getSloMonthlyReportServiceHoursForFile(reportOver(shopHours))).toBe(
+      "Mon-Sat 08:00-20:00; Sun 09:00-19:00 (America/Detroit)",
+    );
+  });
+
+  test("say that holidays are left out", () => {
+    expect(
+      getSloMonthlyReportServiceHoursForFile(
+        reportOver({ ...shopHours, serviceHoursExceptHolidays: true }),
+      ),
+    ).toBe(
+      "Mon-Sat 08:00-20:00; Sun 09:00-19:00 (America/Detroit), except on holidays",
+    );
+  });
+
+  test("are no column of a report around the clock", () => {
+    expect(getSloMonthlyReportServiceHoursForFile(reportOver(null))).toBeNull();
   });
 });

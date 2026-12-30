@@ -131,6 +131,8 @@ Cada barra é um dia. Aponte para uma barra ou clique nela (toque nela no telefo
 
 Cada barra é um dia no fuso horário do próprio leitor, o mesmo em que a página mostra todos os outros horários, então a última barra é o hoje dele. A barra de um grupo de monitores mostra quanto tempo o próprio grupo passou em cada status naquele dia: a cada momento o grupo tem o pior status entre seus monitores, então os status de um dia somam o tempo em que pelo menos um dos seus monitores estava sendo verificado, e nunca mais do que o dia.
 
+**Horário de serviço.** O tempo de atividade é medido 24 horas por dia, a menos que você dê à página um horário de serviço, por exemplo de segunda-feira a sábado, das 08:00 às 20:00, em **Mais configurações** → **Horário de serviço** na mesma página **Configurações**. Cada porcentagem e cada barra passam a ser somente desse horário, e uma linha acima dos recursos diz aos visitantes qual é. Cada barra é um dia no fuso horário do horário de serviço, o mesmo para cada visitante. Um dia sem ele, como um domingo fechado ou um feriado, tem uma barra cinza que diz **Fora do horário de serviço**: nem no ar nem fora do ar, e seus incidentes continuam listados. Verificações, incidentes, alertas e notificações aos assinantes continuam 24 horas por dia. Os SLOs têm seu próprio [horário de serviço](/docs/slo/introduction#horário-de-serviço).
+
 ## Grupos
 
 A maioria dos grupos só precisa de um nome.

@@ -425,12 +425,13 @@ OneUptime 19 runs the server, probe, Runner, CLI and agents on Rust instead of N
 
 ### 19 中的其他变更
 
-这些变更会改变升级后 OneUptime 的行为。如果你从队列中仍有任务的 Node.js 版本更新、使用 Helm chart 安装、发送 RFC 3164 syslog 或使用 MySQL 或 SQL Server 连接、在脚本中使用 CLI 或 MCP 服务器，或者运行 Kubernetes 代理或基础设施代理，请阅读它们。
+这些变更会改变升级后 OneUptime 的行为。如果你从队列中仍有任务的 Node.js 版本更新、使用 Helm chart 安装、基于探测器的镜像构建自己的镜像、发送 RFC 3164 syslog 或使用 MySQL 或 SQL Server 连接、在脚本中使用 CLI 或 MCP 服务器，或者运行 Kubernetes 代理或基础设施代理，请阅读它们。
 
 :::details 阅读 19 中的其他变更
 - **从运行在 Node.js 上的版本（18.7 及之前）更新时，请先让它完成排队的任务。** 那些版本把后台任务保存在 Valkey（BullMQ）中；OneUptime 现在把它们保存在 PostgreSQL 中。在 Docker Compose 上，`npm run update` 和 `npm run upgrade` 最多等待两分钟让旧版本清空队列，说明还剩下什么，并且在终端中会先询问再继续。对于前一天的事件、警报、片段和维护，尚未完成的工作（例如呼叫值班人员）由新版本自行完成。它还会继续处理仍在旧 Valkey 中排队的遥测数据和工作流运行：即 `VALKEY_HOST` 所指明的那个，或者在 Docker Compose 上由旧版本保持运行的那个。留在其他任何队列中的任务不会运行。当那个 Valkey 中没有剩余内容时，`npm start` 会删除其容器。对于独立快速开始，需要你自己删除它：请参阅[更新快速开始](/docs/installation/docker-compose#更新快速开始)。在 Kubernetes 上，[该 chart 的升级说明](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/upgrade-notes.md#upgrade-notes)中有显示队列是否为空的命令。队列清空后，运行 `helm upgrade`。在逐个替换 Pod 的过程中，新服务器会把计划任务留给旧服务器，直到旧服务器停止，因此不会有任务运行两次。只有当队列在 chart 之外有自己的 Valkey（`externalValkey.queue.host`）时，才需要为该次升级添加 `deployment.updateStrategy.type: Recreate`：在那种情况下，新服务器看不到旧服务器。
 - **从 19.0.0 起，应用会把接收到的遥测数据保留在磁盘上，直到 ClickHouse 将其存储。** Docker Compose 为此提供一个卷；在 Helm 上，`telemetryWal.volume` 决定每个 Pod 把数据保留在哪里：默认为 `disk`（节点磁盘上的 `emptyDir`，容器重启后仍会保留），也可以是 `memory`、`claim` 或 `""`（Pod 的 `/tmp`）。如果你自行在只读根文件系统上运行应用容器，请在 `TELEMETRY_WAL_DIR` 指定的目录挂载一个卷。没有卷时，应用最多在内存中保留 24 MiB，并在日志中说明这一点；容器停止时，ClickHouse 尚未存储的数据会丢失。
 - **从 19.1.0 起，Helm chart 会拿走其容器不需要的权限。** 容器以自己的用户而不是 root 运行，不会获得更多权限，只保留所使用的能力，在 `RuntimeDefault` seccomp 配置文件下、在只读根文件系统上运行，并且不持有 Kubernetes API 的令牌。PostgreSQL 和 ClickHouse 仍以 root 启动，以便把你现有的数据交给它们自己的用户：升级会将数据库重启一次，不会移动任何数据。你自己设置的内容保持不变。只有在你向这些 Pod 添加过内容时才需要操作：为使用 Kubernetes API 的容器设置 `automountServiceAccountToken: true`，为写入 OneUptime 镜像的内容设置 `<service>.containerSecurityContext.readOnlyRootFilesystem: false`。设置 `platform.preset: none` 可恢复到之前版本的 Pod。[每个容器能做什么](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#what-each-container-may-do)列出了所有容器。
+- **从 19.1.0 起，探测器的镜像只包含探测器会启动的程序。** 它不再有 shell、包管理器、`dig`、`nslookup`、`kinit` 或 `klist`，因此你的漏洞扫描器不再列出它们带来的内容。所有检查都像以前一样工作，包括对使用 Windows 集成身份验证的 SQL Server 的检查。只有当你在探测器的容器中运行命令，或基于它的镜像构建自己的镜像时，才需要操作。[从探测器内部测试](/docs/probe/custom-probe#从探测器内部测试)列出了在那里可用的命令：`oneuptime lookup` 取代了 `nslookup`。你自己镜像的 Dockerfile 仍然可以复制文件，但不能再运行命令：请把你的证书颁发机构的证书复制到 `/etc/ssl/certs/`。
 - **从 19.0.0 起，如果 syslog 消息的时间没有指明时区，并且与到达时间相差超过 5 分钟，则以到达时间存储。** 这指的是发送到 `/syslog/v1/logs` 的 RFC 3164 消息（`Feb  5 17:32:18`）。在 18.7 及之前，其时间按 UTC 读取，因此设置为本地时间的设备，其日志存储的时间会偏差数小时。设备的时间保留在 `syslog.deviceTime` 中。如果你自己的中继在消息写出 5 分钟之后才发送，请让它发送 RFC 5424，其时间会指明时区并被保留。
 - **如果你运行过 2026 年 12 月的 `enterprise-test` 镜像并开启了审计日志导出，请更换工作流中的密钥和令牌。** 从 2026 年 12 月 14 日起，该镜像会把工作流的步骤按输入的原样写入审计日志，包括标头、正文、地址和脚本，还会写入 Runbook 步骤输出的内容。导出会把这些全部发送出去。没有任何正式版本这样做过。审计日志现在只说明哪些步骤发生了变化，绝不说明其中输入了什么，该镜像写入的条目在发送时也不包含这些内容。请更换输入到步骤中的每个密钥、令牌和密码，把新的保存在机密的[工作流变量](/docs/workflows/variables)中，并删除你的目标端中那段时间的数据。
 - **2026 年 12 月的 `enterprise-test` 镜像为审计日志导出写入的文件使用其他名称。** 该镜像将它们命名为 `audit-<first entry id>-<16 characters>.ndjson`，不进行压缩，并按天存放，没有按小时的文件夹。没有任何正式版本这样做过。文件按照[审计日志导出](/docs/configuration/audit-log-export)所述命名和压缩，导出会从它发送的最后一个条目之后继续。如果某个作业按名称加载文件，请让它按那段时间文件自己的名称再加载一次。
@@ -444,6 +445,7 @@ OneUptime 19 runs the server, probe, Runner, CLI and agents on Rust instead of N
 - **从 18.7.6 之后的版本起，账号的电子邮件地址不能再保存为空或错误的地址。请为此前丢失地址的账号重新填写地址。** 在 18.7.1 至 18.7.6 中，通过 API 保存空的电子邮件地址会让账号失去地址，此后再也没有人能登录该账号。要找到这样的账号，请将 **管理员仪表板 → 用户** 下的列表按 **电子邮件** 排序：它们排在最前面，没有地址。逐个打开，选择 **编辑用户**，然后重新输入其地址。
 - **从 19.0.0 起，MCP 服务器的 `get_` 和 `list_` 工具会省略机密字段。** 在 18.7 及之前，它们会在回答中包含这些字段：工作流的 `webhookSecretKey`、监视器的 `incomingRequestSecretKey`、状态页的 `embeddedOverallStatusToken`。需要此类字段的代理在 `select` 中指明其名称。
 - **从 19.1.0 起，每个监视器都在其间隔内自己的分钟检查。** 以前，所有每 15 分钟检查一次的监视器都在 :00、:15、:30 和 :45 到期，因此探测器每小时要四次同时检查它们全部。现在检查会分散在整个间隔内：检查之间的间隔完全不变，运行时间比以前晚不到一小时。必须在精确时间检查的监视器，可以用写明这些时间的 cron 表达式保留它们：请参阅 [探测器何时检查](/docs/monitor/criteria-and-statuses#探测器何时检查)。
+- **从 19.1.0 起，仪表板上的 PromQL 按指标页面给出的名称查找你的项目的指标。** 以前，小部件不知道指标的单位：名称带上任何单位都能找到指标，而 `{__name__=~"system_memory_.+"}` 这样的名称模式匹配的是不带单位的名称。现在两者都以指标自己的单位为准，例如 `system_memory_usage_bytes`，不带单位的名称仍然能找到它。如果小部件的查询写的是别的单位，升级后它就没有数据，并且会说明这一点：请参阅 [查询什么也没找到时](/docs/telemetry/promql#查询什么也没找到时)。
 :::
 
 ## 从 OneUptime 17 → 18 升级

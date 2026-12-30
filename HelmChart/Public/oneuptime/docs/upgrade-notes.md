@@ -110,6 +110,13 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   names the value: Kubernetes took no pod with it. New: a probe can run in a
   namespace or a cluster of its own (`probes.<key>.oneuptimeUrl`). See
   [A probe in a namespace of its own](configuration.md#a-probe-in-a-namespace-of-its-own).
+- **Unreleased (after 19.0.0)** — **The probe's image has only the programs the
+  probe starts.** It no longer has a shell, a package manager, `dig`, `nslookup`,
+  `kinit` or `klist`, so your vulnerability scanner stops listing what these
+  bring. Every check works as before. There is something to do only if you run
+  commands in a probe's pod: `oneuptime lookup` takes the place of `nslookup`, and
+  `kubectl debug` gives you a shell. See
+  [Test from inside the probe](https://oneuptime.com/docs/probe/custom-probe#test-from-inside-the-probe).
 - **Unreleased (after 19.0.0)** — **Synthetic monitors run in newer browsers.**
   They get Chromium 161 and Firefox 162, with the security fixes since
   September, and Playwright 1.66 instead of 1.63. Your scripts go on as they

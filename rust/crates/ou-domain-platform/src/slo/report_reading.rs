@@ -7,10 +7,12 @@ use super::{analytics_away, compute_event_sli, EventSliResult};
 use crate::slo_metric_counting::SLO_METRIC_COUNT_TIME_LIMIT_SECONDS;
 use crate::state::SloRecord;
 use crate::PlatformError;
+use chrono::{DateTime, Utc};
 use ou_db_ch::{
     format_clickhouse_datetime, wire_value_to_f64, ChParamType, ClickHouseClient, ClickHouseError,
     QuerySettings, Statement, TimeoutOverflowMode,
 };
+use ou_model_hooks::service_hours::{CountedTime, Period, ServiceHours};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 
@@ -21,6 +23,8 @@ pub(super) struct ReportSource {
     pub(super) sli_type: Value,
     /// Why there is nothing to report, when there is not.
     pub(super) no_report: Option<Unmeasurable>,
+    /// The hours the SLO is measured over; `None` around the clock.
+    pub(super) service_hours: Option<ServiceHours>,
     /// The time whose requests or events were counted for what the SLO measures now.
     counted: Option<Span>,
 }
@@ -38,16 +42,19 @@ impl ReportSource {
                 .map_or_else(|| json!(slo.sli_type), |setup| json!(setup.sli_type)),
             no_report: unmeasurable(setup.as_ref(), slo),
             counted: setup.as_ref().and_then(SloSetup::counted),
+            service_hours: setup.and_then(|setup| setup.service_hours),
         })
     }
 
     /// The good and total requests or events of each of `months`, oldest first, as they were
     /// counted for what the SLO measures now: a month nothing was counted in for it has none.
+    /// Only the steps that began in `service_time` count.
     pub(super) async fn months(
         &self,
         (pool, clickhouse): (Option<&PgPool>, Option<&ClickHouseClient>),
         slo: &SloRecord,
         months: &[Span],
+        service_time: &CountedTime,
     ) -> Result<Vec<EventSliResult>, PlatformError> {
         if pool.is_none() {
             return Ok(months
@@ -61,7 +68,7 @@ impl ReportSource {
             Vec::new()
         } else {
             let clickhouse = clickhouse.ok_or_else(analytics_away)?;
-            sum_counted_steps(clickhouse, slo, &read).await?
+            sum_counted_steps(clickhouse, slo, &read, service_time).await?
         };
         let mut sums = sums.into_iter();
         Ok(ranges
@@ -88,11 +95,12 @@ fn ranges_counted(months: &[Span], counted: Option<Span>) -> Vec<Option<Span>> {
 }
 
 /// The good and total counts of `slo`'s kept steps in each of `ranges`, which follow each
-/// other: the newest counts of every step that has both.
+/// other: the newest counts of every step that has both and began in `service_time`.
 async fn sum_counted_steps(
     clickhouse: &ClickHouseClient,
     slo: &SloRecord,
     ranges: &[Span],
+    service_time: &CountedTime,
 ) -> Result<Vec<(u64, u64)>, PlatformError> {
     let (Some(&(from, _)), Some(&(_, to))) = (ranges.first(), ranges.last()) else {
         return Ok(Vec::new());
@@ -120,6 +128,9 @@ async fn sum_counted_steps(
     stmt.push_param(ChParamType::String, slo.id.clone());
     stmt.push_sql(" AND metricName IN ('good.count', 'total.count') AND ");
     push_starts_in(&mut stmt, (from, to));
+    if !service_time.is_around_the_clock() {
+        stmt.push_sql(&starts_in_one_of(service_time.stretches()));
+    }
     stmt.push_sql(
         " GROUP BY bucketStart HAVING countIf(metricName = 'good.count') > 0 \
          AND countIf(metricName = 'total.count') > 0)",
@@ -157,6 +168,25 @@ async fn sum_counted_steps(
             ))
         })
         .collect()
+}
+
+/// The condition that a step began in one of `stretches`, which are in order: the last of them to
+/// begin by then had not ended. That is one look at two lists a step, however long they are.
+fn starts_in_one_of(stretches: &[Period]) -> String {
+    let Some((first, _)) = stretches.first() else {
+        return " AND false".to_string();
+    };
+    let listed = |moment: fn(&Period) -> DateTime<Utc>| {
+        let seconds = stretches.iter().map(|stretch| moment(stretch).timestamp());
+        let seconds: Vec<String> = seconds.map(|second| second.to_string()).collect();
+        format!("[{}]", seconds.join(","))
+    };
+    let (begin, end) = (listed(|stretch| stretch.0), listed(|stretch| stretch.1));
+    let (step, first) = ("toUnixTimestamp(bucketStart)", first.timestamp());
+    format!(
+        " AND {step} >= {first} \
+         AND {step} < transform(roundDown({step}, {begin}), {begin}, {end}, 0)"
+    )
 }
 
 fn push_starts_in(stmt: &mut Statement, (from, to): Span) {

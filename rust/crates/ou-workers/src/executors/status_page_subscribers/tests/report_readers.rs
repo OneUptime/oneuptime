@@ -47,6 +47,9 @@ async fn a_report_goes_to_everyone_who_did_not_turn_it_off() -> TestResult {
     let Some(shop) = Subscribed::new().await? else {
         return Ok(());
     };
+    sqlx::query(r#"UPDATE "StatusPage" SET "allowSubscribersToChooseEventTypes" = TRUE"#)
+        .execute(&shop.pool)
+        .await?;
     // The kinds of event these picked, before the report was one more thing to choose.
     for (address, events) in [
         ("incidents@example.com", json!(["Incident"])),

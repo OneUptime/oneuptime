@@ -7,6 +7,7 @@ import DayUptimeGraph, {
   DayReading,
   NO_DATA_BAR_CLASS_NAME,
   NO_DATA_BAR_COLOR,
+  OUTSIDE_SERVICE_HOURS_BAR_CLASS_NAME,
 } from "../../../../UI/Components/Graphs/DayUptimeGraph";
 import { StatusDuration } from "../../../../UI/Components/Graphs/UptimeDaySummary";
 import { Green, Red } from "../../../../Types/BrandColors";
@@ -227,7 +228,9 @@ describe("a day with no data is hatched, not only grey", () => {
     /*
      * Only the image: the colour stays the bar's own. Every rule that names
      * the no-data class is read, so a colour slipped into another one is
-     * caught too; the maintenance band colours its own pseudo-element only.
+     * caught too; the maintenance band colours its own pseudo-element only,
+     * and a day outside service hours its bar on a dark card, where its pale
+     * grey would be the brightest of the strip.
      */
     const noDataRules: Array<string> = css
       .split("}")
@@ -247,9 +250,17 @@ describe("a day with no data is hatched, not only grey", () => {
         return rule.includes("background-color");
       });
 
-    for (const rule of colouredRules) {
-      expect(rule).toContain(`.${MAINTENANCE_BAR_CLASS_NAME}::before`);
-    }
+    expect(
+      colouredRules
+        .map((rule: string): string => {
+          return rule.split("{")[0]!.trim();
+        })
+        .sort(),
+    ).toEqual([
+      `.${MAINTENANCE_BAR_CLASS_NAME}::before`,
+      `html.dark .${MAINTENANCE_BAR_CLASS_NAME}::before`,
+      `html.dark .${OUTSIDE_SERVICE_HOURS_BAR_CLASS_NAME}`,
+    ]);
   });
 });
 

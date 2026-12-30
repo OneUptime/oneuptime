@@ -131,6 +131,8 @@ Hver søjle er én dag. Peg på en søjle, eller klik på den (tryk på den på 
 
 Hver søjle er en dag i læserens egen tidszone, den samme som siden viser alle andre tidspunkter i, så den sidste søjle er læserens i dag. En monitorgruppes søjle viser, hvor længe gruppen selv var i hver status den dag: i hvert øjeblik har gruppen den værste status blandt sine monitorer, så en dags statusser lægges sammen til den tid, hvor mindst én af dens monitorer blev tjekket, og aldrig til mere end dagen.
 
+**Servicetid.** Oppetiden måles døgnet rundt, medmindre du giver siden en servicetid, for eksempel mandag til lørdag kl. 08:00 til 20:00, under **Yderligere indstillinger** → **Servicetid** på samme side **Indstillinger**. Hver procent og hver søjle er så kun for den tid, og en linje over ressourcerne fortæller besøgende, hvilken tid det er. Hver søjle er en dag i servicetidens tidszone, den samme for alle besøgende. En dag uden servicetid, for eksempel en lukket søndag eller en helligdag, har en grå søjle med teksten **Uden for servicetiden**: hverken oppe eller nede, og dens hændelser vises stadig. Tjek, hændelser, advarsler og meddelelser til abonnenter kører videre døgnet rundt. SLO'er har deres egen [servicetid](/docs/slo/introduction#servicetid).
+
 ## Grupper
 
 De fleste grupper behøver kun et navn.

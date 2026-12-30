@@ -359,7 +359,7 @@ const DashboardNetworkMapComponentElement: FunctionComponent<ComponentProps> = (
                 className="inline-block w-2 h-2 rounded-full"
                 style={{ backgroundColor: dotColor }}
               ></span>
-              <span style={{ color: dotColor }}>
+              <span className="text-gray-600">
                 {/* By its list: the default "Offline" in the reader's words. */}
                 {translateRecordName(
                   translator,

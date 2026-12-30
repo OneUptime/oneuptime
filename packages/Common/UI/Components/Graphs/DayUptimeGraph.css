@@ -34,6 +34,16 @@
   );
 }
 
+/* ---------- A day outside service hours ----------
+   Plain and pale (OUTSIDE_SERVICE_HOURS_BAR_COLOR, drawn as the bar's
+   background colour): a closed day is no news, so it sits back behind the
+   days that were measured. On a dark card that pale grey would be the
+   brightest bar of the strip, so the dark theme draws it dark. Important,
+   because the grey is the bar's inline background colour. */
+html.dark .uptime-bar-outside-service-hours {
+  background-color: #334155 !important;
+}
+
 /* ---------- A day with scheduled maintenance ----------
    A blue band across the top of the bar (MAINTENANCE_MARK_COLOR in
    Utils/StatusPage/HistoryChartBarColors), over whatever colour the day is

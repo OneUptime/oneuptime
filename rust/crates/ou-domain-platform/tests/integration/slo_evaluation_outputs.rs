@@ -50,6 +50,7 @@ use ou_domain_platform::slo_metrics::{
 };
 use ou_domain_platform::state::{SloMetricKind, SloMetricQueryConfig};
 use ou_jobs::PgJobQueue;
+use ou_model_hooks::service_hours::testing::stored;
 use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
@@ -2610,6 +2611,85 @@ async fn a_request_slo_s_fast_burn() -> TestResult {
 
     let [alert_created, ..] = rule_stamps(&pool, rule_id).await?;
     assert!(alert_created.is_some(), "the rule raised its alert");
+    Ok(())
+}
+
+/// A burn rate rule looks back over service hours alone (#1599): an outage of the night raises
+/// nothing, and one that lasts until the service opens is judged with the hour before it closed.
+#[test]
+fn a_burn_rate_rule_looks_back_over_service_hours() -> TestResult {
+    on_a_deep_stack(a_rule_over_service_hours)
+}
+
+async fn a_rule_over_service_hours() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
+    let deps = deps_for(&pool, &ch).await?;
+    let project_id = seed_project(&pool).await?;
+    let severity = seed_alert_states(&pool, project_id).await?;
+    let statuses = seed_monitor_statuses(&pool, project_id).await?;
+    let days = [
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+        "Sunday",
+    ];
+    let daytime = stored("UTC", &days.map(|day| (day, "09:00", day, "17:00")))?;
+    let (night, morning) = ("2026-07-13T02:00:00Z", "2026-07-13T09:30:00Z");
+
+    // The monitor is down for the last hour. A target of 99 % makes that a burn of 100x.
+    for (now, hours, threshold, raises) in [
+        (night, None, 60.0, true),
+        (night, Some(&daytime), 0.5, false),
+        (morning, None, 60.0, true),
+        // Half of the last hour of service: half past four to five, and nine to half past nine.
+        (morning, Some(&daytime), 60.0, false),
+        (morning, Some(&daytime), 40.0, true),
+    ] {
+        let now: DateTime<Utc> = now.parse()?;
+        let monitor = seed_monitor_down_for_the_last_hour(&pool, project_id, statuses, now).await?;
+        let slo = seed_slo(&pool, project_id, "Shop", "Monitor Uptime").await?;
+        sqlx::query(
+            r#"WITH hours AS (
+                   UPDATE "ServiceLevelObjective"
+                   SET "serviceHours" = $3, "serviceHoursTimezone" = 'UTC' WHERE "_id" = $1
+               )
+               INSERT INTO "ServiceLevelObjectiveMonitor" ("serviceLevelObjectiveId", "monitorId")
+               VALUES ($1, $2)"#,
+        )
+        .bind(slo)
+        .bind(monitor)
+        .bind(hours)
+        .execute(&pool)
+        .await?;
+        let rule = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "ServiceLevelObjectiveBurnRateRule" (
+                   "_id", "version", "projectId", "serviceLevelObjectiveId", "name",
+                   "burnRateThreshold", "longWindowInMinutes", "shortWindowInMinutes",
+                   "isEnabled", "shouldCreateAlert", "autoResolveAlert", "alertSeverityId"
+               ) VALUES ($1, 1, $2, $3, 'Fast burn', $4::float8, 60, 5, true, true, true, $5)"#,
+        )
+        .bind(rule)
+        .bind(project_id)
+        .bind(slo)
+        .bind(threshold)
+        .bind(severity)
+        .execute(&pool)
+        .await?;
+
+        ou_domain_platform::slo_evaluator::evaluate_single_slo(&deps, project_id, slo, now).await?;
+        let [alert_created, ..] = rule_stamps(&pool, rule).await?;
+        let is_open_at_night = hours.is_none();
+        assert_eq!(
+            alert_created.is_some(),
+            raises,
+            "{threshold}x at {now}, around the clock: {is_open_at_night}"
+        );
+    }
     Ok(())
 }
 

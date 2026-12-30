@@ -213,10 +213,6 @@ const REVIEWED: Record<string, Array<string>> = {
   // Declared: every width and class it can put together (atContainerWidth's callers too).
   "packages/App/FeatureSet/Dashboard/src/Components/EventView/EventHeaderLayout.ts":
     ["[@container(min-width:${…}", "grid-cols-${…}"],
-  // An item's id.
-  "packages/App/FeatureSet/Dashboard/src/Components/Fleet/FleetDataLoader.ts": [
-    "data-bi:${…}",
-  ],
   // React keys.
   "packages/App/FeatureSet/Dashboard/src/Components/OnCallPolicy/EscalationRule/EscalationRuleReadiness.tsx":
     ["gap-${…}"],

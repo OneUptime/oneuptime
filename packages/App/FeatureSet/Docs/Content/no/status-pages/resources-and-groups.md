@@ -131,6 +131,8 @@ Hver søyle er én dag. Pek på en søyle, eller klikk på den (trykk på den p�
 
 Hver søyle er en dag i leserens egen tidssone, den samme som siden viser alle andre tidspunkter i, så den siste søylen er leserens i dag. Søylen til en monitorgruppe viser hvor lenge gruppen selv var i hver status den dagen: i hvert øyeblikk har gruppen den verste statusen blant monitorene sine, så statusene for en dag summerer seg til tiden da minst én av monitorene ble sjekket, og aldri til mer enn dagen.
 
+**Servicetid.** Oppetiden måles døgnet rundt med mindre du gir siden en servicetid, for eksempel mandag til lørdag fra 08:00 til 20:00, under **Flere innstillinger** → **Servicetid** på samme side **Innstillinger**. Hver prosent og hver søyle gjelder da bare den tiden, og en linje over ressursene forteller besøkende hvilken tid det er. Hver søyle er en dag i tidssonen til servicetiden, den samme for alle besøkende. En dag uten servicetid, for eksempel en stengt søndag eller en helligdag, har en grå søyle med teksten **Utenfor servicetiden**: verken oppe eller nede, og hendelsene den dagen vises fortsatt. Sjekker, hendelser, varsler og meldinger til abonnenter går videre døgnet rundt. SLO-er har sin egen [servicetid](/docs/slo/introduction#servicetid).
+
 ## Grupper
 
 De fleste grupper trenger bare et navn.

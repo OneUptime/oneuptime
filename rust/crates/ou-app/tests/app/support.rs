@@ -15,6 +15,7 @@ use ou_app::database::AppDatabase;
 use ou_app::enterprise::EnterpriseModule;
 use ou_app::features::{Composition, Started};
 use ou_app::frontend::admin::AdminPageAccess;
+use ou_app::workers;
 use ou_app::{edition, AppFiles, AppServer, BootPolicy, BootStep, Datastores, ServerInputs};
 use ou_auth::crypto_tokens::{JsonWebToken, TokenSigningKey, UserSessionClaims};
 use ou_auth::pg_store::PgIdentityStore;
@@ -467,6 +468,26 @@ pub async fn composition(services: &Services, extra: &[(&str, &str)]) -> TestRes
         started: Started::default(),
         migrations: None,
     })
+}
+
+/// The queue of a server whose jobs run when the test asks for them, and for what the test did: the
+/// clock starts none. When a minute ends in the middle of a test, a server starts a hundred jobs,
+/// and one of them may do what the test is about to do itself (#22124).
+pub async fn queue_without_a_clock(pool: &sqlx::PgPool) -> TestResult {
+    workers::ensure_queue(pool).await?;
+    // The scheduler names each run it queues by its time, and takes one that is not queued for
+    // one that another server has.
+    sqlx::raw_sql(
+        r#"CREATE FUNCTION "leave_out"() RETURNS trigger LANGUAGE plpgsql AS $$
+           BEGIN
+             RETURN NULL;
+           END $$;
+           CREATE TRIGGER "no_clock" BEFORE INSERT ON "ou_jobs" FOR EACH ROW
+           WHEN (NEW."idempotency_key" LIKE 'repeat:%') EXECUTE FUNCTION "leave_out"();"#,
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 /// A Valkey that keeps nothing and lets no one listen.

@@ -131,7 +131,7 @@ På hver helligdag har ingen i laget vagt, fra dagens start til dens slutning ef
 - Den, der kommer med i laget senere, har fri på helligdagene med det samme, uden at der skal tilføjes noget for vedkommende.
 - Lagets kort nævner kalenderen, og laget, den endelige vagtplan, **Tidslinje for vagtplaner** og kalenderfeeds udelader helligdagene.
 
-Et lag, der har vagt mandag til fredag fra 08:00 til 16:00 i Europe/Copenhagen og fri på helligdagene i en kalender med 25. december, har for eksempel ingen på vagt fredag den 25. december 2026 og har vagt igen fra kl. 08:00 mandag den 28. december. En vagtregel, der kun tilkalder i arbejdstiden, kan udelade de samme helligdage: se [Advarselsregler og indstillinger](/docs/alerts/settings) og [Hændelsesindstillinger og automatisering](/docs/incidents/settings).
+Et lag, der har vagt mandag til fredag fra 08:00 til 16:00 i Europe/Copenhagen og fri på helligdagene i en kalender med 25. december, har for eksempel ingen på vagt fredag den 25. december 2026 og har vagt igen fra kl. 08:00 mandag den 28. december. En vagtregel, der kun tilkalder i arbejdstiden, kan udelade de samme helligdage: se [Advarselsregler og indstillinger](/docs/alerts/settings) og [Hændelsesindstillinger og automatisering](/docs/incidents/settings). Det kan [servicetiden](/docs/slo/introduction#servicetid) for et SLO eller en statusside også.
 
 ## Vagttider
 

@@ -183,14 +183,14 @@ winget show --id OneUptime.InfrastructureAgent --versions
   `BuildMsi.sh`, and exercises `PublishHomebrewCask.sh` against a local git
   repository and `PublishWingetManifests.sh` against a fake `gh`.
 - Rust Test's `agent-platforms` job (`.github/workflows/rust.yml`) compiles
-  the agent for each Windows and macOS target the release builds, on the
-  runner the release builds it on, for every pull request that changes
-  `rust/`, and lints the code only Windows or only macOS builds. The agent
-  depends on no server crate (`ou-kubectl-policy` holds the kubectl policy it
-  shares with the Runner, `ou-resource-policy` the resource command policy
-  the resource and host AI agents enforce, and `ou-command-redaction` the
-  redaction of what their commands print), so a crate that builds on Linux
-  alone stays out of it (#14564).
+  the agent for each target the release builds, on the runner the release
+  builds it on, for every pull request that changes `rust/`, and lints the
+  code only one system builds: Windows, macOS, FreeBSD, or Linux's static
+  programs. The agent depends on no server crate (`ou-kubectl-policy` holds
+  the kubectl policy it shares with the Runner, `ou-resource-policy` the
+  resource command policy the resource and host AI agents enforce, and
+  `ou-command-redaction` the redaction of what their commands print), so a
+  crate that builds on Linux alone stays out of it (#14564).
 - The "Infrastructure Agent Service Test" workflow
   (`.github/workflows/test.infrastructure-agent-service.yaml`) runs the agent
   as a system service on each system it is published for, reporting to a

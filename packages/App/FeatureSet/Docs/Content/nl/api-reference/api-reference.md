@@ -342,6 +342,8 @@ De `workingHours` van een bereikbaarheidsregel en de `activeHours` van een monit
 workingHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the rule's time zone, but its startDay is Monday. A window of working hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
 ```
 
+De `serviceHours` van een SLO en van een statuspagina bevatten dezelfde vensters en worden aan hun dagen gehouden in de `serviceHoursTimezone`. `null` meet de klok rond, en tijden die nooit openen, worden geweigerd.
+
 ### Waar een project is gekocht
 
 De reseller, het resellerabonnement en de resellerlicentie van een project (`resellerId`, `resellerPlanId`, `resellerLicenseId`, en de relaties `reseller` en `resellerPlan`) worden alleen door OneUptime ingesteld: als een project wordt aangemaakt met de promotiecode van een reseller, en als de reseller het abonnement wijzigt. Een aanmaak of wijziging van een project die er een van stuurt, wordt geweigerd met een `400` die het veld noemt, wie het ook stuurt:

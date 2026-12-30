@@ -37,6 +37,10 @@ In modalità **Media dei secondi dei monitor** il budget si conta in secondi-mon
 
 Uno SLO a mese di calendario ha il budget di tutto il mese fin dal primo giorno: uno SLO al 99,9% in un mese di 31 giorni ha tutti i suoi 44 min 38 s il giorno 1. Il budget non è calcolato in proporzione alla parte di mese trascorsa, quindi un'interruzione di un minuto la mattina del giorno 1 spende un minuto del budget del mese.
 
+### Il budget dell'orario di servizio
+
+Uno SLO con [orario di servizio](/docs/slo/introduction#orario-di-servizio) ha solo il budget del suo orario di servizio: `(100% − target) × service hours in the window`. Trenta giorni contengono circa 170 ore di servizio dal lunedì al venerdì dalle 09:00 alle 17:00, quindi un obiettivo del 99,9% vi consente circa 10 minuti di inattività, non 43. L'inattività al di fuori non consuma nulla. Quante ore contiene una finestra cambia con i suoi fine settimana e le festività, perciò le **Impostazioni** danno il budget come quota: «0,1% dell'orario di servizio».
+
 ## Budget rimanente
 
 Man mano che l'inattività si accumula, la **Panoramica** mostra il budget rimanente nel suo riquadro **Budget di errore rimasto**:
@@ -68,7 +72,7 @@ runway = budget left ÷ (burn rate × (100% − target))
 
 Per gli SLO a mese di calendario, il riquadro dice anche quando il budget si azzera.
 
-L'autonomia è una proiezione in linea retta. Su una finestra mobile, la vecchia inattività che esce dalla finestra restituisce budget, cosa che la proiezione ignora: leggila come il tempo minimo che ti resta. Non viene mostrata prima della prima valutazione, né per gli SLO in modalità **Media dei secondi dei monitor**, il cui budget si conta in secondi-monitor e non in tempo reale.
+L'autonomia è una proiezione in linea retta. Su una finestra mobile, la vecchia inattività che esce dalla finestra restituisce budget, cosa che la proiezione ignora: leggila come il tempo minimo che ti resta. Non viene mostrata prima della prima valutazione, né per gli SLO in modalità **Media dei secondi dei monitor**, il cui budget si conta in secondi-monitor e non in tempo reale. Per uno SLO con [orario di servizio](/docs/slo/introduction#orario-di-servizio) si conta in ore di servizio: 16 ore sono due giornate dalle 09:00 alle 17:00.
 
 ## Consumo del budget di errore
 

@@ -18,6 +18,8 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
 
 const getListMock: MockFunction = getJestMockFunction();
 const getCurrentProjectIdMock: MockFunction = getJestMockFunction();
+// Why a query came back empty, as the server tells it (#22007).
+const getReasonsMock: MockFunction = getJestMockFunction();
 
 /*
  * The arrow wrappers are load bearing: jest.mock is hoisted above the compiled
@@ -46,6 +48,30 @@ jest.mock("../../../UI/Utils/Project", () => {
   };
 });
 
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Utils/EmptyPromQLQuery",
+  () => {
+    const actual: {
+      default: { getKey: (query: unknown) => string };
+    } = jest.requireActual(
+      "../../../../App/FeatureSet/Dashboard/src/Utils/EmptyPromQLQuery",
+    ) as { default: { getKey: (query: unknown) => string } };
+
+    return {
+      ...actual,
+      __esModule: true,
+      default: {
+        getKey: (query: unknown): string => {
+          return actual.default.getKey(query);
+        },
+        getReasons: (...args: Array<any>) => {
+          return getReasonsMock(...args);
+        },
+      },
+    };
+  },
+);
+
 jest.mock("react-i18next", () => {
   return {
     useTranslation: () => {
@@ -59,6 +85,16 @@ jest.mock("react-i18next", () => {
 });
 
 import DataSourceQueryEditor from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Canvas/DataSourceQueryEditor";
+import { EmptyWidgetQuery } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Utils/UseWhyWidgetIsEmpty";
+import {
+  EMPTY_PROMQL_REASONS_TEST_ID,
+  SUGGESTED_METRIC_TEST_ID,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/Metrics/PromQL/EmptyPromQLReasons";
+import {
+  EmptyPromQLQuery,
+  EmptyPromQLReason,
+  EmptyPromQLReasonKind,
+} from "../../../../App/FeatureSet/Dashboard/src/Utils/EmptyPromQLQuery";
 import DataSourceModel from "../../../Models/DatabaseModels/DataSource";
 import DashboardBaseComponent from "../../../Types/Dashboard/DashboardComponents/DashboardBaseComponent";
 import DashboardComponentType from "../../../Types/Dashboard/DashboardComponentType";
@@ -144,6 +180,8 @@ interface EditorHandle {
 
 interface HarnessProps {
   initialComponent: DashboardBaseComponent;
+  // What the live preview reports of the queries it ran.
+  emptyQueries?: ReadonlyArray<EmptyWidgetQuery> | undefined;
   onEmit: (component: DashboardBaseComponent) => void;
 }
 
@@ -161,6 +199,7 @@ const Harness: FunctionComponent<HarnessProps> = (
   return (
     <DataSourceQueryEditor
       component={component}
+      emptyQueries={props.emptyQueries}
       onChange={(next: DashboardBaseComponent) => {
         setComponent(next);
         props.onEmit(next);
@@ -171,10 +210,12 @@ const Harness: FunctionComponent<HarnessProps> = (
 
 type RenderEditorFunction = (
   component: DashboardBaseComponent,
+  emptyQueries?: ReadonlyArray<EmptyWidgetQuery> | undefined,
 ) => Promise<EditorHandle>;
 
 const renderEditor: RenderEditorFunction = async (
   component: DashboardBaseComponent,
+  emptyQueries?: ReadonlyArray<EmptyWidgetQuery> | undefined,
 ): Promise<EditorHandle> => {
   const handle: EditorHandle = { emitted: [] };
 
@@ -182,6 +223,7 @@ const renderEditor: RenderEditorFunction = async (
     render(
       <Harness
         initialComponent={component}
+        emptyQueries={emptyQueries}
         onEmit={(next: DashboardBaseComponent) => {
           handle.emitted.push(next);
         }}
@@ -305,6 +347,8 @@ beforeEach(() => {
   getListMock.mockReset();
   getCurrentProjectIdMock.mockReset();
   getCurrentProjectIdMock.mockReturnValue(PROJECT_ID);
+  getReasonsMock.mockReset();
+  getReasonsMock.mockResolvedValue([] as never);
   getListMock.mockResolvedValue(
     toListResult([
       buildDataSource(
@@ -901,6 +945,146 @@ describe("DataSourceQueryEditor", () => {
         dataSourceId: PROJECT_METRICS_DATA_SOURCE_ID,
         query: "topk(5, system_memory_usage_bytes)",
       });
+    });
+  });
+
+  /*
+   * Issue #22007: the live preview runs the queries, and reports those that
+   * came back empty. Why is said under the query it is about, for as long as
+   * the query is the one that ran.
+   */
+  describe("a query that came back empty", () => {
+    const FINE: string = "sum(rate(http_requests_total[5m]))";
+    const WRONG: string = 'sum(rate(http_requsts_total{job="{{job}}"}[5m]))';
+    const WRONG_AS_RUN: string =
+      'sum(rate(http_requsts_total{job="checkout"}[5m]))';
+
+    const ran: (written: string, query: string) => EmptyWidgetQuery = (
+      written: string,
+      query: string,
+    ): EmptyWidgetQuery => {
+      return {
+        writtenQuery: written,
+        ran: {
+          query,
+          startDate: new Date("2026-12-29T09:00:00.000Z"),
+          endDate: new Date("2026-12-29T10:00:00.000Z"),
+        },
+      };
+    };
+
+    const chartOf: (
+      ...queries: Array<{ query: string; dataSourceId?: string }>
+    ) => DashboardBaseComponent = (
+      ...queries: Array<{ query: string; dataSourceId?: string }>
+    ): DashboardBaseComponent => {
+      return buildComponent(DashboardComponentType.DataSourceChart, {
+        queries: queries.map(
+          (
+            item: { query: string; dataSourceId?: string },
+            index: number,
+          ): DataSourceQueryConfig => {
+            return {
+              id: `q${index + 1}`,
+              dataSourceId: item.dataSourceId || PROJECT_METRICS_DATA_SOURCE_ID,
+              query: item.query,
+            };
+          },
+        ),
+      });
+    };
+
+    const note: () => HTMLElement | null = (): HTMLElement | null => {
+      return screen.queryByTestId(EMPTY_PROMQL_REASONS_TEST_ID);
+    };
+
+    beforeEach(() => {
+      getReasonsMock.mockImplementation(
+        async (query: EmptyPromQLQuery): Promise<Array<EmptyPromQLReason>> => {
+          return query.query === WRONG_AS_RUN
+            ? [
+                {
+                  kind: EmptyPromQLReasonKind.UnknownMetric,
+                  metric: "http_requsts_total",
+                  suggestions: ["http_requests_total"],
+                },
+                { kind: EmptyPromQLReasonKind.NothingMatched },
+              ]
+            : [];
+        },
+      );
+    });
+
+    test("is explained under itself, and under no other", async () => {
+      await renderEditor(chartOf({ query: FINE }, { query: WRONG }), [
+        ran(WRONG, WRONG_AS_RUN),
+      ]);
+
+      await waitFor(() => {
+        // Every reason there is, not the first alone.
+        expect(note()).toHaveTextContent(
+          "There is no metric called http_requsts_total. Did you mean http_requests_total?The metrics and labels in this query exist, but it has no result in this time range.",
+        );
+      });
+      expect(screen.getAllByTestId(EMPTY_PROMQL_REASONS_TEST_ID)).toHaveLength(
+        1,
+      );
+
+      const [first, second] = getQueryBoxes();
+      const said: HTMLElement = note()!;
+
+      expect(
+        first!.compareDocumentPosition(said) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(
+        second!.compareDocumentPosition(said) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(getReasonsMock).toHaveBeenCalledTimes(1);
+    });
+
+    test("takes a metric it suggests into the query as it is written, its variables kept", async () => {
+      const handle: EditorHandle = await renderEditor(
+        chartOf({ query: FINE }, { query: WRONG }),
+        [ran(WRONG, WRONG_AS_RUN)],
+      );
+
+      await waitFor(() => {
+        expect(note()).toBeInTheDocument();
+      });
+      fireEvent.click(screen.getByTestId(SUGGESTED_METRIC_TEST_ID));
+
+      expect(
+        lastQueries(handle).map((config: DataSourceQueryConfig): string => {
+          return config.query;
+        }),
+      ).toEqual([FINE, 'sum(rate(http_requests_total{job="{{job}}"}[5m]))']);
+      // It is about the query that ran, and this one did not yet.
+      expect(note()).toBeNull();
+    });
+
+    test("is no longer explained once it is changed", async () => {
+      await renderEditor(chartOf({ query: WRONG }), [ran(WRONG, WRONG_AS_RUN)]);
+      await waitFor(() => {
+        expect(note()).toBeInTheDocument();
+      });
+
+      typeQuery(0, `${WRONG} > 0`);
+
+      expect(note()).toBeNull();
+    });
+
+    test("of another system is not explained, though its text is the same", async () => {
+      await renderEditor(
+        chartOf({ query: WRONG, dataSourceId: PROMETHEUS_ID }),
+        [ran(WRONG, WRONG_AS_RUN)],
+      );
+
+      await act(async (): Promise<void> => {
+        await Promise.resolve();
+      });
+      expect(note()).toBeNull();
+      expect(getReasonsMock).not.toHaveBeenCalled();
     });
   });
 

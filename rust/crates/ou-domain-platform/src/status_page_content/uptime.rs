@@ -8,6 +8,7 @@ use crate::status_page_uptime::{measure_range, round_down_to_precision, RangeUpt
 use crate::{PlatformError, RequestHeaders};
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_config::js::json_number;
+use ou_model_hooks::service_hours::ServiceHours;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
@@ -30,14 +31,22 @@ pub(crate) async fn uptime(
 ) -> Result<Value, PlatformError> {
     let page = readable_page(state, headers, status_page_id).await?;
     let shown = load_page_resources(state, page.id).await?;
-    let measured = measure_shown_resources(state, &shown, start, end).await?;
-    Ok(uptime_answer(&shown, &measured, start, end))
+    let service_hours = service_hours_of(state, &shown.page).await?;
+    let hours = service_hours.as_ref();
+    let measured = measure_shown_resources(state, &shown, hours, start, end).await?;
+    let mut answer = uptime_answer(&shown, &measured, start, end);
+    if let Some((answer, hours)) = answer.as_object_mut().zip(hours) {
+        answer.extend(hours.told());
+    }
+    Ok(answer)
 }
 
-/// Measures the monitors and the monitor groups whose resource shows its uptime.
+/// Measures the monitors and the monitor groups whose resource shows its uptime, over the page's
+/// service hours.
 async fn measure_shown_resources(
     state: &PlatformDomainState,
     shown: &PageResources,
+    service_hours: Option<&ServiceHours>,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
 ) -> Result<RangeUptime, PlatformError> {
@@ -70,6 +79,7 @@ async fn measure_shown_resources(
         &monitors,
         &groups,
         &shown.statuses.downtime_status_ids,
+        service_hours,
         (start, end),
         state.config.now(),
     )

@@ -919,7 +919,7 @@ timedatectl status
 プローブのポッドはそのノードの時計を使います。プローブの時計をアプリの時計と比べます:
 
 ```bash
-kubectl exec deploy/my-oneuptime-probe-one -- date -u
+kubectl exec deploy/my-oneuptime-probe-one -- oneuptime in-container date
 kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 ```
 

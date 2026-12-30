@@ -20,11 +20,11 @@ spec all read it).
 The dashboard (`Fixture/Boards.js`) has a widget of each way a list or a table sorts: a
 monitor list (a status by its priority, with one monitor whose monitoring is off and one
 archived monitor among its rows), a pod list (a phase read rank by rank), an
-incident list (a severity by the project's order), the security events list
-(ClickHouse), a trace table (groups the server ranks) and a metric table (rows the
-widget sorts itself). Its public copy shows the monitor and pod lists. Every list read
-is answered as the database answers it - filtered by the conditions it names, ordered
-by the order it asks for (nested fields, `nulls: "LAST"` and Postgres's own null
+incident list (a new project's own severities, by the project's order), the security
+events list (ClickHouse), a trace table (groups the server ranks) and a metric table
+(rows the widget sorts itself). Its public copy shows the monitor and pod lists. Every
+list read is answered as the database answers it - filtered by the conditions it names,
+ordered by the order it asks for (nested fields, `nulls: "LAST"` and Postgres's own null
 placement), cut to its limit - and recorded, so a test reads both what the widget
 asked for and the rows it drew. The public fixture orders a list the way the public
 route does: from the stored widget and the visitor's `widgetSort`, through the same
@@ -33,7 +33,7 @@ policy keeps it to (a monitor list's query from
 `Common/Utils/Dashboard/MonitorListWidgetFormat`). Saves are kept for the tab,
 so a reload opens what was saved. `?theme=dark` and `?lang=de` set the theme and the
 Dashboard's words (`?lang=fa` its Persian, read right to left), `?view=honeycomb` draws the
-monitor list as a honeycomb, and `?board=preview` opens a third dashboard: a monitor list as a
+monitor list as a honeycomb (on the public dashboard too), and `?board=preview` opens a third dashboard: a monitor list as a
 table and as a honeycomb, and a Text widget with a Markdown link to another page of the app.
 
 Desktop (1280px) Chromium covers: a list opening in its own order with every sortable
@@ -55,7 +55,9 @@ default width was chosen on: the board fits its column now, and beside the side 
 1280 its units are about 60px); the Sort setting saving the order everyone sees, kept
 by Save Changes and a reload; a click on a header in the Live Preview setting the Sort;
 on the public dashboard, the visitor's sort travelling as `widgetSort` with the
-server reading a pod list's phases rank by rank; and a honeycomb tile's tooltip
+server reading a pod list's phases rank by rank, each row's name being words that a click
+does not follow, and a tile (`?view=honeycomb`) opening nothing while a click and the keyboard
+still read which monitor it is (#22101); and a honeycomb tile's tooltip
 (`?view=honeycomb`, #6966): the gray tile of the monitor whose monitoring is off saying
 Disabled in a tooltip drawn on the page beside it, outside the widget's card, with nothing
 covering it, in the dark theme and in German, and on the board while the board is in full
@@ -63,7 +65,8 @@ screen, gone once it leaves full screen; and the gray tile reached with Tab: rin
 theme's focus color, named for its monitor and described by its tooltip, which Escape puts
 away while the focus stays on the tile. Phone (Pixel 5, 390px) Chromium runs what a phone
 changes: reaching and pressing the headers, inside OneUptime and on the public dashboard,
-and the honeycomb's tooltip in a phone's window, in the light and the dark theme. Screenshots are under
+a public row's name staying words, a tap on a public tile saying which monitor it is, and the
+honeycomb's tooltip in a phone's window, in the light and the dark theme. Screenshots are under
 `output/playwright/dashboard-widget-sort-ui`.
 
 Each widget is drawn once, at its own size: every frame the page paints is recorded
