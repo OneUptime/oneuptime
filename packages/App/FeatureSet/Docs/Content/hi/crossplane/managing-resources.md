@@ -46,7 +46,7 @@ spec:
         tier: production
 ```
 
-संदर्भ किसी मॉनिटर के चरणों के भीतर तक भी पहुँचते हैं: किसी मानदंड की स्थिति (`monitorStatusIdRef`), और वह जो घटनाएँ और अलर्ट बनाता है, उनकी गंभीरता, मालिक टीमें, ऑन-कॉल नीतियाँ और लेबल (`incidentSeverityIdRef`, `alertSeverityIdRef`, `ownerTeamIdsRefs`, `onCallPolicyIdsRefs`, `labelIdsRefs`)। किसी व्यक्ति के लिए कोई काइंड नहीं है: फ़ील्ड किसी व्यक्ति को उसकी यूज़र ID से पहचानता है, जैसे `ownerUserIds` करता है, और कई काइंड उसके बगल में उसका ईमेल पता भी लेते हैं, जैसे `TeamMember` उसे `userEmail` में लेता है ([लोग और टीमें](/docs/terraform/people-and-teams))।
+संदर्भ किसी मॉनिटर के चरणों के भीतर तक भी पहुँचते हैं: किसी मानदंड की स्थिति (`monitorStatusIdRef`), और वह जो घटनाएँ और अलर्ट बनाता है, उनकी गंभीरता, स्वामी टीमें, ऑन-कॉल नीतियाँ और लेबल (`incidentSeverityIdRef`, `alertSeverityIdRef`, `ownerTeamIdsRefs`, `onCallPolicyIdsRefs`, `labelIdsRefs`)। किसी व्यक्ति के लिए कोई काइंड नहीं है: फ़ील्ड किसी व्यक्ति को उसकी यूज़र ID से पहचानता है, जैसे `ownerUserIds` करता है, और कई काइंड उसके बगल में उसका ईमेल पता भी लेते हैं, जैसे `TeamMember` उसे `userEmail` में लेता है ([लोग और टीमें](/docs/terraform/people-and-teams))।
 
 ## जो आपके पास पहले से है, उसे आयात करें
 

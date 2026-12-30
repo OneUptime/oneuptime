@@ -91,10 +91,10 @@ Alt, hvad folk opretter, ændrer eller sletter i et projekt, registreres: monito
 | Det, agenter og telemetri rapporterer | Fundne ressourcer, målinger og forbrug ændrer sig ved hver rapport, ikke fordi nogen har ændret dem. |
 | Aktivitetsfeeds | Et feed viser ændringer, som auditloggen allerede registrerer. |
 | OneUptimes arbejdstilstand | Jobs i kø og anden tilstand, som OneUptime holder, mens det arbejder. |
-| En persons egen notifikationsopsætning | Hver persons adresser, numre og personlige vagtregler er kun deres egne. |
+| En persons egen notifikationsopsætning | Hver persons adresser, numre og »Sådan når man mig« er kun deres egne. |
 | En persons egne præferencer | De produkter, hver person fastgør til sin egen øverste bjælke, er kun deres egne, og kun de ser dem. |
 
-Det registreres også, når en administrator tilføjer eller fjerner en notifikationsmetode eller en personlig vagtregel på en andens konto, uden selve adressen eller nummeret.
+Det registreres også, når en administrator tilføjer eller fjerner en notifikationsmetode eller en regel i »Sådan når man mig« på en andens konto, uden selve adressen eller nummeret.
 
 Felter, som kun OneUptime skriver, for eksempel hvornår en vært sidst blev set, udelades af alle poster, og det samme gør felter, som ingen må læse. Når OneUptime skriver et af dem, fordi nogen bad om det, for eksempel når en undtagelse flettes ind i en anden, eller en webhook-URL nulstilles, registrerer posten det som deres ændring. Nøgler, tokens og adgangskoder registreres som `[REDACTED]`: posten viser, at de er ændret, aldrig deres værdi. En arbejdsgangs trin registreres som det, der ændrede sig, med navnene på et trins indstillinger, men aldrig det, der blev skrevet i dem, og når et trin flyttes på lærredet, registreres det ikke.
 

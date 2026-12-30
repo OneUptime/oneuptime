@@ -60,7 +60,7 @@ Gå til **Hendelser** > **Arbeidsområde** > **Mattermost**, og opprett en regel
 
 Tilgangstokenet til boten lagres bare på OneUptime-serveren, kryptert sammen med prosjektets andre hemmeligheter, og vises aldri igjen. Serveradressen, teamene og brukernavnet til boten vises for alle i prosjektet, på innstillingssiden for Mattermost.
 
-Et prosjekt er koblet til én Mattermost-server. For å flytte det til en annen server kobler du det først fra: **Prosjektinnstillinger** > **Arbeidsområde** > **Mattermost**, deretter **⋯** > **Koble fra Mattermost**. Å koble fra kobler også fra hvert medlems egen Mattermost-konto, og fjerner Mattermost-varslingsmetodene deres og vaktreglene som bruker dem. Varslingsreglene og sammendragene dine beholdes til du kobler til igjen.
+Et prosjekt er koblet til én Mattermost-server. For å flytte det til en annen server kobler du det først fra: **Prosjektinnstillinger** > **Arbeidsområde** > **Mattermost**, deretter **⋯** > **Koble fra Mattermost**. Å koble fra kobler også fra hvert medlems egen Mattermost-konto, og fjerner Mattermost-varslingsmetodene deres og trinnene i «Slik når man meg» som bruker dem. Varslingsreglene og sammendragene dine beholdes til du kobler til igjen.
 
 ## Mer enn ett team
 

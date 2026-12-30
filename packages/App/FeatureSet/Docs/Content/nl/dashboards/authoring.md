@@ -80,7 +80,7 @@ Klik erop. De widget komt op de eerste vrije plek in het raster waar hij past, e
 
 ### Stel in wat hij toont
 
-Het instellingenvenster toont een **Live Preview** van de widget boven de instellingen, en de preview volgt elke wijziging die je maakt. Kies wat de widget leest (een metrics-query, een filter, een tekst) en hoe hij eruitziet, en klik dan op **Toepassen** om je wijzigingen te behouden of op **Annuleren** om bewerkingen aan die widget te negeren.
+Het instellingenvenster toont een **Live Preview** van de widget boven de instellingen, en de preview volgt elke wijziging die je maakt. Kies wat de widget leest (een metrics-query, een filter, een tekst) en hoe hij eruitziet, en klik dan op **Toepassen** om je wijzigingen te behouden of op **Annuleren** om bewerkingen aan die widget te verwerpen.
 
 ### Zet hem op zijn plek
 

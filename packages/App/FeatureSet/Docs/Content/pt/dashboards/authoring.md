@@ -58,7 +58,7 @@ flowchart TB
     dropped --> back
 ```
 
-Suas alterações são só suas até você salvá-las. Nada é salvo enquanto você edita, então as outras pessoas continuam vendo o painel como ele estava. Assim que você muda algo, a barra de ferramentas mostra **Alterações não guardadas** onde dizia **Editando**.
+Suas alterações são só suas até você salvá-las. Nada é salvo enquanto você edita, então as outras pessoas continuam vendo o painel como ele estava. Assim que você muda algo, a barra de ferramentas mostra **Alterações não salvas** onde dizia **Editando**.
 
 - **Salvar alterações** salva os widgets, suas posições e tamanhos, as variáveis, o período e a atualização automática padrão, e a altura das linhas, tudo de uma vez, e volta ao modo de leitura. Se o salvamento for recusado, por exemplo porque você perdeu a permissão nesse meio-tempo, você continua no modo de edição com suas alterações, e o motivo aparece acima da grade.
 - **Cancelar** volta ao modo de leitura. Se você mudou algo, pergunta antes, porque descarta suas alterações: **Descartar alterações** volta ao painel como ele foi salvo, e **Continuar Editando** devolve você ao seu trabalho.

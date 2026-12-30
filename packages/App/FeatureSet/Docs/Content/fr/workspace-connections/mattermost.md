@@ -60,7 +60,7 @@ Allez dans **Incidents** > **Espace de travail** > **Mattermost** et créez une 
 
 Le jeton d'accès du bot n'est conservé que sur le serveur OneUptime, chiffré avec les autres secrets du projet, et n'est plus jamais affiché. L'adresse du serveur, les équipes et le nom d'utilisateur du bot sont visibles par tous dans le projet, sur la page des paramètres Mattermost.
 
-Un projet est connecté à un seul serveur Mattermost. Pour le déplacer vers un autre serveur, déconnectez-le d'abord : **Paramètres du projet** > **Espace de travail** > **Mattermost**, puis **⋯** > **Déconnecter Mattermost**. La déconnexion déconnecte aussi le compte Mattermost de chaque membre, et supprime ses méthodes de notification Mattermost et les règles d'astreinte qui les utilisent. Vos règles de notification et vos résumés sont conservés pour quand vous vous reconnectez.
+Un projet est connecté à un seul serveur Mattermost. Pour le déplacer vers un autre serveur, déconnectez-le d'abord : **Paramètres du projet** > **Espace de travail** > **Mattermost**, puis **⋯** > **Déconnecter Mattermost**. La déconnexion déconnecte aussi le compte Mattermost de chaque membre, et supprime ses méthodes de notification Mattermost et les étapes de « Comment me joindre » qui les utilisent. Vos règles de notification et vos résumés sont conservés pour quand vous vous reconnectez.
 
 ## Plus d'une équipe
 

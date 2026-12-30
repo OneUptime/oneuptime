@@ -13,7 +13,7 @@
 
 ```mermaid title="从事件到 Discord 消息"
 flowchart TB
-    declared["事件已宣布"] --> trigger["创建事件时"]
+    declared["事件已声明"] --> trigger["创建事件时"]
     trigger --> step["发送消息到 Discord"]
     step -->|"成功"| channel["你的频道中<br/>的消息"]
     step -->|"错误"| failed["运行失败，<br/>并说明原因"]

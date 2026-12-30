@@ -31,7 +31,7 @@ flowchart TB
 
 ## Quem pode ver um painel
 
-Abra o painel e escolha **⋯ → Partilhar**, ou abra **Compartilhamento** no menu lateral do painel. O cartão **Quem pode ver este painel** é uma escolha única:
+Abra o painel e escolha **⋯ → Compartilhar**, ou abra **Compartilhamento** no menu lateral do painel. O cartão **Quem pode ver este painel** é uma escolha única:
 
 - **Apenas pessoas deste projeto** (o padrão): os membros veem o painel quando entram no OneUptime. Ele não tem link público: o endereço público dele mostra a mesma página de não encontrado que um endereço sem painel, e nada sobre o painel, nem mesmo o nome.
 - **Qualquer pessoa com o link**: o painel é público. Quem tiver o link dele pode vê-lo, sem entrar.

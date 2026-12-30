@@ -1,5 +1,6 @@
 import OnCallDutyExecutionLogTimelineStatus from "Common/Types/OnCallDutyPolicy/OnCalDutyExecutionLogTimelineStatus";
 import OnCallDutyPolicyStatus from "Common/Types/OnCallDutyPolicy/OnCallDutyPolicyStatus";
+import { SKIPPED } from "Common/Types/Notification/NotificationLogStatus";
 import UserNotificationExecutionStatus from "Common/Types/UserNotification/UserNotificationExecutionStatus";
 import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
@@ -53,7 +54,7 @@ export const ON_CALL_TIMELINE_STATUS_LABELS: Record<
   OnCallDutyExecutionLogTimelineStatus,
   string
 > = {
-  [OnCallDutyExecutionLogTimelineStatus.Skipped]: translationKey("Skipped"),
+  [OnCallDutyExecutionLogTimelineStatus.Skipped]: SKIPPED,
   [OnCallDutyExecutionLogTimelineStatus.Started]: translationKey("Started"),
   [OnCallDutyExecutionLogTimelineStatus.Executing]: translationKey("Executing"),
   [OnCallDutyExecutionLogTimelineStatus.SuccessfullyAcknowledged]:

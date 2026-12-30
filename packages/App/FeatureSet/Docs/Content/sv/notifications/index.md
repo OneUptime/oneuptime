@@ -14,13 +14,13 @@ OneUptime når dig på två sätt. Det larmar dig när en incident eller ett lar
 
 ```mermaid title="Två sätt som OneUptime når dig på, genom samma metoder"
 flowchart TB
-    page["En incident eller ett<br/>larm larmar dig<br/>under jouren"] --> rules["Dina jourregler"]
+    page["En incident eller ett<br/>larm larmar dig<br/>under jouren"] --> rules["Så når man mig"]
     owned["Något händer med<br/>något du äger"] --> settings["Dina aviserings-<br/>inställningar"]
     rules --> methods["Dina verifierade<br/>metoder: e-post,<br/>telefon, push, chatt"]
     settings --> methods
 ```
 
-- En jourpolicy larmar dig när en av dess eskaleringsregler nämner dig, ett team du är med i eller ett schema där du har jour. Dina jourregler avgör då vilka av dina metoder OneUptime försöker med, och efter hur lång tid.
+- En jourpolicy larmar dig när en av dess eskaleringsregler nämner dig, ett team du är med i eller ett schema där du har jour. ”Så når man mig” avgör då vilka av dina metoder OneUptime försöker med, och efter hur lång tid.
 - När något händer med något du äger, eller med dina jourpass, avgör dina aviseringsinställningar vilka kanaler uppdateringen går via.
 - I båda fallen använder OneUptime bara metoder som du har verifierat, i projektet som larmet eller uppdateringen kommer från.
 

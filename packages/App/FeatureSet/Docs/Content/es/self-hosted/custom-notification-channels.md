@@ -33,14 +33,14 @@ Cuando una política de guardia avisa a alguien y su regla de guardia usa el can
 
 1. En el Admin Dashboard, abre **Ajustes**, luego **Notificaciones > Canales personalizados** en el menú lateral (**Notificaciones** empieza plegado), y selecciona **Add**.
 2. En el paso **Channel**, rellena:
-   - **Nombre**: lo que las personas ven en sus métodos de notificación y sus reglas de guardia, por ejemplo `CorpoApp`.
+   - **Nombre**: lo que las personas ven en sus métodos de notificación y en «Cómo contactarme», por ejemplo `CorpoApp`.
    - **Webhook URL**: adonde OneUptime envía cada aviso. Puede estar en tu red privada.
    - **Signing Secret**: OneUptime crea uno por ti. Cópialo en tu servicio, que comprueba cada solicitud con él. Puedes volver a verlo editando el canal.
 3. En el paso **Delivery**, guarda y luego selecciona **Enviar prueba** para enviar a tu servicio una [solicitud de prueba](#solicitudes-de-prueba).
 
-En el paso **Delivery**, **Page everyone through this channel** está activado. OneUptime añade entonces el canal a las reglas de guardia de todo el mundo en cada proyecto, y a las de quien se una a un proyecto más adelante, y lo usa para llegar a quien está de guardia y no tiene ninguna regla para lo que se ha disparado. Desactívalo para que cada persona añada el canal a sus reglas por su cuenta.
+En el paso **Delivery**, **Page everyone through this channel** está activado. OneUptime añade entonces el canal al «Cómo contactarme» de todo el mundo en cada proyecto, y al de quien se una a un proyecto más adelante, y lo usa para llegar a quien está de guardia y no tiene ningún paso para lo que se ha disparado. Desactívalo para que cada persona añada el canal a su «Cómo contactarme» por su cuenta.
 
-Las personas ven el canal en **Ajustes de usuario**, luego **Métodos de notificación**, luego **Canales personalizados**, con un botón **Enviar prueba**, y lo eligen en sus reglas de guardia como `Custom Channel: CorpoApp`. No configuran nada: tu servicio sabe para quién es cada aviso.
+Las personas ven el canal en **Ajustes de usuario**, luego **Métodos de notificación**, luego **Canales personalizados**, con un botón **Enviar prueba**, y lo eligen en «Cómo contactarme» como `Custom Channel: CorpoApp`. No configuran nada: tu servicio sabe para quién es cada aviso.
 
 Para dejar de enviar sin cambiar las reglas de nadie, elige **Desactivar** en el menú ⋯ del canal, o edita el canal y desactiva **Activado**; **Activar** en el mismo menú lo vuelve a encender. Los avisos que habrían ido a él quedan anotados en el registro de guardia como no enviados. Al activarlo, reciben el canal las personas que se unieron a un proyecto mientras estaba apagado, si **Page everyone through this channel** está activado; las reglas de los demás se quedan como están. Eliminar un canal elimina todas las reglas de guardia que lo usan.
 

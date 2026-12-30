@@ -295,7 +295,7 @@ OneUptime svarar bara på det som riktas till den.
 
 ## Larma någon från Slack
 
-`/oneuptime page @nawaz The checkout API is throwing 500s` larmar Nawaz direkt. Han får ett telefonsamtal, ett sms, en pushnotis eller ett mejl, så som hans egna jourregler säger, och vart och ett berättar för honom vem som larmade honom, genom vilket team eller schema, och ditt meddelande. Var du kör kommandot avgör vad larmningen gäller:
+`/oneuptime page @nawaz The checkout API is throwing 500s` larmar Nawaz direkt. Han får ett telefonsamtal, ett sms, en pushnotis eller ett mejl, så som hans ”Så når man mig” säger, och vart och ett berättar för honom vem som larmade honom, genom vilket team eller schema, och ditt meddelande. Var du kör kommandot avgör vad larmningen gäller:
 
 - **I en incidents eller ett larms egen kanal**, den som OneUptime skapade för den, gäller larmningen den incidenten eller det larmet, och inget nytt skapas. Ett meddelande är valfritt där: `/oneuptime page @nawaz` räcker. Personerna du larmar larmas tills någon av dem svarar, från larmningen eller genom att bekräfta incidenten eller larmet; bekräftar någon annan stoppas inte larmningen, men löses den stoppas den.
 - **Överallt annars**, till exempel i en annan kanal, ett direktmeddelande, appens flik **Home** eller kanalen för en löst incident eller ett löst larm, skapar OneUptime ett larm med ditt meddelande som rubrik och larmar tills någon bekräftar larmet. Formuläret säger det, och det gör även svaret som bara du ser innan någon larmas.
@@ -373,7 +373,7 @@ När projektets offentliga anteckningar behöver godkännas och du slår på Sla
 - När en Slack-administratör avinstallerar OneUptime från arbetsytan eller återkallar dess åtkomst kopplas ingenting från i OneUptime. Projektets Slack-kort visar **Fungerar inte** direkt, och Projektägarna och Projektadministratörerna får e-post. Tryck på **Anslut igen** på kortet för att installera det igen: aviseringsreglerna och sammanfattningarna behålls.
 
 > [!WARNING]
-> Att avinstallera kopplar också från varje medlems eget Slack-konto i projektet, och tar bort aviseringsmetoderna för Slack och de jourregler som använde dem. De som larmades i Slack larmas via sina andra aviseringsmetoder tills de lägger till Slack igen.
+> Att avinstallera kopplar också från varje medlems eget Slack-konto i projektet, och tar bort aviseringsmetoderna för Slack och de steg i ”Så når man mig” som använde dem. De som larmades i Slack larmas via sina andra aviseringsmetoder tills de lägger till Slack igen.
 
 ## Dina Slack-data
 

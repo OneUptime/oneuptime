@@ -28,7 +28,7 @@ flowchart TB
 1. Um novo incidente, alerta ou episódio executa na hora suas políticas de plantão: as escolhidas nele e as que suas regras de plantão adicionam. Cada política é executada por conta própria. Uma regra de plantão definida como **Somente em horário comercial** faz as políticas que adiciona aguardarem até esse horário começar.
 2. A primeira regra de escalonamento de uma política aciona imediatamente: quem está de plantão agora nos seus agendamentos, cada membro das suas equipes e as pessoas que ela nomeia.
 3. Se uma delas estiver ausente, uma substituição de usuário envia o acionamento dela para a pessoa que a cobre, ou a pula.
-4. Cada pessoa é contatada pelas suas regras de plantão pessoais: qual método é tentado e depois de quanto tempo. Um acionamento sem regra ainda chega a ela pelos métodos que ela verificou.
+4. Cada pessoa é contatada como diz o “Como me contatar” dela: qual método é tentado e depois de quanto tempo. Um acionamento sem regra ainda chega a ela pelos métodos que ela verificou.
 5. Se ninguém confirmar antes de acabar a espera da regra, a próxima regra aciona. Depois da última, a política recomeça se for repetida e, se não, para.
 
 Confirmar ou resolver o incidente, o alerta ou o episódio para toda política que ainda esteja acionando por ele. O OneUptime avança as políticas em andamento a cada minuto e registra cada execução, regra por regra, em **Registros de execução**.
@@ -51,7 +51,7 @@ As palavras usadas em todo o OneUptime estão no [Glossário](/docs/introduction
 | Regras de plantão pessoais | Como uma pessoa é contatada: por qual método e depois de quanto tempo | [Como me contatar](/docs/notifications/on-call-rules) |
 | Política de chamadas recebidas | Um número de telefone que toca para quem está de plantão | [Política de chamadas recebidas](/docs/on-call/incoming-call-policy) |
 
-Políticas, regras de escalonamento, agendamentos e substituições pertencem ao projeto, em **Plantão**. Métodos de notificação e regras de plantão pessoais pertencem a cada pessoa, em **Configurações do usuário**: um administrador pode ver a configuração de alguém, mas só a própria pessoa pode verificar seu telefone ou e-mail. Veja [Como o OneUptime chega até você](/docs/notifications/index).
+Políticas, regras de escalonamento, agendamentos e substituições pertencem ao projeto, em **Plantão**. Métodos de notificação e “Como me contatar” pertencem a cada pessoa, em **Configurações do usuário**: um administrador pode ver a configuração de alguém, mas só a própria pessoa pode verificar seu telefone ou e-mail. Veja [Como o OneUptime chega até você](/docs/notifications/index).
 
 ## Configurar o plantão
 

@@ -64,7 +64,7 @@ Aldri forsinket og aldri talt med:
 | Vaktvarsling | Hvert varsel fra en eskaleringspolicy og hver forespørsel om bekreftelse |
 | Vakttider | «Du har vakt nå», «du har vakt som neste», «vakten din begynner snart», «vakten din ble tildelt på nytt» |
 | Kontosikkerhet | Tilbakestilling av passord, bekreftelse av e-post, passord endret, reservekode for tofaktor brukt eller generert på nytt |
-| Administrative meldinger om kontoen din | En administrator har endret varslingsmetodene eller vaktreglene dine |
+| Administrative meldinger om kontoen din | En administrator har endret varslingsmetodene dine eller «Slik når man meg» |
 | Fakturering og saldo | Fakturaer, forfalt abonnement, «vi kunne ikke varsle noen fordi kortet ble avvist» |
 | Instansens tilstand | Advarsler om Postgres, Valkey og ClickHouse til instansens administratorer |
 | Abonnenter på statussider | Hver e-post statussiden din sender til dine egne abonnenter |

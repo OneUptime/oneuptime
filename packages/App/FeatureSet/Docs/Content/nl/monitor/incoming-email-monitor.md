@@ -28,7 +28,7 @@ sequenceDiagram
 
 1. Als u een monitor voor inkomende e-mail maakt, geeft OneUptime hem een uniek e-mailadres.
 2. Elke e-mail die naar dat adres wordt gestuurd, wordt op de monitor opgeslagen en aan zijn criteria getoetst, van boven af; het eerste criterium dat overeenkomt, beslist.
-3. Een criterium dat overeenkomt, kan de status van de monitor wijzigen, een waarschuwing maken en een incident verklaren. Een incident met **Incident automatisch oplossen** aan, of een waarschuwing met **Waarschuwing automatisch oplossen** aan, wordt opgelost als later een ander criterium overeenkomt — bijvoorbeeld het criterium dat de monitor als online markeert. Zolang het incident van een criterium openstaat, openen latere e-mails die aan het criterium voldoen niets nieuws, tenzij het criterium [voor elke e-mail een incident opent](#voor-elke-e-mail-een-incident-openen).
+3. Een criterium dat overeenkomt, kan de status van de monitor wijzigen, een waarschuwing maken en een incident melden. Een incident met **Incident automatisch oplossen** aan, of een waarschuwing met **Waarschuwing automatisch oplossen** aan, wordt opgelost als later een ander criterium overeenkomt — bijvoorbeeld het criterium dat de monitor als online markeert. Zolang het incident van een criterium openstaat, openen latere e-mails die aan het criterium voldoen niets nieuws, tenzij het criterium [voor elke e-mail een incident opent](#voor-elke-e-mail-een-incident-openen).
 
 ## Een monitor voor inkomende e-mail maken
 
@@ -206,7 +206,7 @@ De expressie kan de e-mail lezen die de controle uitlokte: `{{emailSubject}}`, `
 
 ## Voorbeeldconfiguraties
 
-Elk voorbeeld is een paar criteria. Een criterium heeft filters, een **Overeenkomstvoorwaarde** (**Alle** of **Minstens één** van zijn filters), en acties: de status van de monitor wijzigen, een waarschuwing maken, een incident verklaren. Zet **Waarschuwing automatisch oplossen** (of **Incident automatisch oplossen**) aan onder **Meer velden** in de waarschuwing of het incident, zodat het tweede criterium oplost wat het eerste heeft geopend.
+Elk voorbeeld is een paar criteria. Een criterium heeft filters, een **Overeenkomstvoorwaarde** (**Alle** of **Minstens één** van zijn filters), en acties: de status van de monitor wijzigen, een waarschuwing maken, een incident melden. Zet **Waarschuwing automatisch oplossen** (of **Incident automatisch oplossen**) aan onder **Meer velden** in de waarschuwing of het incident, zodat het tweede criterium oplost wat het eerste heeft geopend.
 
 ### Voorbeeld 1: Een waarschuwing maken bij kritieke e-mails
 
@@ -221,7 +221,7 @@ Zet het kritieke criterium bovenaan: criteria worden van boven af getoetst, en h
 
 | Criterium | Filters | Overeenkomstvoorwaarde | Acties |
 | --- | --- | --- | --- |
-| Mislukte job | **Afzenderadres van e-mail** Gelijk aan `monitoring@legacy-system.com`; **E-mailonderwerp** Bevat `Failed` | **Alle** | De status op offline zetten; een incident verklaren |
+| Mislukte job | **Afzenderadres van e-mail** Gelijk aan `monitoring@legacy-system.com`; **E-mailonderwerp** Bevat `Failed` | **Alle** | De status op offline zetten; een incident melden |
 | Geslaagde job | **Afzenderadres van e-mail** Gelijk aan `monitoring@legacy-system.com`; **E-mailonderwerp** Bevat `Success` | **Alle** | De status op online zetten |
 
 ### Voorbeeld 3: Heartbeat-monitor (geen e-mail = waarschuwing)
@@ -242,9 +242,9 @@ Een criterium houdt telkens één incident open: zolang het openstaat, openen la
 
 Geef het criterium een filter dat overeenkomt met de e-mails waarvoor incidenten moeten worden geopend. Om alleen meldingen van uw eigen mensen aan te nemen, gebruikt u **Afzenderadres van e-mail** met **Eindigt op** en uw domein, bijvoorbeeld `@example.com`.
 
-### Het incident verklaren
+### Het incident melden
 
-Zet onder **Acties** de optie **Wanneer filters overeenkomen, verklaar een incident.** aan. Geef het incident de titel `{{emailSubject}}` en de beschrijving `{{emailBody}}`, zodat elk incident zegt wat er in zijn e-mail stond.
+Zet onder **Acties** de optie **Wanneer filters overeenkomen, meld een incident.** aan. Geef het incident de titel `{{emailSubject}}` en de beschrijving `{{emailBody}}`, zodat elk incident zegt wat er in zijn e-mail stond.
 
 ### De schakelaar aanzetten
 

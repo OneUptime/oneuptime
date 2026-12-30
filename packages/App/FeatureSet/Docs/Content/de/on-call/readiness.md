@@ -30,7 +30,7 @@ Ein Bearbeiter ist jede Person, die eine Bereitschaftsrichtlinie alarmieren kann
 
 | Status | Was er bedeutet |
 | --- | --- |
-| **Bereit** | Die Person hat eine verifizierte Methode auf einem Kanal, den das Projekt eingeschaltet hat, und eine funktionierende Regel für jeden Schweregrad, auf jedem Tab ihrer Bereitschaftsregeln. |
+| **Bereit** | Die Person hat eine verifizierte Methode auf einem Kanal, den das Projekt eingeschaltet hat, und eine funktionierende Regel für jeden Schweregrad, auf jedem Tab ihrer Seite „Wie ich erreichbar bin“. |
 | **Einrichtung erforderlich** | Die Person ist erreichbar, aber manche Schweregrade haben keine funktionierende Regel, oder die letzten Alarmierungen an eine ihrer Methoden wurden nicht zugestellt. Die Zeile zählt die Lücken oder sagt **Nicht zugestellt**. |
 | **Nicht erreichbar** | Nichts erreicht die Person: keine verifizierte Methode, jede verifizierte Methode liegt auf einem Kanal, den das Projekt ausgeschaltet hat, oder ihre letzten Alarmierungen wurden nicht zugestellt, oder sie ist kein Mitglied des Projekts. |
 

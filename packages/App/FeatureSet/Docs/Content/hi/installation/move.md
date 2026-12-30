@@ -99,7 +99,7 @@ sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres clickhouse
 
 ### नए सर्वर पर ClickHouse रीस्टोर करें
 
-ClickHouse का बैकअप उसके वॉल्यूम में कॉपी करें, उसका मालिक ClickHouse को बनाएँ, और उसे रीस्टोर करें:
+ClickHouse का बैकअप उसके वॉल्यूम में कॉपी करें, उसका स्वामी ClickHouse को बनाएँ, और उसे रीस्टोर करें:
 
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse mkdir -p /var/lib/clickhouse/backups
@@ -213,7 +213,7 @@ kubectl exec -n $NAMESPACE $POD -c postgresql -- rm /var/lib/postgresql/data/$DU
 
 ### Kubernetes पर ClickHouse रीस्टोर करें
 
-ClickHouse का बैकअप उसके पॉड में कॉपी करें, उसका मालिक ClickHouse को बनाएँ, उसे रीस्टोर करें, फिर कॉपी हटा दें:
+ClickHouse का बैकअप उसके पॉड में कॉपी करें, उसका स्वामी ClickHouse को बनाएँ, उसे रीस्टोर करें, फिर कॉपी हटा दें:
 
 ```bash
 CLICKHOUSE_POD=$RELEASE-clickhouse-shard0-0
@@ -346,7 +346,7 @@ OneUptime के PostgreSQL को ऐसे PostgreSQL पर ले जाए�
 :::steps
 ### डेटाबेस बनाएँ
 
-मैनेज्ड PostgreSQL पर OneUptime के लिए एक उपयोगकर्ता बनाएँ, और एक डेटाबेस जिसका मालिक वह हो। उपयोगकर्ता को डेटाबेस बनाने की अनुमति भी हो: `npm run restore` एक नए डेटाबेस में रीस्टोर करता है, फिर उसका नाम बदलता है।
+मैनेज्ड PostgreSQL पर OneUptime के लिए एक उपयोगकर्ता बनाएँ, और एक डेटाबेस जिसका स्वामी वह हो। उपयोगकर्ता को डेटाबेस बनाने की अनुमति भी हो: `npm run restore` एक नए डेटाबेस में रीस्टोर करता है, फिर उसका नाम बदलता है।
 
 ```sql
 CREATE USER oneuptime WITH PASSWORD '<password>' CREATEDB;
@@ -451,14 +451,14 @@ helm upgrade $RELEASE oneuptime/oneuptime -n $NAMESPACE --version $VERSION -f va
 | `REGISTER_PROBE_KEY` | `registerProbeKey` |
 | `GLOBAL_PROBE_1_KEY`, `GLOBAL_PROBE_1_NAME`, `GLOBAL_PROBE_1_DESCRIPTION` | `probes.one.key`, `probes.one.name`, `probes.one.description` |
 | `GLOBAL_RUNNER_KEY` | `globalRunner.key` |
-| `DATABASE_PASSWORD` | `postgresql.auth.postgresPassword`, or `externalPostgres.password` |
+| `DATABASE_PASSWORD` | `postgresql.auth.postgresPassword` या `externalPostgres.password` |
 | `POSTGRES_VERSION` | `postgresql.image.tag` |
 | `DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_USERNAME`, `DATABASE_NAME` | `externalPostgres.host`, `externalPostgres.port`, `externalPostgres.username`, `externalPostgres.database` |
 | `DATABASE_SSL_CA`, `DATABASE_SSL_CERT`, `DATABASE_SSL_KEY` | `externalPostgres.ssl.ca`, `externalPostgres.ssl.cert`, `externalPostgres.ssl.key` |
 | `DATABASE_SSL_ENABLED`, `DATABASE_SSL_REJECT_UNAUTHORIZED` | `externalPostgres.ssl.enabled`, `externalPostgres.ssl.verify` |
-| `CLICKHOUSE_PASSWORD` | `clickhouse.auth.password`, or `externalClickhouse.password` |
+| `CLICKHOUSE_PASSWORD` | `clickhouse.auth.password` या `externalClickhouse.password` |
 | `CLICKHOUSE_HOST`, `CLICKHOUSE_PORT`, `CLICKHOUSE_USER`, `CLICKHOUSE_DATABASE` | `externalClickhouse.host`, `externalClickhouse.port`, `externalClickhouse.username`, `externalClickhouse.database` |
-| `VALKEY_PASSWORD` | `valkey.auth.password`, or `externalValkey.password` |
+| `VALKEY_PASSWORD` | `valkey.auth.password` या `externalValkey.password` |
 | `VALKEY_HOST`, `VALKEY_PORT`, `VALKEY_USERNAME`, `VALKEY_DB` | `externalValkey.host`, `externalValkey.port`, `externalValkey.username`, `externalValkey.database` |
 | `VALKEY_TLS_ENABLED`, `VALKEY_TLS_CA` | `externalValkey.tls.enabled`, `externalValkey.tls.ca` |
 | Enterprise Edition का `APP_TAG`, या `IS_ENTERPRISE_EDITION` | `image.type: enterprise-edition` |
