@@ -57,7 +57,8 @@ export const DATA_ATTENTION_COPY: Readonly<
     icon: IconProp.Database,
     tone: AttentionTone.Danger,
     actionTitle: "Open Database",
-    caption: "Last tried {{time}}",
+    // Its time is that of the last collection that worked, as the Databases card says it.
+    caption: "Last collected {{time}}",
   },
   [DataAttentionKind.PipelineFailed]: {
     label: "Run Failed",
