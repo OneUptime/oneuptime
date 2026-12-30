@@ -148,7 +148,7 @@ En nivå når aldrig en annan produkt, och inte heller projektets inställningar
 - **AI / LLM, Inventarie och Formulär** har bara nivåerna Tittare och Administratör, eftersom en Projektmedlem inte ändrar något i dem.
 - **En nivå är en behörighet som alla andra.** Du kan begränsa den till några etiketter eller till ägda poster i tabellen med behörigheter, blockera den, lägga den i en anpassad roll eller ge den till en API-nyckel. Som med alla behörigheter kan du bara ge en nivå om du själv har den, om du inte är Projektägare.
 - **En nivå läser produktens poster, inte dess telemetri.** Ett team med `HostViewer` ser projektets värdar och behöver även `TelemetryViewer` för deras diagram.
-- **Nivåerna för Nätverk läser också namnen på projektets monitorstatusar och sonder.** En plats och en enhet visas med sin status, och en sond avsöker en enhet. Ingen av nivåerna ändrar dem.
+- **Monitorstatusar och sonder är gemensamma för hela projektet.** Varje medlem läser vad en status heter, precis som de läser etiketter. Den som får konfigurera något som en sond arbetar för, till exempel en nätverksenhet, ett vCenter eller en databas, väljer en av projektets sonder till det.
 
 ### Granulära behörigheter
 

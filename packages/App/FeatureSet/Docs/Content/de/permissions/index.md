@@ -148,7 +148,7 @@ Eine Stufe erreicht nie ein anderes Produkt und auch nicht die Einstellungen, Te
 - **KI / LLM, Inventar und Formulare** haben nur eine Betrachter- und eine Administratorstufe, weil ein Projektmitglied dort nichts ändert.
 - **Eine Stufe ist eine Berechtigung wie jede andere.** Sie können sie in der Tabelle der Berechtigungen auf einige Labels oder auf eigene Datensätze beschränken, sie sperren, in eine benutzerdefinierte Rolle aufnehmen oder einem API-Schlüssel geben. Eine Stufe können Sie wie jede Berechtigung nur vergeben, wenn Sie sie selbst haben, es sei denn, Sie sind Projektinhaber.
 - **Eine Stufe liest die Datensätze des Produkts, nicht seine Telemetrie.** Ein Team mit `HostViewer` sieht die Hosts des Projekts und braucht für deren Diagramme zusätzlich `TelemetryViewer`.
-- **Die Stufen von Netzwerk lesen auch die Namen der Monitorstatus und Sonden des Projekts.** Ein Standort und ein Gerät werden mit ihrem Status angezeigt, und eine Sonde fragt ein Gerät ab. Keine dieser Stufen ändert sie.
+- **Monitorstatus und Sonden gehören dem ganzen Projekt.** Jedes Mitglied liest, wie ein Status heißt, so wie es Labels liest. Wer etwas einrichten darf, für das eine Sonde arbeitet, etwa ein Netzwerkgerät, ein vCenter oder eine Datenbank, wählt dafür eine der Sonden des Projekts.
 
 ### Granulare Berechtigungen
 
