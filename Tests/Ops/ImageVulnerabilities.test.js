@@ -1205,7 +1205,7 @@ describe("the browsers that Playwright brings (#22176)", () => {
       "### ⚠️ 2 vulnerabilities in the browsers that Playwright brings, which do not stop this release",
     );
     expect(summary).toContain(
-      "A newer Firefox or Chromium fixes these (1 critical and 1 high). The browsers in browser-runner are Playwright's own builds: only a newer Playwright brings newer ones, and the image has the newest there is, 1.66.1. The gate fails on them once it does.",
+      "A newer Firefox or Chromium fixes these (1 critical and 1 high), but there is nothing to upgrade yet. The browsers in browser-runner are Playwright's own builds: only a newer Playwright brings newer ones, and the image has the newest there is, 1.66.1. Once there is one that does, the gate fails on these like on everything else.",
     );
     expect(summary).toContain("CVE-2027-1001");
     expect(summary).toContain("CVE-2027-1002");

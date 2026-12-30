@@ -1714,7 +1714,7 @@ function renderWaiting({ waiting, playwright }) {
   return [
     `### ⚠️ ${found} in the browsers that Playwright brings, which ${group.vulnerabilities === 1 ? "does" : "do"} not stop this release`,
     "",
-    `A newer Firefox or Chromium fixes these (${severityPhrase(group.severityCounts)}). The browsers in ${listOf(group.images)} are Playwright's own builds: ${whyTheyWait(playwright, "the image")}. The gate fails on them once it does.`,
+    `A newer Firefox or Chromium fixes these (${severityPhrase(group.severityCounts)}), but there is nothing to upgrade yet. The browsers in ${listOf(group.images)} are Playwright's own builds: ${whyTheyWait(playwright, "the image")}. Once there is one that does, the gate fails on these like on everything else.`,
     "",
     `<details><summary>What was found in them</summary>`,
     "",
