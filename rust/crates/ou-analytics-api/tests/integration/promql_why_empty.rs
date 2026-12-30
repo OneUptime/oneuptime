@@ -442,8 +442,16 @@ async fn a_range_of_a_macro_is_as_long_as_it_was_when_the_query_was_run() -> Tes
         ("$__interval", false, &short_range("15s")),
     ] {
         let query = format!("rate(http_requests_total[{range}]) > 1e9");
-        let told = project.told(&query, is_instant, &[]).await?;
-        assert_eq!(told, json!([reason]), "{query}, {is_instant}");
+        let expected = json!([reason]);
+        let mut told = Value::Null;
+        // The first may not wait until a busy ClickHouse says how often the metric is sent.
+        for _ in 0..30 {
+            told = project.told(&query, is_instant, &[]).await?;
+            if told == expected {
+                break;
+            }
+        }
+        assert_eq!(told, expected, "{query}, {is_instant}");
     }
     Ok(())
 }

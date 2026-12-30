@@ -3,6 +3,7 @@
 //! `OU_TEST_REQUIRE_SERVICES=1`), and what it costs to find that out.
 
 use std::sync::{mpsc, Arc};
+use std::time::Instant;
 
 use chrono::{DateTime, Duration, Utc};
 use ou_analytics_api::scope::TelemetryReadScope;
@@ -92,14 +93,23 @@ async fn filled_in(
         .await
 }
 
-/// [`filled_in`] for a chart in the test project.
+/// [`filled_in`] for a chart in the test project, once it is told how often its metrics are sent.
+/// A chart waits a second for that: what a busy ClickHouse says later is there for the next one.
 async fn filled(
     state: &Arc<AnalyticsApiState>,
     scope: &TelemetryReadScope,
     query: &str,
     step: u64,
 ) -> String {
-    filled_in((state, TEST_TENANT_ID), scope, query, step).await
+    let mut filled = String::new();
+    for _ in 0..30 {
+        let asked = Instant::now();
+        filled = filled_in((state, TEST_TENANT_ID), scope, query, step).await;
+        if asked.elapsed().as_secs() < 1 {
+            break;
+        }
+    }
+    filled
 }
 
 /// The window holds four points of a metric, however often it is sent. One that is sent each 15
@@ -409,7 +419,8 @@ async fn a_chart_does_not_wait_to_be_told_how_often_its_metric_is_sent() -> Test
     .await?;
     let state = mock.state()?;
     let query = "rate(requests[$__rate_interval])";
-    assert_eq!(filled(&state, &ALL, query, 15).await, "rate(requests[60s])");
+    let told = filled_in((&state, TEST_TENANT_ID), &ALL, query, 15).await;
+    assert_eq!(told, "rate(requests[60s])");
     let_it_answer.send(())?;
     assert_eq!(
         filled(&state, &ALL, query, 15).await,

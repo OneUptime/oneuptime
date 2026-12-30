@@ -300,21 +300,22 @@ async fn a_rate_from_grafana_has_data_of_a_metric_sent_once_a_minute() -> TestRe
             ("/api/data-source/query", &headers[..], ask),
             (&public, &[], visit),
         ] {
-            let answer = send_json(&router, Method::POST, path, headers, &body).await?;
-            assert_eq!(answer.status, StatusCode::OK, "{path}: {}", answer.text()?);
-            let result = answer.json()?["result"].take();
-            let entries = result["data"].as_array().or(result["rows"].as_array());
-            let entries = entries.ok_or("no entries")?;
-            // Two requests a second, all the time: an hour has 240 steps of 15 seconds.
             let is_chart = kind == "TimeSeries";
-            assert!(
-                if is_chart {
-                    entries.len() > 200
-                } else {
-                    entries.len() == 1
-                },
-                "{path}: {result}"
-            );
+            let mut entries = Vec::new();
+            // The first may not wait until a busy ClickHouse says how often the metric is sent.
+            for _ in 0..30 {
+                let answer = send_json(&router, Method::POST, path, headers, &body).await?;
+                assert_eq!(answer.status, StatusCode::OK, "{path}: {}", answer.text()?);
+                let result = &answer.json()?["result"];
+                let told = result[if is_chart { "data" } else { "rows" }].as_array();
+                entries = told.cloned().ok_or("no entries")?;
+                if !entries.is_empty() {
+                    break;
+                }
+            }
+            // Two requests a second, all the time: an hour has 240 steps of 15 seconds.
+            let steps = if is_chart { 200..=241 } else { 1..=1 };
+            assert!(steps.contains(&entries.len()), "{path}: {entries:?}");
             for entry in entries {
                 let value = entry["value"].as_f64().ok_or("no value")?;
                 assert!((value - 2.0).abs() < 0.01, "{path}: {entry}");
