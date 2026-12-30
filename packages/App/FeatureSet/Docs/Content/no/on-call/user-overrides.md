@@ -36,7 +36,7 @@ Når overstyringen slutter, er tilkallingene deres igjen. **Tidslinje for vaktpl
 :::steps
 ### Åpne overstyringene
 
-For å dekke for noen i én vaktplan åpner du siden **Overstyringer** for vaktplanen og klikker på **Legg til overstyring**. For å dekke for dem i alle vaktpolicyer går du til **Vakt → Tidsplaner → Brukeroverstyringer**; for å dekke for dem i én policy går du til policyens egen side **Brukeroverstyringer**, under **Avansert**. Klikk der på **Legg til Brukeroverstyring**.
+For å dekke for noen i én vaktplan åpner du siden **Overstyringer** for vaktplanen og klikker på **Legg til overstyring**. For å dekke for dem i alle vaktpolicyer går du til **Vakt → Vaktplaner → Brukeroverstyringer**; for å dekke for dem i én policy går du til policyens egen side **Brukeroverstyringer**, under **Avansert**. Klikk der på **Legg til Brukeroverstyring**.
 
 ### Si hvor den gjelder
 
@@ -78,7 +78,7 @@ For å hente noen tilbake før overstyringen slutter, klikker du på **Avslutt n
 | Lagt til under | Kort | Gjelder for |
 | --- | --- | --- |
 | **Overstyringer** for en vaktplan | **Overstyringer** | Bare den vaktplanen, uansett hvilke policyer som bruker den |
-| **Vakt → Tidsplaner → Brukeroverstyringer** | **Globale brukeroverstyringer** | Alle vaktpolicyer i prosjektet, i alle vaktplaner |
+| **Vakt → Vaktplaner → Brukeroverstyringer** | **Globale brukeroverstyringer** | Alle vaktpolicyer i prosjektet, i alle vaktplaner |
 | **Brukeroverstyringer** for en policy | **Brukeroverstyringer for vaktpolicyen** | Bare den policyen, i alle vaktplaner den bruker |
 
 En overstyring på en vaktplan hører til vaktplanen: alle policyer som bruker vaktplanen, følger overstyringen, også en som først begynner å bruke vaktplanen senere. Overstyringen endrer bare hvem som har vakt der, så en regel som nevner personen direkte, eller gjennom et team, tilkaller fortsatt personen. For å dekke én vakt i én vaktplan legger du til overstyringen der: en policys egen overstyring endrer alle vaktplanene policyen bruker.
@@ -100,7 +100,7 @@ Når noen forlater prosjektet, slettes hver overstyring som nevner dem og ikke h
 
 **Prosjekteier**, **Prosjektadministrator**, **Prosjektmedlem**, **Vaktadministrator** og **Vaktmedlem** kan legge til, redigere og slette overstyringer; **Leser** og **Vaktleser** kan se dem. I en egendefinert rolle heter tillatelsene **Create On-Call Policy User Override**, **Edit On-Call Policy User Override**, **Delete On-Call Policy User Override** og **Read On-Call Policy User Override**. På **Tidslinje for vaktplaner** ser bare folk som kan lese overstyringer, hvem sin vakt som dekkes.
 
-En overstyring på en vaktplan eller på en policy følger vaktplanens eller policyens omfang. Gi et team **Vaktmedlem** begrenset til det teamet eier, eller til etiketten sin, så legger medlemmene til, redigerer og sletter overstyringer bare på de vaktplanene og policyene. En global overstyring gjelder for alle policyer, også et annet teams, så å legge til, redigere eller slette en krever tillatelsen for overstyringer over hele prosjektet. Med en smalere tillatelse er **Legg til Brukeroverstyring**, **Rediger**, **Avslutt nå** og **Slett** under **Vakt → Tidsplaner → Brukeroverstyringer** låst og sier hvorfor. Siden **Overstyringer** for en vaktplan, **Hopp over til…** i lagene til vaktplanen, **Finn avløser** på de kommende vaktene dine og avløsningen i mobilappen tilbyr bare det du kan legge til overstyringer på: vaktplanen eller policyene som bruker den. Der du ikke kan på noen av dem, er de låst og sier hvorfor. Det samme gjelder for API-et: en overstyring som verken har en `onCallDutyPolicyScheduleId` eller en `onCallDutyPolicyId`, avvises for en tillatelse begrenset til etiketter eller til det et team eier.
+En overstyring på en vaktplan eller på en policy følger vaktplanens eller policyens omfang. Gi et team **Vaktmedlem** begrenset til det teamet eier, eller til etiketten sin, så legger medlemmene til, redigerer og sletter overstyringer bare på de vaktplanene og policyene. En global overstyring gjelder for alle policyer, også et annet teams, så å legge til, redigere eller slette en krever tillatelsen for overstyringer over hele prosjektet. Med en smalere tillatelse er **Legg til Brukeroverstyring**, **Rediger**, **Avslutt nå** og **Slett** under **Vakt → Vaktplaner → Brukeroverstyringer** låst og sier hvorfor. Siden **Overstyringer** for en vaktplan, **Hopp over til…** i lagene til vaktplanen, **Finn avløser** på de kommende vaktene dine og avløsningen i mobilappen tilbyr bare det du kan legge til overstyringer på: vaktplanen eller policyene som bruker den. Der du ikke kan på noen av dem, er de låst og sier hvorfor. Det samme gjelder for API-et: en overstyring som verken har en `onCallDutyPolicyScheduleId` eller en `onCallDutyPolicyId`, avvises for en tillatelse begrenset til etiketter eller til det et team eier.
 
 Vil du la et team ordne dekning bare blant sine egne folk, gir du det **Manage On-Call Policy User Overrides for Own Team**, direkte eller gjennom en egendefinert rolle. Medlemmene legger da til, redigerer og sletter overstyringer bare når personen som er borte og personen som dekker, hver for seg er i et av teamene deres som har fått denne tillatelsen; de andre teamene deres teller ikke. **Hvem er borte?** og **Hvem dekker?** viser bare folkene i de teamene og sier hvorfor, og **Rediger**, **Avslutt nå** og **Slett** er låst og sier hvorfor på en overstyring som nevner noen andre. **Hopp over til…** i lagene til en vaktplan er låst ved siden av alle andre og sier hvorfor, og mobilappen viser og låser på samme måte. For å se overstyringene trenger de fortsatt **Read On-Call Policy User Override**, eller en rolle som har den, som **Vaktleser**. API-et, Terraform og mobilappen holdes til samme regel; en API-nøkkel er ikke på noe team og når ingen med den. Den som også har **Vaktmedlem**, eller en annen tillatelse som når alle, begrenses ikke av den.
 
@@ -144,7 +144,7 @@ For å avslutte en pågående overstyring sender du `POST /api/on-call-duty-poli
 ## Feilsøking
 
 :::details Personen på ferie ble likevel tilkalt
-Sjekk hvor overstyringen gjelder. Er den for én vaktplan, dekker den bare vaktene deres i den vaktplanen; er den på en policys side **Brukeroverstyringer**, dekker den bare den policyen. Andre vaktplaner og policyer tilkaller dem da fortsatt: legg den til under **Vakt → Tidsplaner → Brukeroverstyringer** for å dekke for dem overalt. Sjekk også **Starter** og **Slutter**: tidene vises i din tidssone.
+Sjekk hvor overstyringen gjelder. Er den for én vaktplan, dekker den bare vaktene deres i den vaktplanen; er den på en policys side **Brukeroverstyringer**, dekker den bare den policyen. Andre vaktplaner og policyer tilkaller dem da fortsatt: legg den til under **Vakt → Vaktplaner → Brukeroverstyringer** for å dekke for dem overalt. Sjekk også **Starter** og **Slutter**: tidene vises i din tidssone.
 :::
 
 :::details Dekning i én vaktplan endret også en annen

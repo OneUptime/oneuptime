@@ -331,7 +331,9 @@ describe("a run's Execution Timeline", () => {
     expect(cellText(recordedTable, "Notification Sent To", item)).toBe(
       QUIET_DASH_TEXT,
     );
-    expect(cellText(recordedTable, "Schedule", item)).toBe(QUIET_DASH_TEXT);
+    expect(cellText(recordedTable, "Schedule (on-call schedule)", item)).toBe(
+      QUIET_DASH_TEXT,
+    );
   });
 
   describe("the words for a deleted level", () => {

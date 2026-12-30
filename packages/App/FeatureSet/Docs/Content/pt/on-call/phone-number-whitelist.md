@@ -31,6 +31,6 @@ Seus acionamentos vêm de números diferentes dos acima quando:
 
 :::cards
 - [Regras de escalonamento](/docs/on-call/escalation-rules): Como cada pessoa que um nível aciona é contatada, e em que ordem.
-- [Agendamentos de plantão](/docs/on-call/schedules): Decida quem está de plantão, e quando.
+- [Escalas de plantão](/docs/on-call/schedules): Decida quem está de plantão, e quando.
 - [Integração de SMS e voz do Twilio](/docs/self-hosted/twilio-integration): Use sua própria conta e seus próprios números do Twilio em uma instalação auto-hospedada.
 :::

@@ -41,7 +41,7 @@ const PROJECT_BLOCKED: string = translationKey(
   "This project has been blocked. Please contact your administrator.",
 );
 const POLICY_DELETED: string = translationKey(
-  "Execution stopped because the on-call duty policy was deleted.",
+  "Execution stopped because the on-call policy was deleted.",
 );
 const NOT_REACHED: string = translationKey("{{name}} could not be reached.");
 const RETURNED_HTTP: string = translationKey(
@@ -99,7 +99,6 @@ const SAID_AS_WRITTEN: ReadonlyArray<string> = [
   translationKey("Waiting for scheduled notification rules."),
   translationKey("Error occurred while paging the people this page names."),
   translationKey("On-call policy was deleted. Execution did not start."),
-  POLICY_DELETED,
 ];
 
 export const SERVER_LINES: ReadonlyArray<ServerLine> = [
@@ -111,6 +110,11 @@ export const SERVER_LINES: ReadonlyArray<ServerLine> = [
     says: [PROJECT_BLOCKED],
   },
   { line: PROJECT_BLOCKED_IN_OLDER_ROWS, says: [PROJECT_BLOCKED] },
+  // "On-call duty" is On-Call's older name: rows keep it, nobody reads it.
+  {
+    line: "Execution stopped because the on-call duty policy was deleted.",
+    says: [POLICY_DELETED],
+  },
   {
     line: "Stopped because the on-call duty policy was deleted.",
     says: [POLICY_DELETED],

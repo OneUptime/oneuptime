@@ -89,18 +89,28 @@ const LEGACY_PROJECT_USER_MODELS: Array<string> = [
 ];
 
 /*
- * BillingPaymentMethod is the one model where ProjectUser really does open
- * something, and it is deliberate and minimal.
- *
- * The dashboard shell counts this project's payment methods on boot to decide
- * whether to warn that billing is unconfigured; a refusal there is not a
- * missing warning but a PageError in place of the whole app, for exactly the
- * domain-scoped members #3305 is about. A count needs the table and the column
- * it filters on. ProjectUser reaches those two and nothing else - not the card,
- * not the provider ids, not who added it.
+ * Models of which every member reads a few columns, named here, and no other.
  */
-const BILLING_COUNT_MODEL: string = "BillingPaymentMethod";
-const BILLING_COUNT_COLUMNS: Array<string> = ["projectId"];
+const PARTLY_SHARED_MODELS: Record<string, Array<string>> = {
+  /*
+   * The dashboard shell counts this project's payment methods on boot to
+   * decide whether to warn that billing is unconfigured; a refusal there is
+   * not a missing warning but a PageError in place of the whole app, for
+   * exactly the domain-scoped members #3305 is about. A count needs the table
+   * and the column it filters on - not the card, not the provider ids, not who
+   * added it.
+   */
+  BillingPaymentMethod: ["projectId"],
+  /*
+   * What a status is called, its color, its place in the list and whether it
+   * is archived (#22222), with the project the list is filtered by: a network
+   * site is in one, a status page counts some as downtime, an incident gives
+   * one to its monitors, so nearly every product shows or picks one. What a
+   * status counts as, operational or offline, stays with the roles that could
+   * read it before.
+   */
+  MonitorStatus: ["color", "isArchived", "name", "priority", "projectId"],
+};
 
 /*
  * getColumnAccessControlForAllColumns mirrors the table's own lists onto these
@@ -174,7 +184,7 @@ describe("Project-shared resources", () => {
       [
         ...PROJECT_SHARED_MODELS,
         ...LEGACY_PROJECT_USER_MODELS,
-        BILLING_COUNT_MODEL,
+        ...Object.keys(PARTLY_SHARED_MODELS),
       ].sort(),
     );
   });
@@ -222,32 +232,37 @@ describe("Project-shared resources", () => {
     expect(noLongerLegacy.sort()).toEqual([]);
   });
 
-  test("ProjectUser reaches the payment-method count and nothing else", () => {
-    const modelType: ModelType | undefined = MODEL_TYPES.find(
-      (candidate: ModelType) => {
-        return modelName(candidate) === BILLING_COUNT_MODEL;
-      },
-    );
+  test.each(Object.entries(PARTLY_SHARED_MODELS))(
+    "ProjectUser reaches the columns listed for %s and nothing else",
+    (name: string, columns: Array<string>) => {
+      const modelType: ModelType | undefined = MODEL_TYPES.find(
+        (candidate: ModelType) => {
+          return modelName(candidate) === name;
+        },
+      );
 
-    expect(modelType).toBeDefined();
+      expect(modelType).toBeDefined();
 
-    const model: BaseModel = new modelType!();
+      const model: BaseModel = new modelType!();
 
-    expect(has(model.readRecordPermissions, Permission.ProjectUser)).toBe(true);
+      expect(has(model.readRecordPermissions, Permission.ProjectUser)).toBe(
+        true,
+      );
 
-    const reachable: Array<string> = columnAccessControls(model)
-      .filter(({ column, accessControl }: ColumnAccessControlEntry) => {
-        return (
-          !COLUMNS_THAT_MIRROR_THE_TABLE.includes(column) &&
-          has(accessControl.read, Permission.ProjectUser)
-        );
-      })
-      .map(({ column }: ColumnAccessControlEntry) => {
-        return column;
-      });
+      const reachable: Array<string> = columnAccessControls(model)
+        .filter(({ column, accessControl }: ColumnAccessControlEntry) => {
+          return (
+            !COLUMNS_THAT_MIRROR_THE_TABLE.includes(column) &&
+            has(accessControl.read, Permission.ProjectUser)
+          );
+        })
+        .map(({ column }: ColumnAccessControlEntry) => {
+          return column;
+        });
 
-    expect(reachable.sort()).toEqual(BILLING_COUNT_COLUMNS.slice().sort());
-  });
+      expect(reachable.sort()).toEqual(columns.slice().sort());
+    },
+  );
 
   /*
    * ProjectUser is a read grant and nothing else. If it ever reaches a create,

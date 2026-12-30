@@ -142,7 +142,8 @@ describe("the on-call schedule kind", () => {
 
   test("is listed under On-call schedules and tagged Schedule", () => {
     expect(SCHEDULES.groupTitle).toBe("On-call schedules");
-    expect(SCHEDULES.tag).toBe("Schedule");
+    // Drawn as "Schedule" in English: a key of its own, as a report has a schedule too.
+    expect(SCHEDULES.tag).toBe("Schedule (on-call schedule)");
     expect(SCHEDULES.unknownName).toBe("Unknown schedule");
   });
 

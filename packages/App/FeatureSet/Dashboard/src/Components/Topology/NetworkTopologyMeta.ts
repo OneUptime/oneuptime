@@ -545,7 +545,8 @@ export const TOPOLOGY_LEGEND: Array<TopologyLegendEntry> = [
     group: "Link",
     label: "Learned from FDB",
     swatch: "dashed-line",
-    color: LINK_STATE_COLORS.unknown,
+    // A learned link that is up is drawn as a healthy one, but dashed.
+    color: LINK_STATE_COLORS.healthy,
   },
 ];
 

@@ -1958,7 +1958,7 @@ Een proxy vóór OneUptime kan een eigen id meesturen in `X-Request-Id`, zodat z
 
 :::cards
 - [De server afmaken](/docs/installation/self-hosting-guide#de-server-afmaken): E-mail, dan sms en oproepen, elk met een test.
-- [Snelstart](/docs/introduction/quickstart): Uw eerste monitor, uw eerste dienstbeleid en uw eerste statuspagina.
+- [Snelstart](/docs/introduction/quickstart): Uw eerste monitor, uw eerste bereikbaarheidsbeleid en uw eerste statuspagina.
 - [OneUptime upgraden](/docs/installation/upgrading): Wat elke hoofdversie van u vraagt.
 - [Zelf gehoste architectuur](/docs/self-hosted/architecture): Hoe de onderdelen samenwerken.
 :::

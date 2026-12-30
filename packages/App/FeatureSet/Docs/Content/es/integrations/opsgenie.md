@@ -10,7 +10,7 @@ Envía los incidentes de OneUptime a [Opsgenie](https://www.atlassian.com/softwa
 :::
 
 > [!IMPORTANT]
-> Atlassian dejó de vender Opsgenie en junio de 2025 y pone fin a su soporte en abril de 2027. OneUptime también avisa a las personas, con políticas de guardia, calendarios y reglas de escalado. Para traer a tu equipo, consulta [Migrar desde Opsgenie](/docs/moving-to-oneuptime/opsgenie): una importación trae tus usuarios, tus equipos, tus calendarios y tus escalados.
+> Atlassian dejó de vender Opsgenie en junio de 2025 y pone fin a su soporte en abril de 2027. OneUptime también avisa a las personas, con políticas de guardia, programaciones y reglas de escalado. Para traer a tu equipo, consulta [Migrar desde Opsgenie](/docs/moving-to-oneuptime/opsgenie): una importación trae tus usuarios, tus equipos, tus programaciones y tus escalados.
 
 ## Cómo funciona
 
@@ -155,7 +155,7 @@ Comprueba que está activado: **Habilitado**, en la parte superior de su **Const
 ## Próximos pasos
 
 :::cards
-- [Migrar desde Opsgenie](/docs/moving-to-oneuptime/opsgenie): Trae a tu equipo, tus calendarios y tus escalados antes del fin de Opsgenie.
+- [Migrar desde Opsgenie](/docs/moving-to-oneuptime/opsgenie): Trae a tu equipo, tus programaciones y tus escalados antes del fin de Opsgenie.
 - [Reglas de escalado](/docs/on-call/escalation-rules): Avisa a las personas desde el propio OneUptime.
 - [PagerDuty](/docs/integrations/pagerduty): Los mismos dos flujos de trabajo para PagerDuty.
 - [Descripción general de integraciones](/docs/integrations/index): Los patrones detrás de cada integración.

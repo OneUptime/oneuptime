@@ -82,7 +82,7 @@ Ook de regels van een product hebben een eigen pagina, aan het eind van de menus
 
 ## Wat wordt vastgelegd
 
-Alles wat mensen in een project maken, wijzigen of verwijderen, wordt vastgelegd: monitoren, incidenten, waarschuwingen, statuspagina's, workflows en hun stappen, wachtrijen, dashboards, piketbeleid, teams en wie erin zit, API-sleutels en elke instelling. **Resourcetype** zegt waar een vermelding over gaat, bijvoorbeeld `Monitor`, `Workflow` of `Queue`.
+Alles wat mensen in een project maken, wijzigen of verwijderen, wordt vastgelegd: monitoren, incidenten, waarschuwingen, statuspagina's, workflows en hun stappen, wachtrijen, dashboards, bereikbaarheidsbeleid, teams en wie erin zit, API-sleutels en elke instelling. **Resourcetype** zegt waar een vermelding over gaat, bijvoorbeeld `Monitor`, `Workflow` of `Queue`.
 
 | Niet vastgelegd | Waarom |
 | --- | --- |

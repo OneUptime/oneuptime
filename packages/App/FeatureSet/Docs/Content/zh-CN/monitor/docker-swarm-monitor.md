@@ -226,5 +226,5 @@ Collector 读取的是它所在节点的 Docker 守护进程，所以只能看�
 - [Docker Swarm 代理](/docs/telemetry/docker-swarm): 安装和升级本监视器读取的代理。
 - [Docker 监控](/docs/monitor/docker-monitor): 监控单台 Docker 主机的容器。
 - [事件概览](/docs/incidents/index): 条件声明事件之后会发生什么。
-- [值班计划](/docs/on-call/schedules): 决定任务出问题时呼叫谁。
+- [值班排班](/docs/on-call/schedules): 决定任务出问题时呼叫谁。
 :::

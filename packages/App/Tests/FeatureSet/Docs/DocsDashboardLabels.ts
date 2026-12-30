@@ -351,6 +351,10 @@ export const LABELS_DRAWN_BY_OWN_KEY: Readonly<
     Call: "Call (phone call)",
     Push: "Push (push notification)",
   },
+  // What a responder is Reached via: an on-call schedule, by its own word.
+  "on-call/readiness": {
+    Schedule: "Schedule (on-call schedule)",
+  },
   /*
    * The answer "no" to what OneUptime proposes or has found, worded with
    * the verb of its Dismissed; the bare Dismiss puts a notice away, Hide in
@@ -373,6 +377,8 @@ export const LABELS_DRAWN_BY_OWN_KEY: Readonly<
   },
   "telemetry/cloud-costs": {
     Dismiss: "Dismiss (turn down)",
+    // Off-hours schedules, never On-Call's: the bare Schedules is those.
+    Schedules: "Schedules (off-hours schedules)",
   },
   "workspace-connections/video-calls": {
     Dismiss: "Dismiss (turn down)",

@@ -439,7 +439,7 @@ describe("the timeline where its columns do not fit", () => {
     ).toEqual([
       // Chips that name a channel say what they are by themselves.
       ["Notified Via", "alertSentToUser", false],
-      ["Schedule", "alertSentToUser", true],
+      ["Schedule (on-call schedule)", "alertSentToUser", true],
       ["Acknowledged At", "status", true],
     ]);
   });

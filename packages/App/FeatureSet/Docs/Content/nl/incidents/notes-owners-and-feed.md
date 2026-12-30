@@ -288,7 +288,7 @@ De geopende editor zegt altijd welke van de twee je schrijft. **Privé** en **Op
 De kop van de kaart heeft ook een menu **Acties**, zodat je kunt handelen zonder de tijdlijn te verlaten:
 
 - **Runbook uitvoeren** — start een [runbook](/docs/runbooks/index) voor dit incident.
-- **Bereikbaarheidsdienstbeleid uitvoeren** — roep op verzoek een beleid op, of meerdere tegelijk. Elk gekozen beleid roept zijn mensen op totdat een van hen antwoordt of het incident is opgelost, ook als iemand het incident al heeft bevestigd. Bij een opgelost incident staat het uit, en een gearchiveerd beleid, dat niemand oproept, wordt niet aangeboden. Zet **Als waarnemers oproepen** aan om de mensen van elk beleid in plaats daarvan op de hoogte te houden: hun antwoord zegt alleen dat ze de oproep hebben gezien, en het incident wordt niet bevestigd.
+- **Bereikbaarheidsbeleid uitvoeren** — roep op verzoek een beleid op, of meerdere tegelijk. Elk gekozen beleid roept zijn mensen op totdat een van hen antwoordt of het incident is opgelost, ook als iemand het incident al heeft bevestigd. Bij een opgelost incident staat het uit, en een gearchiveerd beleid, dat niemand oproept, wordt niet aangeboden. Zet **Als waarnemers oproepen** aan om de mensen van elk beleid in plaats daarvan op de hoogte te houden: hun antwoord zegt alleen dat ze de oproep hebben gezien, en het incident wordt niet bevestigd.
 
 Al het andere zit achter de knop **⋯** ernaast, dezelfde knop **Meer opties** die de kop van een tabelkaart heeft, zodat de kop zo weinig mogelijk knoppen toont:
 

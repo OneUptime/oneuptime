@@ -61,7 +61,7 @@ Klik in de tweede stap op **Telefoonnummer toevoegen**. Kies **Bestaand telefoon
 
 ### Voeg escalatieregels toe
 
-Klik in de derde stap op **Regels beheren**. Voeg een regel toe voor elk bereikbaarheidsschema of elke persoon die moet overgaan, in de volgorde waarin ze moeten overgaan. Zie [Escalatieregels](#escalatieregels).
+Klik in de derde stap op **Regels beheren**. Voeg een regel toe voor elk bereikbaarheidsrooster of elke persoon die moet overgaan, in de volgorde waarin ze moeten overgaan. Zie [Escalatieregels](#escalatieregels).
 
 ### Verifieer het nummer van elke engineer
 
@@ -75,7 +75,7 @@ Wanneer alle drie de stappen klaar zijn, wordt de kaart **Telefoonnummers en Twi
 ## Hoe een gesprek wordt gerouteerd
 
 1. Twilio stuurt het gesprek naar OneUptime, dat het **Begroetingsbericht** van het beleid voorleest.
-2. OneUptime laat de persoon overgaan die de eerste escalatieregel noemt: die persoon, of wie er op dat moment dienst heeft in het bereikbaarheidsschema van de regel, overrides van gebruikers inbegrepen. Diens telefoon toont het nummer van het beleid als beller.
+2. OneUptime laat de persoon overgaan die de eerste escalatieregel noemt: die persoon, of wie er op dat moment dienst heeft in het bereikbaarheidsrooster van de regel, overrides van gebruikers inbegrepen. Diens telefoon toont het nummer van het beleid als beller.
 3. Neemt die persoon op binnen de tijd **Overgaan gedurende** van de regel, dan wordt de beller doorverbonden, en het belogboek legt vast wie opnam.
 4. Zo niet, dan hoort de beller "Connecting you to the next available engineer.", en gaat de persoon van de volgende regel over.
 5. Na de laatste regel beslist het **Herhaalbeleid** van het beleid: **Opnieuw laten overgaan vanaf de eerste regel** laat elke regel opnieuw overgaan, zo vaak als het zegt, en **Gesprek beëindigen** niet. Daarna hoort de beller het **Bericht bij geen antwoord**, en eindigt het gesprek.
@@ -98,7 +98,7 @@ sequenceDiagram
     Twilio-->>Caller: Verbindt de<br/>beller door
 ```
 
-Een regel wordt overgeslagen, zonder iemand te laten overgaan, wanneer er op dit moment niemand voor kan worden gebeld: het schema ervan heeft niemand van dienst, de persoon heeft in dit project geen geverifieerd nummer, niet voor inkomende oproepen en ook niet voor bereikbaarheidsoproepen, of is geen lid van het project meer. Heeft geen enkele regel iemand om te laten overgaan, dan hoort de beller het **Bericht bij niemand beschikbaar**. Staat **Gesprekken aannemen** uit, dan beantwoordt een beleid elk gesprek met "Sorry, this service is currently disabled." en hangt op.
+Een regel wordt overgeslagen, zonder iemand te laten overgaan, wanneer er op dit moment niemand voor kan worden gebeld: het rooster ervan heeft niemand van dienst, de persoon heeft in dit project geen geverifieerd nummer, niet voor inkomende oproepen en ook niet voor bereikbaarheidsoproepen, of is geen lid van het project meer. Heeft geen enkele regel iemand om te laten overgaan, dan hoort de beller het **Bericht bij niemand beschikbaar**. Staat **Gesprekken aannemen** uit, dan beantwoordt een beleid elk gesprek met "Sorry, this service is currently disabled." en hangt op.
 
 OneUptime controleert de handtekening van Twilio bij elk verzoek met het Auth Token van de Twilio-configuratie, en weigert een verzoek dat het niet kan verifiëren.
 
@@ -109,7 +109,7 @@ OneUptime controleert de handtekening van Twilio bij elk verzoek met het Auth To
 
 Escalatieregels bepalen wie er wordt gebeld wanneer iemand het nummer van het beleid belt, van boven naar beneden in de lijst. Open het beleid, kies **Escalatieregels** in het zijmenu ervan en klik op **Escalatieregel toevoegen**. Een regel is één korte stap:
 
-- **Wie er gebeld wordt**: een bereikbaarheidsschema of één persoon. Een schema laat overgaan wie er dienst in heeft wanneer het gesprek binnenkomt. Personen zijn de leden van uw project.
+- **Wie er gebeld wordt**: een bereikbaarheidsrooster of één persoon. Een rooster laat overgaan wie er dienst in heeft wanneer het gesprek binnenkomt. Personen zijn de leden van uw project.
 - **Overgaan gedurende (in seconden)**: hoe lang de telefoon overgaat voordat het gesprek naar de volgende regel gaat. Het begint op 20 seconden, en Twilio accepteert 5 tot 600.
 - **Naam** en **Beschrijving** zijn optioneel, onder **Meer velden**. Een regel zonder naam staat in de lijst onder zijn plaats: **Level 1**, **Level 2**.
 
@@ -122,8 +122,8 @@ Bijvoorbeeld drie regels die twee rotaties proberen en daarna een leidinggevende
 
 | Niveau | Wie er gebeld wordt | Overgaan gedurende |
 | --- | --- | --- |
-| Level 1 | Primair bereikbaarheidsschema | 20 seconden |
-| Level 2 | Secundair bereikbaarheidsschema | 20 seconden |
+| Level 1 | Primair bereikbaarheidsrooster | 20 seconden |
+| Level 2 | Secundair bereikbaarheidsrooster | 20 seconden |
 | Level 3 | Engineering lead (één persoon) | 20 seconden |
 
 ## Telefoonnummers
@@ -255,7 +255,7 @@ De berichten van een beleid zijn de velden `greetingMessage`, `noAnswerMessage` 
 
 | Instelling | API-veld | Wat het bevat |
 | --- | --- | --- |
-| Wie er gebeld wordt | `onCallDutyPolicyScheduleId` of `userId` | Een van beide, nooit allebei: het schema waarvan de dienstdoende persoon wordt gebeld, of de persoon. |
+| Wie er gebeld wordt | `onCallDutyPolicyScheduleId` of `userId` | Een van beide, nooit allebei: het rooster waarvan de dienstdoende persoon wordt gebeld, of de persoon. |
 | Overgaan gedurende (in seconden) | `escalateAfterSeconds` | Hoe lang de telefoon overgaat voordat het gesprek verdergaat (standaard: 20; van 5 tot 600). |
 | Naam en Beschrijving | `name`, `description` | Optioneel. Een regel zonder naam staat in de lijst als Level 1, Level 2 enzovoort, naar zijn plaats in de lijst. |
 | Volgorde | `order` | Waar de regel in de lijst staat: regels worden van boven naar beneden gebeld. Een nieuwe regel zonder volgorde komt onderaan. |
@@ -269,7 +269,7 @@ De berichten van een beleid zijn de velden `greetingMessage`, `noAnswerMessage` 
 :::
 
 :::details Het gesprek wordt aangenomen, maar niemand wordt gebeld
-Het belogboek zegt **Mislukt**. Controleer of **Gesprekken aannemen** aan staat in de **Instellingen** van het beleid, of het bereikbaarheidsschema van elke regel nu iemand van dienst heeft, en of de mensen die de regels laten overgaan een geverifieerd nummer hebben onder **Gebruikersinstellingen** > **Oproepen en gesprekken** > **Inkomende telefoonnummers** of, voor bereikbaarheidsoproepen, onder **Gebruikersinstellingen** > **Meldingsmethoden**, in dit project. Regels bellen alleen leden van het project.
+Het belogboek zegt **Mislukt**. Controleer of **Gesprekken aannemen** aan staat in de **Instellingen** van het beleid, of het bereikbaarheidsrooster van elke regel nu iemand van dienst heeft, en of de mensen die de regels laten overgaan een geverifieerd nummer hebben onder **Gebruikersinstellingen** > **Oproepen en gesprekken** > **Inkomende telefoonnummers** of, voor bereikbaarheidsoproepen, onder **Gebruikersinstellingen** > **Meldingsmethoden**, in dit project. Regels bellen alleen leden van het project.
 :::
 
 :::details Een beller hing op, en het belogboek zegt dat pas een dag later
@@ -296,7 +296,7 @@ SMS moet aan staan voor het project. Op OneUptime Cloud betaalt een project zond
 
 :::cards
 - [Escalatieregels](/docs/on-call/escalation-rules): Hoe een bereikbaarheidsbeleid mensen oproept, niveau na niveau.
-- [Bereikbaarheidsschema's](/docs/on-call/schedules): Bouw de rotaties die uw regels laten overgaan.
+- [Bereikbaarheidsroosters](/docs/on-call/schedules): Bouw de rotaties die uw regels laten overgaan.
 - [Workflows](/docs/workflows/index): Reageer op gemiste oproepen: plaats ze in een kanaal of open een ticket.
 - [Twilio-integratie voor sms en spraak](/docs/self-hosted/twilio-integration): Stel Twilio in voor een zelfgehoste installatie.
 :::

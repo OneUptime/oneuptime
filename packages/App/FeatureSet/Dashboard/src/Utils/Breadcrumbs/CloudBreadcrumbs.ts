@@ -36,7 +36,7 @@ export function getCloudBreadcrumbs(path: string): Array<Link> | undefined {
     ...BuildBreadcrumbLinksByTitles(PageMap.CLOUD_SCHEDULES, [
       "Project",
       "Cloud",
-      "Schedules",
+      "Schedules (off-hours schedules)",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.CLOUD_BUDGETS, [
       "Project",

@@ -2219,7 +2219,7 @@
       "method": "GET",
       "path": "/api/global-config/setup-checklist",
       "callers": [
-        "packages/Common/UI/Utils/ServerSetupChecklist.ts"
+        "packages/Common/UI/Utils/ServerSetupChecklistRequest.ts"
       ]
     },
     {

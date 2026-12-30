@@ -29,12 +29,12 @@ flowchart TB
 
 ## Quem é acionado primeiro
 
-Ao criar uma política de plantão na página **Políticas de plantão**, o formulário pede o **Nome** dela e **Quem é acionado primeiro?**. A pergunta usa o mesmo seletor de **Notificar**: agendamentos de plantão, equipes e pessoas, quantos forem necessários. Quem você escolher vira a primeira regra de escalonamento da política, **Level 1**, que espera **30 minutos** por uma confirmação antes de acionar o próximo nível.
+Ao criar uma política de plantão na página **Políticas de plantão**, o formulário pede o **Nome** dela e **Quem é acionado primeiro?**. A pergunta usa o mesmo seletor de **Notificar**: escalas de plantão, equipes e pessoas, quantos forem necessários. Quem você escolher vira a primeira regra de escalonamento da política, **Level 1**, que espera **30 minutos** por uma confirmação antes de acionar o próximo nível.
 
 :::steps
 1. Vá em **Plantão** > **Políticas de plantão** e clique em **Criar política de plantão**.
 2. Digite um **Nome**.
-3. Em **Quem é acionado primeiro?**, clique em **Adicionar destinatário** e escolha os agendamentos de plantão, as equipes e as pessoas a acionar primeiro.
+3. Em **Quem é acionado primeiro?**, clique em **Adicionar destinatário** e escolha as escalas de plantão, as equipes e as pessoas a acionar primeiro.
 4. Clique em **Criar política de plantão**. A nova política abre depois na página **Regras de escalonamento** dela, onde você pode adicionar mais níveis.
 :::
 
@@ -49,12 +49,12 @@ Abra a política de plantão, escolha **Regras de escalonamento** no menu latera
 
 ### Escolha quem notificar
 
-Em **Notificar**, clique em **Adicionar destinatário**, pesquise e escolha quantos agendamentos de plantão, equipes e pessoas este nível deve acionar. Adicione pelo menos um.
+Em **Notificar**, clique em **Adicionar destinatário**, pesquise e escolha quantas escalas de plantão, equipes e pessoas este nível deve acionar. Adicione pelo menos um.
 
 | Destinatário | Quem é acionado quando o nível é executado |
 | --- | --- |
-| Um **agendamento de plantão** | Quem estiver de plantão nele quando o nível for executado, não uma pessoa fixa. |
-| O **Próximo da rotação** de um agendamento | A pessoa depois de quem estiver de plantão nele, da mesma rotação. Veja [Escalonar para a próxima pessoa da rotação](#escalonar-para-a-próxima-pessoa-da-rotação). |
+| Uma **escala de plantão** | Quem estiver de plantão nele quando o nível for executado, não uma pessoa fixa. |
+| O **Próximo da rotação** de uma escala | A pessoa depois de quem estiver de plantão nele, da mesma rotação. Veja [Escalonar para a próxima pessoa da rotação](#escalonar-para-a-próxima-pessoa-da-rotação). |
 | Uma **equipe** | Cada membro da equipe. |
 | Uma **pessoa** | Essa pessoa, diretamente. |
 
@@ -86,7 +86,7 @@ Quando um incidente ou alerta chega à política, **Level 1** aciona os destinat
 
 Um incidente, alerta ou episódio criado já confirmado ou resolvido — registrado depois do fato — não executa nenhuma de suas políticas: ninguém é acionado, e o feed dele informa isso, citando-as. Veja [Declarado já confirmado ou resolvido](/docs/incidents/declaring-incidents#declarado-já-confirmado-ou-resolvido).
 
-Um nível que não tem ninguém para acionar quando é alcançado é pulado na hora: o próximo nível é acionado imediatamente, sem esperar. É um nível sem destinatários, e um cujos destinatários não deixam ninguém para acionar naquele momento: uma equipe sem membros, um agendamento sem ninguém de plantão, ou pessoas ausentes sem ninguém para cobrir, que saíram do projeto ou que não podem ser contatadas de forma alguma. Quando nenhum nível tem alguém para acionar, a política para na hora e não se repete.
+Um nível que não tem ninguém para acionar quando é alcançado é pulado na hora: o próximo nível é acionado imediatamente, sem esperar. É um nível sem destinatários, e um cujos destinatários não deixam ninguém para acionar naquele momento: uma equipe sem membros, uma escala sem ninguém de plantão, ou pessoas ausentes sem ninguém para cobrir, que saíram do projeto ou que não podem ser contatadas de forma alguma. Quando nenhum nível tem alguém para acionar, a política para na hora e não se repete.
 
 Um nível do qual nenhum acionamento foi entregue também é pulado na hora. Quando a operadora, o serviço de push ou o serviço de e-mail informa que todos os acionamentos que um nível enviou falharam (um SMS não entregue, uma chamada que falhou, uma notificação push que o telefone nunca recebeu, um e-mail devolvido) e as pessoas que ele acionou não têm mais nada a enviar, o próximo nível é acionado imediatamente, sem cumprir a espera do nível. O feed do incidente ou do alerta diz isso. O nível espera como antes quando algum dos acionamentos dele ainda pode alcançar alguém:
 
@@ -122,7 +122,7 @@ flowchart TB
     rules --> methods["Os métodos de<br/>notificação dela"]
 ```
 
-Uma substituição de usuário em vigor para uma pessoa envia os acionamentos dela para quem a cobre. Uma que não nomeia ninguém para cobrir pula a pessoa: ela não é acionada, a execução da política informa que ela está ausente e até quando, e em um agendamento de plantão cada um dos turnos dela vai para a próxima pessoa da rotação. Veja [Substituições de usuário](/docs/on-call/user-overrides).
+Uma substituição de usuário em vigor para uma pessoa envia os acionamentos dela para quem a cobre. Uma que não nomeia ninguém para cobrir pula a pessoa: ela não é acionada, a execução da política informa que ela está ausente e até quando, e em uma escala de plantão cada um dos turnos dela vai para a próxima pessoa da rotação. Veja [Substituições de usuário](/docs/on-call/user-overrides).
 
 Toda mensagem é uma que o provedor aceita, então um acionamento sempre sai. Isto é o que cada canal leva:
 
@@ -193,31 +193,31 @@ No OneUptime Cloud, cada SMS, chamada, mensagem de WhatsApp e de Telegram é pag
 
 ## Escalonar para a próxima pessoa da rotação
 
-Um nível pode acionar a próxima pessoa da rotação de um agendamento de plantão: a pessoa depois de quem estiver de plantão nele. Assim, uma política pode acionar primeiro quem está de plantão, depois o backup dessa pessoa na mesma rotação e depois uma equipe ou um gerente, tudo a partir de um único agendamento.
+Um nível pode acionar a próxima pessoa da rotação de uma escala de plantão: a pessoa depois de quem estiver de plantão nele. Assim, uma política pode acionar primeiro quem está de plantão, depois o backup dessa pessoa na mesma rotação e depois uma equipe ou um gerente, tudo a partir de uma única escala.
 
 | Nível | Notificar | Quem é acionado |
 | --- | --- | --- |
-| **Level 1** | O agendamento Payments primary | Quem estiver de plantão nele, digamos Alex |
-| **Level 2** | O **Próximo da rotação** do mesmo agendamento | A pessoa depois de Alex na rotação, digamos Sam |
+| **Level 1** | A escala Payments primary | Quem estiver de plantão nele, digamos Alex |
+| **Level 2** | O **Próximo da rotação** da mesma escala | A pessoa depois de Alex na rotação, digamos Sam |
 | **Level 3** | A equipe Platform | Cada membro da equipe |
 
 :::steps
-1. Confirme que o primeiro nível da política, **Level 1**, notifica o agendamento de plantão.
-2. Clique em **Adicionar regra de escalonamento**, depois em **Adicionar destinatário**, e escolha o mesmo agendamento em **Próximo da rotação**. Defina **Acionado após (em minutos)** e clique em **Criar regra**.
+1. Confirme que o primeiro nível da política, **Level 1**, notifica a escala de plantão.
+2. Clique em **Adicionar regra de escalonamento**, depois em **Adicionar destinatário**, e escolha a mesma escala em **Próximo da rotação**. Defina **Acionado após (em minutos)** e clique em **Criar regra**.
 3. Adicione mais um nível para a equipe ou o gerente que deve saber em seguida.
 :::
 
-A próxima pessoa é definida quando o nível é executado, com base no agendamento como ele está nesse momento:
+A próxima pessoa é definida quando o nível é executado, com base na escala como ela está nesse momento:
 
 - É a pessoa depois de quem está de plantão, na ordem em que as pessoas da rotação se revezam. Depois da última pessoa vem a primeira de novo.
 - Pessoas ausentes são puladas, havendo ou não alguém que as cubra, assim como quem está de plantão no lugar de outra pessoa.
 - É sempre alguém da mesma rotação: com várias camadas, a camada de onde vem quem está de plantão. Uma rotação sem mais ninguém, ou com todos os outros ausentes, não tem próxima pessoa, e o nível não aciona ninguém ali e informa isso.
-- Quando ninguém está de plantão no agendamento, também não há próxima pessoa, e o nível não aciona ninguém ali.
+- Quando ninguém está de plantão na escala, também não há próxima pessoa, e o nível não aciona ninguém ali.
 
-A mensagem da execução no Slack e no Microsoft Teams, o feed do incidente e a **Linha do tempo de execução** dizem quem foi acionado como o próximo da rotação, e de qual agendamento: "Sam Lee (next in the Payments primary rotation)".
+A mensagem da execução no Slack e no Microsoft Teams, o feed do incidente e a **Linha do tempo de execução** dizem quem foi acionado como o próximo da rotação, e de qual escala: "Sam Lee (next in the Payments primary rotation)".
 
 > [!TIP]
-> Um agendamento basta: não há um segundo agendamento de backup para manter em sintonia com o primeiro, e as ausências que as pessoas dele registram valem para os dois níveis.
+> Uma escala basta: não há uma segunda escala de backup para manter em sintonia com a primeira, e as ausências que as pessoas dela registram valem para os dois níveis.
 
 ## Escalonar um acionamento
 
@@ -270,13 +270,13 @@ O cartão de cada regra tem **Editar regra** e um menu **⋯** com as outras aç
 
 ## Criar regras com a API ou o Terraform
 
-As regras de escalonamento são o recurso `/api/on-call-duty-policy-escalation-rule`; as pessoas, equipes e agendamentos que uma regra aciona são os recursos `/api/on-call-duty-policy-escalation-rule-user`, `-team` e `-schedule`.
+As regras de escalonamento são o recurso `/api/on-call-duty-policy-escalation-rule`; as pessoas, equipes e escalas que uma regra aciona são os recursos `/api/on-call-duty-policy-escalation-rule-user`, `-team` e `-schedule`.
 
 - Uma regra criada sem `name` recebe o nome do nível, como no painel: **Level 3** para uma regra que vira o terceiro nível da política.
 - `escalateAfterInMinutes` não tem padrão fora do painel. Uma regra criada sem ele não espera: o próximo nível é acionado assim que este é executado. Defina-o explicitamente — 30 é o que o painel sugere.
 - Uma regra criada com `onCallSchedules`, `teams` ou `users` (listas de IDs) nos `miscDataProps` recebe esses destinatários; é assim que o seletor **Notificar** do painel os envia. Uma regra criada sem eles não aciona ninguém até você adicionar destinatários pelos recursos acima.
-- Uma regra criada com `nextInRotationSchedules` (uma lista de IDs de agendamentos) nos `miscDataProps` aciona a próxima pessoa da rotação de cada um desses agendamentos. No recurso `-schedule`, uma linha com `pageNextInRotation` igual a `true` faz o mesmo; esse valor é definido quando a linha é criada.
-- Uma regra aciona cada pessoa, equipe e agendamento uma única vez, e um agendamento uma vez para cada forma como o aciona. Adicionar um destinatário que a regra já aciona, pelos recursos acima ou pelo Terraform, é recusado com um erro que nomeia o destinatário e a regra, e nada muda. Um ID que aparece duas vezes em uma lista de `miscDataProps` é adicionado uma vez.
+- Uma regra criada com `nextInRotationSchedules` (uma lista de IDs de escalas) nos `miscDataProps` aciona a próxima pessoa da rotação de cada uma dessas escalas. No recurso `-schedule`, uma linha com `pageNextInRotation` igual a `true` faz o mesmo; esse valor é definido quando a linha é criada.
+- Uma regra aciona cada pessoa, equipe e escala uma única vez, e uma escala uma vez para cada forma como o aciona. Adicionar um destinatário que a regra já aciona, pelos recursos acima ou pelo Terraform, é recusado com um erro que nomeia o destinatário e a regra, e nada muda. Um ID que aparece duas vezes em uma lista de `miscDataProps` é adicionado uma vez.
 - As regras com o nome do nível são renomeadas quando você move ou exclui regras no painel. Mudar `order` pela API ou pelo Terraform muda só a ordem.
 - Criar uma política de plantão em `/api/on-call-duty-policy` com `onCallSchedules`, `teams` ou `users` (listas de IDs) nos `miscDataProps` dá a ela a primeira regra de escalonamento, como faz o painel: **Level 1**, que os aciona, com um `escalateAfterInMinutes` de 30. Todo ID precisa pertencer ao projeto e quem chama precisa poder criar regras de escalonamento, senão a política não é criada. Uma política criada sem eles não tem regras, como antes; o recurso de política do Terraform não os envia.
 
@@ -299,7 +299,7 @@ curl -X POST https://oneuptime.com/api/on-call-duty-policy \
 ## Próximos passos
 
 :::cards
-- [Agendamentos de plantão](/docs/on-call/schedules): Monte as rotações que um nível aciona.
-- [Linha do tempo de plantões](/docs/on-call/schedule-timeline): Veja quem está de plantão em todos os agendamentos e encontre lacunas de cobertura.
+- [Escalas de plantão](/docs/on-call/schedules): Monte as rotações que um nível aciona.
+- [Linha do tempo de plantões](/docs/on-call/schedule-timeline): Veja quem está de plantão em todas as escalas e encontre lacunas de cobertura.
 - [Política de chamadas recebidas](/docs/on-call/incoming-call-policy): Deixe quem liga falar com a pessoa de plantão por telefone.
 :::

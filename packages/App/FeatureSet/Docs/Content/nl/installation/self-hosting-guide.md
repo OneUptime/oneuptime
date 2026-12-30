@@ -6,7 +6,7 @@ Volg deze pagina van boven naar beneden om van een lege server naar uw eigen One
 - [OneUptime installeren](#oneuptime-installeren): Docker Compose op één server, of de Helm-chart op Kubernetes.
 - [De server afmaken](#de-server-afmaken): E-mail, dan sms en oproepen, elk met een test.
 - [Uw installatie controleren](#uw-installatie-controleren): Eén opdracht die zegt wat er mis is.
-- [Snelstart](/docs/introduction/quickstart): Uw eerste monitor, uw eerste dienstbeleid en uw eerste statuspagina.
+- [Snelstart](/docs/introduction/quickstart): Uw eerste monitor, uw eerste bereikbaarheidsbeleid en uw eerste statuspagina.
 :::
 
 ## Wat u nodig hebt
@@ -153,7 +153,7 @@ Download het diagnosescript van de chart van uw OneUptime en voer het uit tegen 
 
 ## Iets bewaken en gealarmeerd worden
 
-Uw server kan nu e-mails versturen en mensen alarmeren. De [Snelstart](/docs/introduction/quickstart) gaat verder in het product: een monitor voor uw website, een dienstbeleid dat u alarmeert als die uitvalt, en een statuspagina, in ongeveer vijftien minuten. Het laatste deel meldt een testincident, zodat u de alarmering ziet aankomen.
+Uw server kan nu e-mails versturen en mensen alarmeren. De [Snelstart](/docs/introduction/quickstart) gaat verder in het product: een monitor voor uw website, een bereikbaarheidsbeleid dat u alarmeert als die uitvalt, en een statuspagina, in ongeveer vijftien minuten. Het laatste deel meldt een testincident, zodat u de alarmering ziet aankomen.
 
 ## Problemen oplossen
 
@@ -172,7 +172,7 @@ Let's Encrypt heeft de poorten 80 en 443 nodig, bereikbaar vanaf internet, en uw
 ## Volgende stappen
 
 :::cards
-- [Snelstart](/docs/introduction/quickstart): Een monitor, een dienstbeleid en een statuspagina in vijftien minuten.
+- [Snelstart](/docs/introduction/quickstart): Een monitor, een bereikbaarheidsbeleid en een statuspagina in vijftien minuten.
 - [Docker Compose](/docs/installation/docker-compose): Uw eigen proxy, back-ups, updates en de checklist voor productie.
 - [Kubernetes en Helm](/docs/installation/kubernetes): Een back-up maken van een Kubernetes-installatie en de sleutels bewaren.
 - [Upgraden](/docs/installation/upgrading): Naar een nieuwe release overstappen, één hoofdversie tegelijk.

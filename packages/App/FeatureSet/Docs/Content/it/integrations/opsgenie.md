@@ -10,7 +10,7 @@ Invia gli incidenti di OneUptime a [Opsgenie](https://www.atlassian.com/software
 :::
 
 > [!IMPORTANT]
-> Atlassian ha smesso di vendere Opsgenie a giugno 2025 e ne termina il supporto ad aprile 2027. Anche OneUptime chiama le persone, con policy di reperibilità, turni e regole di escalation. Per portare qui il tuo team, vedi [Migrare da Opsgenie](/docs/moving-to-oneuptime/opsgenie): un'importazione porta qui i tuoi utenti, i team, i turni e le escalation.
+> Atlassian ha smesso di vendere Opsgenie a giugno 2025 e ne termina il supporto ad aprile 2027. Anche OneUptime chiama le persone, con policy di reperibilità, pianificazioni e regole di escalation. Per portare qui il tuo team, vedi [Migrare da Opsgenie](/docs/moving-to-oneuptime/opsgenie): un'importazione porta qui i tuoi utenti, i team, le pianificazioni e le escalation.
 
 ## Come funziona
 
@@ -155,7 +155,7 @@ Verifica che sia attivo: **Abilitato**, in cima al suo **Costruttore**. Poi apri
 ## Prossimi passi
 
 :::cards
-- [Migrare da Opsgenie](/docs/moving-to-oneuptime/opsgenie): Porta qui il tuo team, i turni e le escalation prima della fine di Opsgenie.
+- [Migrare da Opsgenie](/docs/moving-to-oneuptime/opsgenie): Porta qui il tuo team, le pianificazioni e le escalation prima della fine di Opsgenie.
 - [Regole di escalation](/docs/on-call/escalation-rules): Chiama le persone direttamente da OneUptime.
 - [PagerDuty](/docs/integrations/pagerduty): Gli stessi due flussi di lavoro per PagerDuty.
 - [Panoramica delle integrazioni](/docs/integrations/index): Gli schemi dietro ogni integrazione.

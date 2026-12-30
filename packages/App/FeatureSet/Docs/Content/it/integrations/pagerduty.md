@@ -10,7 +10,7 @@ Invia gli incidenti di OneUptime a [PagerDuty](https://www.pagerduty.com). Un fl
 :::
 
 > [!TIP]
-> Anche OneUptime chiama le persone, con policy di reperibilità, turni e regole di escalation. Per portare il tuo team fuori da PagerDuty, vedi [Migrare da PagerDuty](/docs/moving-to-oneuptime/pagerduty): un'importazione porta qui i tuoi utenti, i turni e le policy di escalation.
+> Anche OneUptime chiama le persone, con policy di reperibilità, pianificazioni e regole di escalation. Per portare il tuo team fuori da PagerDuty, vedi [Migrare da PagerDuty](/docs/moving-to-oneuptime/pagerduty): un'importazione porta qui i tuoi utenti, le pianificazioni e le policy di escalation.
 
 ## Come funziona
 
@@ -156,7 +156,7 @@ Un riferimento che non si risolve viene inviato così com'è scritto, parentesi 
 ## Prossimi passi
 
 :::cards
-- [Migrare da PagerDuty](/docs/moving-to-oneuptime/pagerduty): Porta qui il tuo team, i turni e le policy di escalation.
+- [Migrare da PagerDuty](/docs/moving-to-oneuptime/pagerduty): Porta qui il tuo team, le pianificazioni e le policy di escalation.
 - [Regole di escalation](/docs/on-call/escalation-rules): Chiama le persone direttamente da OneUptime.
 - [Opsgenie](/docs/integrations/opsgenie): Gli stessi due flussi di lavoro per Opsgenie.
 - [Panoramica delle integrazioni](/docs/integrations/index): Gli schemi dietro ogni integrazione.

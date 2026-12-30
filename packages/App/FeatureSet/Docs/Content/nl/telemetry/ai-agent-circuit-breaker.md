@@ -52,7 +52,7 @@ Uitgaven zijn het zekerste teken van een op hol geslagen agent. Een budget telt 
 
 Filter op de ID, niet op de naam: een budget hernoemen hernoemt zijn reeks, en een monitor die op de oude naam filtert, zou ongemerkt niets meer vinden. Houd het tijdsbereik op 30 minuten: een budget publiceert elke 15 minuten één punt, dus een korter bereik vindt niets tussen twee punten en de waarschuwing gaat steeds open en dicht.
 
-Een tweede criterium op `80` met een lagere ernst, toegevoegd met **Bewerken als eigen criteria**, waarschuwt eerst een mens, via het dienstbeleid van de waarschuwing, voordat de circuit breaker bij `100` afgaat.
+Een tweede criterium op `80` met een lagere ernst, toegevoegd met **Bewerken als eigen criteria**, waarschuwt eerst een mens, via het bereikbaarheidsbeleid van de waarschuwing, voordat de circuit breaker bij `100` afgaat.
 
 ### Een luswaarschuwing
 
