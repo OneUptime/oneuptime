@@ -273,8 +273,8 @@ describe("the cluster side menu's AI section", () => {
     );
   });
 
-  // AI → Logs has the list icon; Telemetry → Logs keeps the logs icon.
-  test("the QueueList is used only by AI → Logs", () => {
+  // What AI did here has the bolt, as in every AI section (#22184).
+  test("the bolt is used only by AI → Activity", () => {
     const source: string = fs.readFileSync(
       path.resolve(
         __dirname,
@@ -282,14 +282,14 @@ describe("the cluster side menu's AI section", () => {
       ),
       "utf8",
     );
-    expect(source.match(/IconProp\.QueueList/g)).toHaveLength(1);
-    const listAt: number = source.indexOf("IconProp.QueueList");
+    expect(source.match(/IconProp\.Bolt\b/g)).toHaveLength(1);
+    const boltAt: number = source.indexOf("IconProp.Bolt");
     const logsRouteAt: number = source.lastIndexOf(
       "KUBERNETES_CLUSTER_VIEW_AI_LOGS",
-      listAt,
+      boltAt,
     );
     expect(logsRouteAt).toBeGreaterThan(-1);
-    expect(source.slice(logsRouteAt, listAt)).not.toContain("SideMenuItem");
+    expect(source.slice(logsRouteAt, boltAt)).not.toContain("SideMenuItem");
   });
 });
 
