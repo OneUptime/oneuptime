@@ -432,7 +432,7 @@ jobs:
           docker run -d --name ou-test-clickhouse -p 127.0.0.1:8123:8123 \
             -e CLICKHOUSE_PASSWORD=password -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 \
             -v "$GITHUB_WORKSPACE/Clickhouse/config.d/cluster.xml:/etc/clickhouse-server/config.d/cluster.xml:ro" \
-            mirror.gcr.io/clickhouse/clickhouse-server:26.7.38.18
+            mirror.gcr.io/clickhouse/clickhouse-server:26.8.80.15
           docker run -d --name ou-test-valkey -p 127.0.0.1:6379:6379 \
             mirror.gcr.io/valkey/valkey:9.1-alpine
 
@@ -1070,7 +1070,7 @@ jobs:
           docker run -d --name ou-test-clickhouse -p 127.0.0.1:8123:8123 \
             -e CLICKHOUSE_PASSWORD=password -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 \
             -v "$GITHUB_WORKSPACE/Clickhouse/config.d/cluster.xml:/etc/clickhouse-server/config.d/cluster.xml:ro" \
-            mirror.gcr.io/clickhouse/clickhouse-server:26.7.38.18
+            mirror.gcr.io/clickhouse/clickhouse-server:26.8.80.15
           docker run -d --name ou-test-valkey -p 127.0.0.1:6379:6379 \
             mirror.gcr.io/valkey/valkey:9.1-alpine
 
@@ -1172,8 +1172,13 @@ jobs:
   # that system builds (cfg(windows), cfg(target_os = "macos")) is too; its
   # other architecture is compiled. On Linux those are the static programs of
   # the packages, whose allocator is C code that musl-gcc compiles (#22069).
+  #
+  # The CLI (rust/bins/oneuptime-cli) is published for the same systems but
+  # FreeBSD, by release.yml's oneuptime-cli-build, and checked as the agent is:
+  # 19.0.0's did not compile for Windows, and only its release run said so. Its
+  # tests run against the whole server, so they are Linux's alone.
   agent-platforms:
-    name: Rust Agent (${{ matrix.target }})
+    name: Rust Agent and CLI (${{ matrix.target }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
@@ -1183,24 +1188,31 @@ jobs:
           - target: x86_64-pc-windows-msvc
             runner: windows-latest
             lint: "true"
+            cli: "true"
           - target: aarch64-pc-windows-msvc
             runner: windows-latest
             lint: "false"
+            cli: "true"
           - target: aarch64-apple-darwin
             runner: macos-latest
             lint: "true"
+            cli: "true"
           - target: x86_64-apple-darwin
             runner: macos-latest
             lint: "false"
+            cli: "true"
           - target: x86_64-unknown-freebsd
             runner: ubuntu-latest
             lint: "true"
+            cli: "false"
           - target: x86_64-unknown-linux-musl
             runner: ubuntu-latest
             lint: "true"
+            cli: "true"
           - target: aarch64-unknown-linux-musl
             runner: ubuntu-24.04-arm
             lint: "false"
+            cli: "true"
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
@@ -1293,6 +1305,20 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
         run: cargo check --locked -p oneuptime-agent --target "$TARGET"
+
+      - name: Lint the CLI
+        if: matrix.cli == 'true' && matrix.lint == 'true'
+        working-directory: rust
+        env:
+          TARGET: ${{ matrix.target }}
+        run: cargo clippy --locked -p oneuptime-cli --target "$TARGET" -- -D warnings
+
+      - name: Compile the CLI
+        if: matrix.cli == 'true' && matrix.lint != 'true'
+        working-directory: rust
+        env:
+          TARGET: ${{ matrix.target }}
+        run: cargo check --locked -p oneuptime-cli --target "$TARGET"
 
       # The Linux packages and the images hold this program, and in it musl,
       # which looks names up, starts programs and words errors in its own way.

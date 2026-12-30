@@ -193,6 +193,9 @@ winget show --id OneUptime.InfrastructureAgent --versions
   resource command policy the resource and host AI agents enforce, and
   `ou-command-redaction` the redaction of what their commands print), so a
   crate that builds on Linux alone stays out of it (#14564).
+  It compiles the CLI the same way, for every target but FreeBSD. The CLI does
+  share a crate with the server, `ou-ops`: what only Unix has goes into its
+  `modes.rs`, beside what Windows does instead.
 - The "Infrastructure Agent Service Test" workflow
   (`.github/workflows/test.infrastructure-agent-service.yaml`) runs the agent
   as a system service on each system it is published for, reporting to a

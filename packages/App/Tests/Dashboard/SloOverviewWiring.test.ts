@@ -108,6 +108,23 @@ function getOverviewModules(): Map<string, string> {
 
 const OVERVIEW_MODULES: Map<string, string> = getOverviewModules();
 
+const TYPESCRIPT_FILE: RegExp = /\.tsx?$/;
+
+// Every TypeScript file of the Dashboard.
+function getDashboardSources(directory: string = DASHBOARD_SRC): Array<string> {
+  return fs
+    .readdirSync(directory, { withFileTypes: true })
+    .flatMap((entry: fs.Dirent): Array<string> => {
+      const entryPath: string = path.join(directory, entry.name);
+
+      if (entry.isDirectory()) {
+        return getDashboardSources(entryPath);
+      }
+
+      return TYPESCRIPT_FILE.test(entry.name) ? [entryPath] : [];
+    });
+}
+
 function getModuleCode(moduleName: string): string {
   const code: string | undefined = OVERVIEW_MODULES.get(moduleName);
 
@@ -142,20 +159,11 @@ describe("SLO overview page composition", () => {
     }
   });
 
-  test("omits configuration and monitors cards while retaining the monitor count and setup flow", () => {
-    for (const component of [
-      "SloConfigurationSummaryCard",
-      "SloMonitorsSummaryCard",
-    ]) {
-      expect(INDEX_CODE).not.toContain(component);
-      expect(OVERVIEW_MODULES.has(component)).toBe(false);
-    }
-
-    // The concise monitor count and the new-SLO setup flow still belong here.
+  test("says how many monitors it has, and leaves the list of them to its own page", () => {
     expect(INDEX_CODE).toMatch(
       /<SloOverviewHero[^>]*monitorCount=\{monitorIds\.length\}/,
     );
-    expect(INDEX_CODE).toContain("<SloOverviewGettingStartedCard");
+    expect(INDEX_CODE).not.toContain("ModelTable");
   });
 
   test("keeps the notice banner's pinned props", () => {
@@ -249,6 +257,42 @@ describe("SLO overview page composition", () => {
     });
 
     expect(columns).toEqual(["name", "description", "labels"]);
+  });
+});
+
+/*
+ * A card the page stops drawing keeps compiling, keeps its tests green and
+ * keeps its sentences in every language: the overview's Configuration and
+ * Monitors cards stood here for three months after it dropped them (#22171).
+ */
+describe("the SLO's components", () => {
+  test("hold none that no page and no other component uses", () => {
+    const used: Set<string> = new Set();
+
+    for (const file of getDashboardSources()) {
+      const isBesideThem: boolean = path.dirname(file) === SLO_COMPONENTS_DIR;
+
+      for (const match of fs
+        .readFileSync(file, "utf8")
+        .matchAll(/from "(\.\/|[^"]*\/Slo\/)([A-Za-z]+)"/g)) {
+        if (isBesideThem === (match[1] === "./")) {
+          used.add(match[2]!);
+        }
+      }
+    }
+
+    const unused: Array<string> = fs
+      .readdirSync(SLO_COMPONENTS_DIR)
+      .map((file: string): string => {
+        return path.parse(file).name;
+      })
+      .filter((moduleName: string): boolean => {
+        return !used.has(moduleName);
+      });
+
+    // The walk read the Dashboard: a card only the page draws is among them.
+    expect(used.has("SloKpiStrip")).toBe(true);
+    expect(unused).toEqual([]);
   });
 });
 

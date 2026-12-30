@@ -778,9 +778,11 @@ async fn send_server_test_push(
         ),
     };
     let subject = vapid_subject(&EnvSource::from_process_env().unwrap_or_default());
-    // As for a page: only to the push services of the browsers, unless private addresses may be
-    // reached.
-    let only_push_services = !state.webhook_ssrf_policy.allow_private_networks;
+    // As for a page: only to the push services of the browsers' makers.
+    #[cfg(any(test, feature = "testkit"))]
+    let only_push_services = !state.pushes_browsers_anywhere;
+    #[cfg(not(any(test, feature = "testkit")))]
+    let only_push_services = true;
     let (expo_client, vapid_keys) = (&expo_client, vapid_keys.as_ref());
     let subject = subject.as_str();
     let sends = devices.iter().map(|device| async move {

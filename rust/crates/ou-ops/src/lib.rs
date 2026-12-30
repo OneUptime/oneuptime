@@ -29,6 +29,7 @@ pub mod install;
 mod is_up;
 pub mod memory_budget;
 pub mod migration_sql;
+mod modes;
 mod node_queues;
 pub mod offsite;
 pub mod postgres;

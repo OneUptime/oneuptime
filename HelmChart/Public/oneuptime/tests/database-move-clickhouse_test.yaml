@@ -497,7 +497,7 @@ tests:
                   spec:
                     containers:
                       - name: clickhouse
-                        image: clickhouse/clickhouse-server:26.7.38.18
+                        image: clickhouse/clickhouse-server:26.8.80.15
               volumeClaimTemplates:
                 - name: data-volume-template
                   spec:
@@ -512,11 +512,11 @@ tests:
     set:
       clickhouseOperator.altinity.enabled: true
       clickhouseOperator.altinity.cluster.replicasCount: 2
-      clickhouseOperator.altinity.image.tag: "26.8.1.1"
+      clickhouseOperator.altinity.image.tag: "26.8.99.1"
     template: templates/database-layout-guard.yaml
     asserts:
       - failedTemplate:
-          errorMessage: "clickhouseOperator.altinity.migrateFrom is removed, so this upgrade takes the ClickHouseInstallation ou-clickhouse-altinity, which the cutover made, into the release as it runs, and Helm does not change an object it takes over: what this upgrade's values change in it would never reach it (replicasCount 1 there, 2 in this upgrade; image clickhouse/clickhouse-server:26.7.38.18 there, clickhouse/clickhouse-server:26.8.1.1 in this upgrade). Finish the move with the values the cutover ran with, changing nothing else, and change these in the upgrade after it, which applies them like any other change."
+          errorMessage: "clickhouseOperator.altinity.migrateFrom is removed, so this upgrade takes the ClickHouseInstallation ou-clickhouse-altinity, which the cutover made, into the release as it runs, and Helm does not change an object it takes over: what this upgrade's values change in it would never reach it (replicasCount 1 there, 2 in this upgrade; image clickhouse/clickhouse-server:26.8.80.15 there, clickhouse/clickhouse-server:26.8.99.1 in this upgrade). Finish the move with the values the cutover ran with, changing nothing else, and change these in the upgrade after it, which applies them like any other change."
 
   - it: lets the upgrade that finishes the switch through when it changes nothing in the installation
     kubernetesProvider:
@@ -568,7 +568,7 @@ tests:
                   spec:
                     containers:
                       - name: clickhouse
-                        image: clickhouse/clickhouse-server:26.7.38.18
+                        image: clickhouse/clickhouse-server:26.8.80.15
               volumeClaimTemplates:
                 - name: data-volume-template
                   spec:

@@ -97,7 +97,6 @@ export interface CommentRequest {
 /* eslint-disable react/no-unused-prop-types */
 export interface ComponentProps {
   session: DocumentSyncSession;
-  user: { name: string; color: string };
   isEditable: boolean;
   ariaLabel: string;
   placeholder: string;
@@ -230,7 +229,13 @@ const CollaborativeEditor: FunctionComponent<ComponentProps> = (
       extensions: buildCollaborativeEditorExtensions({
         document: props.session.document,
         awareness: props.session.awareness,
-        user: props.user,
+        /*
+         * The session's own person, whole. The editor writes its user over
+         * theirs in the awareness as it is made, while the page is drawn:
+         * anything else there loses who the reader is, and changes the page
+         * in the middle of its drawing (#22165).
+         */
+        user: props.session.person,
         placeholder:
           translator.translateText(props.placeholder) || props.placeholder,
         mentionStore: mentionStore,

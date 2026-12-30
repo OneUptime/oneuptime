@@ -12,7 +12,6 @@ import {
   getRollingWindowFillFraction,
   getSliDeltaPercentagePoints,
   getSliDeltaText,
-  getSloAllowedDowntime,
   getSloBudgetBarGeometry,
   getSloBudgetRunway,
   getSloChartBucketSeconds,
@@ -20,7 +19,6 @@ import {
   getSloIdealBurnPoints,
   isBurnRateAtOrAboveThreshold,
   isSliBelowTarget,
-  SloAllowedDowntime,
   SloBudgetBarGeometry,
   SloBudgetRunway,
   SloBudgetRunwayData,
@@ -891,108 +889,6 @@ describe("burn rate thresholds", () => {
     expect(isBurnRateAtOrAboveThreshold({ burnRate: 5, threshold: 0 })).toBe(
       false,
     );
-  });
-});
-
-describe("getSloAllowedDowntime", () => {
-  test("restates a rolling target as downtime per window", () => {
-    const allowed: SloAllowedDowntime | null = getSloAllowedDowntime({
-      targetPercentage: 99.9,
-      windowType: SloWindowType.Rolling,
-      windowDays: 30,
-      now: NOW,
-    });
-
-    expect(allowed!.seconds).toBeCloseTo(2592, 6);
-    expect(allowed!.periodText).toBe("per rolling 30\u00A0days");
-  });
-
-  test("singular day, and the 30-day default", () => {
-    expect(
-      getSloAllowedDowntime({
-        targetPercentage: 75,
-        windowDays: 1,
-        now: NOW,
-      })!.periodText,
-    ).toBe("per rolling 1\u00A0day");
-
-    expect(
-      getSloAllowedDowntime({
-        targetPercentage: 75,
-        windowDays: null,
-        now: NOW,
-      })!.seconds,
-    ).toBe(0.25 * 30 * DAY_SECONDS);
-  });
-
-  test("a calendar month uses this month's real length", () => {
-    const february: SloAllowedDowntime | null = getSloAllowedDowntime({
-      targetPercentage: 75,
-      windowType: SloWindowType.CalendarMonth,
-      timezone: "UTC",
-      now: new Date("2026-02-10T00:00:00.000Z"),
-    });
-
-    expect(february!.seconds).toBe(0.25 * 28 * DAY_SECONDS);
-    expect(february!.periodText).toBe("this calendar month");
-  });
-
-  test("a DST month in the SLO's timezone is an hour short", () => {
-    // US clocks spring forward on 2026-03-08.
-    expect(
-      getSloAllowedDowntime({
-        targetPercentage: 75,
-        windowType: SloWindowType.CalendarMonth,
-        timezone: "America/New_York",
-        now: new Date("2026-03-15T12:00:00.000Z"),
-      })!.seconds,
-    ).toBe(0.25 * (31 * DAY_SECONDS - 3600));
-  });
-
-  test("rounds away the float error that made the card read 43m 11s", () => {
-    // 1 - 99.9 / 100 is 0.0010000000000000009, and the formatters floor.
-    expect(
-      getSloAllowedDowntime({
-        targetPercentage: 99.9,
-        windowType: SloWindowType.Rolling,
-        windowDays: 30,
-        now: NOW,
-      })!.seconds,
-    ).toBe(2592);
-
-    // 1 - 99.95 / 100 lands just BELOW 0.0005, which floored 21m 36s to 21m 35s.
-    expect(
-      getSloAllowedDowntime({
-        targetPercentage: 99.95,
-        windowType: SloWindowType.CalendarMonth,
-        timezone: "Europe/Berlin",
-        now: new Date("2026-09-15T12:00:00.000Z"),
-      })!.seconds,
-    ).toBe(1296);
-  });
-
-  test("keeps a genuinely fractional allowance", () => {
-    expect(
-      getSloAllowedDowntime({
-        targetPercentage: 99.999,
-        windowDays: 1,
-        now: NOW,
-      })!.seconds,
-    ).toBe(0.864);
-  });
-
-  test("is null for an unusable target or an unknown calendar timezone", () => {
-    expect(
-      getSloAllowedDowntime({ targetPercentage: 100, now: NOW }),
-    ).toBeNull();
-    expect(
-      getSloAllowedDowntime({
-        targetPercentage: 99.9,
-        windowType: SloWindowType.CalendarMonth,
-        timezone: "Mars/Olympus_Mons",
-        now: NOW,
-      }),
-    ).toBeNull();
   });
 });
 
