@@ -99,8 +99,9 @@ says so ("Preview workspace · Synthetic data"). The clock is pinned: all dates 
   primary on-call, Payments on-call and Database on-call, and Checkout on-call (2025), which is
   archived and so not offered. Each run the dialog creates (`OnCallDutyPolicyExecutionLog`, one
   per policy picked) is stored as the server stores it - scheduled, started by Maya Chen - and
-  its record's feed says who started which policy, in `OnCallFeedText.getRunStartedMarkdown`'s
-  words, so the feed's next read shows it. `?fail=execute-policy` fails the first run of
+  its record's feed says who started which policy, in the server's words (`run_started_markdown`
+  in `rust/crates/ou-domain-incidents/src/paging_feed/run_text.rs`), so the feed's next read
+  shows it. `?fail=execute-policy` fails the first run of
   Database on-call as the server fails a request nothing explained, with its reference
   (`4f1c9a2e`); the next one starts.
 - **Alert #311** "Payment webhook 5xx rate above 5%" with its monitor and alert episode #7. Its

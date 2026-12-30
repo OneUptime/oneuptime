@@ -7688,7 +7688,9 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
                         arrowKeys: (
                           <>
                             <kbd className="font-mono">↑</kbd>
-                            <kbd className="ml-0.5 font-mono">↓</kbd>
+                            <kbd className="ms-0.5 rtl:me-0.5 rtl:ms-0 font-mono">
+                              ↓
+                            </kbd>
                           </>
                         ),
                       }}

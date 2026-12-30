@@ -16,8 +16,9 @@ import {
  */
 export default defineConfig({
   testDir: "./DocsScreens",
-  testMatch: ["DocsScreens.spec.ts"],
-  // A language per test, two at once: the machine draws the Dashboard twice.
+  // When a page is at rest, and then a language per test.
+  testMatch: ["ScreenDriver.spec.ts", "DocsScreens.spec.ts"],
+  // Two languages at once: the machine draws the Dashboard twice.
   fullyParallel: true,
   workers: Number(process.env["DOCS_SCREENS_WORKERS"] || 2),
   timeout: 30 * 60 * 1000,

@@ -46,7 +46,7 @@ Sous **Qui faut-il prévenir ?**, ce que vous voyez dépend du projet :
 
 - Si le projet n'a encore ni politique d'astreinte ni règle d'astreinte, vous êtes déjà dans **Qui est alerté**. Cliquez sur **Ajouter des membres de l'équipe** pour ajouter des personnes qui font déjà partie du projet, puis cliquez sur **Enregistrer et continuer**. Cela crée la **Politique d'astreinte par défaut**, qui alerte ces personnes pour chaque nouvel incident et chaque nouvelle alerte du projet. Chaque personne est alertée comme l'indique son **Comment me joindre** : le lien ouvre le vôtre dans un nouvel onglet.
 - Si le projet a une politique ou une règle d'astreinte, ce sont ses propres règles qui décident qui est alerté : cliquez sur **Continuer**.
-- As a member, who may not set up paging, you own the monitor. **Monitor status changed** email starts off by default: if it is off for you, the step says so and offers to turn it on there before you click **Continue**; if you keep it off, you are not emailed when the monitor changes status.
+- Si vous êtes membre, vous ne pouvez pas configurer les alertes, mais le moniteur vous appartient. L'e-mail **Statut du moniteur modifié** est désactivé par défaut : s'il l'est pour vous, l'étape vous le dit et propose de l'activer sur place, avant que vous cliquiez sur **Continuer** ; si vous le laissez désactivé, vous ne recevez pas d'e-mail quand le statut du moniteur change.
 
 ### Vous envoyer un test
 

@@ -96,7 +96,7 @@ jobs:
           # Skip the preinstall hook that downloads every browser: the
           # image has them.
           args: --ignore-scripts
-      # Twenty shots in seventeen languages: about ten minutes. Fails when a
+      # Every shot in seventeen languages: about ten minutes. Fails when a
       # shot is stale or could not be drawn, once every language has written
       # what it found.
       - name: Draw and compare every shot

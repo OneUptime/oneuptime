@@ -9,8 +9,8 @@ import { listScanRoots, listSourceFiles } from "../ForeignHiddenRuleGuard";
  *
  * A Persian page is served <html dir="rtl"> and every left and right
  * utility then means the start and the end of the line
- * (Common/UI/Styles/TailwindReadingDirection.js). Three things that
- * mechanism cannot see are guarded here:
+ * (Common/UI/Styles/TailwindReadingDirection.js). What that mechanism
+ * cannot see is guarded here:
  *
  * - An inline style is not a utility: style={{ marginLeft }} stays on the
  *   left of a Persian page, on the wrong side of what it spaces. Inline
@@ -22,6 +22,10 @@ import { listScanRoots, listSourceFiles } from "../ForeignHiddenRuleGuard";
  * - An <Icon> that points along the line turns round by itself (Icon's
  *   ICONS_POINTING_ALONG_THE_LINE): turning it by hand as well turns it
  *   back.
+ * - A key, code and a box with dir="ltr" read left to right in every
+ *   language, so their own start is their left. On a page read right to
+ *   left, ms-2 on one is a gap on its far side, and it touches the words
+ *   before it.
  * - A browser suite's offline fixture that can lay a page out right to left
  *   loads the reading-direction script after the Tailwind runtime, as every
  *   index.ejs does, or it measures a page production never draws.
@@ -343,6 +347,121 @@ describe("icons turn round by themselves", () => {
 
     // Icon mirrors arrows and chevrons (isMirroredRightToLeft to opt out).
     expect(handTurned).toEqual([]);
+  });
+});
+
+/*
+ * The opening tags in a source, each whole: up to its own ">", past those in
+ * its strings, its comments and its braces ("=>").
+ */
+const TAG_OPENING_REGEX: RegExp = /<[a-zA-Z][\w.]*/g;
+const QUOTES: ReadonlyArray<string> = ['"', "'", "`"];
+
+const openingTagsOf: (source: string) => Array<string> = (
+  source: string,
+): Array<string> => {
+  return Array.from(source.matchAll(TAG_OPENING_REGEX)).map(
+    (match: RegExpMatchArray): string => {
+      const start: number = match.index || 0;
+      let index: number = start + match[0].length;
+      let depth: number = 0;
+
+      while (index < source.length && (depth > 0 || source[index] !== ">")) {
+        const character: string = source[index]!;
+
+        if (source.startsWith("/*", index)) {
+          index = source.indexOf("*/", index) + 1;
+        } else if (QUOTES.includes(character)) {
+          index = source.indexOf(character, index + 1);
+        } else if (character === "{") {
+          depth++;
+        } else if (character === "}") {
+          depth--;
+        }
+
+        // A string or a comment without its end: not a tag.
+        if (index <= start) {
+          return match[0];
+        }
+
+        index++;
+      }
+
+      return source.slice(start, index + 1);
+    },
+  );
+};
+
+// What reads left to right in every language (Theme.css, and dir="ltr").
+const LEFT_TO_RIGHT_TAG_REGEX: RegExp = /^<(?:kbd|code|samp)\b|\sdir="ltr"/;
+
+// A margin on one side, and one on a page that reads right to left.
+const ONE_SIDED_MARGIN_REGEX: RegExp = /^(?:[a-z]+:)*-?m[selr]-/;
+const RIGHT_TO_LEFT_MARGIN_REGEX: RegExp = /^(?:[a-z]+:)*rtl:-?m[selr]-/;
+
+const hasGapOnItsOwnSideOnly: (tag: string) => boolean = (
+  tag: string,
+): boolean => {
+  const tokens: Array<string> = Array.from(classTokensOf(tag));
+
+  return (
+    LEFT_TO_RIGHT_TAG_REGEX.test(tag) &&
+    tokens.some((token: string): boolean => {
+      return ONE_SIDED_MARGIN_REGEX.test(token);
+    }) &&
+    !tokens.some((token: string): boolean => {
+      return RIGHT_TO_LEFT_MARGIN_REGEX.test(token);
+    })
+  );
+};
+
+describe("what reads left to right everywhere keeps its gap from the words beside it", () => {
+  test("the check finds a key, code or a dir=ltr box with a gap on its own side only", () => {
+    expect(
+      openingTagsOf(
+        '<Card onClick={() => { go("a > b"); }} /* it > is */ title="1 > 0"><kbd className="ms-2">K</kbd></Card>',
+      ),
+    ).toEqual([
+      '<Card onClick={() => { go("a > b"); }} /* it > is */ title="1 > 0">',
+      '<kbd className="ms-2">',
+    ]);
+
+    for (const tag of [
+      '<kbd className="ms-2 rounded">',
+      '<code className="font-mono sm:ml-1.5">',
+      '<span\n  dir="ltr"\n  className="-mr-1">',
+    ]) {
+      expect({ tag, found: hasGapOnItsOwnSideOnly(tag) }).toEqual({
+        tag,
+        found: true,
+      });
+    }
+
+    for (const tag of [
+      '<kbd className="ms-2 rtl:me-2 rtl:ms-0 rounded">',
+      '<kbd className="mx-1 rounded">',
+      '<code className="pl-4">',
+      '<span className="ms-2">',
+    ]) {
+      expect({ tag, found: hasGapOnItsOwnSideOnly(tag) }).toEqual({
+        tag,
+        found: false,
+      });
+    }
+  });
+
+  test("its gap is its row's (gap-2), or turns round with the page (ms-2 rtl:me-2 rtl:ms-0)", () => {
+    const touching: Array<string> = [];
+
+    for (const file of componentFiles()) {
+      for (const tag of openingTagsOf(read(file))) {
+        if (hasGapOnItsOwnSideOnly(tag)) {
+          touching.push(`${file}: ${tag.replace(/\s+/g, " ").slice(0, 160)}`);
+        }
+      }
+    }
+
+    expect(touching).toEqual([]);
   });
 });
 
