@@ -303,7 +303,7 @@ map "$request_method:$uri" $oneuptime_custom_domain_blocked {
     # Block GET/HEAD control-plane routes that are never custom-domain pages.
     # Bare GET /sso is a StatusPage SPA route; /sso/<project>/<id> is project SAML.
     "~*^(GET|HEAD):/sso/.+"                                     1;
-    "~*^(GET|HEAD):/(identity|accounts|dashboard|admin|worker|notification|realtime|file|reseller|google|microsoft|sign-in-methods|project-sign-in-methods|sessions|service-provider-login|service-provider-login-oidc|sso-sign-in-confirmation|saml-signing-certificate|idp-login|idp-logout|oidc|oidc-callback|scim|status-page-scim|global-sso|global-oidc|global-oidc-callback|global-idp-login|global-idp-logout|status-page-sso|status-page-oidc|status-page-oidc-callback|dashboard-sso|dashboard-oidc|dashboard-oidc-callback|form-sso|form-oidc|form-oidc-callback|vercel|runner-ingest|runbook-agent-ingest|server-monitor|opamp|kubernetes-cost|security-events|session-replay|pyroscope|source-maps|dsyms|fluentd|syslog|services/collector|mcp|oauth|cli|workflow|reference|docs|api-reference|probe)(/|$)" 1;
+    "~*^(GET|HEAD):/(identity|accounts|dashboard|admin|worker|workers|metrics|status|mqtt|analytics-api|runbook|heartbeat|incoming-request|install|l|notification|realtime|file|reseller|google|microsoft|sign-in-methods|project-sign-in-methods|sessions|service-provider-login|service-provider-login-oidc|sso-sign-in-confirmation|saml-signing-certificate|idp-login|idp-logout|oidc|oidc-callback|scim|status-page-scim|global-sso|global-oidc|global-oidc-callback|global-idp-login|global-idp-logout|status-page-sso|status-page-oidc|status-page-oidc-callback|dashboard-sso|dashboard-oidc|dashboard-oidc-callback|form-sso|form-oidc|form-oidc-callback|vercel|runner-ingest|runbook-agent-ingest|server-monitor|opamp|kubernetes-cost|security-events|session-replay|pyroscope|source-maps|dsyms|fluentd|syslog|services/collector|mcp|oauth|cli|workflow|reference|docs|api-reference|probe)(/|$)" 1;
 }
 
 ## With BILLING_ENABLED=true (the hosted product) the plain-HTTP custom-domain
@@ -466,7 +466,7 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
 
         # A key in the address, of those that have no location of their own on
         # this server: no error line holds it (nginx.conf).
-        location ~ ^/(server-monitor|server-monitor-ingest|heartbeat|incoming-request|incoming-email|airbyte|l|workflow/(trigger|huntress)|runbook/webhook|worker/inspect/queue|(api/)?(notification/(sms|call|call-and-sms-gateway)/[^/]+|file/image/access-token)|api/(huntress/webhook|short-link/redirect-to-shortlink|matrix/appservice|status-page/((get-subscription|resources|unsubscribe|update-subscription)/[^/]+/[^/]+|confirm-subscription))|(api/)?identity/sso-sign-in-confirmation|accounts/sso|(accounts/)?(reset-password|set-password|verify-email|unsubscribe|update-subscription|magic-link-login|enterprise-license)|confirm-subscription)/|^/(accounts/register|(api/)?notification/whatsapp/webhook)$ {
+        location ~* ^/(server-monitor|server-monitor-ingest|heartbeat|incoming-request|incoming-request-ingest|incoming-email|airbyte|l|workflow/(trigger|huntress)|runbook/webhook|worker/inspect/queue|telemetry/(airbyte|sentry)|probe-ingest/incoming-email|status-page-api/((get-subscription|resources|unsubscribe|update-subscription)/[^/]+/[^/]+|confirm-subscription)|status-page/[^/]+/(reset-password|set-password|verify-email|unsubscribe|update-subscription|magic-link-login|enterprise-license|confirm-subscription)|public-dashboard/[^/]+/(reset-password|set-password|verify-email|unsubscribe|update-subscription|magic-link-login|enterprise-license)|(api/)?(notification/(sms|call|call-and-sms-gateway)/[^/]+|file/image/access-token)|api/(huntress/webhook|short-link/redirect-to-shortlink|matrix/appservice|status-page/((get-subscription|resources|unsubscribe|update-subscription)/[^/]+/[^/]+|confirm-subscription))|(api/)?identity/sso-sign-in-confirmation|accounts/sso|(accounts/)?(reset-password|set-password|verify-email|unsubscribe|update-subscription|magic-link-login|enterprise-license)|confirm-subscription)/|^/(accounts/register|(api/)?notification/whatsapp/webhook|telemetry/datadog/api/v1/validate)$ {
             error_log /dev/null crit;
             set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
 
@@ -672,7 +672,7 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
         }
 
         # A key in the address: no error line holds it (nginx.conf).
-        location ~ ^/telemetry/(airbyte|datadog/api/v1/validate$|sentry) {
+        location ~* ^/telemetry/(airbyte|datadog/api/v1/validate$|sentry) {
             error_log /dev/null crit;
             set $backend_ingest http://${SERVER_INGEST_HOSTNAME}:${INGEST_PORT};
 
@@ -725,7 +725,7 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
         }
 
         # A key in the address: no error line holds it (nginx.conf).
-        location ~ ^/probe-ingest/incoming-email/ {
+        location ~* ^/probe-ingest/incoming-email/ {
             error_log /dev/null crit;
             set $backend_ingest http://${SERVER_INGEST_HOSTNAME}:${INGEST_PORT};
 
@@ -833,7 +833,7 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
     #     near the 5000-event cap is that big (text/calendar is deliberately
     #     kept out of gzip_types). 0 keeps what fits in memory and streams the
     #     rest straight to the client.
-    location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed|user-notification-log-timeline/(acknowledge-page|acknowledge|pass-on-page|call/gather-input)|custom-notification-channel/page)/ {
+    location ~* ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed|user-notification-log-timeline/(acknowledge-page|acknowledge|pass-on-page|call/gather-input)|custom-notification-channel/page)/ {
         access_log off;
         error_log /dev/null crit;
         proxy_max_temp_file_size 0;
@@ -887,7 +887,7 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
         }
 
         # A key in the address: no error line holds it (nginx.conf).
-        location ~ ^/status-page/[^/]+/(reset-password|set-password|verify-email|unsubscribe|update-subscription|magic-link-login|enterprise-license|confirm-subscription)/ {
+        location ~* ^/status-page/[^/]+/(reset-password|set-password|verify-email|unsubscribe|update-subscription|magic-link-login|enterprise-license|confirm-subscription)/ {
             error_log /dev/null crit;
             set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
 
@@ -962,7 +962,7 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
         proxy_pass ${BACKEND_APP_TARGET};
 
         # A key in the address: no error line holds it (nginx.conf).
-        location ~ ^/status-page-api/((get-subscription|resources|unsubscribe|update-subscription)/[^/]+/[^/]+|confirm-subscription)/ {
+        location ~* ^/status-page-api/((get-subscription|resources|unsubscribe|update-subscription)/[^/]+/[^/]+|confirm-subscription)/ {
             error_log /dev/null crit;
             set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
             rewrite ^/status-page-api/(.*)$ /api/status-page/$1 break;
@@ -1093,7 +1093,7 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
         proxy_pass ${BACKEND_APP_TARGET};
 
         # A key in the address: no error line holds it (nginx.conf).
-        location ~ ^/public-dashboard/[^/]+/(reset-password|set-password|verify-email|unsubscribe|update-subscription|magic-link-login|enterprise-license)/ {
+        location ~* ^/public-dashboard/[^/]+/(reset-password|set-password|verify-email|unsubscribe|update-subscription|magic-link-login|enterprise-license)/ {
             error_log /dev/null crit;
             set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
             proxy_pass ${BACKEND_APP_TARGET};
@@ -1249,7 +1249,7 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
 
         # A key in the address, of those that have no location of their own on
         # this server: no error line holds it (nginx.conf).
-        location ~ ^/(server-monitor|server-monitor-ingest|heartbeat|incoming-request|incoming-email|airbyte|l|workflow/(trigger|huntress)|runbook/webhook|worker/inspect/queue|(api/)?(notification/(sms|call|call-and-sms-gateway)/[^/]+|file/image/access-token)|api/(huntress/webhook|short-link/redirect-to-shortlink|matrix/appservice|status-page/((get-subscription|resources|unsubscribe|update-subscription)/[^/]+/[^/]+|confirm-subscription))|(api/)?identity/sso-sign-in-confirmation|accounts/sso|(accounts/)?(reset-password|set-password|verify-email|unsubscribe|update-subscription|magic-link-login|enterprise-license)|confirm-subscription)/|^/(accounts/register|(api/)?notification/whatsapp/webhook)$ {
+        location ~* ^/(server-monitor|server-monitor-ingest|heartbeat|incoming-request|incoming-request-ingest|incoming-email|airbyte|l|workflow/(trigger|huntress)|runbook/webhook|worker/inspect/queue|telemetry/(airbyte|sentry)|probe-ingest/incoming-email|status-page-api/((get-subscription|resources|unsubscribe|update-subscription)/[^/]+/[^/]+|confirm-subscription)|status-page/[^/]+/(reset-password|set-password|verify-email|unsubscribe|update-subscription|magic-link-login|enterprise-license|confirm-subscription)|public-dashboard/[^/]+/(reset-password|set-password|verify-email|unsubscribe|update-subscription|magic-link-login|enterprise-license)|(api/)?(notification/(sms|call|call-and-sms-gateway)/[^/]+|file/image/access-token)|api/(huntress/webhook|short-link/redirect-to-shortlink|matrix/appservice|status-page/((get-subscription|resources|unsubscribe|update-subscription)/[^/]+/[^/]+|confirm-subscription))|(api/)?identity/sso-sign-in-confirmation|accounts/sso|(accounts/)?(reset-password|set-password|verify-email|unsubscribe|update-subscription|magic-link-login|enterprise-license)|confirm-subscription)/|^/(accounts/register|(api/)?notification/whatsapp/webhook|telemetry/datadog/api/v1/validate)$ {
             error_log /dev/null crit;
             set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
             proxy_pass ${BACKEND_APP_TARGET};
@@ -1406,7 +1406,7 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
         proxy_pass ${BACKEND_INGEST_TARGET};
 
         # A key in the address: no error line holds it (nginx.conf).
-        location ~ ^/telemetry/(airbyte|datadog/api/v1/validate$|sentry) {
+        location ~* ^/telemetry/(airbyte|datadog/api/v1/validate$|sentry) {
             error_log /dev/null crit;
             set $backend_ingest http://${SERVER_INGEST_HOSTNAME}:${INGEST_PORT};
             proxy_pass ${BACKEND_INGEST_TARGET};
@@ -1436,7 +1436,7 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
         proxy_pass ${BACKEND_INGEST_TARGET};
 
         # A key in the address: no error line holds it (nginx.conf).
-        location ~ ^/probe-ingest/incoming-email/ {
+        location ~* ^/probe-ingest/incoming-email/ {
             error_log /dev/null crit;
             set $backend_ingest http://${SERVER_INGEST_HOSTNAME}:${INGEST_PORT};
             proxy_pass ${BACKEND_INGEST_TARGET};
@@ -1525,7 +1525,7 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
     #     near the 5000-event cap is that big (text/calendar is deliberately
     #     kept out of gzip_types). 0 keeps what fits in memory and streams the
     #     rest straight to the client.
-    location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed|user-notification-log-timeline/(acknowledge-page|acknowledge|pass-on-page|call/gather-input)|custom-notification-channel/page)/ {
+    location ~* ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed|user-notification-log-timeline/(acknowledge-page|acknowledge|pass-on-page|call/gather-input)|custom-notification-channel/page)/ {
         access_log off;
         error_log /dev/null crit;
         proxy_max_temp_file_size 0;
@@ -1608,7 +1608,7 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
         proxy_pass ${BACKEND_APP_TARGET};
 
         # A key in the address: no error line holds it (nginx.conf).
-        location ~ ^/status-page-api/((get-subscription|resources|unsubscribe|update-subscription)/[^/]+/[^/]+|confirm-subscription)/ {
+        location ~* ^/status-page-api/((get-subscription|resources|unsubscribe|update-subscription)/[^/]+/[^/]+|confirm-subscription)/ {
             error_log /dev/null crit;
             set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
             rewrite ^/status-page-api/(.*)$ /api/status-page/$1 break;
@@ -1737,7 +1737,7 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
         proxy_pass ${BACKEND_APP_TARGET};
 
         # A key in the address: no error line holds it (nginx.conf).
-        location ~ ^/status-page/[^/]+/(reset-password|set-password|verify-email|unsubscribe|update-subscription|magic-link-login|enterprise-license|confirm-subscription)/ {
+        location ~* ^/status-page/[^/]+/(reset-password|set-password|verify-email|unsubscribe|update-subscription|magic-link-login|enterprise-license|confirm-subscription)/ {
             error_log /dev/null crit;
             set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
             proxy_pass ${BACKEND_APP_TARGET};
@@ -1761,7 +1761,7 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
         proxy_pass ${BACKEND_APP_TARGET};
 
         # A key in the address: no error line holds it (nginx.conf).
-        location ~ ^/public-dashboard/[^/]+/(reset-password|set-password|verify-email|unsubscribe|update-subscription|magic-link-login|enterprise-license)/ {
+        location ~* ^/public-dashboard/[^/]+/(reset-password|set-password|verify-email|unsubscribe|update-subscription|magic-link-login|enterprise-license)/ {
             error_log /dev/null crit;
             set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
             proxy_pass ${BACKEND_APP_TARGET};
@@ -1897,7 +1897,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         resolver ${NGINX_RESOLVER} valid=${NGINX_RESOLVER_VALID};
         set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
         set $backend_home http://${SERVER_HOME_HOSTNAME}:${HOME_PORT};
-        proxy_set_header Host $server_name;
+        proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $visitor_scheme;
@@ -1919,7 +1919,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
 
         # A key in the address, of those that have no location of their own on
         # this server: no error line holds it (nginx.conf).
-        location ~ ^/(server-monitor|server-monitor-ingest|heartbeat|incoming-request|incoming-email|airbyte|l|workflow/(trigger|huntress)|runbook/webhook|worker/inspect/queue|(api/)?(notification/(sms|call|call-and-sms-gateway)/[^/]+|file/image/access-token)|api/(huntress/webhook|short-link/redirect-to-shortlink|matrix/appservice|status-page/((get-subscription|resources|unsubscribe|update-subscription)/[^/]+/[^/]+|confirm-subscription))|(api/)?identity/sso-sign-in-confirmation|accounts/sso|(accounts/)?(reset-password|set-password|verify-email|unsubscribe|update-subscription|magic-link-login|enterprise-license)|confirm-subscription)/|^/(accounts/register|(api/)?notification/whatsapp/webhook)$ {
+        location ~* ^/(server-monitor|server-monitor-ingest|heartbeat|incoming-request|incoming-request-ingest|incoming-email|airbyte|l|workflow/(trigger|huntress)|runbook/webhook|worker/inspect/queue|telemetry/(airbyte|sentry)|probe-ingest/incoming-email|status-page-api/((get-subscription|resources|unsubscribe|update-subscription)/[^/]+/[^/]+|confirm-subscription)|status-page/[^/]+/(reset-password|set-password|verify-email|unsubscribe|update-subscription|magic-link-login|enterprise-license|confirm-subscription)|public-dashboard/[^/]+/(reset-password|set-password|verify-email|unsubscribe|update-subscription|magic-link-login|enterprise-license)|(api/)?(notification/(sms|call|call-and-sms-gateway)/[^/]+|file/image/access-token)|api/(huntress/webhook|short-link/redirect-to-shortlink|matrix/appservice|status-page/((get-subscription|resources|unsubscribe|update-subscription)/[^/]+/[^/]+|confirm-subscription))|(api/)?identity/sso-sign-in-confirmation|accounts/sso|(accounts/)?(reset-password|set-password|verify-email|unsubscribe|update-subscription|magic-link-login|enterprise-license)|confirm-subscription)/|^/(accounts/register|(api/)?notification/whatsapp/webhook|telemetry/datadog/api/v1/validate)$ {
             error_log /dev/null crit;
             set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
             set $backend_home http://${SERVER_HOME_HOSTNAME}:${HOME_PORT};
@@ -2129,7 +2129,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_pass ${BACKEND_APP_TARGET};
 
         # A key in the address: no error line holds it (nginx.conf).
-        location ~ ^/status-page-api/((get-subscription|resources|unsubscribe|update-subscription)/[^/]+/[^/]+|confirm-subscription)/ {
+        location ~* ^/status-page-api/((get-subscription|resources|unsubscribe|update-subscription)/[^/]+/[^/]+|confirm-subscription)/ {
             error_log /dev/null crit;
             set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
             rewrite ^/status-page-api/(.*)$ /api/status-page/$1 break;
@@ -2266,7 +2266,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_pass ${BACKEND_APP_TARGET};
 
         # A key in the address: no error line holds it (nginx.conf).
-        location ~ ^/accounts/(register$|(reset-password|set-password|verify-email|unsubscribe|update-subscription|magic-link-login|enterprise-license|sso)/) {
+        location ~* ^/accounts/(register$|(reset-password|set-password|verify-email|unsubscribe|update-subscription|magic-link-login|enterprise-license|sso)/) {
             error_log /dev/null crit;
             set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
             proxy_pass ${BACKEND_APP_TARGET};
@@ -2305,7 +2305,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_pass ${BACKEND_INGEST_TARGET};
 
         # A key in the address: no error line holds it (nginx.conf).
-        location ~ ^/telemetry/(airbyte|datadog/api/v1/validate$|sentry) {
+        location ~* ^/telemetry/(airbyte|datadog/api/v1/validate$|sentry) {
             error_log /dev/null crit;
             set $backend_ingest http://${SERVER_INGEST_HOSTNAME}:${INGEST_PORT};
             proxy_pass ${BACKEND_INGEST_TARGET};
@@ -2651,7 +2651,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_pass ${BACKEND_APP_TARGET};
 
         # A key in the address: no error line holds it (nginx.conf).
-        location ~ ^/notification/((sms|call|call-and-sms-gateway)/[^/]+/|whatsapp/webhook$) {
+        location ~* ^/notification/((sms|call|call-and-sms-gateway)/[^/]+/|whatsapp/webhook$) {
             error_log /dev/null crit;
             set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
             rewrite ^/notification(.*)$ /api/notification$1 break;
@@ -2752,7 +2752,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         client_max_body_size 50M;
 
         # A key in the address: no error line holds it (nginx.conf).
-        location ~ ^/probe-ingest/incoming-email/ {
+        location ~* ^/probe-ingest/incoming-email/ {
             error_log /dev/null crit;
             set $backend_ingest http://${SERVER_INGEST_HOSTNAME}:${INGEST_PORT};
             proxy_pass ${BACKEND_INGEST_TARGET};
@@ -3062,7 +3062,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_pass ${BACKEND_APP_TARGET};
 
         # A key in the address: no error line holds it (nginx.conf).
-        location ~ ^/worker/inspect/queue/ {
+        location ~* ^/worker/inspect/queue/ {
             error_log /dev/null crit;
             set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
             proxy_pass ${BACKEND_APP_TARGET};
@@ -3089,7 +3089,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_pass ${BACKEND_APP_TARGET};
 
         # A key in the address: no error line holds it (nginx.conf).
-        location ~ ^/status-page/[^/]+/(reset-password|set-password|verify-email|unsubscribe|update-subscription|magic-link-login|enterprise-license|confirm-subscription)/ {
+        location ~* ^/status-page/[^/]+/(reset-password|set-password|verify-email|unsubscribe|update-subscription|magic-link-login|enterprise-license|confirm-subscription)/ {
             error_log /dev/null crit;
             set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
             proxy_pass ${BACKEND_APP_TARGET};
@@ -3116,7 +3116,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_pass ${BACKEND_APP_TARGET};
 
         # A key in the address: no error line holds it (nginx.conf).
-        location ~ ^/public-dashboard/[^/]+/(reset-password|set-password|verify-email|unsubscribe|update-subscription|magic-link-login|enterprise-license)/ {
+        location ~* ^/public-dashboard/[^/]+/(reset-password|set-password|verify-email|unsubscribe|update-subscription|magic-link-login|enterprise-license)/ {
             error_log /dev/null crit;
             set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
             proxy_pass ${BACKEND_APP_TARGET};
@@ -3140,7 +3140,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_pass ${BACKEND_APP_TARGET};
 
         # A key in the address: no error line holds it (nginx.conf).
-        location ~ ^/identity/sso-sign-in-confirmation/ {
+        location ~* ^/identity/sso-sign-in-confirmation/ {
             error_log /dev/null crit;
             set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
             rewrite ^/identity(.*)$ /api/identity$1 break;
@@ -3246,7 +3246,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         resolver ${NGINX_RESOLVER} valid=${NGINX_RESOLVER_VALID};
         set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
         set $backend_home http://${SERVER_HOME_HOSTNAME}:${HOME_PORT};
-        proxy_set_header Host $server_name;
+        proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $visitor_scheme;
@@ -3285,7 +3285,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         client_max_body_size 50M;
 
         # A key in the address: no error line holds it (nginx.conf).
-        location ~ ^/file/image/access-token/ {
+        location ~* ^/file/image/access-token/ {
             error_log /dev/null crit;
             set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
             rewrite ^/file(.*)$ /api/file$1 break;
@@ -3335,7 +3335,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
     #     near the 5000-event cap is that big (text/calendar is deliberately
     #     kept out of gzip_types). 0 keeps what fits in memory and streams the
     #     rest straight to the client.
-    location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed|user-notification-log-timeline/(acknowledge-page|acknowledge|pass-on-page|call/gather-input)|custom-notification-channel/page)/ {
+    location ~* ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed|user-notification-log-timeline/(acknowledge-page|acknowledge|pass-on-page|call/gather-input)|custom-notification-channel/page)/ {
         access_log off;
         error_log /dev/null crit;
         proxy_max_temp_file_size 0;
@@ -3432,7 +3432,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         client_max_body_size 50M;
 
         # A key in the address: no error line holds it (nginx.conf).
-        location ~ ^/api/(notification/((sms|call|call-and-sms-gateway)/[^/]+/|whatsapp/webhook$)|(huntress/webhook|matrix/appservice|short-link/redirect-to-shortlink|file/image/access-token|identity/sso-sign-in-confirmation|status-page/((get-subscription|resources|unsubscribe|update-subscription)/[^/]+/[^/]+|confirm-subscription))/) {
+        location ~* ^/api/(notification/((sms|call|call-and-sms-gateway)/[^/]+/|whatsapp/webhook$)|(huntress/webhook|matrix/appservice|short-link/redirect-to-shortlink|file/image/access-token|identity/sso-sign-in-confirmation|status-page/((get-subscription|resources|unsubscribe|update-subscription)/[^/]+/[^/]+|confirm-subscription))/) {
             error_log /dev/null crit;
             set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
             proxy_pass ${BACKEND_APP_TARGET};
@@ -3580,7 +3580,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         resolver ${NGINX_RESOLVER} valid=${NGINX_RESOLVER_VALID};
         set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
         set $backend_home http://${SERVER_HOME_HOSTNAME}:${HOME_PORT};
-        proxy_set_header Host $server_name;
+        proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $visitor_scheme;
@@ -3604,7 +3604,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         resolver ${NGINX_RESOLVER} valid=${NGINX_RESOLVER_VALID};
         set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
         set $backend_home http://${SERVER_HOME_HOSTNAME}:${HOME_PORT};
-        proxy_set_header Host $server_name;
+        proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $visitor_scheme;
@@ -3628,7 +3628,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         resolver ${NGINX_RESOLVER} valid=${NGINX_RESOLVER_VALID};
         set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
         set $backend_home http://${SERVER_HOME_HOSTNAME}:${HOME_PORT};
-        proxy_set_header Host $server_name;
+        proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $visitor_scheme;
@@ -3666,7 +3666,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         client_max_body_size 50M;
 
         # A key in the address: no error line holds it (nginx.conf).
-        location ~ ^/workflow/(trigger|huntress)/ {
+        location ~* ^/workflow/(trigger|huntress)/ {
             error_log /dev/null crit;
             set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
             proxy_pass ${BACKEND_APP_TARGET};
@@ -3691,7 +3691,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         client_max_body_size 50M;
 
         # A key in the address: no error line holds it (nginx.conf).
-        location ~ ^/runbook/webhook/ {
+        location ~* ^/runbook/webhook/ {
             error_log /dev/null crit;
             set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
             proxy_pass ${BACKEND_APP_TARGET};

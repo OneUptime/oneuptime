@@ -331,6 +331,20 @@ test("the location that serves an address with a key writes no error line", () =
             : `writes error lines, and with them the whole address: give the location "${SILENT}", or, where it serves others too, one inside it for these`
         }`,
       );
+      if (!errorLineMayHoldIt) {
+        // Mixed-case prefixes normalized by ou-app must still hit a silent location.
+        const upperFirst = pathOf(address).replace(/^\/([a-z][^/]*)/, (_, seg) => {
+          return `/${seg.toUpperCase()}`;
+        });
+        if (upperFirst !== pathOf(address)) {
+          const mixedLocation = resolveNestedLocation(locations, upperFirst);
+          assert.equal(
+            isSilent(mixedLocation),
+            true,
+            `${nameOf(serverBlock)} serves mixed-case ${upperFirst} in location ${mixedLocation.spec}, which writes error lines`,
+          );
+        }
+      }
     }
   }
 });
@@ -389,8 +403,8 @@ test("a location inside another hands a request on as that one does", () => {
           handsOn(outer.body),
           `${nameOf(serverBlock)}: ${location.spec} inside ${outer.spec}`,
         );
-        // resolveNestedLocation() knows no others.
-        assert.match(location.spec, /^~ /);
+        // resolveNestedLocation() handles `~` and `~*` regex locations.
+        assert.match(location.spec, /^~\*? /);
         assert.deepEqual(location.nested, []);
         // One header of its own, and nginx takes none of the outer one's.
         assert.doesNotMatch(
