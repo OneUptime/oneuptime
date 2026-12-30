@@ -612,6 +612,21 @@ const FilterChipDropdown: FunctionComponent<ComponentProps> = (
     setIsOpen(false);
   };
 
+  /*
+   * For the two buttons that go as they are pressed, "Clear" and "Try again".
+   * The focus would go with them, and the popover is drawn at the end of the
+   * page: the next Tab would leave it. The search has the focus again, as when
+   * the popover opened. Not after a tap, which would bring a phone's keyboard
+   * up over the list.
+   */
+  const focusSearchAfterKeyPress: (event: React.MouseEvent) => void = (
+    event: React.MouseEvent,
+  ): void => {
+    if (event.detail === 0) {
+      searchInputRef.current?.focus();
+    }
+  };
+
   const clearChipFully: () => void = (): void => {
     if (props.onClear) {
       props.onClear();
@@ -799,7 +814,8 @@ const FilterChipDropdown: FunctionComponent<ComponentProps> = (
                 <button
                   type="button"
                   data-testid="filter-chip-load-retry"
-                  onClick={() => {
+                  onClick={(event: React.MouseEvent) => {
+                    focusSearchAfterKeyPress(event);
                     setLoadAttempt((attempt: number): number => {
                       return attempt + 1;
                     });
@@ -954,7 +970,8 @@ const FilterChipDropdown: FunctionComponent<ComponentProps> = (
               </span>
               <button
                 type="button"
-                onClick={() => {
+                onClick={(event: React.MouseEvent) => {
+                  focusSearchAfterKeyPress(event);
                   props.onChange([]);
                 }}
                 className="text-xs font-medium text-indigo-600 hover:text-indigo-800"

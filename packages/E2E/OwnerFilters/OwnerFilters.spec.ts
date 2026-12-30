@@ -1115,6 +1115,16 @@ test.describe("On-Call Schedules, filtered by its owners", () => {
     await page.keyboard.press("Space");
     await expect(owner).toContainText("Payments");
 
+    // Its own Clear goes once pressed, and the keyboard stays in the popover.
+    await page.keyboard.press("Tab");
+    await expect(popover.getByRole("button", { name: "Clear" })).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(search).toBeFocused();
+    await expect(owner).toHaveText("Owner");
+
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Space");
+    await expect(owner).toContainText("Payments");
     await page.keyboard.press("Escape");
     await expect(popover).toHaveCount(0);
     await expect(owner).toBeFocused();

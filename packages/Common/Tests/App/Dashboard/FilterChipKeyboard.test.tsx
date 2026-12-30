@@ -20,7 +20,10 @@ import {
 import React, { ReactElement, useState } from "react";
 import FilterChipDateRange from "../../../../App/FeatureSet/Dashboard/src/Components/ResourceOwners/FilterChipDateRange";
 import FilterChipDropdown from "../../../../App/FeatureSet/Dashboard/src/Components/ResourceOwners/FilterChipDropdown";
-import { FilterOperator } from "../../../../App/FeatureSet/Dashboard/src/Components/ResourceOwners/FilterChipDropdownTypes";
+import {
+  FilterChipDropdownOption,
+  FilterOperator,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/ResourceOwners/FilterChipDropdownTypes";
 import FilterChipValueInput from "../../../../App/FeatureSet/Dashboard/src/Components/ResourceOwners/FilterChipValueInput";
 import IconProp from "../../../Types/Icon/IconProp";
 import { loadDateTimePickerModule } from "../../../UI/Components/Input/LazyDateTimePicker";
@@ -400,6 +403,91 @@ describe("what was picked in a list", () => {
     expect(popover("Owner")).toBeNull();
     expect(chip("Owner")).toHaveFocus();
     expect(told).toEqual([]);
+  });
+});
+
+/*
+ * Two buttons in a list's popover go as they are pressed. The popover is drawn
+ * at the end of the page, so with the focus lost there the next Tab left the
+ * page.
+ */
+describe("a button that goes as it is pressed", () => {
+  const clearOf: (opened: HTMLElement) => HTMLElement = (
+    opened: HTMLElement,
+  ): HTMLElement => {
+    return within(opened).getByRole("button", { name: "Clear" });
+  };
+
+  test("Clear, pressed with the keyboard, leaves the focus on the search", () => {
+    render(<OwnerChip />);
+
+    const opened: HTMLElement = openWithKeyboard("Owner");
+    const clear: HTMLElement = clearOf(opened);
+
+    act((): void => {
+      clear.focus();
+    });
+    fireEvent.click(clear);
+
+    expect(told).toEqual(["Owner: "]);
+    expect(clear).not.toBeInTheDocument();
+    expect(popover("Owner")).not.toBeNull();
+    expect(within(opened).getByRole("textbox")).toHaveFocus();
+  });
+
+  test("Try again, pressed with the keyboard, does too, while the list is read once more", async () => {
+    let reads: number = 0;
+    const readTeams: () => Promise<
+      Array<FilterChipDropdownOption>
+    > = async (): Promise<Array<FilterChipDropdownOption>> => {
+      reads++;
+
+      if (reads === 1) {
+        throw new Error("The server did not answer.");
+      }
+
+      return [{ value: "sre", label: "SRE" }];
+    };
+
+    render(
+      <FilterChipDropdown
+        label="Team"
+        loadOptions={readTeams}
+        value={null}
+        onChange={(): void => {}}
+      />,
+    );
+
+    const opened: HTMLElement = openWithKeyboard("Team");
+    const tryAgain: HTMLElement = await within(opened).findByRole("button", {
+      name: "Try again",
+    });
+
+    act((): void => {
+      tryAgain.focus();
+    });
+    fireEvent.click(tryAgain);
+
+    expect(tryAgain).not.toBeInTheDocument();
+    expect(within(opened).getByRole("textbox")).toHaveFocus();
+    expect(
+      await within(opened).findByRole("option", { name: "SRE" }),
+    ).toBeInTheDocument();
+  });
+
+  test("tapped, it does not put the focus on the search, which would call up a phone's keyboard", () => {
+    render(<OwnerChip />);
+
+    const opened: HTMLElement = openWithKeyboard("Owner");
+    const clear: HTMLElement = clearOf(opened);
+
+    act((): void => {
+      clear.focus();
+    });
+    fireEvent.click(clear, { detail: 1 });
+
+    expect(told).toEqual(["Owner: "]);
+    expect(within(opened).getByRole("textbox")).not.toHaveFocus();
   });
 });
 
