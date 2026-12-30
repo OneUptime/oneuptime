@@ -266,6 +266,10 @@ pub struct NotificationRouterState {
     /// The events the email providers sent, each recorded once.
     pub seen_email_events: SeenDeliveries,
     pub webhook_ssrf_policy: SsrfPolicy,
+    /// Whether the server's test push to a browser goes to any address, as to a push service that
+    /// a test runs itself, and not only to those of the browsers' makers.
+    #[cfg(any(test, feature = "testkit"))]
+    pub pushes_browsers_anywhere: bool,
     /// Asks AWS which identity the server signs in as (`GET /server-aws-identity`).
     pub server_aws_identity: crate::server_aws_identity::ServerAwsIdentityCheck,
     /// Server-wide product switches (`ServerProducts`, #6815) for refusing routes whose product
@@ -410,6 +414,8 @@ impl NotificationRouterState {
             answered_azure_calls: SeenDeliveries::default(),
             seen_email_events: SeenDeliveries::default(),
             webhook_ssrf_policy: crate::custom_channel::webhook_ssrf_policy_from_process_env(),
+            #[cfg(any(test, feature = "testkit"))]
+            pushes_browsers_anywhere: false,
             server_aws_identity: crate::server_aws_identity::ServerAwsIdentityCheck::default(),
             server_products: None,
         }

@@ -10,7 +10,6 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use ou_config::EnvSource;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
-use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::push_support::generate_vapid_key_pair;
 use ou_notifications::router::stores::{NotificationDataStore, PgNotificationDataStore};
 use ou_notifications::router::NotificationRouterState;
@@ -37,11 +36,7 @@ async fn send_test_push(
 ) -> Result<Value, Box<dyn Error>> {
     let state = NotificationRouterState {
         data_store: Some(Arc::new(store)),
-        webhook_ssrf_policy: SsrfPolicy {
-            allow_private_networks: true,
-            allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
-            ..SsrfPolicy::default()
-        },
+        pushes_browsers_anywhere: true,
         ..NotificationRouterState::default()
     }
     .with_auth_resolver(admin.resolver.clone());
