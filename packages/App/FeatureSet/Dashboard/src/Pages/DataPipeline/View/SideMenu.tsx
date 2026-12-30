@@ -72,7 +72,7 @@ const PipelineViewSideMenu: FunctionComponent<ComponentProps> = (
             title: "Audit Logs",
             to: routeOf(PageMap.DATA_OBSERVABILITY_PIPELINE_VIEW_AUDIT_LOGS),
           }}
-          icon={IconProp.List}
+          icon={IconProp.ClipboardDocumentList}
         />
       </SideMenuSection>
     </SideMenu>

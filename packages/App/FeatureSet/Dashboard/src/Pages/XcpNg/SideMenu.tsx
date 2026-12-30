@@ -88,7 +88,7 @@ const XcpNgSideMenu: FunctionComponent = (): ReactElement => {
               RouteMap[PageMap.XCP_NG_SETTINGS_RULES_AUDIT_LOGS] as Route,
             ),
           },
-          icon: IconProp.List,
+          icon: IconProp.ClipboardDocumentList,
         },
       ],
     },

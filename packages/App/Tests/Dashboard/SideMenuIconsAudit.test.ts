@@ -1,3 +1,4 @@
+// UX rule: Docs/ux/README.md#side-menus
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -9,11 +10,15 @@ import path from "path";
  * IconProp to its actual SVG drawing in Common/UI/Components/Icon/Icon.tsx
  * (so aliases such as ChartBar/Graph, QueueList/Logs, or Book/BookOpen are
  * recognized as identical glyphs). Verifies:
- *   1. No SideMenu section repeats the same visual glyph on two items.
- *   2. Audited pages keep their clear, semantic icons (API Keys / Ingestion
- *      Keys -> Key, Data Retention -> Archive, Traces -> Waterfall, Feed ->
- *      Newspaper, Postmortem -> DocumentText, Compliance ->
- *      ClipboardDocumentCheck, etc.) in both menus and PageSearchIndex.
+ *   1. No side menu has two entries with the same visual glyph, in any two of
+ *      its sections (#22184). SideMenuIconsGuard draws the menus and sees
+ *      what they put together from elsewhere; this reads what a drawn menu
+ *      leaves out: the entries that only some records have (OpenStack's
+ *      Shares, a Windows host's Services).
+ *   2. Audited pages keep their clear, semantic icons (API Keys -> Key, Data
+ *      Retention -> Archive, Traces -> Waterfall, Feed -> Newspaper,
+ *      Postmortem -> DocumentText, Compliance -> ClipboardDocumentCheck,
+ *      etc.).
  */
 
 const REPO_ROOT: string = path.resolve(__dirname, "..", "..", "..", "..");
@@ -99,79 +104,25 @@ function listSideMenuFiles(dir: string): Array<string> {
   return found;
 }
 
-function extractBalanced(
-  text: string,
-  openPos: number,
-  openCh: string,
-  closeCh: string,
-): string {
-  let depth: number = 0;
-
-  for (let i: number = openPos; i < text.length; i++) {
-    if (text[i] === openCh) {
-      depth++;
-    } else if (text[i] === closeCh) {
-      depth--;
-
-      if (depth === 0) {
-        return text.slice(openPos, i + 1);
-      }
-    }
-  }
-
-  return text.slice(openPos);
-}
-
-interface MenuSection {
-  title: string;
-  body: string;
-}
-
 interface MenuItemIcon {
   title: string;
   icon: string;
 }
 
-function extractSections(source: string): Array<MenuSection> {
-  const sections: Array<MenuSection> = [];
+/*
+ * An entry's title and its icon, with no other title between them: an entry
+ * whose icon is its component's own (Recommendations) is not given the next
+ * one's.
+ */
+const MENU_ENTRY_PATTERN: RegExp =
+  /title[:=]\s*\{?"([^"]+)"(?:(?!title[:=])[\s\S])*?icon[:=]\s*\{?IconProp\.(\w+)/g;
 
-  const jsxSectionPattern: RegExp =
-    /<SideMenuSection[^>]*title=\{?"([^"]+)"\}?[^>]*>([\s\S]*?)<\/SideMenuSection>/g;
-  let match: RegExpExecArray | null = jsxSectionPattern.exec(source);
-
-  while (match !== null) {
-    sections.push({ title: match[1]!, body: match[2]! });
-    match = jsxSectionPattern.exec(source);
-  }
-
-  const objSectionPattern: RegExp =
-    /title:\s*"([^"]+)"\s*,\s*(?:\w+:\s*[^,]+,\s*)*items:\s*\[/g;
-  match = objSectionPattern.exec(source);
-
-  while (match !== null) {
-    const arrayStart: number = match.index + match[0].length - 1;
-    sections.push({
-      title: match[1]!,
-      body: extractBalanced(source, arrayStart, "[", "]"),
-    });
-    match = objSectionPattern.exec(source);
-  }
-
-  return sections;
-}
-
-function extractItems(sectionBody: string): Array<MenuItemIcon> {
-  const items: Array<MenuItemIcon> = [];
-  const itemPattern: RegExp =
-    /title:\s*"([^"]+)"[\s\S]{0,450}?icon[=:]\s*\{?IconProp\.(\w+)\}?/g;
-  let match: RegExpExecArray | null = itemPattern.exec(sectionBody);
-
-  while (match !== null) {
-    items.push({ title: match[1]!, icon: match[2]! });
-    match = itemPattern.exec(sectionBody);
-  }
-
-  return items;
+function extractItems(source: string): Array<MenuItemIcon> {
+  return Array.from(source.matchAll(MENU_ENTRY_PATTERN)).map(
+    (match: RegExpMatchArray): MenuItemIcon => {
+      return { title: match[1]!, icon: match[2]! };
+    },
+  );
 }
 
 const GLYPH_MAP: Map<string, string> = buildGlyphSignatureMap();
@@ -186,49 +137,57 @@ describe("Project-wide SideMenu icon audit (issue #13010)", () => {
     expect(SIDE_MENU_FILES.length).toBeGreaterThan(80);
   });
 
-  test("no SideMenu section renders two items with the same SVG glyph", () => {
-    const duplicateSections: Array<string> = [];
+  test("reads the entries of a menu, those that only some records have too", () => {
+    const titlesOf: (relativeFile: string) => Array<string> = (
+      relativeFile: string,
+    ): Array<string> => {
+      return extractItems(
+        fs.readFileSync(path.join(DASHBOARD_SRC, relativeFile), "utf8"),
+      ).map((item: MenuItemIcon): string => {
+        return item.title;
+      });
+    };
+
+    expect(titlesOf("Pages/OpenStack/View/SideMenu.tsx")).toEqual(
+      expect.arrayContaining(["Overview", "Subnets", "Shares", "Stacks"]),
+    );
+    expect(titlesOf("Pages/Host/View/SideMenu.tsx")).toEqual(
+      expect.arrayContaining(["Processes", "Services", "Systemd Units"]),
+    );
+  });
+
+  test("no side menu has two entries with the same SVG glyph", () => {
+    const duplicates: Array<string> = [];
 
     for (const file of SIDE_MENU_FILES) {
-      const source: string = fs.readFileSync(file, "utf8");
-      const relativeFile: string = path.relative(REPO_ROOT, file);
+      const byGlyph: Map<string, MenuItemIcon> = new Map<
+        string,
+        MenuItemIcon
+      >();
 
-      for (const section of extractSections(source)) {
-        const byGlyph: Map<string, Array<MenuItemIcon>> = new Map<
-          string,
-          Array<MenuItemIcon>
-        >();
+      for (const item of extractItems(fs.readFileSync(file, "utf8"))) {
+        const glyph: string = GLYPH_MAP.get(item.icon) ?? item.icon;
+        const other: MenuItemIcon | undefined = byGlyph.get(glyph);
 
-        for (const item of extractItems(section.body)) {
-          const glyph: string = GLYPH_MAP.get(item.icon) ?? item.icon;
-          const group: Array<MenuItemIcon> = byGlyph.get(glyph) ?? [];
-          group.push(item);
-          byGlyph.set(glyph, group);
+        // A menu written in two versions (a store's) names an entry in both.
+        if (other && other.title !== item.title) {
+          duplicates.push(
+            `${path.relative(REPO_ROOT, file)}: ${other.title}(${other.icon}) == ${item.title}(${item.icon})`,
+          );
         }
 
-        for (const group of byGlyph.values()) {
-          if (group.length > 1) {
-            const labels: string = group
-              .map((entry: MenuItemIcon): string => {
-                return `${entry.title}(${entry.icon})`;
-              })
-              .join(" == ");
-            duplicateSections.push(
-              `${relativeFile} [${section.title}]: ${labels}`,
-            );
-          }
-        }
+        byGlyph.set(glyph, item);
       }
     }
 
-    expect(duplicateSections).toEqual([]);
+    expect(duplicates).toEqual([]);
   });
 
   test.each<[string, Array<[string, string]>]>([
     [
       "packages/App/FeatureSet/Dashboard/src/Pages/Settings/SideMenu.tsx",
       [
-        ["Ingestion Keys", "Key"],
+        ["Ingestion Keys", "CloudArrowUp"],
         ["Data Retention", "Archive"],
         ["Notification Channels", "AdjustmentHorizontal"],
         ["API Keys", "Key"],
@@ -320,12 +279,7 @@ describe("Project-wide SideMenu icon audit (issue #13010)", () => {
         path.join(REPO_ROOT, relativeFile),
         "utf8",
       );
-      // Strip section headers (`title: "...", items: [`) so they don't consume the first item.
-      const withoutSectionHeaders: string = source.replace(
-        /title:\s*"[^"]+"\s*,\s*(?:\w+:\s*[^,]+,\s*)*items:\s*\[/g,
-        "items: [",
-      );
-      const items: Array<MenuItemIcon> = extractItems(withoutSectionHeaders);
+      const items: Array<MenuItemIcon> = extractItems(source);
 
       for (const [title, expectedIcon] of expectedPairs) {
         const match: MenuItemIcon | undefined = items.find(

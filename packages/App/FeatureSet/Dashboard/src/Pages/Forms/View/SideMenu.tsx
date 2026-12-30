@@ -36,7 +36,7 @@ const FormViewSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.ClipboardDocumentList}
+          icon={IconProp.PencilSquare}
         />
         <SideMenuItem
           link={{
@@ -46,7 +46,7 @@ const FormViewSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.DocumentDuplicate}
+          icon={IconProp.Template}
         />
         <SideMenuItem
           link={{
@@ -147,7 +147,7 @@ const FormViewSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.List}
+          icon={IconProp.ClipboardDocumentList}
         />
         <SideMenuItem
           link={{

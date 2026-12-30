@@ -36,7 +36,7 @@ const TracesAISideMenu: FunctionComponent = (): ReactElement => {
               RouteMap[PageMap.TRACES_AI_LOGS] as Route,
             ),
           },
-          icon: IconProp.QueueList,
+          icon: IconProp.Bolt,
         },
         {
           link: {

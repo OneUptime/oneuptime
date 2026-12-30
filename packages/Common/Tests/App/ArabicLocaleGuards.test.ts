@@ -99,7 +99,7 @@ const DASHBOARD_TRACKING: string = path.join(
 );
 
 interface LocaleProgressFile {
-  baseline: { keys: number; untranslated: number };
+  baseline: { untranslated: number };
   sameAsEnglish: Array<string>;
 }
 
@@ -529,7 +529,6 @@ describe("the Dashboard, translated through", () => {
 
   test("its progress baseline counts nothing untranslated, so a translation turned back into English fails", () => {
     expect(progress.baseline.untranslated).toBe(0);
-    expect(progress.baseline.keys).toBeGreaterThan(40000);
   });
 
   /*

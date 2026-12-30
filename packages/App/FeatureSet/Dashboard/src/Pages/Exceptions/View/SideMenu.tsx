@@ -94,7 +94,7 @@ const ExceptionViewSideMenu: FunctionComponent<ComponentProps> = (
             title: "Audit Logs",
             to: getRoute(PageMap.EXCEPTIONS_VIEW_AUDIT_LOGS),
           }}
-          icon={IconProp.List}
+          icon={IconProp.ClipboardDocumentList}
         />
       </SideMenuSection>
     </SideMenu>
