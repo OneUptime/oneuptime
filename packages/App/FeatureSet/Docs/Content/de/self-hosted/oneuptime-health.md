@@ -1364,7 +1364,7 @@ OneUptime prüft sich von innen, daher kann es einen eigenen Container, der imme
 
 ### Vom Host oder vom Cluster aus gesehen
 
-Jeder Befund nennt, was der Doctor gefunden hat, und seine Lösung. Konnte der Doctor nichts prüfen, ist das der Befund, mit dem Grund und dem, was er braucht. Führen Sie den Doctor aus, um jeden vollständig zu sehen:
+Jeder Befund nennt, was der Doctor gefunden hat, und seine Lösung. Eine Prüfung, die nicht laufen konnte, steht darunter, mit dem Grund und dem, was zu tun ist. Konnte der Doctor nichts prüfen, ist das der Befund, mit dem Grund und dem, was er braucht. Führen Sie den Doctor aus, um jeden vollständig zu sehen:
 
 :::tabs
 @tab Docker Compose

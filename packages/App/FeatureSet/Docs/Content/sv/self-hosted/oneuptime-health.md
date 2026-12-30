@@ -1364,7 +1364,7 @@ OneUptime kontrollerar sig själv inifrån, så den kan inte se en egen containe
 
 ### Sett från värden eller klustret
 
-Varje fynd anger vad doctor hittade, och hur det åtgärdas. När doctor inte kunde kontrollera något är det fyndet, med orsaken och vad den behöver. Kör doctor för att se vart och ett i sin helhet:
+Varje fynd anger vad doctor hittade, och hur det åtgärdas. En kontroll som inte kunde köras står under dem, med orsaken och vad som behöver göras. När doctor inte kunde kontrollera något är det fyndet, med orsaken och vad den behöver. Kör doctor för att se vart och ett i sin helhet:
 
 :::tabs
 @tab Docker Compose
