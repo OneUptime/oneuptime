@@ -14,14 +14,15 @@ import Probe from "Common/Models/DatabaseModels/Probe";
  * ProbeUtil.getAllProbes: the project's own probes and, from their own
  * route, the global probes most monitors run on.
  *
- * The project's probes are read by whoever may pick one (the probe
- * readers, and whoever may read, create or edit monitors, a monitor's
- * probes, network devices, their discovery scans or network sites). The
- * permission snapshot decides: whoever it says may not list them is not
- * asked about them, and still gets the global probes; a refusal of a list it
- * says they may read is an error. Until the snapshot lands, a refusal (422)
- * is taken as its answer. Any other failure still fails the list, and so
- * does a failed global list.
+ * The list of the project's probes is read by the probe readers, and by
+ * whoever may read, create or edit monitors, a monitor's probes, network
+ * devices, their discovery scans or network sites. The permission snapshot
+ * decides: whoever it says may not read the list is given the probes to pick
+ * from instead (POST /probe/probes-to-pick), which are none for somebody who
+ * sees nothing a probe works for (#22213), and still gets the global probes;
+ * a refusal of a list it says they may read is an error. Until the snapshot
+ * lands, a refusal (422) is taken as its answer. Any other failure still
+ * fails the list, and so does a failed global list.
  */
 
 jest.mock("Common/UI/Utils/ModelAPI/ModelAPI", () => {
@@ -111,32 +112,49 @@ function refusal(statusCode: number, message: string): HTTPErrorResponse {
   return new HTTPErrorResponse(statusCode, { message: message }, {});
 }
 
-function isGlobalListRequest(args: unknown): boolean {
-  const requestUrl: string | undefined = (
-    args as {
-      requestOptions?: { overrideRequestUrl?: { toString: () => string } };
-    }
-  ).requestOptions?.overrideRequestUrl?.toString();
+type ListName = "project" | "toPick" | "global";
 
-  return Boolean(requestUrl && requestUrl.includes("/probe/global-probes"));
+// Which of the three lists a request asks for: the first has no route of its own.
+function askedFor(args: unknown): ListName {
+  const requestUrl: string = String(
+    (
+      args as {
+        requestOptions?: { overrideRequestUrl?: { toString: () => string } };
+      }
+    ).requestOptions?.overrideRequestUrl || "",
+  );
+
+  if (requestUrl.endsWith("/probe/global-probes")) {
+    return "global";
+  }
+
+  return requestUrl.endsWith("/probe/probes-to-pick") ? "toPick" : "project";
 }
 
 /*
- * Answers the project list and the global list the way the test needs,
- * whichever is asked first.
+ * Answers the project's list, the probes to pick from and the global list
+ * the way the test needs, whichever is asked first.
  */
 function answerLists(data: {
   project: () => Promise<ListResult<Probe>>;
+  toPick?: () => Promise<ListResult<Probe>>;
   global: () => Promise<ListResult<Probe>>;
 }): void {
   getListMock.mockImplementation((...args: Array<unknown>): unknown => {
-    return isGlobalListRequest(args[0]) ? data.global() : data.project();
+    const answer: (() => Promise<ListResult<Probe>>) | undefined =
+      data[askedFor(args[0])];
+
+    if (!answer) {
+      throw new Error("The probes to pick from are not asked for here.");
+    }
+
+    return answer();
   });
 }
 
-function projectListRequests(): number {
+function requestsFor(list: ListName): number {
   return getListMock.mock.calls.filter((call: Array<unknown>) => {
-    return !isGlobalListRequest(call[0]);
+    return askedFor(call[0]) === list;
   }).length;
 }
 
@@ -171,12 +189,15 @@ describe("ProbeUtil.getAllProbes - before the permission snapshot lands, the ser
     ]);
   });
 
-  test("a project list refused for lack of permission (422) still offers the global probes", async () => {
+  test("a project list refused for lack of permission (422) offers the probes to pick from, then the global ones", async () => {
     answerLists({
       project: () => {
         return Promise.reject(
           refusal(422, "You do not have permissions to read Probe"),
         );
+      },
+      toPick: () => {
+        return Promise.resolve(asListResult([makeProbe("Office probe")]));
       },
       global: () => {
         return Promise.resolve(
@@ -192,6 +213,7 @@ describe("ProbeUtil.getAllProbes - before the permission snapshot lands, the ser
         return [probe.name, probe.isGlobalProbe];
       }),
     ).toEqual([
+      ["Office probe", false],
       ["US East", true],
       ["EU West", true],
     ]);
@@ -206,6 +228,9 @@ describe("ProbeUtil.getAllProbes - before the permission snapshot lands, the ser
             "You do not have permissions to select on - shouldAutoEnableProbeOnNewMonitors.",
           ),
         );
+      },
+      toPick: () => {
+        return Promise.resolve(asListResult([]));
       },
       global: () => {
         return Promise.resolve(asListResult([makeProbe("US East")]));
@@ -292,7 +317,7 @@ describe("ProbeUtil.getAllProbes - before the permission snapshot lands, the ser
             select: Record<string, boolean>;
             requestOptions?: unknown;
           }) => {
-            return !isGlobalListRequest(args);
+            return askedFor(args) === "project";
           },
         );
 
@@ -309,11 +334,16 @@ describe("ProbeUtil.getAllProbes - once the permission snapshot has landed, it d
     mockSnapshot.hasLanded = true;
   });
 
-  test("a user it says may not list the project's probes is not asked about them, and gets the global probes", async () => {
+  test("a user it says may not read the list is not asked for it, and gets the probes to pick from, then the global ones", async () => {
     mockSnapshot.mayListProbes = false;
 
     answerLists({
       project: () => {
+        return Promise.reject(
+          refusal(422, "You do not have permissions to read Probe"),
+        );
+      },
+      toPick: () => {
         return Promise.resolve(asListResult([makeProbe("Office probe")]));
       },
       global: () => {
@@ -323,12 +353,35 @@ describe("ProbeUtil.getAllProbes - once the permission snapshot has landed, it d
 
     const probes: Array<Probe> = await ProbeUtil.getAllProbes();
 
-    expect(projectListRequests()).toBe(0);
+    expect(requestsFor("project")).toBe(0);
     expect(
       probes.map((probe: Probe) => {
         return [probe.name, probe.isGlobalProbe];
       }),
-    ).toEqual([["US East", true]]);
+    ).toEqual([
+      ["Office probe", false],
+      ["US East", true],
+    ]);
+  });
+
+  test("a failure of the probes to pick from fails the list", async () => {
+    mockSnapshot.mayListProbes = false;
+
+    const failure: HTTPErrorResponse = refusal(500, "Server Error");
+
+    answerLists({
+      project: () => {
+        return Promise.resolve(asListResult([]));
+      },
+      toPick: () => {
+        return Promise.reject(failure);
+      },
+      global: () => {
+        return Promise.resolve(asListResult([makeProbe("US East")]));
+      },
+    });
+
+    await expect(ProbeUtil.getAllProbes()).rejects.toBe(failure);
   });
 
   test("a user it says may list them gets the project's probes first, then the global ones", async () => {
@@ -343,7 +396,7 @@ describe("ProbeUtil.getAllProbes - once the permission snapshot has landed, it d
 
     const probes: Array<Probe> = await ProbeUtil.getAllProbes();
 
-    expect(projectListRequests()).toBe(1);
+    expect(requestsFor("project")).toBe(1);
     expect(
       probes.map((probe: Probe) => {
         return [probe.name, probe.isGlobalProbe];

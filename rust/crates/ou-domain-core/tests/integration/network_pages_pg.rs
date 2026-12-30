@@ -212,7 +212,7 @@ async fn pages_refused_to(
             let message = answer["message"].as_str().unwrap_or_default();
             if page.route == LATENCY_MATRIX {
                 assert!(
-                    message.contains("It is read through its Monitor"),
+                    message.starts_with("You do not have permission to read monitors."),
                     "{answer}"
                 );
             } else if status != page.status {
