@@ -1,6 +1,7 @@
 import VMwareResource from "Common/Models/DatabaseModels/VMwareResource";
 import VMwareCollectionStatus from "Common/Types/VMware/VMwareCollectionStatus";
 import { VMwareResourceKind } from "Common/Types/Monitor/MonitorStepVMwareMonitor";
+import { formatReaderCount } from "Common/Types/DateLanguage";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 import PageMap from "../../../Utils/PageMap";
 import {
@@ -237,7 +238,7 @@ function assessCluster(
   if (total !== null && effective !== null) {
     facts.push({
       label: translationKey("Effective hosts"),
-      value: `${effective}/${total}`,
+      value: `${formatReaderCount(effective)}/${formatReaderCount(total)}`,
       tone: effective < total ? "warning" : undefined,
     });
   }

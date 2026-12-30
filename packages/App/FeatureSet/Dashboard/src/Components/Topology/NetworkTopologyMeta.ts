@@ -479,7 +479,7 @@ export interface TopologyLegendEntry {
    * reader's language; `label` is the same sentence filled in English (the
    * PDF's words).
    */
-  labelTemplate?: { template: string; values: Record<string, number> };
+  labelTemplate?: { template: string; values: Record<string, string> };
 }
 
 // The busy link's key: one sentence with the threshold in it.
@@ -530,7 +530,7 @@ export const TOPOLOGY_LEGEND: Array<TopologyLegendEntry> = [
     }),
     labelTemplate: {
       template: BUSY_LINK_LABEL,
-      values: { percent: LINK_SATURATION_THRESHOLD_PERCENT },
+      values: { percent: String(LINK_SATURATION_THRESHOLD_PERCENT) },
     },
     swatch: "line",
     color: LINK_STATE_COLORS.saturated,

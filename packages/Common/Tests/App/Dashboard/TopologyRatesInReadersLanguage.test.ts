@@ -1,4 +1,13 @@
-import { describe, expect, test } from "@jest/globals";
+import { afterEach, describe, expect, test } from "@jest/globals";
+import DockerSwarmResource from "../../../Models/DatabaseModels/DockerSwarmResource";
+import KubernetesContainer from "../../../Models/DatabaseModels/KubernetesContainer";
+import KubernetesResource from "../../../Models/DatabaseModels/KubernetesResource";
+import OpenStackResource from "../../../Models/DatabaseModels/OpenStackResource";
+import VMwareResource from "../../../Models/DatabaseModels/VMwareResource";
+import { setDateDisplayLanguage } from "../../../Types/DateLanguage";
+import { HostHealthRow } from "../../../Types/Host/HostHealth";
+import { VMwareResourceKind } from "../../../Types/Monitor/MonitorStepVMwareMonitor";
+import { OpenStackResourceKind } from "../../../Types/OpenStack/OpenStackResourceKind";
 import EntityRelationshipType from "../../../Types/Telemetry/EntityRelationshipType";
 import EntityType from "../../../Types/Telemetry/EntityType";
 import {
@@ -12,10 +21,18 @@ import {
   ResourceTopologyNode,
   ResourceTopologyRelation,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/ResourceTopology/ResourceTopologyModel";
+import { buildDockerSwarmTopology } from "../../../../App/FeatureSet/Dashboard/src/Components/ResourceTopology/Builders/DockerSwarmTopology";
 import {
+  HOST_ROOT_ID,
   HostTopologyInput,
   buildHostTopology,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/ResourceTopology/Builders/HostTopology";
+import {
+  buildKubernetesTopology,
+  kubernetesNodeId,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/ResourceTopology/Builders/KubernetesTopology";
+import { buildOpenStackTopology } from "../../../../App/FeatureSet/Dashboard/src/Components/ResourceTopology/Builders/OpenStackTopology";
+import { buildVMwareTopology } from "../../../../App/FeatureSet/Dashboard/src/Components/ResourceTopology/Builders/VMwareTopology";
 import {
   MESSAGE_RATE_PER_SECOND,
   formatMessageQueueTopologyErrorRate,
@@ -210,6 +227,213 @@ describe("a host's topology", () => {
 
     expect(facts(graph, "service:checkout")[0]).toBe("600/دقيقة");
   });
+});
+
+/*
+ * A FIGURE ON A PART'S CARD, ON EVERY RESOURCE MAP (#21832).
+ *
+ * An OpenStack host's card read "نمونه‌ها3" on a Persian map: how many
+ * instances it holds was put on the card as the number is, under a share of
+ * its vCPUs in Persian digits. So were a vSphere cluster's effective hosts, a
+ * Swarm service's replicas, a workload's ready replicas and a pod's restarts,
+ * and a host's CPU and memory, a percentage put together by hand.
+ */
+describe("the figures on a resource map's cards", () => {
+  const card: (graph: ResourceTopologyGraph, id: string) => Array<string> = (
+    graph: ResourceTopologyGraph,
+    id: string,
+  ): Array<string> => {
+    return (node(graph, id).facts || []).map(
+      (fact: { label: string; value: string }): string => {
+        return `${fact.label}: ${spaced(fact.value)}`;
+      },
+    );
+  };
+
+  const openStackHost: () => Array<string> = (): Array<string> => {
+    return card(
+      buildOpenStackTopology({
+        cloud: { id: "cloud", name: "production", lastSeenAt: NOW },
+        rows: [
+          Object.assign(new OpenStackResource(), {
+            kind: OpenStackResourceKind.Hypervisor,
+            externalId: "compute-3",
+            name: "compute-3",
+            regionName: "RegionOne",
+            availabilityZone: "nova",
+            lastSeenAt: NOW,
+            instanceCount: 3,
+          }),
+        ],
+        now: NOW,
+      }),
+      "hypervisor:compute-3",
+    );
+  };
+
+  const vmwareCluster: () => Array<string> = (): Array<string> => {
+    return card(
+      buildVMwareTopology({
+        vcenter: { id: "vcenter", name: "vcsa", lastSeenAt: NOW },
+        rows: [
+          Object.assign(new VMwareResource(), {
+            kind: VMwareResourceKind.Cluster,
+            externalId: "cluster/prod",
+            name: "prod",
+            clusterName: "prod",
+            datacenterName: "Amsterdam",
+            metricsUpdatedAt: NOW,
+            hostCount: 3,
+            effectiveHostCount: 2,
+          }),
+        ],
+        now: NOW,
+      }),
+      "vmware.cluster:cluster/prod",
+    );
+  };
+
+  // While it updates, its status says so and the card counts its replicas.
+  const swarmService: () => Array<string> = (): Array<string> => {
+    return card(
+      buildDockerSwarmTopology({
+        cluster: { id: "swarm", name: "swarm-prod", lastSeenAt: NOW },
+        rows: [
+          Object.assign(new DockerSwarmResource(), {
+            kind: "Service",
+            externalId: "api",
+            name: "shop_api",
+            desiredReplicas: 3,
+            runningReplicas: 2,
+            attributes: { updateState: "updating" },
+            lastSeenAt: NOW,
+          }),
+        ],
+        now: NOW,
+      }).services,
+      "service:api",
+    );
+  };
+
+  const kubernetesWorkload: () => Array<string> = (): Array<string> => {
+    const workloads: ResourceTopologyGraph = buildKubernetesTopology({
+      cluster: { id: "cluster", name: "prod", lastSeenAt: NOW },
+      rows: [
+        Object.assign(new KubernetesResource(), {
+          kind: "Deployment",
+          name: "api",
+          namespaceKey: "shop",
+          spec: { replicas: 3 },
+          status: { readyReplicas: 2, availableReplicas: 2 },
+          lastSeenAt: NOW,
+        }),
+        Object.assign(new KubernetesResource(), {
+          kind: "Pod",
+          name: "api-1",
+          namespaceKey: "shop",
+          phase: "Running",
+          lastSeenAt: NOW,
+        }),
+      ],
+      containers: [
+        Object.assign(new KubernetesContainer(), {
+          podName: "api-1",
+          podNamespaceKey: "shop",
+          name: "api",
+          state: "running",
+          isReady: true,
+          restartCount: 14,
+          lastSeenAt: NOW,
+        }),
+      ],
+      now: NOW,
+    }).workloads;
+
+    return [
+      ...card(workloads, kubernetesNodeId("k8s.deployment", "shop", "api")),
+      ...card(workloads, kubernetesNodeId("k8s.pod", "shop", "api-1")),
+    ];
+  };
+
+  const hostReadings: () => Array<string> = (): Array<string> => {
+    const health: HostHealthRow = {
+      otelCollectorStatus: "connected",
+      lastSeenAt: NOW,
+      cpuCores: 4,
+      latestCpuPercent: 37.6,
+      latestMemoryPercent: 61.2,
+      readingsUpdatedAt: NOW,
+    };
+
+    return card(
+      buildHostTopology({
+        ...input(),
+        host: { id: "host-row", name: "web-01", lastSeenAt: NOW, health },
+      }),
+      HOST_ROOT_ID,
+    );
+  };
+
+  afterEach(() => {
+    setDateDisplayLanguage(null);
+  });
+
+  test.each([
+    [
+      "an OpenStack host's instances",
+      openStackHost,
+      ["Instances: 3"],
+      ["Instances: 3"],
+      ["Instances: ۳"],
+    ],
+    [
+      "a vSphere cluster's effective hosts",
+      vmwareCluster,
+      ["Effective hosts: 2/3"],
+      ["Effective hosts: 2/3"],
+      ["Effective hosts: ۲/۳"],
+    ],
+    [
+      "a Swarm service's replicas",
+      swarmService,
+      ["Replicas: 2/3"],
+      ["Replicas: 2/3"],
+      ["Replicas: ۲/۳"],
+    ],
+    [
+      "a Kubernetes workload's ready replicas and a pod's restarts",
+      kubernetesWorkload,
+      ["Ready: 2/3", "Restarts: 14"],
+      ["Ready: 2/3", "Restarts: 14"],
+      ["Ready: ۲/۳", "Restarts: ۱۴"],
+    ],
+    [
+      "a host's CPU and memory",
+      hostReadings,
+      ["CPU: 38%", "Memory: 61%"],
+      ["CPU: 38 %", "Memory: 61 %"],
+      ["CPU: ۳۸٪", "Memory: ۶۱٪"],
+    ],
+  ] as Array<
+    [string, () => Array<string>, Array<string>, Array<string>, Array<string>]
+  >)(
+    "%s, as English, German and Persian write them",
+    (
+      _what: string,
+      draw: () => Array<string>,
+      english: Array<string>,
+      german: Array<string>,
+      persian: Array<string>,
+    ) => {
+      expect(draw()).toEqual(english);
+
+      setDateDisplayLanguage("de");
+      expect(draw()).toEqual(german);
+
+      setDateDisplayLanguage("fa");
+      expect(draw()).toEqual(persian);
+    },
+  );
 });
 
 describe("the message queue topology's rates and shares", () => {
