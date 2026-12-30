@@ -615,7 +615,6 @@ describe("the Checks list at 1280px beside the side menu (#7534)", () => {
       TABLE_FOLDED_VALUE_TEST_ID,
     );
 
-    // Its words wrap, and it is as narrow as its column gets.
     expect(line).toHaveClass(...TABLE_FOLDED_VALUE_CLASS_NAME.split(" "));
     expect(line).toHaveClass("whitespace-normal", "min-w-0");
   });
