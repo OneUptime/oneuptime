@@ -46510,6 +46510,7 @@
   "Skip {{name}}": "{{name}} 건너뛰기",
   "Skip {{name}} until a date": "{{name}} 님을 날짜까지 건너뛰기",
   "Skipped": "건너뜀",
+  "Skipped (message status)": "건너뜀",
   "Skipped Tables": "건너뛴 테이블",
   "Skipped at once": "바로 건너뜀",
   "Skipped at {{time}}": "건너뛴 시각: {{time}}",

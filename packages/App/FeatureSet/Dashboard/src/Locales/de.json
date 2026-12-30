@@ -46510,6 +46510,7 @@
   "Skip {{name}}": "{{name}} überspringen",
   "Skip {{name}} until a date": "{{name}} bis zu einem Datum überspringen",
   "Skipped": "Übersprungen",
+  "Skipped (message status)": "Übersprungen",
   "Skipped Tables": "Übersprungene Tabellen",
   "Skipped at once": "Sofort übersprungen",
   "Skipped at {{time}}": "Übersprungen: {{time}}",

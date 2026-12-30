@@ -46510,6 +46510,7 @@
   "Skip {{name}}": "Spring {{name}} over",
   "Skip {{name}} until a date": "Spring {{name}} over indtil en dato",
   "Skipped": "Sprunget over",
+  "Skipped (message status)": "Sprunget over",
   "Skipped Tables": "Oversprungne tabeller",
   "Skipped at once": "Sprunget over med det samme",
   "Skipped at {{time}}": "Sprunget over: {{time}}",

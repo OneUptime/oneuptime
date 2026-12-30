@@ -46510,6 +46510,7 @@
   "Skip {{name}}": "Hoppa över {{name}}",
   "Skip {{name}} until a date": "Hoppa över {{name}} till ett datum",
   "Skipped": "Hoppade över",
+  "Skipped (message status)": "Hoppade över",
   "Skipped Tables": "Överhoppade tabeller",
   "Skipped at once": "Hoppades över direkt",
   "Skipped at {{time}}": "Överhoppad: {{time}}",

@@ -46510,6 +46510,7 @@
   "Skip {{name}}": "{{name}} overslaan",
   "Skip {{name}} until a date": "{{name}} overslaan tot een datum",
   "Skipped": "Overgeslagen",
+  "Skipped (message status)": "Overgeslagen",
   "Skipped Tables": "Overgeslagen tabellen",
   "Skipped at once": "Direct overgeslagen",
   "Skipped at {{time}}": "Overgeslagen: {{time}}",

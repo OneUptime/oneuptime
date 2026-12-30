@@ -46510,6 +46510,7 @@
   "Skip {{name}}": "{{name}} को छोड़ें",
   "Skip {{name}} until a date": "{{name}} को किसी तारीख तक छोड़ें",
   "Skipped": "छोड़ा गया",
+  "Skipped (message status)": "छोड़ा गया",
   "Skipped Tables": "छोड़ी गई टेबल",
   "Skipped at once": "तुरंत छोड़ा गया",
   "Skipped at {{time}}": "छोड़ा गया: {{time}}",

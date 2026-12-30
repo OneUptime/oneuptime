@@ -46510,6 +46510,7 @@
   "Skip {{name}}": "跳过 {{name}}",
   "Skip {{name}} until a date": "跳过 {{name}} 至某个日期",
   "Skipped": "已跳过",
+  "Skipped (message status)": "已跳过",
   "Skipped Tables": "已跳过的表",
   "Skipped at once": "已立即跳过",
   "Skipped at {{time}}": "跳过时间：{{time}}",

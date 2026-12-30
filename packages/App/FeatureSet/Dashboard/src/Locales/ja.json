@@ -46510,6 +46510,7 @@
   "Skip {{name}}": "{{name}} をスキップ",
   "Skip {{name}} until a date": "{{name}} を期日までスキップ",
   "Skipped": "スキップ済み",
+  "Skipped (message status)": "スキップ済み",
   "Skipped Tables": "スキップ中のテーブル",
   "Skipped at once": "すぐにスキップ",
   "Skipped at {{time}}": "スキップ日時: {{time}}",

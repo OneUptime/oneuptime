@@ -46510,6 +46510,7 @@
   "Skip {{name}}": "Omitir a {{name}}",
   "Skip {{name}} until a date": "Omitir a {{name}} hasta una fecha",
   "Skipped": "Omitido",
+  "Skipped (message status)": "Omitido",
   "Skipped Tables": "Tablas omitidas",
   "Skipped at once": "Omitido de inmediato",
   "Skipped at {{time}}": "Omitido: {{time}}",

@@ -46510,6 +46510,7 @@
   "Skip {{name}}": "Пропустить: {{name}}",
   "Skip {{name}} until a date": "Пропускать {{name}} до даты",
   "Skipped": "Пропущено",
+  "Skipped (message status)": "Пропущено",
   "Skipped Tables": "Пропущенные таблицы",
   "Skipped at once": "Пропущено сразу",
   "Skipped at {{time}}": "Пропущено: {{time}}",
