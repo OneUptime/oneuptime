@@ -636,8 +636,8 @@ Recolhidos em **Mais campos** na primeira etapa, para as varreduras que precisam
 | --- | --- | --- |
 | Nome | Para que serve a varredura, para você diferenciá-la das outras. A lista mostra o alvo da varredura quando ele está vazio. | Vazio |
 | Consultar nomes do Windows (NetBIOS) | Pergunta a cada host sem nome de sistema SNMP o nome NetBIOS dele, o nome do computador Windows, via UDP 137. Esse nome prevalece sobre o nome de DNS reverso do host. Só endereços privados e sondas personalizadas; veja [Como os dispositivos descobertos recebem nome](#como-os-dispositivos-descobertos-recebem-nome). | Ativado |
-| Name devices by their short hostname | Dá aos dispositivos importados o nome da primeira parte de um nome de host totalmente qualificado: `core-sw-01` em vez de `core-sw-01.corp.example.com`. | Desativado |
-| Repeat this scan | Executa a varredura de novo em um intervalo, o **Intervalo de nova varredura (minutos)**, de pelo menos 15 minutos, para manter a descoberta em andamento; veja [as regras de importação automática](#importar-automaticamente-com-regras-de-importação-automática). Os hosts que uma varredura repetida encontra aguardam a sua revisão, a menos que uma regra de importação automática os encontre. Desativado, a varredura mostra **Sob demanda** e roda de novo sempre que você clicar em **Executar novamente**. | Desativado |
+| Nomear dispositivos pelo nome curto do host | Dá aos dispositivos importados o nome da primeira parte de um nome de host totalmente qualificado: `core-sw-01` em vez de `core-sw-01.corp.example.com`. | Desativado |
+| Repetir esta varredura | Executa a varredura de novo em um intervalo, o **Intervalo de nova varredura (minutos)**, de pelo menos 15 minutos, para manter a descoberta em andamento; veja [as regras de importação automática](#importar-automaticamente-com-regras-de-importação-automática). Os hosts que uma varredura repetida encontra aguardam a sua revisão, a menos que uma regra de importação automática os encontre. Desativado, a varredura mostra **Sob demanda** e roda de novo sempre que você clicar em **Executar novamente**. | Desativado |
 
 ### Notação do alvo da varredura
 

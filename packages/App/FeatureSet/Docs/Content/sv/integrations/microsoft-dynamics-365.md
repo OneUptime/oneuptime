@@ -152,7 +152,7 @@ Mallarna Dynamics 365 → OneUptime, tre för incidenter och tre för larm, star
 Varje mall behöver bara veta vilken rad som ändrades. Den läser raden igen från Dynamics 365 innan den gör något, så den tar aldrig ett ärendes titel, status eller koppling från begäran, och det spelar ingen roll vilken av de två som skickar den.
 
 :::tabs
-@tab Power Automate flow
+@tab Power Automate-flöde
 Skapa i [Power Automate](https://make.powerautomate.com) ett **Automated cloud flow** med **Microsoft Dataverse**-utlösaren **When a row is added, modified or deleted**, inställd som nedan, med **Scope** inställt på **Organization**. Lägg till den inbyggda åtgärden **HTTP**: **Method** `POST`, **URI** arbetsflödets URL, en `Content-Type: application/json`-rubrik och innehållet nedan, med radens ID valt från utlösarens dynamiska innehåll.
 
 | Mall | Change type | Table name | Select columns | Body |
@@ -162,7 +162,7 @@ Skapa i [Power Automate](https://make.powerautomate.com) ett **Automated cloud f
 | Lägg till ärendeanteckningar i incidenten / larmet som privata anteckningar | Added | Notes | | `{"PrimaryEntityId": "<Note>"}` |
 
 För att bara skicka vissa ärenden använder du utlösarens **Filter rows**, t.ex. `prioritycode eq 1` för ärenden med hög prioritet. Brödtexten anger raden som `PrimaryEntityId`, som en Dataverse-webhook gör: mallarna läser själva raden tillbaka från Dynamics 365.
-@tab Dataverse webhook
+@tab Dataverse-webhook
 Registrera URL:en med [Plug-in Registration Tool](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/register-web-hook): **Register New WebHook**, med **HttpHeader**-autentisering och en egen rubrik; själva URL:en är hemligheten. Registrera sedan ett steg på den för varje händelse nedan, med **Event Pipeline Stage of Execution** inställt på **PostOperation** och **Execution Mode** på **Asynchronous**.
 
 | Mall | Message | Primary Entity | Filtering Attributes |
@@ -369,14 +369,14 @@ Bygg först det mottagande arbetsflödet:
 Slå på det och låt sedan Dynamics 365 anropa det:
 
 :::tabs
-@tab Power Automate flow
+@tab Power Automate-flöde
 1. Skapa i [Power Automate](https://make.powerautomate.com) ett **Automated cloud flow** med **Microsoft Dataverse**-utlösaren **When a row is added, modified or deleted**: **Change type** `Modified`, **Table name** `Cases`, **Scope** `Organization` och **Select columns** `statecode,statuscode`, så att det bara utlöses vid statusändringar.
 2. Lägg till **Get a row by ID** på `Cases`, med radens ID från utlösaren: en uppdatering innehåller bara de kolumner som ändrades.
 3. Lägg till den inbyggda åtgärden **HTTP**: **Method** `POST`, **URI** arbetsflödets URL, rubrikerna `Content-Type: application/json` och `X-OneUptime-Secret: <your secret>`, och ett innehåll som byggs från raden: `oneuptimeIncidentId` är kopplingskolumnen utan `oneuptime-incident-`, t.ex. `replace(<link column>, 'oneuptime-incident-', '')`, bredvid `ticketnumber` och `statecode`.
 4. Spara flödet och slå på det.
 
 Microsoft Dataverse-anslutningen är premium: flödets ägare behöver licensen, och flödet stannar om den löper ut. Leveransen tar oftast några sekunder.
-@tab Dataverse webhook
+@tab Dataverse-webhook
 1. Registrera arbetsflödets URL med [Plug-in Registration Tool](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/register-web-hook): **Register New WebHook**, med **HttpHeader**-autentisering och rubriken `X-OneUptime-Secret`.
 2. Registrera ett steg för meddelandet **Update** på `incident`, med **Filtering Attributes** begränsat till de kolumner du behöver, **PostOperation** och **Asynchronous**.
 3. Läs payloaden i arbetsflödet: den är plugin-programmets körningskontext, där `InputParameters` är en lista med `{key, value}`-par och den ändrade raden finns under `Target`. Ett **Kör egen JavaScript**-block är det enklaste sättet att läsa den.

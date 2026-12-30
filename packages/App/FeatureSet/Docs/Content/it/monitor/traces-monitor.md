@@ -137,8 +137,8 @@ Un monitor tracce creato tramite l'API o Terraform ha solo i criteri che gli dat
 
 | Criterio | Filtro | Effetto |
 | --- | --- | --- |
-| Check if … is offline | **Numero di span** **Uguale a** `0` | Mette il monitor offline e dichiara un incidente, risolto automaticamente |
-| Check if … is online | **Numero di span** **Maggiore di** `0` | Mette il monitor online |
+| Verifica se … è offline | **Numero di span** **Uguale a** `0` | Mette il monitor offline e dichiara un incidente, risolto automaticamente |
+| Verifica se … è online | **Numero di span** **Maggiore di** `0` | Mette il monitor online |
 
 ## Esempio pratico: richieste di checkout non riuscite
 

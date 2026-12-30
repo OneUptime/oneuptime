@@ -364,45 +364,45 @@ OneUptime 會就案件上的七件事通知相關人員。不需要任何人做�
 
 | 類別 | 步驟 | 作用 |
 | --- | --- | --- |
-| 案件 | Assign the case | 把案件指派給某個人、某個團隊或兩者 |
-| 案件 | Set the priority | 提高或降低案件的優先順序 |
-| 案件 | Set the status | 把案件移到專案的另一個狀態；如果該狀態會關閉案件，則附上你選擇的結論 |
-| 案件 | Add a note | 在案件上寫一則備註，例如給分析師的背景資訊 |
-| 案件 | Add labels | 為案件加上標籤 |
-| 案件 | Add tasks | 將任務新增到案件的檢查清單，交給某個人，或留給處理案件的人 |
-| 調查 | Check entities against threat intel | 在你的威脅情資中查詢每個實體，符合時可以提高優先順序 |
-| 調查 | Look up entity activity | 統計每個實體在最近一段時間內的安全性事件，並記錄在案件上 |
-| 調查 | Preserve the evidence | 保留案件偵測背後的事件及其請求的工作階段重播，並把它們的追蹤與例外記錄在案件上 |
-| 通知 | Email people | 以電子郵件傳送案件摘要及其連結給使用者和團隊 |
-| 通知 | Notify data store owners | 以電子郵件傳送案件連結給案件涉及的每個資料儲存區的擁有者 |
-| 通知 | Post to Slack | 把案件摘要張貼到某個 Slack 頻道 |
-| 通知 | Post to Microsoft Teams | 把案件摘要張貼到某個 Microsoft Teams 頻道 |
-| 通知 | Post a status page announcement | 把你撰寫的公告發布到你選擇的狀態頁 |
-| 呈報 | Page on-call | 執行一個待命策略 |
-| 呈報 | Declare an incident | 開啟一個與案件連結的 OneUptime 事件 |
-| 圍堵 | Suspend the user in Okta | 在 Okta 中暫停案件涉及的使用者 |
-| 圍堵 | End the user's Okta sessions | 將案件涉及的使用者登出 Okta，並撤銷其權杖 |
-| 圍堵 | Contain the host in CrowdStrike | 透過 CrowdStrike Falcon 對案件涉及的主機進行網路圍堵 |
-| 圍堵 | Isolate the device in Microsoft Defender | 透過 Microsoft Defender for Endpoint 隔離案件涉及的主機 |
-| 圍堵 | Quarantine the container in NeuVector | 在 NeuVector 中隔離案件涉及的容器或 Kubernetes Pod，封鎖所有網路流量 |
-| 圍堵 | Disable the user in Microsoft Entra ID | 在 Microsoft Entra ID 中停用案件涉及的使用者的帳戶 |
-| 圍堵 | Sign the user out of Microsoft Entra ID | 將案件涉及的使用者從所有位置登出 Microsoft Entra ID，並撤銷其重新整理權杖 |
-| 圍堵 | Suspend the user in Google Workspace | 在 Google Workspace 中停用案件涉及的使用者 |
-| 圍堵 | Sign the user out of Google Workspace | 在每個瀏覽器和裝置上將案件涉及的使用者從 Google Workspace 登出 |
-| 圍堵 | Unsuspend the user in Okta | 在 Okta 中取消暫停案件涉及的使用者 |
-| 圍堵 | Lift containment in CrowdStrike | 解除 CrowdStrike Falcon 對案件涉及的主機施加的網路圍堵 |
-| 圍堵 | Release the device in Microsoft Defender | 在 Microsoft Defender for Endpoint 中將案件涉及的主機解除隔離 |
-| 圍堵 | Release the container in NeuVector | 在 NeuVector 中解除案件涉及的容器或 Kubernetes Pod 的隔離 |
-| 圍堵 | Enable the user in Microsoft Entra ID | 在 Microsoft Entra ID 中重新啟用案件涉及的使用者的帳戶 |
-| 圍堵 | Unsuspend the user in Google Workspace | 在 Google Workspace 中解除停用案件涉及的使用者 |
+| 案件 | 指派案例 | 把案件指派給某個人、某個團隊或兩者 |
+| 案件 | 設定優先順序 | 提高或降低案件的優先順序 |
+| 案件 | 設定狀態 | 把案件移到專案的另一個狀態；如果該狀態會關閉案件，則附上你選擇的結論 |
+| 案件 | 新增備註 | 在案件上寫一則備註，例如給分析師的背景資訊 |
+| 案件 | 新增標籤 | 為案件加上標籤 |
+| 案件 | 新增任務 | 將任務新增到案件的檢查清單，交給某個人，或留給處理案件的人 |
+| 調查 | 用威脅情報檢查實體 | 在你的威脅情資中查詢每個實體，符合時可以提高優先順序 |
+| 調查 | 查詢實體活動 | 統計每個實體在最近一段時間內的安全性事件，並記錄在案件上 |
+| 調查 | 保留證據 | 保留案件偵測背後的事件及其請求的工作階段重播，並把它們的追蹤與例外記錄在案件上 |
+| 通知 | 寄郵件給相關人員 | 以電子郵件傳送案件摘要及其連結給使用者和團隊 |
+| 通知 | 通知資料儲存區擁有者 | 以電子郵件傳送案件連結給案件涉及的每個資料儲存區的擁有者 |
+| 通知 | 發佈到 Slack | 把案件摘要張貼到某個 Slack 頻道 |
+| 通知 | 發佈到 Microsoft Teams | 把案件摘要張貼到某個 Microsoft Teams 頻道 |
+| 通知 | 在狀態頁面上發布公告 | 把你撰寫的公告發布到你選擇的狀態頁 |
+| 呈報 | 呼叫待命人員 | 執行一個待命策略 |
+| 呈報 | 宣告事件 | 開啟一個與案件連結的 OneUptime 事件 |
+| 圍堵 | 在 Okta 中停用使用者 | 在 Okta 中暫停案件涉及的使用者 |
+| 圍堵 | 結束使用者的 Okta 工作階段 | 將案件涉及的使用者登出 Okta，並撤銷其權杖 |
+| 圍堵 | 在 CrowdStrike 中遏制主機 | 透過 CrowdStrike Falcon 對案件涉及的主機進行網路圍堵 |
+| 圍堵 | 在 Microsoft Defender 中隔離裝置 | 透過 Microsoft Defender for Endpoint 隔離案件涉及的主機 |
+| 圍堵 | 在 NeuVector 中隔離容器 | 在 NeuVector 中隔離案件涉及的容器或 Kubernetes Pod，封鎖所有網路流量 |
+| 圍堵 | 在 Microsoft Entra ID 中停用使用者 | 在 Microsoft Entra ID 中停用案件涉及的使用者的帳戶 |
+| 圍堵 | 將使用者從 Microsoft Entra ID 登出 | 將案件涉及的使用者從所有位置登出 Microsoft Entra ID，並撤銷其重新整理權杖 |
+| 圍堵 | 在 Google Workspace 中停用使用者 | 在 Google Workspace 中停用案件涉及的使用者 |
+| 圍堵 | 將使用者從 Google Workspace 登出 | 在每個瀏覽器和裝置上將案件涉及的使用者從 Google Workspace 登出 |
+| 圍堵 | 在 Okta 中解除停用使用者 | 在 Okta 中取消暫停案件涉及的使用者 |
+| 圍堵 | 在 CrowdStrike 中解除遏制 | 解除 CrowdStrike Falcon 對案件涉及的主機施加的網路圍堵 |
+| 圍堵 | 在 Microsoft Defender 中解除裝置隔離 | 在 Microsoft Defender for Endpoint 中將案件涉及的主機解除隔離 |
+| 圍堵 | 在 NeuVector 中解除容器隔離 | 在 NeuVector 中解除案件涉及的容器或 Kubernetes Pod 的隔離 |
+| 圍堵 | 在 Microsoft Entra ID 中啟用使用者 | 在 Microsoft Entra ID 中重新啟用案件涉及的使用者的帳戶 |
+| 圍堵 | 在 Google Workspace 中解除停用使用者 | 在 Google Workspace 中解除停用案件涉及的使用者 |
 | 圍堵 | 封鎖資料儲存區的公開存取 | 透過雲端連線，封鎖案件涉及的每個儲存貯體或儲存體帳戶的公開存取 |
 | 圍堵 | 撤銷資料儲存區共用 | 透過雲端連線，停止在你的帳戶之外共用案件涉及的每個資料庫的快照 |
 | 圍堵 | 封鎖位址 | 在執行你的封鎖清單的每個目標上封鎖或挑戰案件涉及的位址 |
 | 圍堵 | 解除位址的封鎖 | 解除案件涉及的位址的封鎖 |
-| 自動化 | Send a webhook | 把案件以 JSON 格式 POST 到某個 URL |
-| 自動化 | Run a workflow | 以案件作為輸入，啟動一個 OneUptime 工作流程 |
-| 自動化 | Run a runbook | 以案件作為輸入，啟動你的某個 OneUptime 運行手冊 |
-| 自動化 | Fix the code with AI | 請 OneUptime AI 提交一個提取要求，修正案件的請求所引發的例外 |
+| 自動化 | 傳送 Webhook | 把案件以 JSON 格式 POST 到某個 URL |
+| 自動化 | 執行工作流程 | 以案件作為輸入，啟動一個 OneUptime 工作流程 |
+| 自動化 | 執行運行手冊 | 以案件作為輸入，啟動你的某個 OneUptime 運行手冊 |
+| 自動化 | 用 AI 修正程式碼 | 請 OneUptime AI 提交一個提取要求，修正案件的請求所引發的例外 |
 | 流程控制 | 停止執行 | 在此處結束執行並視為完成：之後的步驟不會執行 |
 
 一個劇本最多有 25 個步驟。它們會依序執行，每個步驟在前一個完成後才開始。每個步驟還可以設定：
@@ -450,12 +450,12 @@ OneUptime 會就案件上的七件事通知相關人員。不需要任何人做�
 
 | 步驟 | 連線 | 所需權限 |
 | --- | --- | --- |
-| Suspend the user in Okta、End the user's Okta sessions、Unsuspend the user in Okta | Okta System Log | 一個有權管理使用者的 API 權杖 |
-| Contain the host in CrowdStrike、Lift containment in CrowdStrike | CrowdStrike Falcon | 一個具有 Hosts 寫入範圍的 API 用戶端 |
-| Isolate the device in Microsoft Defender、Release the device in Microsoft Defender | Microsoft Defender XDR | 一個具有 Machine.Isolate 權限的應用程式 |
-| Quarantine the container in NeuVector、Release the container in NeuVector | NeuVector | 控制器 URL 以及具備檢視與隔離工作負載權限的 API 金鑰或使用者帳號 |
-| Disable the user in Microsoft Entra ID, Sign the user out of Microsoft Entra ID, Enable the user in Microsoft Entra ID | Microsoft Entra ID | 具有 User.Read.All、User.EnableDisableAccount.All 和 User.RevokeSessions.All 應用程式權限的應用程式 |
-| Suspend the user in Google Workspace, Sign the user out of Google Workspace, Unsuspend the user in Google Workspace | Google Workspace | 具有 admin.directory.user 和 admin.directory.user.security 範圍的全網域委派，以管理該使用者的管理員身分執行 |
+| 在 Okta 中停用使用者、結束使用者的 Okta 工作階段、在 Okta 中解除停用使用者 | Okta System Log | 一個有權管理使用者的 API 權杖 |
+| 在 CrowdStrike 中遏制主機、在 CrowdStrike 中解除遏制 | CrowdStrike Falcon | 一個具有 Hosts 寫入範圍的 API 用戶端 |
+| 在 Microsoft Defender 中隔離裝置、在 Microsoft Defender 中解除裝置隔離 | Microsoft Defender XDR | 一個具有 Machine.Isolate 權限的應用程式 |
+| 在 NeuVector 中隔離容器、在 NeuVector 中解除容器隔離 | NeuVector | 控制器 URL 以及具備檢視與隔離工作負載權限的 API 金鑰或使用者帳號 |
+| 在 Microsoft Entra ID 中停用使用者、將使用者從 Microsoft Entra ID 登出、在 Microsoft Entra ID 中啟用使用者 | Microsoft Entra ID | 具有 User.Read.All、User.EnableDisableAccount.All 和 User.RevokeSessions.All 應用程式權限的應用程式 |
+| 在 Google Workspace 中停用使用者、將使用者從 Google Workspace 登出、在 Google Workspace 中解除停用使用者 | Google Workspace | 具有 admin.directory.user 和 admin.directory.user.security 範圍的全網域委派，以管理該使用者的管理員身分執行 |
 | 封鎖資料儲存區的公開存取、撤銷資料儲存區共用 | 資料儲存區的雲端連線 | 已開啟 **資料安全回應**，並重新執行其設定命令 |
 
 針對使用者或主機的步驟只會作用於案件涉及的使用者或主機，絕不會作用於案件提到的所有使用者或主機：

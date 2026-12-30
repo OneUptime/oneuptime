@@ -364,45 +364,45 @@ OneUptime bewahrt zusammen mit dem Fall auf, was er zu starten hat. Antwortet di
 
 | Kategorie | Schritt | Was er tut |
 | --- | --- | --- |
-| Fall | Assign the case | Übergibt den Fall an eine Person, ein Team oder beide |
-| Fall | Set the priority | Hebt oder senkt die Priorität des Falls |
-| Fall | Set the status | Setzt den Fall auf einen anderen Status des Projekts, mit der Bewertung, die Sie wählen, wenn dieser Status ihn schließt |
-| Fall | Add a note | Schreibt eine Notiz an den Fall, etwa Kontext für den Analysten |
-| Fall | Add labels | Versieht den Fall mit Labels |
-| Fall | Add tasks | Fügt der Checkliste des Falls Aufgaben hinzu, für eine Person oder für die Person, die den Fall bearbeitet |
-| Untersuchen | Check entities against threat intel | Schlägt jede Entität in Ihrer Threat Intelligence nach und kann bei einem Treffer die Priorität anheben |
-| Untersuchen | Look up entity activity | Zählt die Sicherheitsereignisse jeder Entität in einem kürzlich zurückliegenden Zeitfenster und vermerkt das am Fall |
-| Untersuchen | Preserve the evidence | Behält die Ereignisse hinter den Erkennungen des Falls und die Session Replays seiner Anfragen und vermerkt deren Traces und Ausnahmen am Fall |
-| Benachrichtigen | Email people | Schickt Benutzern und Teams eine Zusammenfassung des Falls per E-Mail, mit einem Link darauf |
-| Benachrichtigen | Notify data store owners | Schickt den Eigentümern jedes Datenspeichers, um den es im Fall geht, eine E-Mail mit einem Link zum Fall |
-| Benachrichtigen | Post to Slack | Postet eine Zusammenfassung des Falls in einen Slack-Kanal |
-| Benachrichtigen | Post to Microsoft Teams | Postet eine Zusammenfassung des Falls in einen Kanal von Microsoft Teams |
-| Benachrichtigen | Post a status page announcement | Veröffentlicht eine von Ihnen geschriebene Ankündigung auf den gewählten Statusseiten |
-| Eskalieren | Page on-call | Führt eine Bereitschaftsrichtlinie aus |
+| Fall | Fall zuweisen | Übergibt den Fall an eine Person, ein Team oder beide |
+| Fall | Priorität festlegen | Hebt oder senkt die Priorität des Falls |
+| Fall | Status festlegen | Setzt den Fall auf einen anderen Status des Projekts, mit der Bewertung, die Sie wählen, wenn dieser Status ihn schließt |
+| Fall | Notiz hinzufügen | Schreibt eine Notiz an den Fall, etwa Kontext für den Analysten |
+| Fall | Labels hinzufügen | Versieht den Fall mit Labels |
+| Fall | Aufgaben hinzufügen | Fügt der Checkliste des Falls Aufgaben hinzu, für eine Person oder für die Person, die den Fall bearbeitet |
+| Untersuchen | Entitäten mit Threat Intel abgleichen | Schlägt jede Entität in Ihrer Threat Intelligence nach und kann bei einem Treffer die Priorität anheben |
+| Untersuchen | Aktivität der Entitäten nachschlagen | Zählt die Sicherheitsereignisse jeder Entität in einem kürzlich zurückliegenden Zeitfenster und vermerkt das am Fall |
+| Untersuchen | Belege sichern | Behält die Ereignisse hinter den Erkennungen des Falls und die Session Replays seiner Anfragen und vermerkt deren Traces und Ausnahmen am Fall |
+| Benachrichtigen | Personen per E-Mail benachrichtigen | Schickt Benutzern und Teams eine Zusammenfassung des Falls per E-Mail, mit einem Link darauf |
+| Benachrichtigen | Eigentümer der Datenspeicher benachrichtigen | Schickt den Eigentümern jedes Datenspeichers, um den es im Fall geht, eine E-Mail mit einem Link zum Fall |
+| Benachrichtigen | In Slack posten | Postet eine Zusammenfassung des Falls in einen Slack-Kanal |
+| Benachrichtigen | In Microsoft Teams posten | Postet eine Zusammenfassung des Falls in einen Kanal von Microsoft Teams |
+| Benachrichtigen | Ankündigung auf der Statusseite veröffentlichen | Veröffentlicht eine von Ihnen geschriebene Ankündigung auf den gewählten Statusseiten |
+| Eskalieren | Bereitschaft alarmieren | Führt eine Bereitschaftsrichtlinie aus |
 | Eskalieren | Vorfall melden | Öffnet einen OneUptime-Vorfall, der mit dem Fall verknüpft ist |
-| Eindämmen | Suspend the user in Okta | Sperrt den Benutzer, um den es im Fall geht, in Okta |
-| Eindämmen | End the user's Okta sessions | Meldet den Benutzer, um den es im Fall geht, bei Okta ab und widerruft seine Tokens |
-| Eindämmen | Contain the host in CrowdStrike | Isoliert den Host, um den es im Fall geht, mit CrowdStrike Falcon vom Netzwerk |
-| Eindämmen | Isolate the device in Microsoft Defender | Isoliert den Host, um den es im Fall geht, mit Microsoft Defender for Endpoint |
-| Eindämmen | Quarantine the container in NeuVector | Stellt den Container oder Kubernetes-Pod, um den es im Fall geht, in NeuVector unter Quarantäne und blockiert den gesamten Netzwerkverkehr |
-| Eindämmen | Disable the user in Microsoft Entra ID | Deaktiviert das Konto des Benutzers, um den es im Fall geht, in Microsoft Entra ID |
-| Eindämmen | Sign the user out of Microsoft Entra ID | Meldet den Benutzer, um den es im Fall geht, überall von Microsoft Entra ID ab und widerruft seine Aktualisierungstoken |
-| Eindämmen | Suspend the user in Google Workspace | Sperrt den Benutzer, um den es im Fall geht, in Google Workspace |
-| Eindämmen | Sign the user out of Google Workspace | Meldet den Benutzer, um den es im Fall geht, in jedem Browser und auf jedem Gerät von Google Workspace ab |
-| Eindämmen | Unsuspend the user in Okta | Hebt die Sperre des Benutzers, um den es im Fall geht, in Okta auf |
-| Eindämmen | Lift containment in CrowdStrike | Hebt die Netzwerkisolierung durch CrowdStrike Falcon für den Host auf, um den es im Fall geht |
-| Eindämmen | Release the device in Microsoft Defender | Hebt die Isolierung des Hosts, um den es im Fall geht, in Microsoft Defender for Endpoint auf |
-| Eindämmen | Release the container in NeuVector | Hebt die Quarantäne des Containers oder Kubernetes-Pods, um den es im Fall geht, in NeuVector auf |
-| Eindämmen | Enable the user in Microsoft Entra ID | Aktiviert das Konto des Benutzers, um den es im Fall geht, in Microsoft Entra ID wieder |
-| Eindämmen | Unsuspend the user in Google Workspace | Hebt die Sperre des Benutzers, um den es im Fall geht, in Google Workspace auf |
+| Eindämmen | Benutzer in Okta sperren | Sperrt den Benutzer, um den es im Fall geht, in Okta |
+| Eindämmen | Okta-Sitzungen des Benutzers beenden | Meldet den Benutzer, um den es im Fall geht, bei Okta ab und widerruft seine Tokens |
+| Eindämmen | Host in CrowdStrike eindämmen | Isoliert den Host, um den es im Fall geht, mit CrowdStrike Falcon vom Netzwerk |
+| Eindämmen | Gerät in Microsoft Defender isolieren | Isoliert den Host, um den es im Fall geht, mit Microsoft Defender for Endpoint |
+| Eindämmen | Container in NeuVector isolieren | Stellt den Container oder Kubernetes-Pod, um den es im Fall geht, in NeuVector unter Quarantäne und blockiert den gesamten Netzwerkverkehr |
+| Eindämmen | Benutzer in Microsoft Entra ID deaktivieren | Deaktiviert das Konto des Benutzers, um den es im Fall geht, in Microsoft Entra ID |
+| Eindämmen | Benutzer von Microsoft Entra ID abmelden | Meldet den Benutzer, um den es im Fall geht, überall von Microsoft Entra ID ab und widerruft seine Aktualisierungstoken |
+| Eindämmen | Benutzer in Google Workspace sperren | Sperrt den Benutzer, um den es im Fall geht, in Google Workspace |
+| Eindämmen | Benutzer von Google Workspace abmelden | Meldet den Benutzer, um den es im Fall geht, in jedem Browser und auf jedem Gerät von Google Workspace ab |
+| Eindämmen | Benutzersperre in Okta aufheben | Hebt die Sperre des Benutzers, um den es im Fall geht, in Okta auf |
+| Eindämmen | Eindämmung in CrowdStrike aufheben | Hebt die Netzwerkisolierung durch CrowdStrike Falcon für den Host auf, um den es im Fall geht |
+| Eindämmen | Gerät in Microsoft Defender freigeben | Hebt die Isolierung des Hosts, um den es im Fall geht, in Microsoft Defender for Endpoint auf |
+| Eindämmen | Container in NeuVector freigeben | Hebt die Quarantäne des Containers oder Kubernetes-Pods, um den es im Fall geht, in NeuVector auf |
+| Eindämmen | Benutzer in Microsoft Entra ID aktivieren | Aktiviert das Konto des Benutzers, um den es im Fall geht, in Microsoft Entra ID wieder |
+| Eindämmen | Benutzersperre in Google Workspace aufheben | Hebt die Sperre des Benutzers, um den es im Fall geht, in Google Workspace auf |
 | Eindämmen | Öffentlichen Zugriff auf Datenspeicher sperren | Sperrt den öffentlichen Zugriff auf jeden Bucket und jedes Speicherkonto, um die es im Fall geht, über deren Cloud-Verbindung |
 | Eindämmen | Freigabe von Datenspeichern widerrufen | Beendet die Freigabe der Snapshots jeder Datenbank, um die es im Fall geht, außerhalb Ihrer Konten, über deren Cloud-Verbindung |
 | Eindämmen | Adresse sperren | Sperrt die Adresse, um die es im Fall geht, bei jedem Ziel, das Ihre Sperrliste durchsetzt, oder belegt sie dort mit einer Challenge |
 | Eindämmen | Sperre der Adresse aufheben | Hebt die Sperre der Adresse auf, um die es im Fall geht |
-| Automatisieren | Send a webhook | Sendet den Fall als JSON per POST an eine URL |
-| Automatisieren | Run a workflow | Startet einen OneUptime-Workflow mit dem Fall als Eingabe |
-| Automatisieren | Run a runbook | Startet eines Ihrer OneUptime-Runbooks mit dem Fall als Eingaben |
-| Automatisieren | Fix the code with AI | Bittet OneUptime AI um einen Pull Request, der die Ausnahmen behebt, die die Anfragen des Falls ausgelöst haben |
+| Automatisieren | Webhook senden | Sendet den Fall als JSON per POST an eine URL |
+| Automatisieren | Arbeitsablauf ausführen | Startet einen OneUptime-Workflow mit dem Fall als Eingabe |
+| Automatisieren | Runbook ausführen | Startet eines Ihrer OneUptime-Runbooks mit dem Fall als Eingaben |
+| Automatisieren | Code mit KI korrigieren | Bittet OneUptime AI um einen Pull Request, der die Ausnahmen behebt, die die Anfragen des Falls ausgelöst haben |
 | Ablaufsteuerung | Ausführung stoppen | Beendet die Ausführung dort als erledigt: Die Schritte danach laufen nicht |
 
 Ein Playbook hat höchstens 25 Schritte. Sie laufen der Reihe nach, jeder, sobald der vorige fertig ist. Jeder Schritt kann außerdem:
@@ -450,12 +450,12 @@ Die Eindämmungsschritte handeln über eine Verbindung, die mehr als Lesezugriff
 
 | Schritt | Verbindung | Braucht |
 | --- | --- | --- |
-| Suspend the user in Okta, End the user's Okta sessions, Unsuspend the user in Okta | Okta System Log | Ein API-Token, das Benutzer verwalten darf |
-| Contain the host in CrowdStrike, Lift containment in CrowdStrike | CrowdStrike Falcon | Einen API-Client mit Schreibrecht im Scope Hosts |
-| Isolate the device in Microsoft Defender, Release the device in Microsoft Defender | Microsoft Defender XDR | Eine App mit der Berechtigung Machine.Isolate |
-| Quarantine the container in NeuVector, Release the container in NeuVector | NeuVector | Eine Controller-URL und ein API-Schlüssel oder Benutzerkonto mit Berechtigung zum Anzeigen und Isolieren von Workloads |
-| Disable the user in Microsoft Entra ID, Sign the user out of Microsoft Entra ID, Enable the user in Microsoft Entra ID | Microsoft Entra ID | Eine App mit den Anwendungsberechtigungen User.Read.All, User.EnableDisableAccount.All und User.RevokeSessions.All |
-| Suspend the user in Google Workspace, Sign the user out of Google Workspace, Unsuspend the user in Google Workspace | Google Workspace | Domainweite Delegierung mit den Bereichen admin.directory.user und admin.directory.user.security, für einen Administrator, der den Benutzer verwaltet |
+| Benutzer in Okta sperren, Okta-Sitzungen des Benutzers beenden, Benutzersperre in Okta aufheben | Okta System Log | Ein API-Token, das Benutzer verwalten darf |
+| Host in CrowdStrike eindämmen, Eindämmung in CrowdStrike aufheben | CrowdStrike Falcon | Einen API-Client mit Schreibrecht im Scope Hosts |
+| Gerät in Microsoft Defender isolieren, Gerät in Microsoft Defender freigeben | Microsoft Defender XDR | Eine App mit der Berechtigung Machine.Isolate |
+| Container in NeuVector isolieren, Container in NeuVector freigeben | NeuVector | Eine Controller-URL und ein API-Schlüssel oder Benutzerkonto mit Berechtigung zum Anzeigen und Isolieren von Workloads |
+| Benutzer in Microsoft Entra ID deaktivieren, Benutzer von Microsoft Entra ID abmelden, Benutzer in Microsoft Entra ID aktivieren | Microsoft Entra ID | Eine App mit den Anwendungsberechtigungen User.Read.All, User.EnableDisableAccount.All und User.RevokeSessions.All |
+| Benutzer in Google Workspace sperren, Benutzer von Google Workspace abmelden, Benutzersperre in Google Workspace aufheben | Google Workspace | Domainweite Delegierung mit den Bereichen admin.directory.user und admin.directory.user.security, für einen Administrator, der den Benutzer verwaltet |
 | Öffentlichen Zugriff auf Datenspeicher sperren, Freigabe von Datenspeichern widerrufen | Die Cloud-Verbindung des Datenspeichers | **Datensicherheitsreaktion** eingeschaltet und ihr Einrichtungsbefehl erneut ausgeführt |
 
 Ein Schritt für Benutzer oder Hosts wirkt nur auf die Benutzer oder Hosts, um die es im Fall geht, nie auf alle, die der Fall nennt:

@@ -152,7 +152,7 @@ Dataverse چیزی شبیه برچسب‌های Jira ندارد، پس یک پر
 هر قالب فقط باید بداند کدام ردیف تغییر کرده است. پیش از هر کاری آن ردیف را دوباره از Dynamics 365 می‌خواند، پس هرگز عنوان، وضعیت یا پیوند یک پرونده را از درخواست نمی‌گیرد، و برایش فرقی نمی‌کند کدام یک از این دو آن را بفرستد.
 
 :::tabs
-@tab Power Automate flow
+@tab جریان Power Automate
 در [Power Automate](https://make.powerautomate.com)، یک **Automated cloud flow** با تریگر **When a row is added, modified or deleted** از **Microsoft Dataverse** بسازید، که مانند زیر تنظیم شده، با **Scope** روی **Organization**. کنش داخلی **HTTP** را اضافه کنید: **Method** برابر `POST`، **URI** برابر نشانی گردش کاری، یک سرآیند `Content-Type: application/json`، و بدنه زیر، با شناسه ردیف که از محتوای پویای تریگر برگزیده شده است.
 
 | قالب | Change type | Table name | Select columns | Body |
@@ -162,7 +162,7 @@ Dataverse چیزی شبیه برچسب‌های Jira ندارد، پس یک پر
 | افزودن یادداشت‌های پرونده به حادثه / هشدار به صورت یادداشت خصوصی | Added | Notes | | `{"PrimaryEntityId": "<Note>"}` |
 
 برای فرستادن فقط برخی پرونده‌ها، از **Filter rows** تریگر استفاده کنید، مانند `prioritycode eq 1` برای پرونده‌های با اولویت High. بدنه ردیف را با `PrimaryEntityId` نام می‌برد، همان‌طور که یک وب‌هوک Dataverse نام می‌برد: قالب‌ها خود ردیف را دوباره از Dynamics 365 می‌خوانند.
-@tab Dataverse webhook
+@tab وب‌هوک Dataverse
 نشانی را با [Plug-in Registration Tool](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/register-web-hook) ثبت کنید: **Register New WebHook**، با احراز هویت **HttpHeader** و یک سرآیند از خودتان؛ خود نشانی راز است. سپس برای هر رویداد زیر یک گام روی آن ثبت کنید، با **Event Pipeline Stage of Execution** روی **PostOperation** و **Execution Mode** روی **Asynchronous**.
 
 | قالب | Message | Primary Entity | Filtering Attributes |
@@ -226,15 +226,15 @@ More than one Dynamics 365 case holds the link oneuptime-incident-<id> (CAS-0100
 
 | ثابت | قالب، و بلوک | آنچه کنترل می‌کند |
 | --- | --- | --- |
-| `SEVERITY_TO_PRIORITY`, `DEFAULT_PRIORITY` | Create a Dynamics 365 case — `prepare-case-1` | شدت‌های پروژه به ترتیبشان میان اولویت‌های پرونده پخش می‌شوند: شدیدترین یک پرونده High (`1`) باز می‌کند، کم‌شدت‌ترین یک Low (`3`)، و آن‌هایی که میان این دو هستند Normal (`2`). برای اینکه اولویت را خودتان برگزینید، یک شدت را با نامش و با حروف کوچک فهرست کنید، مانند `{ 'major incident': 1 }`. `DEFAULT_PRIORITY` (`2`) برای شدتی است که فهرست پروژه ندارد، یا برای پروژه‌ای که فقط یک شدت دارد. |
-| `CASE_ORIGIN`, `CASE_TYPE` | Create a Dynamics 365 case — `prepare-case-1` | `caseorigincode` (`3`، Web) و `casetypecode` (`2`، Problem) پرونده تازه. برای تنظیم هر ستون دیگر، آن را با نام منطقی‌اش به `CASE` در همان اسکریپت اضافه کنید. |
-| `MAX_TITLE_LENGTH`, `MAX_DESCRIPTION_LENGTH` | Create a Dynamics 365 case — `prepare-case-1` | محدودیت‌های خود جدول Case، ۲۰۰ و ۲۰۰۰ نویسه. هر چقدر هم بریده شود، توضیحات پیوند بازگشت به OneUptime را نگه می‌دارد. اگر جدول Case شما بیشتر اجازه می‌دهد، آن‌ها را بالا ببرید. |
-| `CONFIGURATION_ITEM_PRECEDENCE`, `MAX_CONFIGURATION_ITEM_LENGTH` | Create a Dynamics 365 case — `prepare-case-1` | این‌که کدام منبع تحت تأثیر در ستون آیتم پیکربندی می‌رود: نخستین نوعِ فهرست که رکورد به آن پیوند دارد، و نخستینِ آن نوع به ترتیب نام. فهرست از ترتیب داشبورد پیروی می‌کند، نخست میزبان‌ها، و مانیتور به انتها برده شده است، پس پرونده‌ای برای مانیتوری که یک خوشه Kubernetes را می‌پاید، نام خوشه را می‌آورد. یک بار، هنگام باز شدن پرونده، برگزیده می‌شود و در ۱۰۰ نویسه بریده می‌شود. توضیحات پرونده در هر حال همه منابع تحت تأثیر را نام می‌برد. |
-| `RESOLVED_CASE_STATUS` | Resolve the Dynamics 365 case — `plan-case-1` | وضعیتی که یک رکورد رفع‌شده پرونده‌اش را با آن می‌بندد: `5` همان Problem Solved است، و `1000` همان Information Provided. |
-| `STATE_TO_CASE_STATUS` | Resolve the Dynamics 365 case — `plan-case-1` | در یک وضعیت رفع‌شده از خودتان، با نام آن وضعیت، پرونده را با وضعیت رفع‌شده دیگری می‌بندد: `{ Closed: 1000 }` آن را با Information Provided می‌بندد. فقط رفع شدن رکورد پرونده‌اش را تغییر می‌دهد: وضعیتی فعال مانند Researching هرگز تنظیم نمی‌شود. |
-| `PRIORITY_RANK` | Create from a Dynamics 365 case — `prepare-incident-1`، `prepare-alert-1` | یک اولویت پرونده (`1` High، `2` Normal، `3` Low) را به `0` (شدیدترین شدت شما)، `1` یا `2` (کم‌شدت‌ترین) نگاشت می‌کند. اولویت‌هایی که فهرست نشده‌اند در میانه قرار می‌گیرند. با دو شدت هشداری که یک پروژه تازه دارد، Normal به Low تبدیل می‌شود، مگر اینکه `2: 1` را به `2: 0` تغییر دهید. |
-| `ONLY_PRIORITIES` | Create from a Dynamics 365 case — `prepare-incident-1`، `prepare-alert-1` | خالی، هر پرونده‌ای را که جریان یا وب‌هوک می‌فرستد می‌پذیرد. `[1]` فقط برای پرونده‌های با اولویت High رکورد می‌سازد. |
-| `CASE_STATUS_TO_STATE`, `CASE_STATE_TO_STATE_FLAG` | Resolve when the Dynamics 365 case is resolved — `decide-state-1` | یک وضعیت پرونده، با نامش، به یک وضعیت OneUptime، مانند `{ Researching: 'Acknowledged' }`. در غیر این صورت حالت پرونده تصمیم می‌گیرد: Resolved رکورد را رفع می‌کند. برای اینکه وقتی پرونده لغو شد هم رفع شود، `2: 'isResolvedState'` را اضافه کنید. |
+| `SEVERITY_TO_PRIORITY`, `DEFAULT_PRIORITY` | ساخت یک پرونده Dynamics 365 — `prepare-case-1` | شدت‌های پروژه به ترتیبشان میان اولویت‌های پرونده پخش می‌شوند: شدیدترین یک پرونده High (`1`) باز می‌کند، کم‌شدت‌ترین یک Low (`3`)، و آن‌هایی که میان این دو هستند Normal (`2`). برای اینکه اولویت را خودتان برگزینید، یک شدت را با نامش و با حروف کوچک فهرست کنید، مانند `{ 'major incident': 1 }`. `DEFAULT_PRIORITY` (`2`) برای شدتی است که فهرست پروژه ندارد، یا برای پروژه‌ای که فقط یک شدت دارد. |
+| `CASE_ORIGIN`, `CASE_TYPE` | ساخت یک پرونده Dynamics 365 — `prepare-case-1` | `caseorigincode` (`3`، Web) و `casetypecode` (`2`، Problem) پرونده تازه. برای تنظیم هر ستون دیگر، آن را با نام منطقی‌اش به `CASE` در همان اسکریپت اضافه کنید. |
+| `MAX_TITLE_LENGTH`, `MAX_DESCRIPTION_LENGTH` | ساخت یک پرونده Dynamics 365 — `prepare-case-1` | محدودیت‌های خود جدول Case، ۲۰۰ و ۲۰۰۰ نویسه. هر چقدر هم بریده شود، توضیحات پیوند بازگشت به OneUptime را نگه می‌دارد. اگر جدول Case شما بیشتر اجازه می‌دهد، آن‌ها را بالا ببرید. |
+| `CONFIGURATION_ITEM_PRECEDENCE`, `MAX_CONFIGURATION_ITEM_LENGTH` | ساخت یک پرونده Dynamics 365 — `prepare-case-1` | این‌که کدام منبع تحت تأثیر در ستون آیتم پیکربندی می‌رود: نخستین نوعِ فهرست که رکورد به آن پیوند دارد، و نخستینِ آن نوع به ترتیب نام. فهرست از ترتیب داشبورد پیروی می‌کند، نخست میزبان‌ها، و مانیتور به انتها برده شده است، پس پرونده‌ای برای مانیتوری که یک خوشه Kubernetes را می‌پاید، نام خوشه را می‌آورد. یک بار، هنگام باز شدن پرونده، برگزیده می‌شود و در ۱۰۰ نویسه بریده می‌شود. توضیحات پرونده در هر حال همه منابع تحت تأثیر را نام می‌برد. |
+| `RESOLVED_CASE_STATUS` | رفع پرونده Dynamics 365 — `plan-case-1` | وضعیتی که یک رکورد رفع‌شده پرونده‌اش را با آن می‌بندد: `5` همان Problem Solved است، و `1000` همان Information Provided. |
+| `STATE_TO_CASE_STATUS` | رفع پرونده Dynamics 365 — `plan-case-1` | در یک وضعیت رفع‌شده از خودتان، با نام آن وضعیت، پرونده را با وضعیت رفع‌شده دیگری می‌بندد: `{ Closed: 1000 }` آن را با Information Provided می‌بندد. فقط رفع شدن رکورد پرونده‌اش را تغییر می‌دهد: وضعیتی فعال مانند Researching هرگز تنظیم نمی‌شود. |
+| `PRIORITY_RANK` | ساخت از روی یک پرونده Dynamics 365 — `prepare-incident-1`، `prepare-alert-1` | یک اولویت پرونده (`1` High، `2` Normal، `3` Low) را به `0` (شدیدترین شدت شما)، `1` یا `2` (کم‌شدت‌ترین) نگاشت می‌کند. اولویت‌هایی که فهرست نشده‌اند در میانه قرار می‌گیرند. با دو شدت هشداری که یک پروژه تازه دارد، Normal به Low تبدیل می‌شود، مگر اینکه `2: 1` را به `2: 0` تغییر دهید. |
+| `ONLY_PRIORITIES` | ساخت از روی یک پرونده Dynamics 365 — `prepare-incident-1`، `prepare-alert-1` | خالی، هر پرونده‌ای را که جریان یا وب‌هوک می‌فرستد می‌پذیرد. `[1]` فقط برای پرونده‌های با اولویت High رکورد می‌سازد. |
+| `CASE_STATUS_TO_STATE`, `CASE_STATE_TO_STATE_FLAG` | رفع هنگام رفع شدن پرونده Dynamics 365 — `decide-state-1` | یک وضعیت پرونده، با نامش، به یک وضعیت OneUptime، مانند `{ Researching: 'Acknowledged' }`. در غیر این صورت حالت پرونده تصمیم می‌گیرد: Resolved رکورد را رفع می‌کند. برای اینکه وقتی پرونده لغو شد هم رفع شود، `2: 'isResolvedState'` را اضافه کنید. |
 | `MESSAGES` | هر قالب از Dynamics 365 به OneUptime — `read-event-1`، یا `prepare-incident-1` و `prepare-alert-1` | رویدادهایی که قالب روی آن‌ها کار می‌کند. برای کپی کردن یادداشت‌های ویرایش‌شده هم، `'Update'` را به فهرست قالب یادداشت اضافه کنید: هر ویرایش یک یادداشت تازه می‌شود. |
 | `MAX_NOTE_LENGTH` | قالب‌های یادداشت — `build-note-1`، `read-note-1` | بلندترین یادداشتی که هر کدام می‌نویسد: ۱۰۰٬۰۰۰ نویسه به Dynamics 365، که محدودیت خود یک یادداشت است، و ۳۰٬۰۰۰ به OneUptime. |
 
@@ -369,14 +369,14 @@ Dynamics 365 ستون `severitycode` را با تنها یک گزینه عرضه
 آن را روشن کنید، سپس کاری کنید که Dynamics 365 آن را فرا بخواند:
 
 :::tabs
-@tab Power Automate flow
+@tab جریان Power Automate
 1. در [Power Automate](https://make.powerautomate.com)، یک **Automated cloud flow** با تریگر **When a row is added, modified or deleted** از **Microsoft Dataverse** بسازید: **Change type** برابر `Modified`، **Table name** برابر `Cases`، **Scope** برابر `Organization`، و **Select columns** برابر `statecode,statuscode`، تا فقط با تغییرات وضعیت اجرا شود.
 2. **Get a row by ID** را روی `Cases` اضافه کنید، با شناسه ردیف از تریگر: یک به‌روزرسانی فقط ستون‌هایی را که تغییر کرده‌اند با خود دارد.
 3. کنش داخلی **HTTP** را اضافه کنید: **Method** برابر `POST`، **URI** برابر نشانی گردش کاری، سرآیندهای `Content-Type: application/json` و `X-OneUptime-Secret: <your secret>`، و بدنه‌ای که از ردیف ساخته شده: `oneuptimeIncidentId` همان ستون پیوند بدون `oneuptime-incident-` است، مانند `replace(<link column>, 'oneuptime-incident-', '')`، در کنار `ticketnumber` و `statecode`.
 4. جریان را ذخیره و روشن کنید.
 
 اتصال‌دهنده Microsoft Dataverse ممتاز است: مالک جریان به پروانهٔ آن نیاز دارد، و اگر پروانه منقضی شود جریان متوقف می‌شود. تحویل معمولاً چند ثانیه طول می‌کشد.
-@tab Dataverse webhook
+@tab وب‌هوک Dataverse
 1. نشانی گردش کاری را با [Plug-in Registration Tool](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/register-web-hook) ثبت کنید: **Register New WebHook**، با احراز هویت **HttpHeader** و سرآیند `X-OneUptime-Secret`.
 2. یک گام برای پیام **Update** روی `incident` ثبت کنید، با **Filtering Attributes** محدود به ستون‌هایی که نیاز دارید، **PostOperation** و **Asynchronous**.
 3. در گردش کاری، محموله را بخوانید: این همان بافت اجرای افزونه است، که در آن `InputParameters` فهرستی از جفت‌های `{key, value}` است و ردیف تغییرکرده زیر `Target` قرار دارد. ساده‌ترین راه خواندن آن یک بلوک **اجرای JavaScript سفارشی** است.

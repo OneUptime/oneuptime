@@ -636,8 +636,8 @@ Chiusi sotto **Altri campi** nel primo passaggio, per le scansioni che ne hanno 
 | --- | --- | --- |
 | Nome | A cosa serve la scansione, per distinguerla dalle altre. L'elenco mostra la destinazione della scansione quando è vuoto. | Vuoto |
 | Cerca i nomi Windows (NetBIOS) | Chiede a ogni host senza nome di sistema SNMP il suo nome NetBIOS, il nome del computer Windows, su UDP 137. Quel nome prevale sul nome DNS inverso dell'host. Solo indirizzi privati e sonde personalizzate; vedi [Come vengono chiamati i dispositivi rilevati](#come-vengono-chiamati-i-dispositivi-rilevati). | Attivo |
-| Name devices by their short hostname | Dà ai dispositivi importati il nome della prima parte di un hostname completo: `core-sw-01` invece di `core-sw-01.corp.example.com`. | Disattivo |
-| Repeat this scan | Esegue di nuovo la scansione a intervalli, il **Intervallo di nuova scansione (minuti)**, di almeno 15 minuti, per mantenere attivo il rilevamento; vedi [le regole di importazione automatica](#importare-automaticamente-con-le-regole-di-importazione-automatica). Gli host trovati da una scansione ripetuta attendono la tua revisione a meno che una regola di importazione automatica non li abbini. Se è disattivato, la scansione mostra **Su richiesta** e viene eseguita di nuovo ogni volta che fai clic su **Esegui di nuovo**. | Disattivo |
+| Dai ai dispositivi il nome breve dell'host | Dà ai dispositivi importati il nome della prima parte di un hostname completo: `core-sw-01` invece di `core-sw-01.corp.example.com`. | Disattivo |
+| Ripeti questa scansione | Esegue di nuovo la scansione a intervalli, il **Intervallo di nuova scansione (minuti)**, di almeno 15 minuti, per mantenere attivo il rilevamento; vedi [le regole di importazione automatica](#importare-automaticamente-con-le-regole-di-importazione-automatica). Gli host trovati da una scansione ripetuta attendono la tua revisione a meno che una regola di importazione automatica non li abbini. Se è disattivato, la scansione mostra **Su richiesta** e viene eseguita di nuovo ogni volta che fai clic su **Esegui di nuovo**. | Disattivo |
 
 ### Notazione della destinazione della scansione
 

@@ -636,8 +636,8 @@ Ingeklapt onder **Meer velden** in de eerste stap, voor de scans die ze nodig he
 | --- | --- | --- |
 | Naam | Waar de scan voor is, zodat je hem van andere scans kunt onderscheiden. De lijst toont het scandoel als dit leeg is. | Leeg |
 | Windows-namen opzoeken (NetBIOS) | Vraagt elke host zonder SNMP-systeemnaam om zijn NetBIOS-naam, zijn Windows-computernaam, via UDP 137. Die naam gaat voor de reverse-DNS-naam van de host. Alleen privéadressen en eigen sondes; zie [Hoe ontdekte apparaten hun naam krijgen](#hoe-ontdekte-apparaten-hun-naam-krijgen). | Aan |
-| Name devices by their short hostname | Geeft geïmporteerde apparaten de naam van het eerste deel van een volledig gekwalificeerde hostnaam: `core-sw-01` in plaats van `core-sw-01.corp.example.com`. | Uit |
-| Repeat this scan | Voert de scan opnieuw uit met een interval, het **Interval voor opnieuw scannen (minuten)**, van minstens 15 minuten, om discovery gaande te houden; zie [auto-importregels](#automatisch-importeren-met-auto-importregels). Hosts die een herhaalde scan vindt, wachten op je beoordeling tenzij een auto-importregel erop past. Uitgeschakeld toont de scan **Op aanvraag** en draait hij opnieuw wanneer je op **Opnieuw uitvoeren** klikt. | Uit |
+| Apparaten een naam geven op basis van de korte hostnaam | Geeft geïmporteerde apparaten de naam van het eerste deel van een volledig gekwalificeerde hostnaam: `core-sw-01` in plaats van `core-sw-01.corp.example.com`. | Uit |
+| Deze scan herhalen | Voert de scan opnieuw uit met een interval, het **Interval voor opnieuw scannen (minuten)**, van minstens 15 minuten, om discovery gaande te houden; zie [auto-importregels](#automatisch-importeren-met-auto-importregels). Hosts die een herhaalde scan vindt, wachten op je beoordeling tenzij een auto-importregel erop past. Uitgeschakeld toont de scan **Op aanvraag** en draait hij opnieuw wanneer je op **Opnieuw uitvoeren** klikt. | Uit |
 
 ### Notatie van het scandoel
 

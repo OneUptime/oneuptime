@@ -133,8 +133,8 @@ Um monitor de logs criado pela API ou pelo Terraform tem só os critérios que v
 
 | Critério | Filtro | Efeito |
 | --- | --- | --- |
-| Check if … is offline | **Quantidade de logs** **Igual a** `0` | Coloca o monitor offline e declara um incidente, resolvido automaticamente |
-| Check if … is online | **Quantidade de logs** **Maior que** `0` | Coloca o monitor online |
+| Verificar se … está offline | **Quantidade de logs** **Igual a** `0` | Coloca o monitor offline e declara um incidente, resolvido automaticamente |
+| Verificar se … está online | **Quantidade de logs** **Maior que** `0` | Coloca o monitor online |
 
 ## Exemplo prático: um pico de erros
 

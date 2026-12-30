@@ -137,8 +137,8 @@ En spårningsmonitor som skapats via API:et eller Terraform har bara de kriterie
 
 | Kriterium | Filter | Effekt |
 | --- | --- | --- |
-| Check if … is offline | **Antal spans** **Lika med** `0` | Markerar monitorn som offline och deklarerar en incident, som löses automatiskt |
-| Check if … is online | **Antal spans** **Större än** `0` | Markerar monitorn som online |
+| Kontrollera om … är offline | **Antal spans** **Lika med** `0` | Markerar monitorn som offline och deklarerar en incident, som löses automatiskt |
+| Kontrollera om … är online | **Antal spans** **Större än** `0` | Markerar monitorn som online |
 
 ## Genomgånget exempel: misslyckade checkout-förfrågningar
 

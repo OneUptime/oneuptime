@@ -364,45 +364,45 @@ OneUptime 会就案例上的七件事通知相关人员。无需任何人做任�
 
 | 类别 | 步骤 | 作用 |
 | --- | --- | --- |
-| 案例 | Assign the case | 把案例分配给某个人、某个团队或两者 |
-| 案例 | Set the priority | 提高或降低案例的优先级 |
-| 案例 | Set the status | 把案例移到项目的另一个状态；如果该状态会关闭案例，则附上你选择的结论 |
-| 案例 | Add a note | 在案例上写一条备注，例如给分析师的背景信息 |
-| 案例 | Add labels | 为案例添加标签 |
-| 案例 | Add tasks | 向案例的清单添加任务，交给某个人，或留给处理案例的人 |
-| 调查 | Check entities against threat intel | 在你的威胁情报中查找每个实体，匹配时可以提高优先级 |
-| 调查 | Look up entity activity | 统计每个实体在最近一段时间内的安全事件，并记录到案例上 |
-| 调查 | Preserve the evidence | 保留案例检测背后的事件及其请求的会话回放，并把它们的追踪和异常记录到案例上 |
-| 通知 | Email people | 通过电子邮件向用户和团队发送案例摘要及其链接 |
-| 通知 | Notify data store owners | 通过电子邮件向案例涉及的每个数据存储的所有者发送案例链接 |
-| 通知 | Post to Slack | 把案例摘要发布到某个 Slack 频道 |
-| 通知 | Post to Microsoft Teams | 把案例摘要发布到某个 Microsoft Teams 频道 |
-| 通知 | Post a status page announcement | 把你撰写的公告发布到你选择的状态页 |
-| 升级 | Page on-call | 运行一个值班策略 |
-| 升级 | Declare an incident | 打开一个与案例关联的 OneUptime 事件 |
-| 遏制 | Suspend the user in Okta | 在 Okta 中暂停案例涉及的用户 |
-| 遏制 | End the user's Okta sessions | 让案例涉及的用户退出 Okta 登录，并吊销其令牌 |
-| 遏制 | Contain the host in CrowdStrike | 通过 CrowdStrike Falcon 对案例涉及的主机进行网络遏制 |
-| 遏制 | Isolate the device in Microsoft Defender | 通过 Microsoft Defender for Endpoint 隔离案例涉及的主机 |
-| 遏制 | Quarantine the container in NeuVector | 在 NeuVector 中隔离案例涉及的容器或 Kubernetes Pod，阻止所有网络流量 |
-| 遏制 | Disable the user in Microsoft Entra ID | 在 Microsoft Entra ID 中禁用案例涉及的用户的账户 |
-| 遏制 | Sign the user out of Microsoft Entra ID | 将案例涉及的用户从所有位置注销 Microsoft Entra ID，并吊销其刷新令牌 |
-| 遏制 | Suspend the user in Google Workspace | 在 Google Workspace 中暂停案例涉及的用户 |
-| 遏制 | Sign the user out of Google Workspace | 在每个浏览器和设备上将案例涉及的用户从 Google Workspace 注销 |
-| 遏制 | Unsuspend the user in Okta | 在 Okta 中取消暂停案例涉及的用户 |
-| 遏制 | Lift containment in CrowdStrike | 解除 CrowdStrike Falcon 对案例涉及的主机施加的网络遏制 |
-| 遏制 | Release the device in Microsoft Defender | 在 Microsoft Defender for Endpoint 中将案例涉及的主机解除隔离 |
-| 遏制 | Release the container in NeuVector | 在 NeuVector 中解除案例涉及的容器或 Kubernetes Pod 的隔离 |
-| 遏制 | Enable the user in Microsoft Entra ID | 在 Microsoft Entra ID 中重新启用案例涉及的用户的账户 |
-| 遏制 | Unsuspend the user in Google Workspace | 在 Google Workspace 中解除暂停案例涉及的用户 |
+| 案例 | 分配案例 | 把案例分配给某个人、某个团队或两者 |
+| 案例 | 设置优先级 | 提高或降低案例的优先级 |
+| 案例 | 设置状态 | 把案例移到项目的另一个状态；如果该状态会关闭案例，则附上你选择的结论 |
+| 案例 | 添加备注 | 在案例上写一条备注，例如给分析师的背景信息 |
+| 案例 | 添加标签 | 为案例添加标签 |
+| 案例 | 添加任务 | 向案例的清单添加任务，交给某个人，或留给处理案例的人 |
+| 调查 | 用威胁情报检查实体 | 在你的威胁情报中查找每个实体，匹配时可以提高优先级 |
+| 调查 | 查询实体活动 | 统计每个实体在最近一段时间内的安全事件，并记录到案例上 |
+| 调查 | 保留证据 | 保留案例检测背后的事件及其请求的会话回放，并把它们的追踪和异常记录到案例上 |
+| 通知 | 发邮件给相关人员 | 通过电子邮件向用户和团队发送案例摘要及其链接 |
+| 通知 | 通知数据存储所有者 | 通过电子邮件向案例涉及的每个数据存储的所有者发送案例链接 |
+| 通知 | 发布到 Slack | 把案例摘要发布到某个 Slack 频道 |
+| 通知 | 发布到 Microsoft Teams | 把案例摘要发布到某个 Microsoft Teams 频道 |
+| 通知 | 在状态页面上发布公告 | 把你撰写的公告发布到你选择的状态页 |
+| 升级 | 呼叫值班人员 | 运行一个值班策略 |
+| 升级 | 声明事件 | 打开一个与案例关联的 OneUptime 事件 |
+| 遏制 | 在 Okta 中暂停用户 | 在 Okta 中暂停案例涉及的用户 |
+| 遏制 | 结束用户的 Okta 会话 | 让案例涉及的用户退出 Okta 登录，并吊销其令牌 |
+| 遏制 | 在 CrowdStrike 中遏制主机 | 通过 CrowdStrike Falcon 对案例涉及的主机进行网络遏制 |
+| 遏制 | 在 Microsoft Defender 中隔离设备 | 通过 Microsoft Defender for Endpoint 隔离案例涉及的主机 |
+| 遏制 | 在 NeuVector 中隔离容器 | 在 NeuVector 中隔离案例涉及的容器或 Kubernetes Pod，阻止所有网络流量 |
+| 遏制 | 在 Microsoft Entra ID 中禁用用户 | 在 Microsoft Entra ID 中禁用案例涉及的用户的账户 |
+| 遏制 | 将用户从 Microsoft Entra ID 注销 | 将案例涉及的用户从所有位置注销 Microsoft Entra ID，并吊销其刷新令牌 |
+| 遏制 | 在 Google Workspace 中暂停用户 | 在 Google Workspace 中暂停案例涉及的用户 |
+| 遏制 | 将用户从 Google Workspace 注销 | 在每个浏览器和设备上将案例涉及的用户从 Google Workspace 注销 |
+| 遏制 | 在 Okta 中解除暂停用户 | 在 Okta 中取消暂停案例涉及的用户 |
+| 遏制 | 在 CrowdStrike 中解除遏制 | 解除 CrowdStrike Falcon 对案例涉及的主机施加的网络遏制 |
+| 遏制 | 在 Microsoft Defender 中解除设备隔离 | 在 Microsoft Defender for Endpoint 中将案例涉及的主机解除隔离 |
+| 遏制 | 在 NeuVector 中解除容器隔离 | 在 NeuVector 中解除案例涉及的容器或 Kubernetes Pod 的隔离 |
+| 遏制 | 在 Microsoft Entra ID 中启用用户 | 在 Microsoft Entra ID 中重新启用案例涉及的用户的账户 |
+| 遏制 | 在 Google Workspace 中解除暂停用户 | 在 Google Workspace 中解除暂停案例涉及的用户 |
 | 遏制 | 阻止对数据存储的公开访问 | 通过其云连接，阻止对案例涉及的每个存储桶或存储账户的公开访问 |
 | 遏制 | 撤销数据存储共享 | 通过其云连接，停止在你的账户之外共享案例涉及的每个数据库的快照 |
 | 遏制 | 封禁地址 | 在执行你的封禁列表的每个目标上封禁或质询案例涉及的地址 |
 | 遏制 | 解除地址的封禁 | 解除案例涉及的地址的封禁 |
-| 自动化 | Send a webhook | 把案例以 JSON 格式 POST 到某个 URL |
-| 自动化 | Run a workflow | 以案例作为输入，启动一个 OneUptime 工作流 |
-| 自动化 | Run a runbook | 以案例作为输入，启动你的某个 OneUptime 运行手册 |
-| 自动化 | Fix the code with AI | 请 OneUptime AI 提交一个拉取请求，修复案例的请求所引发的异常 |
+| 自动化 | 发送 Webhook | 把案例以 JSON 格式 POST 到某个 URL |
+| 自动化 | 运行工作流 | 以案例作为输入，启动一个 OneUptime 工作流 |
+| 自动化 | 执行运行手册 | 以案例作为输入，启动你的某个 OneUptime 运行手册 |
+| 自动化 | 用 AI 修复代码 | 请 OneUptime AI 提交一个拉取请求，修复案例的请求所引发的异常 |
 | 流程控制 | 停止运行 | 在此处结束运行并视为完成：之后的步骤不会运行 |
 
 一个剧本最多有 25 个步骤。它们按顺序运行，每个步骤在前一个完成后才开始。每个步骤还可以设置：
@@ -450,12 +450,12 @@ OneUptime 会就案例上的七件事通知相关人员。无需任何人做任�
 
 | 步骤 | 连接 | 所需权限 |
 | --- | --- | --- |
-| Suspend the user in Okta、End the user's Okta sessions、Unsuspend the user in Okta | Okta System Log | 一个有权管理用户的 API 令牌 |
-| Contain the host in CrowdStrike、Lift containment in CrowdStrike | CrowdStrike Falcon | 一个具有 Hosts 写入范围的 API 客户端 |
-| Isolate the device in Microsoft Defender、Release the device in Microsoft Defender | Microsoft Defender XDR | 一个具有 Machine.Isolate 权限的应用 |
-| Quarantine the container in NeuVector、Release the container in NeuVector | NeuVector | 控制器 URL 以及具有查看和隔离工作负载权限的 API 密钥或用户账号 |
-| Disable the user in Microsoft Entra ID, Sign the user out of Microsoft Entra ID, Enable the user in Microsoft Entra ID | Microsoft Entra ID | 具有 User.Read.All、User.EnableDisableAccount.All 和 User.RevokeSessions.All 应用程序权限的应用 |
-| Suspend the user in Google Workspace, Sign the user out of Google Workspace, Unsuspend the user in Google Workspace | Google Workspace | 具有 admin.directory.user 和 admin.directory.user.security 范围的全网域授权，以管理该用户的管理员身份执行 |
+| 在 Okta 中暂停用户、结束用户的 Okta 会话、在 Okta 中解除暂停用户 | Okta System Log | 一个有权管理用户的 API 令牌 |
+| 在 CrowdStrike 中遏制主机、在 CrowdStrike 中解除遏制 | CrowdStrike Falcon | 一个具有 Hosts 写入范围的 API 客户端 |
+| 在 Microsoft Defender 中隔离设备、在 Microsoft Defender 中解除设备隔离 | Microsoft Defender XDR | 一个具有 Machine.Isolate 权限的应用 |
+| 在 NeuVector 中隔离容器、在 NeuVector 中解除容器隔离 | NeuVector | 控制器 URL 以及具有查看和隔离工作负载权限的 API 密钥或用户账号 |
+| 在 Microsoft Entra ID 中禁用用户、将用户从 Microsoft Entra ID 注销、在 Microsoft Entra ID 中启用用户 | Microsoft Entra ID | 具有 User.Read.All、User.EnableDisableAccount.All 和 User.RevokeSessions.All 应用程序权限的应用 |
+| 在 Google Workspace 中暂停用户、将用户从 Google Workspace 注销、在 Google Workspace 中解除暂停用户 | Google Workspace | 具有 admin.directory.user 和 admin.directory.user.security 范围的全网域授权，以管理该用户的管理员身份执行 |
 | 阻止对数据存储的公开访问、撤销数据存储共享 | 数据存储的云连接 | 已开启 **数据安全响应**，并重新运行其设置命令 |
 
 用户或主机类步骤只作用于案例涉及的用户或主机，绝不会作用于案例提到的所有用户或主机：
