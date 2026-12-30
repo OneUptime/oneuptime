@@ -1715,7 +1715,9 @@ describe("LayeredPopover - a press", () => {
  * the filter around it.
  */
 describe("LayeredPopover - one opened from something in another", () => {
-  function DateMenu(props: { hasNothingAfter?: boolean }): ReactElement {
+  function DateMenu(props: {
+    hasNothingAfter?: boolean | undefined;
+  }): ReactElement {
     const [isOpen, setIsOpen] = useState<boolean>(false);
     const fromRef: RefObject<HTMLButtonElement> =
       useRef<HTMLButtonElement>(null);
@@ -1757,7 +1759,7 @@ describe("LayeredPopover - one opened from something in another", () => {
   // Both open, the focus on the one named.
   function openBoth(props: {
     focusOn: string;
-    hasNothingAfter?: boolean;
+    hasNothingAfter?: boolean | undefined;
     onClose?: (reason: LayeredPopoverCloseReason) => void;
   }): void {
     openMenu({
