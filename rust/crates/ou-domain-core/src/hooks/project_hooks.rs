@@ -534,6 +534,12 @@ impl ModelHooks for ProjectHooks {
                 .subscription_plans
                 .by_id(&plan_id)
                 .ok_or_else(|| DbError::BadData("Invalid plan.".to_string()))?;
+            if plan.is_custom_pricing() && !create_by.props.is_master_admin {
+                return Err(DbError::BadData(
+                    "Custom pricing plans cannot be selected directly. Please contact sales."
+                        .to_string(),
+                ));
+            }
             if let Some(plan_type) = PlanType::parse(plan.name()) {
                 create_by.props.current_plan = Some(plan_type);
                 create_by.data.insert(

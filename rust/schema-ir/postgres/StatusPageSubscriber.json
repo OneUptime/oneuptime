@@ -48,8 +48,7 @@
       "ProjectMember",
       "StatusPageAdmin",
       "StatusPageMember",
-      "CreateStatusPageSubscriber",
-      "Public"
+      "CreateStatusPageSubscriber"
     ],
     "read": [
       "ProjectOwner",
@@ -304,8 +303,7 @@
           "ProjectMember",
           "StatusPageAdmin",
           "StatusPageMember",
-          "CreateStatusPageSubscriber",
-          "Public"
+          "CreateStatusPageSubscriber"
         ],
         "read": [
           "ProjectOwner",
@@ -401,8 +399,7 @@
           "ProjectMember",
           "StatusPageAdmin",
           "StatusPageMember",
-          "CreateStatusPageSubscriber",
-          "Public"
+          "CreateStatusPageSubscriber"
         ],
         "read": [
           "ProjectOwner",
@@ -458,8 +455,7 @@
           "ProjectMember",
           "StatusPageAdmin",
           "StatusPageMember",
-          "CreateStatusPageSubscriber",
-          "Public"
+          "CreateStatusPageSubscriber"
         ],
         "read": [
           "ProjectOwner",
@@ -515,8 +511,7 @@
           "ProjectMember",
           "StatusPageAdmin",
           "StatusPageMember",
-          "CreateStatusPageSubscriber",
-          "Public"
+          "CreateStatusPageSubscriber"
         ],
         "read": [
           "ProjectOwner",
@@ -571,8 +566,7 @@
           "ProjectMember",
           "StatusPageAdmin",
           "StatusPageMember",
-          "CreateStatusPageSubscriber",
-          "Public"
+          "CreateStatusPageSubscriber"
         ],
         "read": [
           "ProjectOwner",
@@ -628,8 +622,7 @@
           "ProjectMember",
           "StatusPageAdmin",
           "StatusPageMember",
-          "CreateStatusPageSubscriber",
-          "Public"
+          "CreateStatusPageSubscriber"
         ],
         "read": [
           "ProjectOwner",
@@ -873,8 +866,7 @@
           "ProjectMember",
           "StatusPageAdmin",
           "StatusPageMember",
-          "CreateStatusPageSubscriber",
-          "Public"
+          "CreateStatusPageSubscriber"
         ],
         "read": [],
         "update": []
@@ -912,8 +904,7 @@
           "ProjectMember",
           "StatusPageAdmin",
           "StatusPageMember",
-          "CreateStatusPageSubscriber",
-          "Public"
+          "CreateStatusPageSubscriber"
         ],
         "read": [
           "ProjectOwner",
@@ -1014,8 +1005,7 @@
           "ProjectMember",
           "StatusPageAdmin",
           "StatusPageMember",
-          "CreateStatusPageSubscriber",
-          "Public"
+          "CreateStatusPageSubscriber"
         ],
         "read": [
           "ProjectOwner",
@@ -1064,8 +1054,7 @@
           "ProjectMember",
           "StatusPageAdmin",
           "StatusPageMember",
-          "CreateStatusPageSubscriber",
-          "Public"
+          "CreateStatusPageSubscriber"
         ],
         "read": [],
         "update": []
@@ -1103,8 +1092,7 @@
           "ProjectMember",
           "StatusPageAdmin",
           "StatusPageMember",
-          "CreateStatusPageSubscriber",
-          "Public"
+          "CreateStatusPageSubscriber"
         ],
         "read": [
           "ProjectOwner",
@@ -1158,8 +1146,7 @@
           "ProjectMember",
           "StatusPageAdmin",
           "StatusPageMember",
-          "CreateStatusPageSubscriber",
-          "Public"
+          "CreateStatusPageSubscriber"
         ],
         "read": [
           "ProjectOwner",
@@ -1260,8 +1247,7 @@
           "ProjectMember",
           "StatusPageAdmin",
           "StatusPageMember",
-          "CreateStatusPageSubscriber",
-          "Public"
+          "CreateStatusPageSubscriber"
         ],
         "read": [
           "ProjectOwner",
@@ -1315,8 +1301,7 @@
           "ProjectMember",
           "StatusPageAdmin",
           "StatusPageMember",
-          "CreateStatusPageSubscriber",
-          "Public"
+          "CreateStatusPageSubscriber"
         ],
         "read": [
           "ProjectOwner",
@@ -1370,8 +1355,7 @@
           "ProjectMember",
           "StatusPageAdmin",
           "StatusPageMember",
-          "CreateStatusPageSubscriber",
-          "Public"
+          "CreateStatusPageSubscriber"
         ],
         "read": [
           "ProjectOwner",

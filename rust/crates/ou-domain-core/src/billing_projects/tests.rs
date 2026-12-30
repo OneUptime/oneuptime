@@ -735,3 +735,107 @@ async fn delete_project_in_memory_notifies_slack_and_tolerates_cancel_subscripti
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn non_master_admin_cannot_self_upgrade_to_custom_pricing_plan_via_yearly_id(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use ou_billing::SubscriptionPlans;
+
+    let auth = Arc::new(InMemoryAuthResolver::new(SECRET));
+    let store = Arc::new(InMemoryCoreStore::new());
+    let uid = Uuid::new_v4().to_string();
+    let marketplace_pid = Uuid::new_v4().to_string();
+    let card_pid = Uuid::new_v4().to_string();
+
+    for (pid, marketplace, customer_id) in [
+        (&marketplace_pid, Some("AWS".to_string()), None),
+        (&card_pid, None, Some("cus_test123".to_string())),
+    ] {
+        store.insert_project(ProjectRecord {
+            id: pid.clone(),
+            name: "Tenant".into(),
+            plan_name: Some("Growth".into()),
+            payment_provider_plan_id: Some("price_growth_monthly".into()),
+            payment_provider_subscription_id: Some("sub_123".into()),
+            payment_provider_metered_subscription_id: None,
+            payment_provider_customer_id: customer_id,
+            payment_provider_subscription_seats: 1,
+            trial_ends_at: None,
+            billing_marketplace: marketplace,
+            is_deleted: false,
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+        auth.set_user_tenant_permissions(
+            &uid,
+            pid,
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+            Vec::new(),
+        );
+    }
+    auth.set_user_global_permissions(
+        &uid,
+        UserGlobalAccessPermission {
+            project_ids: vec![marketplace_pid.clone(), card_pid.clone()],
+            global_permissions: vec!["CurrentUser".into(), "User".into()],
+        },
+    );
+    let token = auth.sign_user_jwt(&UserSessionClaims {
+        user_id: uid,
+        session_id: Some("sess-plan".into()),
+        is_master_admin: false,
+        exp: None,
+    })?;
+
+    let cfg = CoreDomainConfig {
+        billing_enabled: true,
+        ..CoreDomainConfig::default()
+    };
+    let mut state = CoreDomainState::with_in_memory_providers(
+        cfg,
+        auth as Arc<dyn AuthResolver>,
+        Arc::clone(&store) as Arc<dyn CoreStore>,
+    );
+    state.billing_provider = Some(Arc::new(TestBillingProvider));
+    state.subscription_plans = SubscriptionPlans::from_env([
+        (
+            "SUBSCRIPTION_PLAN_GROWTH",
+            "Growth,price_growth_monthly,price_growth_yearly,22,20,1,14",
+        ),
+        (
+            "SUBSCRIPTION_PLAN_ENTERPRISE",
+            "Enterprise,price_ent_monthly,price_ent_yearly,-1,-1,2,14",
+        ),
+    ]);
+    let app = build_router(Arc::new(state));
+
+    for (pid, plan_id) in [
+        (&marketplace_pid, "price_ent_monthly"),
+        (&marketplace_pid, "price_ent_yearly"),
+        (&card_pid, "price_ent_monthly"),
+        (&card_pid, "price_ent_yearly"),
+    ] {
+        let (st, body) = call_json(
+            &app,
+            Method::PUT,
+            &format!("/api/project/{pid}/change-plan"),
+            &token,
+            Some(pid),
+            Some(json!({ "paymentProviderPlanId": plan_id })),
+        )
+        .await?;
+        assert_eq!(
+            st, StatusCode::BAD_REQUEST,
+            "project {pid} plan {plan_id} must be rejected: {body}"
+        );
+        assert_eq!(
+            store.get_project(pid).await?.and_then(|p| p.plan_name),
+            Some("Growth".to_string()),
+            "project {pid} plan must remain unchanged"
+        );
+    }
+    Ok(())
+}

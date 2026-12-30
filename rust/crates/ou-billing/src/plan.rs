@@ -201,11 +201,11 @@ impl SubscriptionPlans {
                 .is_some_and(|plan| is_free(plan.name()))
     }
 
-    /// Whether `plan_id` is the monthly price of a plan priced with each
+    /// Whether `plan_id` (monthly or yearly) belongs to a plan priced with each
     /// customer (`isCustomPricingPlan`).
     pub fn is_custom_pricing_plan(&self, plan_id: &str) -> bool {
         self.by_id(plan_id)
-            .is_some_and(|plan| plan.monthly_plan_id() == Some(plan_id) && plan.is_custom_pricing())
+            .is_some_and(SubscriptionPlan::is_custom_pricing)
     }
 }
 
@@ -490,7 +490,7 @@ mod tests {
         assert!(!plans.is_free_plan("price_gm"));
         assert!(!plans.is_free_plan("price_unknown"));
         assert!(plans.is_custom_pricing_plan("price_em"));
-        assert!(!plans.is_custom_pricing_plan("price_ey"));
+        assert!(plans.is_custom_pricing_plan("price_ey"));
         assert!(!plans.is_custom_pricing_plan("price_gm"));
         assert!(!plans.is_custom_pricing_plan("price_unknown"));
     }

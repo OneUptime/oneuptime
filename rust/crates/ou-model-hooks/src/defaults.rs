@@ -4,6 +4,7 @@
 //! so they layer cleanly alongside table-specific hooks owned by other crates.
 
 use crate::cache_generations::{bump_cache_generations, DEFAULT_GENERATION_TTL};
+use crate::column_writers::{column_permissions, column_write_refusal, holds_column_permission};
 use crate::custom_fields;
 use crate::deps::HookCache;
 use crate::js;
@@ -11,8 +12,9 @@ use crate::project_default_row::ProjectDefaultRow;
 use crate::ModelHookDeps;
 use async_trait::async_trait;
 use ou_db_pg::{
-    relation_id, resolve_reference_ids, CreateBy, DbError, HookContext, HookRegistryError,
-    InteractionProps, ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
+    relation_id, resolve_reference_ids, CreateBy, DatabaseRequestType, DbError, HookContext,
+    HookRegistryError, InteractionProps, ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry,
+    PgRow, UpdateBy,
 };
 #[cfg(test)]
 use ou_security::disposable_email::DISPOSABLE_EMAIL_SIGN_UP_MESSAGE;
@@ -473,6 +475,42 @@ impl ModelHooks for IoTDeviceCredentialHooks {
 /// A project has one default AI agent: the one it runs on unless told otherwise.
 const AI_AGENT_DEFAULT: ProjectDefaultRow = ProjectDefaultRow::new("isDefault");
 
+/// Whether the caller may read an AI agent's key (`ProjectOwner` / `ProjectAdmin`).
+pub fn may_read_ai_agent_key(props: &InteractionProps, project_id: Option<&str>) -> bool {
+    holds_column_permission(
+        props,
+        project_id,
+        "AIAgent",
+        "key",
+        DatabaseRequestType::Read,
+    )
+}
+
+/// Choosing an AI agent's authentication key on create is equivalent to knowing it and allows
+/// authenticating to `/api/ai-agent-data/*` as that agent. Only callers permitted to read
+/// `AIAgent.key` may supply one; everyone else receives a server-generated key omitted from the
+/// create response.
+fn assert_may_choose_ai_agent_key(
+    key: Option<&Value>,
+    props: &InteractionProps,
+    project_id: Option<&str>,
+) -> Result<(), DbError> {
+    let chosen = match key {
+        Some(Value::String(text)) => !js::trim(text).is_empty(),
+        None | Some(Value::Null) => false,
+        Some(_) => true,
+    };
+    if !chosen || may_read_ai_agent_key(props, project_id) {
+        return Ok(());
+    }
+    Err(DbError::BadData(column_write_refusal(
+        DatabaseRequestType::Create,
+        "AIAgent",
+        "key",
+        &column_permissions("AIAgent", "key", DatabaseRequestType::Read),
+    )))
+}
+
 #[derive(Debug, Default)]
 struct AIAgentHooks;
 
@@ -483,9 +521,13 @@ impl ModelHooks for AIAgentHooks {
         _ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
-        if !create_by.data.contains_key("key")
-            || create_by.data.get("key").is_some_and(Value::is_null)
-        {
+        let project_id = project_id_of(&create_by.data, &create_by.props);
+        assert_may_choose_ai_agent_key(
+            create_by.data.get("key"),
+            &create_by.props,
+            project_id.as_deref(),
+        )?;
+        if is_missing_str(create_by.data.get("key")) {
             create_by
                 .data
                 .insert("key".to_string(), Value::String(Uuid::new_v4().to_string()));
@@ -508,10 +550,17 @@ impl ModelHooks for AIAgentHooks {
     async fn on_create_success(
         &self,
         ctx: HookContext<'_>,
-        _on_create: &mut OnCreate,
-        created: PgRow,
+        on_create: &mut OnCreate,
+        mut created: PgRow,
     ) -> Result<PgRow, DbError> {
         AI_AGENT_DEFAULT.after_create(&ctx, &created).await?;
+        let project_id = created
+            .get("projectId")
+            .and_then(relation_id::read)
+            .or_else(|| on_create.create_by.props.normalized_tenant_id());
+        if !may_read_ai_agent_key(&on_create.create_by.props, project_id.as_deref()) {
+            created.remove("key");
+        }
         Ok(created)
     }
 
@@ -1000,5 +1049,149 @@ mod tests {
             "a probe",
         )
         .is_ok());
+    }
+
+    #[tokio::test]
+    async fn probe_and_ai_agent_keys_cannot_be_chosen_or_overwritten_without_read_acl(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use crate::resource_defaults::ProbeHooks;
+        use ou_db_pg::{
+            find_table, InMemoryPgExecutor, PgService, PgServiceConfig, UserPermission,
+            UserTenantAccessPermission,
+        };
+
+        let project_id = "11111111-1111-4111-8111-111111111111";
+        let executor = Arc::new(InMemoryPgExecutor::new());
+        let service = PgService::new(executor, PgServiceConfig::default());
+
+        let member_props = |perm: &str| {
+            let mut props = InteractionProps::for_user(PERSON, Some(project_id.to_string()));
+            props.user_tenant_access_permission.insert(
+                project_id.to_string(),
+                UserTenantAccessPermission {
+                    permissions: vec![UserPermission {
+                        permission: perm.to_string(),
+                        label_ids: Vec::new(),
+                        is_block_permission: false,
+                        scope: None,
+                        team_id: None,
+                        team_name: None,
+                    }],
+                    is_sso_sign_in_awaited: false,
+                },
+            );
+            props
+        };
+
+        let admin_props = member_props("ProjectAdmin");
+        let probe_member = member_props("ProjectMember");
+        let ai_member = member_props("SettingsMember");
+
+        // Probe: ProjectMember cannot choose key on create, and generated key is stripped on response.
+        let probe_table = find_table("Probe").ok_or("Probe table")?;
+        let probe_hooks = ProbeHooks::default();
+        let probe_ctx = HookContext {
+            service: &service,
+            table: probe_table,
+        };
+
+        let chosen_probe = CreateBy::new(
+            json!({ "projectId": project_id, "name": "p1", "key": "attacker-chosen-probe-key-1234" })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+            probe_member.clone(),
+        );
+        assert!(matches!(
+            probe_hooks.on_before_create(probe_ctx, chosen_probe).await,
+            Err(DbError::BadData(_))
+        ));
+
+        let auto_probe = CreateBy::new(
+            json!({ "projectId": project_id, "name": "p1" })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+            probe_member.clone(),
+        );
+        let mut on_create = probe_hooks.on_before_create(probe_ctx, auto_probe).await?;
+        assert!(on_create.create_by.data.get("key").is_some());
+        let created_row = on_create.create_by.data.clone();
+        let returned_to_member = probe_hooks
+            .on_create_success(probe_ctx, &mut on_create, created_row.clone())
+            .await?;
+        assert!(
+            !returned_to_member.contains_key("key"),
+            "non-key-reader must not receive generated Probe.key on create"
+        );
+
+        // ProjectAdmin CAN supply and receive Probe.key on create.
+        let admin_probe = CreateBy::new(
+            json!({ "projectId": project_id, "name": "p2", "key": "admin-chosen-probe-key-123456" })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+            admin_props.clone(),
+        );
+        let mut on_admin_create = probe_hooks.on_before_create(probe_ctx, admin_probe).await?;
+        let admin_created_row = on_admin_create.create_by.data.clone();
+        let returned_to_admin = probe_hooks
+            .on_create_success(probe_ctx, &mut on_admin_create, admin_created_row)
+            .await?;
+        assert_eq!(
+            returned_to_admin.get("key"),
+            Some(&json!("admin-chosen-probe-key-123456"))
+        );
+
+        // Schema ACL must restrict Probe.key and AIAgent.key updates to ProjectOwner / ProjectAdmin only.
+        let probe_key_col = probe_table.find_column("key").ok_or("Probe.key")?;
+        assert_eq!(
+            probe_key_col.update_permissions(),
+            &["ProjectOwner", "ProjectAdmin"]
+        );
+
+        // AIAgent: SettingsMember cannot choose key on create, and generated key is stripped on response.
+        let ai_table = find_table("AIAgent").ok_or("AIAgent table")?;
+        let ai_key_col = ai_table.find_column("key").ok_or("AIAgent.key")?;
+        assert_eq!(
+            ai_key_col.update_permissions(),
+            &["ProjectOwner", "ProjectAdmin"]
+        );
+        let ai_hooks = AIAgentHooks;
+        let ai_ctx = HookContext {
+            service: &service,
+            table: ai_table,
+        };
+
+        let chosen_ai = CreateBy::new(
+            json!({ "projectId": project_id, "name": "a1", "key": "attacker-chosen-ai-key-123456" })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+            ai_member.clone(),
+        );
+        assert!(matches!(
+            ai_hooks.on_before_create(ai_ctx, chosen_ai).await,
+            Err(DbError::BadData(_))
+        ));
+
+        let auto_ai = CreateBy::new(
+            json!({ "projectId": project_id, "name": "a1" })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+            ai_member,
+        );
+        let mut on_ai_create = ai_hooks.on_before_create(ai_ctx, auto_ai).await?;
+        assert!(on_ai_create.create_by.data.get("key").is_some());
+        let ai_created_row = on_ai_create.create_by.data.clone();
+        let returned_ai = ai_hooks
+            .on_create_success(ai_ctx, &mut on_ai_create, ai_created_row)
+            .await?;
+        assert!(
+            !returned_ai.contains_key("key"),
+            "non-key-reader must not receive generated AIAgent.key on create"
+        );
+        Ok(())
     }
 }

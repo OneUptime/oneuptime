@@ -576,20 +576,21 @@ pub(crate) async fn change_plan(
         ));
     }
 
-    if project.billing_marketplace.is_some() {
-        if state
-            .subscription_plans
-            .is_custom_pricing_plan(payment_provider_plan_id)
-            && !is_master_admin
-        {
-            return Err(DomainError::BadData(
-                CUSTOM_PRICING_MARKETPLACE_MESSAGE.to_string(),
-            ));
-        }
-    } else if project
-        .payment_provider_customer_id
-        .as_deref()
-        .is_none_or(|s| s.trim().is_empty())
+    if state
+        .subscription_plans
+        .is_custom_pricing_plan(payment_provider_plan_id)
+        && !is_master_admin
+    {
+        return Err(DomainError::BadData(
+            CUSTOM_PRICING_MARKETPLACE_MESSAGE.to_string(),
+        ));
+    }
+
+    if project.billing_marketplace.is_none()
+        && project
+            .payment_provider_customer_id
+            .as_deref()
+            .is_none_or(|s| s.trim().is_empty())
     {
         return Err(DomainError::BadData(
             "Payment Provider customer not found".to_string(),

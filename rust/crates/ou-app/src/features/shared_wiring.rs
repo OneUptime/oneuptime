@@ -250,7 +250,8 @@ impl SharedWiring {
         );
         let workflow_engine = crate::workflow::engine(parts, Arc::clone(&ai.ai_service));
         let workflow_approvals: Arc<dyn WorkflowApprovalPresses> = Arc::new(
-            WorkflowApprovals::new(parts.database.service(), Arc::clone(&workflow_engine)),
+            WorkflowApprovals::new(parts.database.service(), Arc::clone(&workflow_engine))
+                .with_server_products(parts.server_products()),
         );
         let (platform, platform_wiring) = crate::platform::build_state(
             parts,

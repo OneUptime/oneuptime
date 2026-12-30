@@ -1353,7 +1353,7 @@ pub fn render_rows_as_csv(rows: &[Map<String, Value>]) -> String {
         return String::new();
     };
     let columns: Vec<&str> = first.keys().map(String::as_str).collect();
-    render_rows_as_csv_with_columns(&columns, rows)
+    render_rows_as_csv_with_columns(None, &columns, rows)
 }
 
 /// Like [`render_rows_as_csv`], ordering columns by `table.field_order()` with `_id` first
@@ -1381,17 +1381,45 @@ pub fn render_rows_as_csv_for_table(
             columns.push(key_str);
         }
     }
-    render_rows_as_csv_with_columns(&columns, rows)
+    render_rows_as_csv_with_columns(Some(table), &columns, rows)
 }
 
-fn render_rows_as_csv_with_columns(columns: &[&str], rows: &[Map<String, Value>]) -> String {
+fn render_rows_as_csv_with_columns(
+    table: Option<&PgTableDescriptor>,
+    columns: &[&str],
+    rows: &[Map<String, Value>],
+) -> String {
     if columns.is_empty() {
         return String::new();
     }
     let names: Vec<String> = columns.iter().map(|column| csv_quoted(column)).collect();
     let mut csv = names.join(",");
     for row in rows {
-        let cells = columns.iter().map(|column| csv_cell(row.get(*column)));
+        let cells = columns.iter().map(|column| {
+            let value = row.get(*column);
+            if table.is_some_and(|t| crate::wire_response::is_redacted_hashed_column(t, column)) {
+                let redacted = match value {
+                    Some(Value::String(text)) if !text.is_empty() => Some(Value::String(
+                        crate::wire_response::REDACTED_HASHED_SENTINEL.to_string(),
+                    )),
+                    Some(Value::Object(map))
+                        if map
+                            .get("value")
+                            .and_then(Value::as_str)
+                            .is_some_and(|text| !text.is_empty()) =>
+                    {
+                        Some(Value::String(
+                            crate::wire_response::REDACTED_HASHED_SENTINEL.to_string(),
+                        ))
+                    }
+                    _ => None,
+                };
+                if redacted.is_some() {
+                    return csv_cell(redacted.as_ref());
+                }
+            }
+            csv_cell(value)
+        });
         let cells: Vec<Option<String>> = cells.collect();
         if cells.iter().all(Option::is_none) {
             continue;
