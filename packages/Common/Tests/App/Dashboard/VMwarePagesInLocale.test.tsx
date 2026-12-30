@@ -227,16 +227,51 @@ const PART_SENTENCES: Record<string, Array<string>> = {
     "A host's memory size is not reported",
     "{{count}} hosts not effective",
     "{{count}} hosts not responding",
-    "{{count}} hosts with a critical alarm",
-    "{{count}} hosts with a warning alarm",
-    "{{count}} VMs with a critical alarm",
-    "{{count}} clusters with a critical alarm",
+    // What vCenter reports (#21623): counted, by name, or how many alarms.
+    "{{count}} hosts with a critical problem",
+    "{{count}} more hosts with a critical problem",
+    "{{count}} hosts with a warning",
+    "{{count}} more hosts with a warning",
+    "{{count}} VMs with a critical problem",
+    "{{count}} more VMs with a critical problem",
+    "{{count}} clusters with a critical problem",
+    "Alarm: {{name}}",
+    "{{count}} critical alarms",
+    "{{count}} warning alarms",
     "Datacenter",
     "Cluster",
     "ESXi host",
     "Datastore",
     "VM",
     "Resource pool",
+  ],
+  // The lists: problems on parts no row names, and how to find out which.
+  "Components/VMware/VMwareUnnamedPartsNote.tsx": [
+    "vCenter reports a problem on {{count}} hosts.",
+    "vCenter reports a problem on {{count}} more hosts.",
+    "vCenter reports a critical problem on {{count}} VMs.",
+    "vCenter reports a critical problem on {{count}} clusters.",
+  ],
+  "Components/VMware/VMwareWaysToSeeProblems.tsx": [
+    "To see which, {{upgrade}}, {{probe}}, or look under Monitor > Issues and Alarms in the vSphere Client.",
+    "To see which, {{probe}}, or look under Monitor > Issues and Alarms in the vSphere Client.",
+    "To see which, upgrade the probe that collects this vCenter, or look under Monitor > Issues and Alarms in the vSphere Client.",
+    "To see which, look under Monitor > Issues and Alarms in the vSphere Client.",
+    "upgrade the VMware agent",
+    "collect this vCenter with a probe",
+  ],
+  // A part's own page: every problem vCenter reports on it.
+  "Components/VMware/Part/VMwareProblemsCard.tsx": [
+    "Problems in vCenter",
+    "What vCenter itself reports as wrong: triggered alarms and configuration issues, the worst first.",
+    "Critical alarm",
+    "Warning alarm",
+    "Critical configuration issue",
+    "Configuration issue",
+    "Acknowledged in vCenter",
+    "{{count}} critical alarms",
+    "{{count}} warning alarms",
+    "The VMware agent reports how many alarms are triggered, not which.",
   ],
   "Pages/VMware/Utils/VMwarePartFacts.ts": [
     "{{count}} not responding",
@@ -303,8 +338,8 @@ const PART_SENTENCES: Record<string, Array<string>> = {
     "Standalone",
   ],
   "Components/VMware/VMwareResourceTables.tsx": [
-    "ESXi hosts managed by this vCenter, whether vCenter can reach each one, and how busy it is.",
-    "Virtual machines (and VM templates) in this vCenter, their state, and their current resource usage. CPU is reported only for powered-on VMs.",
+    "ESXi hosts managed by this vCenter, whether vCenter can reach each one, and how busy it is. The ones that need attention come first.",
+    "Virtual machines (and VM templates) in this vCenter, their state, and their current resource usage, the ones that need attention first. CPU is reported only for powered-on VMs.",
     "CPU Capacity",
     "Resource Pool",
   ],
@@ -439,10 +474,10 @@ const PART_SENTENCES: Record<string, Array<string>> = {
     "The highest latency any of this host's storage devices reported in the last 5 minutes of the selected range (often the whole range on ranges over 12 hours or without recent data). Amber from 20 ms; full at 50 ms, where the Host Disk Latency High alert fires.",
     "This host's total CPU: all its cores added together, in MHz or GHz, from the latest report.",
     // What the reworked pages say about a host's, a cluster's and a list's state.
-    "Connected while vCenter reports the host's CPU and memory use, amber when something on it needs a look. Not responding when vCenter has lost contact with it; Powered off or In standby when someone or vSphere DPM turned it off; No usage reported when vCenter does not say which.",
-    "Unhealthy when a host of the cluster is not responding; Degraded when hosts are not effective (often maintenance mode) or the cluster could not take the VMs of its largest host; Healthy otherwise.",
-    "Running, Powered off or Template, inferred from whether the VM sent CPU data in the latest collection. Running turns amber or red, with why under it, while the host swaps, balloons or makes the VM wait for a CPU.",
-    "Unhealthy while something needs someone now (an ESXi host vCenter cannot reach, a critical alarm, a datastore more than 90% full, a VM the host swaps out now), Degraded while something needs a look. Needs attention lists each, the most urgent first; unknown while the vCenter is disconnected.",
+    "Connected while vCenter reports the host's CPU and memory use, amber or red, with why under it, when something needs a look. Not responding when vCenter has lost contact with it; Powered off or In standby when someone or vSphere DPM turned it off; No usage reported when vCenter does not say which.",
+    "Unhealthy when a host of the cluster is not responding or vCenter reports a critical problem on the cluster; Degraded when hosts are not effective (often maintenance mode), the cluster could not take the VMs of its largest host or vCenter reports a warning on it; Healthy otherwise.",
+    "Running, Powered off or Template, inferred from whether the VM sent CPU data in the latest collection. Running turns amber or red, with why under it, while the host swaps, balloons or makes the VM wait for a CPU, or vCenter reports a critical problem on it.",
+    "Unhealthy while something needs someone now (an ESXi host vCenter cannot reach, a critical problem it reports, a datastore more than 90% full, a VM the host swaps out now), Degraded while something needs a look. Needs attention lists each, the most urgent first; unknown while disconnected.",
     "Hosts in this cluster that vSphere can place VMs on (effective), out of all its hosts, from the latest report. A host in maintenance mode, not responding, powered off or in standby is not effective.",
     "CPU the cluster's running hosts use, against the CPU the cluster can give its VMs (effective), from their latest reports. Amber past 90%.",
     "Memory the cluster's running hosts use, against the memory the cluster can give its VMs (effective), from their latest reports. Amber past 90%.",
@@ -465,12 +500,28 @@ const ONE_FORMS: Record<string, string> = {
   "{{count}} templates": "{{count}} template",
   "{{count}} hosts not effective": "{{count}} host not effective",
   "{{count}} hosts not responding": "{{count}} host not responding",
-  "{{count}} hosts with a critical alarm":
-    "{{count}} host with a critical alarm",
-  "{{count}} hosts with a warning alarm": "{{count}} host with a warning alarm",
-  "{{count}} VMs with a critical alarm": "{{count}} VM with a critical alarm",
-  "{{count}} clusters with a critical alarm":
-    "{{count}} cluster with a critical alarm",
+  "{{count}} hosts with a critical problem":
+    "{{count}} host with a critical problem",
+  "{{count}} more hosts with a critical problem":
+    "{{count}} more host with a critical problem",
+  "{{count}} hosts with a warning": "{{count}} host with a warning",
+  "{{count}} more hosts with a warning": "{{count}} more host with a warning",
+  "{{count}} VMs with a critical problem":
+    "{{count}} VM with a critical problem",
+  "{{count}} more VMs with a critical problem":
+    "{{count}} more VM with a critical problem",
+  "{{count}} clusters with a critical problem":
+    "{{count}} cluster with a critical problem",
+  "{{count}} critical alarms": "{{count}} critical alarm",
+  "{{count}} warning alarms": "{{count}} warning alarm",
+  "vCenter reports a problem on {{count}} hosts.":
+    "vCenter reports a problem on {{count}} host.",
+  "vCenter reports a problem on {{count}} more hosts.":
+    "vCenter reports a problem on {{count}} more host.",
+  "vCenter reports a critical problem on {{count}} VMs.":
+    "vCenter reports a critical problem on {{count}} VM.",
+  "vCenter reports a critical problem on {{count}} clusters.":
+    "vCenter reports a critical problem on {{count}} cluster.",
   "View all {{count}} hosts": "View {{count}} host",
   "{{connected}}/{{count}} ESXi hosts connected":
     "{{connected}}/{{count}} ESXi host connected",

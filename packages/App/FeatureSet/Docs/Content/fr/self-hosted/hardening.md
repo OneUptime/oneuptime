@@ -13,14 +13,13 @@ Il n'existe pas de DISA STIG pour OneUptime. Ce guide suit ce que les revues STI
 
 ## Exécuter les conteneurs avec le moindre privilège
 
-Le chart Helm donne à chaque conteneur ce dont il a besoin et rien de plus, sans rien à régler. Les services de OneUptime s'exécutent sous l'UID 1000, la passerelle d'entrée sous l'utilisateur propre à nginx et la sonde sous l'UID 65532. Aucun ne s'exécute en root, n'obtient de droits supplémentaires pendant son exécution ni ne détient de jeton pour l'API Kubernetes. Ils s'exécutent sous le profil seccomp `RuntimeDefault`, sur un système de fichiers racine où ils ne peuvent pas écrire.
+Le chart Helm donne à chaque conteneur ce dont il a besoin et rien de plus, sans rien à régler. Les services de OneUptime s'exécutent sous l'UID 1000, la passerelle d'entrée sous l'utilisateur propre à nginx et la sonde sous l'UID 65532. Aucun ne s'exécute en root, n'obtient de droits supplémentaires pendant son exécution ni ne détient de jeton pour l'API Kubernetes. Ils s'exécutent sous le profil seccomp `RuntimeDefault`, sur un système de fichiers racine où ils ne peuvent pas écrire. Un espace de noms qui impose Pod Security `baseline` accepte tous les pods du chart.
 
 Certains conteneurs gardent davantage, à dessein :
 
 | Conteneur | Ce qu'il garde | Pourquoi |
 | --- | --- | --- |
 | PostgreSQL et ClickHouse | Ils démarrent en root, puis passent à leur propre utilisateur. | Pour donner à cet utilisateur les données qu'une installation a déjà. |
-| Sonde | Les capacités `NET_RAW` et `NET_BIND_SERVICE` | Pour envoyer des pings et recevoir sur des ports inférieurs à 1024. |
 | Runner global | Le droit de changer d'utilisateur | Pour exécuter chaque étape sous un utilisateur à elle. |
 
 Pour retirer aussi cela, comme l'exige un namespace qui impose Pod Security `restricted`, définissez une seule valeur. Chaque étape s'exécute alors sous l'utilisateur propre au Runner :
@@ -317,7 +316,7 @@ Cela protège l'accord de clés TLS 1.3 contre la collecte de trafic en vue d'un
 
 | Exigence | Où elle est satisfaite |
 | --- | --- |
-| Conteneurs exécutés sans root, sans élévation de privilèges, avec les capacités retirées | Les valeurs par défaut du chart Helm, et `platform.preset: restricted` pour les bases de données, la sonde et le Runner global |
+| Conteneurs exécutés sans root, sans élévation de privilèges, avec les capacités retirées | Les valeurs par défaut du chart Helm, et `platform.preset: restricted` pour les bases de données et le Runner global |
 | Aucune connexion sortante inutile | Les valeurs de l'installation isolée, et vos politiques réseau |
 | Transport chiffré | TLS sur votre équilibreur de charge ou votre ingress |
 | Connexion centralisée, authentification multifacteur | Le SSO avec **Exiger le SSO pour la connexion**, les facteurs de votre fournisseur d'identité |

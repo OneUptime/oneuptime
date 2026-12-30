@@ -827,7 +827,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- date -u
 
 Зонд не может отправлять нативные ICMP-пинги, поэтому мониторы Ping переключаются на запасной способ или завершаются ошибкой. Зонду нужна привилегия `NET_RAW` или `net.ipv4.ping_group_range`, в который входит его пользователь.
 
-See [What a probe needs to ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+См. [Что нужно зонду для пинга](/docs/probe/custom-probe#что-нужно-зонду-для-пинга).
 
 :::tabs
 @tab Docker Compose
@@ -841,7 +841,7 @@ npm run logs -- probe-1
 kubectl logs deploy/my-oneuptime-probe-one --tail=200
 ```
 
-Чарт даёт своим зондам `NET_RAW` и задаёт для их подов sysctl `net.ipv4.ping_group_range` равным `0 2147483647`, поэтому они пингуют и там, где политика отбирает эту привилегию. Если зонд всё равно не может пинговать, добавьте этот sysctl в `probes.<name>.podSecurityContext.sysctls` в значениях Helm: заданный там список заменяет список чарта.
+Чарт задаёт для подов своих зондов sysctl `net.ipv4.ping_group_range` равным `0 2147483647`, поэтому они пингуют без привилегии `NET_RAW`. Если зонд всё равно не может пинговать, добавьте этот sysctl в `probes.<name>.podSecurityContext.sysctls` в значениях Helm: заданный там список заменяет список чарта.
 :::
 
 ### Синтетический браузер зонда

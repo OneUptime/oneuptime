@@ -242,6 +242,13 @@ assert_eq 1 "$(count_matches "${OUT_DIR}/app-enterprise-12.0.27-linux-arm64.cdx.
 for image in browser-runner docker-agent podman-agent e2e; do
 	assert_eq 0 "$(count_matches "${OUT_DIR}/${image}-12.0.27-linux-arm64.cdx.json" '"pkg:cargo/')" "adds no Rust crates to non-Rust image ${image}"
 done
+# Nor is the fping that the probe's image, and no other, builds from its source.
+FPING_VERSION="$(sed -n 's/^ARG FPING_VERSION=//p' "${SCRIPT_DIR}/../../../rust/Dockerfile.probe")"
+FPING_CPE="cpe:2.3:a:fping:fping:${FPING_VERSION:?}:"
+assert_eq 1 "$(count_matches "${OUT_DIR}/probe-12.0.27-linux-arm64.cdx.json" "$FPING_CPE")" "names the probe's fping"
+for image in app runner browser-runner; do
+	assert_eq 0 "$(count_matches "${OUT_DIR}/${image}-12.0.27-linux-arm64.cdx.json" "$FPING_CPE")" "names none for ${image}, which has none"
+done
 # The unified Rust OneUptime Agent replaces the legacy Node Kubernetes and
 # resource agents, so it is scanned like any other image, on both platforms
 # (its kubectl binary differs per architecture).

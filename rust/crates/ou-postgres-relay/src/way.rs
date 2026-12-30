@@ -1,7 +1,7 @@
 //! The way to a server, as the driver's options describe it.
 
 use library::{Check, Connector, Identity, Options, Roots, TlsError};
-use ou_http_kit::connect_to_one_of;
+use ou_http_kit::{connect_to_one_of, look_up};
 #[cfg(not(feature = "openssl"))]
 use ou_rustls as library;
 #[cfg(feature = "openssl")]
@@ -14,7 +14,6 @@ use std::net::{IpAddr, SocketAddr};
 #[cfg(unix)]
 use std::path::Path;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::lookup_host;
 #[cfg(unix)]
 use tokio::net::UnixStream;
 
@@ -51,7 +50,7 @@ pub(crate) async fn to_server(
     let addresses: Vec<SocketAddr> = match (approved, way.address) {
         (Some(approved), _) => approved.iter().map(|&at| (at, port).into()).collect(),
         (None, Some(address)) => vec![(address, port).into()],
-        (None, None) => lookup_host((host, port)).await?.collect(),
+        (None, None) => look_up(host, port).await?,
     };
     let mut server = connect_to_one_of(&addresses).await?;
     server.set_nodelay(true)?;

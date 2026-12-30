@@ -24,7 +24,8 @@ import {
  *   - Upjet: its newest v2 release;
  *   - what moves with it (MOVES_WITH_UPJET, the Kubernetes libraries): the
  *     newest patch release of the minor the newest Upjet's own go.mod
- *     requires, never a newer minor;
+ *     requires, never a newer minor, nor a patch release that itself requires
+ *     a newer minor of another of them;
  *   - Go: that go.mod's go line;
  *   - every other module, the chart, the CLI and kind: their newest release.
  *
@@ -59,9 +60,9 @@ export interface ModulePin {
 }
 
 export interface ToolPins {
-  // The Crossplane Helm chart the end-to-end test installs: 2.4.3.
+  // The Crossplane Helm chart the end-to-end test installs: 2.5.0.
   crossplaneChart: string;
-  // The crossplane CLI and kind: v2.5.0, v0.33.0.
+  // The crossplane CLI and kind: v2.5.1, v0.33.0.
   crossplaneCli: string;
   kind: string;
 }
@@ -80,6 +81,8 @@ export interface Releases {
   moduleLatest: Record<string, string>;
   // The go.mod of the newest Upjet: its go line, and what it requires.
   upjetGoMod: { go: string; require: Record<string, string> };
+  // What each of newerPatches' releases requires, by "<module>@<version>".
+  patchRequires: Record<string, Record<string, string>>;
   crossplaneChartVersions: Array<string>;
   crossplaneCliLatest: string;
   kindLatest: string;
@@ -91,6 +94,14 @@ export interface StalePin {
   newest: string;
   // Where it is pinned, for whoever upgrades it.
   where: string;
+}
+
+// A newer patch release the set cannot take yet.
+export interface HeldBackRelease {
+  name: string;
+  release: string;
+  // What it requires that Upjet is not built for: "<module> <version>".
+  requires: string;
 }
 
 /*
@@ -266,7 +277,7 @@ export function newestRelease(
  */
 function targetMinor(
   pin: ModulePin,
-  releases: Releases,
+  releases: Pick<Releases, "upjetGoMod">,
 ): { major: number; minor: number } {
   const required: string | undefined =
     releases.upjetGoMod.require[pin.module] ||
@@ -279,7 +290,100 @@ function targetMinor(
   return { major: parsed?.major || 0, minor: parsed?.minor || 0 };
 }
 
-function newestFor(pin: ModulePin, releases: Releases): string | null {
+/*
+ * For a pin that moves with Upjet, the patch releases newer than it, of the
+ * minor it moves with, newest first. CheckPins.ts reads what each requires.
+ */
+export function newerPatches(
+  pin: ModulePin,
+  releases: Pick<Releases, "moduleVersions" | "upjetGoMod">,
+): Array<string> {
+  if (pin.policy !== PinPolicy.MovesWithUpjet) {
+    return [];
+  }
+
+  const { major, minor } = targetMinor(pin, releases);
+
+  return (releases.moduleVersions[pin.module] || [])
+    .filter((version: string): boolean => {
+      const parsed: SemVer | null = parseSemVer(version);
+
+      return Boolean(
+        parsed &&
+          !parsed.prerelease &&
+          parsed.major === major &&
+          parsed.minor === minor &&
+          compareVersions(version, pin.version) > 0,
+      );
+    })
+    .sort(compareVersions)
+    .reverse();
+}
+
+/*
+ * What a patch release requires at a newer minor than the set moves with, or
+ * null when the set can take it. Go builds with the highest version anything
+ * requires, so taking such a release takes that minor for the whole provider:
+ * crossplane-runtime v2.4.5 requires controller-runtime v0.25, where v2.4.4
+ * and Upjet require v0.23.
+ */
+function requiresNewerMinor(
+  pin: ModulePin,
+  release: string,
+  pins: Pins,
+  releases: Releases,
+): string | null {
+  const requires: Record<string, string> | undefined =
+    releases.patchRequires[`${pin.module}@${release}`];
+
+  if (!requires) {
+    throw new Error(`What ${pin.module} ${release} requires was not read.`);
+  }
+
+  for (const other of pins.modules) {
+    const required: SemVer | null = parseSemVer(requires[other.module] || "");
+
+    if (other.policy !== PinPolicy.MovesWithUpjet || !required) {
+      continue;
+    }
+
+    const { major, minor } = targetMinor(other, releases);
+
+    if (
+      required.major > major ||
+      (required.major === major && required.minor > minor)
+    ) {
+      return `${other.module} ${requires[other.module]}`;
+    }
+  }
+
+  return null;
+}
+
+// The newest patch releases the set cannot take, each with the reason.
+export function findHeldBackReleases(
+  pins: Pins,
+  releases: Releases,
+): Array<HeldBackRelease> {
+  return pins.modules.flatMap((pin: ModulePin): Array<HeldBackRelease> => {
+    const release: string | undefined = newerPatches(pin, releases)[0];
+    const requires: string | null = release
+      ? requiresNewerMinor(pin, release, pins, releases)
+      : null;
+
+    return release && requires ? [{ name: pin.module, release, requires }] : [];
+  });
+}
+
+export function heldBackReason(release: HeldBackRelease): string {
+  return `${release.name} ${release.release} requires ${release.requires}, a newer minor than Upjet is built for.`;
+}
+
+function newestFor(
+  pin: ModulePin,
+  pins: Pins,
+  releases: Releases,
+): string | null {
   const versions: Array<string> = releases.moduleVersions[pin.module] || [];
   const pinned: SemVer | null = parseSemVer(pin.version);
 
@@ -288,12 +392,12 @@ function newestFor(pin: ModulePin, releases: Releases): string | null {
       return newestRelease(versions, (version: SemVer): boolean => {
         return version.major === (pinned?.major ?? version.major);
       });
-    case PinPolicy.MovesWithUpjet: {
-      const { major, minor } = targetMinor(pin, releases);
-      return newestRelease(versions, (version: SemVer): boolean => {
-        return version.major === major && version.minor === minor;
-      });
-    }
+    case PinPolicy.MovesWithUpjet:
+      return (
+        newerPatches(pin, releases).find((release: string): boolean => {
+          return !requiresNewerMinor(pin, release, pins, releases);
+        }) || null
+      );
     case PinPolicy.Newest: {
       // A pseudo-version's newest is the module's @latest.
       if (pinned?.prerelease && pseudoTime(pinned.prerelease)) {
@@ -333,7 +437,7 @@ export function findStalePins(pins: Pins, releases: Releases): Array<StalePin> {
       ...behind(
         pin.module,
         pin.version,
-        newestFor(pin, releases),
+        newestFor(pin, pins, releases),
         pin.policy === PinPolicy.MovesWithUpjet
           ? `${GO_MODULE_FILE} (moves with Upjet)`
           : GO_MODULE_FILE,
@@ -426,6 +530,7 @@ export function parseGoMod(text: string): {
 // The issue's text: what is behind, and how to upgrade it.
 export function renderPinsIssue(
   stale: Array<StalePin>,
+  heldBack: Array<HeldBackRelease>,
   runUrl?: string,
 ): string {
   return [
@@ -436,6 +541,16 @@ export function renderPinsIssue(
     ...stale.map((pin: StalePin): string => {
       return `| \`${pin.name}\` | ${pin.pinned} | ${pin.newest} | \`${pin.where}\` |`;
     }),
+    ...(heldBack.length > 0
+      ? [
+          "",
+          "Newer, but not to be taken until Upjet moves:",
+          "",
+          ...heldBack.map((release: HeldBackRelease): string => {
+            return `- ${heldBackReason(release)}`;
+          }),
+        ]
+      : []),
     "",
     "## How to upgrade",
     "",

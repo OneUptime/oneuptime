@@ -87,6 +87,8 @@ export interface HostsTableProps {
   // Why the rows could not be read: said in the table, with Refresh.
   error?: string | undefined;
   description?: string | undefined;
+  // What the rows cannot say by themselves (VMwareUnnamedPartsNote).
+  note?: ReactElement | undefined;
 }
 
 export const VMwareHostsTable: FunctionComponent<HostsTableProps> = (
@@ -135,8 +137,9 @@ export const VMwareHostsTable: FunctionComponent<HostsTableProps> = (
       title="Hosts"
       description={
         props.description ||
-        "ESXi hosts managed by this vCenter, whether vCenter can reach each one, and how busy it is."
+        "ESXi hosts managed by this vCenter, whether vCenter can reach each one, and how busy it is. The ones that need attention come first."
       }
+      note={props.note}
       resources={resources}
       showGroupColumn={props.scope === "vcenter"}
       groupColumnTitle="Datacenter"
@@ -174,6 +177,8 @@ export interface VirtualMachinesTableProps {
   error?: string | undefined;
   description?: string | undefined;
   emptyMessage?: string | undefined;
+  // What the rows cannot say by themselves (VMwareUnnamedPartsNote).
+  note?: ReactElement | undefined;
 }
 
 export const VMwareVirtualMachinesTable: FunctionComponent<
@@ -253,8 +258,9 @@ export const VMwareVirtualMachinesTable: FunctionComponent<
       title="Virtual Machines"
       description={
         props.description ||
-        "Virtual machines (and VM templates) in this vCenter, their state, and their current resource usage. CPU is reported only for powered-on VMs."
+        "Virtual machines (and VM templates) in this vCenter, their state, and their current resource usage, the ones that need attention first. CPU is reported only for powered-on VMs."
       }
+      note={props.note}
       resources={resources}
       showGroupColumn={props.scope !== "host"}
       groupColumnTitle="Host"

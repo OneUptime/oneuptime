@@ -13,14 +13,13 @@ There is no DISA STIG for OneUptime. This guide follows what STIG and SRG review
 
 ## Run the containers with least privilege
 
-The Helm chart gives each container what it needs and no more, with nothing to set. OneUptime's services run as UID 1000, the ingress gateway as nginx's own user, and the probe as UID 65532. None of them runs as root, gains rights while it runs, or holds a token for the Kubernetes API. They run under the `RuntimeDefault` seccomp profile, on a root file system they cannot write to.
+The Helm chart gives each container what it needs and no more, with nothing to set. OneUptime's services run as UID 1000, the ingress gateway as nginx's own user, and the probe as UID 65532. None of them runs as root, gains rights while it runs, or holds a token for the Kubernetes API. They run under the `RuntimeDefault` seccomp profile, on a root file system they cannot write to. A namespace that enforces Pod Security `baseline` takes every pod of the chart.
 
 Some containers keep more, on purpose:
 
 | Container | What it keeps | Why |
 | --- | --- | --- |
 | PostgreSQL and ClickHouse | They start as root, then become a user of their own. | To give that user the data an install already has. |
-| Probe | The `NET_RAW` and `NET_BIND_SERVICE` capabilities | To ping and to receive on ports below 1024. |
 | Global Runner | The right to switch users | To run each step as a user of its own. |
 
 To take these away too, as a namespace that enforces Pod Security `restricted` requires, set one value. Each step then runs as the Runner's own user:
@@ -317,7 +316,7 @@ This protects TLS 1.3 key agreement against harvest-now, decrypt-later collectio
 
 | Requirement | Where it is met |
 | --- | --- |
-| Containers run without root, without privilege escalation, with capabilities dropped | The Helm chart's defaults, and `platform.preset: restricted` for the databases, the Probe and the global Runner |
+| Containers run without root, without privilege escalation, with capabilities dropped | The Helm chart's defaults, and `platform.preset: restricted` for the databases and the global Runner |
 | No outbound connections that are not needed | The air-gapped values, and your network policies |
 | Encrypted transport | TLS at your load balancer or ingress |
 | Central sign-in, multi-factor authentication | SSO with **Require SSO to Sign In**, your identity provider's factors |

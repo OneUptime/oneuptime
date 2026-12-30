@@ -5336,6 +5336,13 @@
                         "description": {
                             "type": "string"
                         },
+                        "oneuptimeUrl": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "pattern": "^$|^https?://[^\\s]+$"
+                        },
                         "monitoringWorkers": {
                             "type": "integer"
                         },

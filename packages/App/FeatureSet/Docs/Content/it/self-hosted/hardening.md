@@ -13,14 +13,13 @@ Non esiste un DISA STIG per OneUptime. Questa guida segue ciò che le revisioni 
 
 ## Eseguire i container con il privilegio minimo
 
-Il chart Helm dà a ogni container ciò che gli serve e niente di più, senza nulla da impostare. I servizi di OneUptime girano con UID 1000, il gateway di ingresso con l'utente proprio di nginx e la sonda con UID 65532. Nessuno di loro gira come root, ottiene altri permessi mentre è in esecuzione o ha un token per l'API di Kubernetes. Girano con il profilo seccomp `RuntimeDefault`, su un file system radice in cui non possono scrivere.
+Il chart Helm dà a ogni container ciò che gli serve e niente di più, senza nulla da impostare. I servizi di OneUptime girano con UID 1000, il gateway di ingresso con l'utente proprio di nginx e la sonda con UID 65532. Nessuno di loro gira come root, ottiene altri permessi mentre è in esecuzione o ha un token per l'API di Kubernetes. Girano con il profilo seccomp `RuntimeDefault`, su un file system radice in cui non possono scrivere. Un namespace che applica Pod Security `baseline` accetta tutti i pod del chart.
 
 Alcuni container conservano di più, di proposito:
 
 | Container | Che cosa conserva | Perché |
 | --- | --- | --- |
 | PostgreSQL e ClickHouse | Partono come root, poi passano a un utente proprio. | Per dare a quell'utente i dati che un'installazione ha già. |
-| Sonda | Le capability `NET_RAW` e `NET_BIND_SERVICE` | Per inviare ping e ricevere su porte inferiori a 1024. |
 | Runner globale | Il diritto di cambiare utente | Per eseguire ogni passaggio con un utente proprio. |
 
 Per togliere anche questo, come richiede un namespace che impone Pod Security `restricted`, imposta un solo valore. Ogni passaggio gira allora con l'utente proprio del Runner:
@@ -317,7 +316,7 @@ Ciò protegge l'accordo di chiavi TLS 1.3 dalla raccolta del traffico per decifr
 
 | Requisito | Dove è soddisfatto |
 | --- | --- |
-| Container eseguiti senza root, senza escalation dei privilegi, con le capability rimosse | I valori predefiniti del chart Helm, e `platform.preset: restricted` per i database, la sonda e il Runner globale |
+| Container eseguiti senza root, senza escalation dei privilegi, con le capability rimosse | I valori predefiniti del chart Helm, e `platform.preset: restricted` per i database e il Runner globale |
 | Nessuna connessione in uscita non necessaria | I valori air-gapped, e le tue policy di rete |
 | Trasporto cifrato | TLS sul tuo load balancer o ingress |
 | Accesso centralizzato, autenticazione a più fattori | SSO con **Richiedi l'SSO per l'accesso**, i fattori del tuo provider di identità |

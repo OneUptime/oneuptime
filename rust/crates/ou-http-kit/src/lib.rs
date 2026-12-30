@@ -61,7 +61,8 @@ pub use header_texts::{
 };
 pub use metrics::MeasuredRequestExt;
 pub use ou_connect::{
-    given_up_after, in_nodes_order, most_telling, NotConnected, TunnelRefused, Unreached,
+    given_up_after, got_no_answer, in_nodes_order, look_up, most_telling, NotConnected,
+    TunnelRefused, Unreached,
 };
 pub use outbound_target::OutboundTarget;
 pub use proxy::{

@@ -671,13 +671,14 @@ const LABELS_ONLY: Array<string> = [LABELS_KEY];
 export const LABELS_FORM_SHAPES: Array<FormShape> = [
   /*
    * Edit dialogs of three fields: the stepper existed only for Labels. A
-   * monitor's folds the network device it checks beside the labels (#9545).
+   * monitor's folds the network device it checks (#9545) and the network site
+   * it is at (#22009) beside the labels: most monitors have neither.
    */
   onePage(
     `${DASHBOARD}/Components/Monitor/Overview/MonitorOverviewDetailsCard.tsx`,
     "CardModelDetail: Monitor Details",
     NAME_DESCRIPTION,
-    [LABELS_KEY, "networkDevice"],
+    [LABELS_KEY, "networkDevice", "site"],
   ),
   onePage(
     `${DASHBOARD}/Pages/StatusPages/View/Index.tsx`,
@@ -857,7 +858,8 @@ export const LABELS_FORM_SHAPES: Array<FormShape> = [
    * Stepped forms: the Labels step goes, the field folds where the name is.
    * Create Monitor (create-monitor-simpler) asks what to monitor first, then
    * the name, and folds the description beside the labels - and the network
-   * device a monitor of a host checks (#9545); a monitor template's Monitor
+   * device a monitor of a host checks (#9545) and the network site it is at,
+   * where the project uses Network (#22009); a monitor template's Monitor
    * Defaults step does the same.
    */
   {
@@ -867,7 +869,7 @@ export const LABELS_FORM_SHAPES: Array<FormShape> = [
     rows: {
       "monitor-info": {
         open: ["monitorType", "name"],
-        folded: ["description", LABELS_KEY, "networkDevice"],
+        folded: ["description", LABELS_KEY, "networkDevice", "site"],
       },
     },
   },

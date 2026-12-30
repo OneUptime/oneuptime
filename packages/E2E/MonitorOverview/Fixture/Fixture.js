@@ -182,6 +182,11 @@
  *              says. A sync brings the monitors what they lack: of all of
  *              them it is a change (POST /monitor-template-change/start) that
  *              runs for three reads and is done at the next.
+ *   ?sites=    stores: the project has network sites, a region and three of
+ *              its stores, and so uses Network (#22009): Create Monitor asks
+ *              the network site under More fields, and the subject monitor is
+ *              at the Indianapolis store, which its Details card names.
+ *              Without it the project has no site and is asked for none.
  *
  * A telemetry monitor's rule preview (POST /telemetry/<signal>/monitor-
  * preview) is answered with a steady count per window and one spike two
@@ -242,6 +247,7 @@ import {
 } from "../../../App/FeatureSet/Dashboard/src/Utils/Form/Monitor/TelemetryRule/TelemetryRuleRecipes";
 import { createTranslator } from "Common/UI/Utils/TranslateTemplate";
 import RouteMap from "../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
+import { REMEMBERED_PROJECT_PRODUCTS_KEY_PREFIX } from "../../../App/FeatureSet/Dashboard/src/Utils/ProjectProducts/ProjectProductsStore";
 import PageMap from "../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
 import ChangeEvent from "Common/Models/AnalyticsModels/ChangeEvent";
 import Metric from "Common/Models/AnalyticsModels/Metric";
@@ -273,6 +279,7 @@ import MonitorTemplate from "Common/Models/DatabaseModels/MonitorTemplate";
 import MonitorTest from "Common/Models/DatabaseModels/MonitorTest";
 import NetworkDevice from "Common/Models/DatabaseModels/NetworkDevice";
 import NetworkInterface from "Common/Models/DatabaseModels/NetworkInterface";
+import NetworkSite from "Common/Models/DatabaseModels/NetworkSite";
 import TableView from "Common/Models/DatabaseModels/TableView";
 import OnCallDutyPolicy from "Common/Models/DatabaseModels/OnCallDutyPolicy";
 import Probe, {
@@ -335,6 +342,12 @@ import Name from "Common/Types/Name";
 import ObjectID from "Common/Types/ObjectID";
 import Permission from "Common/Types/Permission";
 import { PlanType } from "Common/Types/Billing/SubscriptionPlan";
+import ProductKey from "Common/Types/Product/ProductKey";
+import { ProductUsage } from "Common/Types/Product/ProductUsage";
+import {
+  getEmptyProjectProductsAnswer,
+  toProjectProductsAnswerJSON,
+} from "Common/Types/Product/ProjectProductsAnswer";
 import { APP_API_URL } from "Common/UI/Config";
 import AnalyticsModelAPI from "Common/UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
 import API from "Common/UI/Utils/API/API";
@@ -424,6 +437,8 @@ const templateMode = ["behind", "many", "keeps", "same"].includes(
 )
   ? params.get("template")
   : null;
+// Whether the project has network sites, the subject monitor at one (?sites=).
+const sitesMode = params.get("sites") === "stores" ? "stores" : "none";
 // ?settings=1: the subject monitor's Settings page is the production one.
 const settingsMode = params.get("settings") === "1";
 // ?content=off: the subject monitor keeps no response content.
@@ -545,6 +560,7 @@ const ID = {
   secret: (number) => uuid("86000000", number),
   kubernetesCluster: (number) => uuid("87000000", number),
   cloudResource: (number) => uuid("88000000", number),
+  networkSite: (number) => uuid("89000000", number),
 };
 let rowCounter = 0;
 function rowId() {
@@ -2476,6 +2492,37 @@ for (const typeKey of TYPE_KEYS) {
 }
 
 /*
+ * ?sites=stores: the project's network sites (#22009). The Dashboard's
+ * header, which this page does without, asks the server which products the
+ * project uses; the answer it left in the browser says Network, as it does
+ * for a project with a site.
+ */
+if (sitesMode === "stores") {
+  const stores = [
+    "Great Lakes",
+    "Chicago Loop",
+    "Indianapolis",
+    "Milwaukee Third Ward",
+  ].map((name, index) => {
+    return insert(NetworkSite, { _id: ID.networkSite(index + 1), name });
+  });
+  const subject = table(Monitor).find((record) => {
+    return record._id === ID.monitor(MONITOR_DEFINITIONS[subjectType].number);
+  });
+  Object.assign(subject, { siteId: stores[2].id, site: stores[2] });
+
+  window.localStorage.setItem(
+    `${REMEMBERED_PROJECT_PRODUCTS_KEY_PREFIX}${PROJECT_ID}`,
+    JSON.stringify(
+      toProjectProductsAnswerJSON({
+        ...getEmptyProjectProductsAnswer(),
+        usage: { [ProductKey.Network]: ProductUsage.InUse },
+      }),
+    ),
+  );
+}
+
+/*
  * ?criteria=: the telemetry monitor whose Criteria page is the real one. Its
  * criteria are what Create Monitor stores for the Too many errors recipe
  * (the recipe's own code builds them), with "several" adding a second rule
@@ -3485,8 +3532,9 @@ ModelAPI.createOrUpdate = async (options) => {
   /*
    * The Criteria page's Edit (?criteria=), an update: the monitor's row
    * takes the steps it was saved with, as the API stores them, so the page
-   * reads the changed rule back. The update answers with no body, as the
-   * API's does.
+   * reads the changed rule back. The Details card's Edit saves no steps, and
+   * the site the monitor is at, or that it is at none (?sites=). The update
+   * answers with no body, as the API's does.
    */
   const updatedMonitor =
     modelName === tableName(Monitor) &&
@@ -3498,7 +3546,15 @@ ModelAPI.createOrUpdate = async (options) => {
       );
     });
   if (updatedMonitor) {
-    updatedMonitor.monitorSteps = options.model.monitorSteps;
+    if (options.model.monitorSteps) {
+      updatedMonitor.monitorSteps = options.model.monitorSteps;
+    }
+    if (options.model.site !== undefined) {
+      const site = table(NetworkSite).find((record) => {
+        return String(record._id) === idOf(options.model.site);
+      });
+      updatedMonitor.site = site ? make(NetworkSite, site) : null;
+    }
     return new HTTPResponse(200, {}, {});
   }
   if (modelName !== tableName(Monitor)) {
@@ -4798,6 +4854,7 @@ const STUB_PAGES = [
   [PageMap.INCIDENT_VIEW, "Incident"],
   [PageMap.ALERT_VIEW, "Alert"],
   [PageMap.NETWORK_DEVICE_VIEW, "Network Device"],
+  [PageMap.NETWORK_SITE_VIEW, "Network Site"],
   [PageMap.MONITORS, "Monitors"],
   [PageMap.INCIDENTS, "Incidents"],
   [PageMap.ALERTS, "Alerts"],

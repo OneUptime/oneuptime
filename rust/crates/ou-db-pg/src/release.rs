@@ -392,12 +392,18 @@ fn newest_migrations() -> Vec<SqlMigration> {
                 .to_string(),
             non_transactional: true,
         },
-        migration!(timestamp: 1_809_359_050_000, name: "LimitStatesToLabels"),
+        SqlMigration {
+            timestamp: 1_809_359_050_000,
+            name: "LimitStatesToLabels".to_string(),
+            sql: include_str!("../migrations/1809359050000-LimitStatesToLabels.sql").to_string(),
+            non_transactional: true,
+        },
         migration!(timestamp: 1_809_359_051_000, name: "LabelByMonitorType"),
         migration!(timestamp: 1_809_359_060_000, name: "LetSubscribersChooseReports"),
         migration!(timestamp: 1_809_359_100_000, name: "KeepPriorityAndLinkOfActionItems"),
         migration!(timestamp: 1_809_359_120_000, name: "KeepWhenHealthOfChecksChanged"),
         migration!(timestamp: 1_809_359_160_000, name: "KeepSinceWhenWorkflowsFail"),
+        migration!(timestamp: 1_809_359_180_000, name: "KeepProblemsOfVSphereObjects"),
     ]
 }
 

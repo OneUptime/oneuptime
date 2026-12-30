@@ -941,11 +941,6 @@ describeWithHelm("configure.sh and what already runs in the cluster", () => {
       { namespaces: [namespace("oneuptime", "restricted")] },
       "restricted",
     ],
-    [
-      "a namespace enforcing Pod Security baseline",
-      { namespaces: [namespace("oneuptime", "baseline")] },
-      "restricted",
-    ],
     ["OpenShift", { openshift: true }, "openshift"],
     [
       "GKE Autopilot",
@@ -962,14 +957,23 @@ describeWithHelm("configure.sh and what already runs in the cluster", () => {
     expect(valuesOf(run).platform).toEqual({ preset: preset });
   });
 
-  test("a namespace without a Pod Security level: no preset", () => {
+  // Pod Security baseline takes every pod of the chart as it is
+  // (HelmPodSecurityPresets.test.js).
+  test.each([
+    ["without a Pod Security level", "", "no Pod Security level"],
+    ["enforcing Pod Security baseline", "baseline", "baseline"],
+  ])("a namespace %s: no preset", (_name, level, said) => {
     const run = runConfigure({
-      cluster: kindCluster({ namespaces: [namespace("oneuptime")] }),
+      cluster: kindCluster({
+        namespaces: [
+          level ? namespace("oneuptime", level) : namespace("oneuptime"),
+        ],
+      }),
       env: ANSWERED,
     });
 
     expect(run.output).toContain(
-      "Nothing to set: namespace oneuptime enforces no Pod Security level, and neither KEDA nor CloudNativePG runs here.",
+      `Nothing to set: namespace oneuptime enforces ${said}, and neither KEDA nor CloudNativePG runs here.`,
     );
     expect(valuesOf(run).platform).toBeUndefined();
   });

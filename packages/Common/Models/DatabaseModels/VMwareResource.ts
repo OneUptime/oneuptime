@@ -51,8 +51,10 @@ import Permission from "../../Types/Permission";
  * that (resource, metric) — never "newest datapoint wins". A
  * datacenter's counts by power state and by status (hosts vCenter
  * cannot reach, hosts in standby, red and yellow hosts, red VMs and
- * clusters) are vCenter's own roll-up of its alarms: the receiver
- * reports them per datacenter, never per object.
+ * clusters) are vCenter's own roll-up: how many of its objects have an
+ * alarm or a configuration issue, not which. Which is on the object's
+ * own row (criticalProblemCount, warningProblemCount, problems), as far
+ * as what collects the vCenter can tell (Types/VMware/VMwareProblems).
  *
  * The list/detail pages read this table instead of groupBy-ing over
  * 24h of ClickHouse metric data. Rows are upserted per collection and
@@ -833,6 +835,59 @@ export default class VMwareResource extends BaseModel {
       "Clusters with a critical (red) overall status: vcenter.datacenter.cluster.count{status=red}. Datacenter kinds only.",
   })
   public criticalClusterCount?: number = undefined;
+
+  /*
+   * What vCenter itself reports as wrong on the object (#21623): the alarms
+   * triggered on it and, where a probe collects the vCenter, its
+   * configuration issues (Types/VMware/VMwareProblems). All three are
+   * written anew with every report and empty when it does not say.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: READ_PERMISSIONS,
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    canReadOnRelationQuery: true,
+    title: "Critical Problem Count",
+    description:
+      "How many critical (red) problems vCenter reports on this object: alarms triggered on it and, where a probe collects the vCenter, its configuration issues. The VMware agent reports alarms of hosts and datastores only. Empty when the agent or probe does not say.",
+    example: 1,
+  })
+  public criticalProblemCount?: number = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: READ_PERMISSIONS,
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    canReadOnRelationQuery: true,
+    title: "Warning Problem Count",
+    description:
+      "How many warning (yellow) problems vCenter reports on this object, counted as Critical Problem Count is. Empty when the agent or probe does not say.",
+    example: 2,
+  })
+  public warningProblemCount?: number = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: READ_PERMISSIONS,
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.JSON,
+    canReadOnRelationQuery: true,
+    title: "Problems",
+    description:
+      "The problems vCenter reports on this object, by name, where a probe collects the vCenter: type (alarm or configuration-issue), severity (critical or warning), name (the alarm's name, or vCenter's message for a configuration issue), startedAt, isAcknowledged, and systemName for an alarm vCenter comes with.",
+  })
+  public problems?: Array<JSONObject> = undefined;
 
   @ColumnAccessControl({
     create: [],

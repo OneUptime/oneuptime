@@ -363,7 +363,7 @@ describe(`${RELEASE}: native Rust oneuptime-agent build and packaging jobs`, () 
    * every pull request that changes rust/, on the system the release builds
    * it on, and lints the code each system alone builds.
    */
-  test("every Windows and macOS target it builds is compiled on pull requests (rust.yml's agent-platforms)", () => {
+  test("every target it builds is compiled on pull requests (rust.yml's agent-platforms)", () => {
     const rust = yaml.load(read(".github/workflows/rust.yml"));
     expect(rust.on.pull_request.paths).toContain("rust/**");
 
@@ -373,13 +373,9 @@ describe(`${RELEASE}: native Rust oneuptime-agent build and packaging jobs`, () 
     expect(platforms.strategy["fail-fast"]).toBe(false);
 
     const releaseRunners = Object.fromEntries(
-      build.strategy.matrix.include
-        .filter((leg) => {
-          return leg.os !== "linux";
-        })
-        .map((leg) => {
-          return [leg.target, leg.runner];
-        }),
+      build.strategy.matrix.include.map((leg) => {
+        return [leg.target, leg.runner];
+      }),
     );
     const checkedRunners = Object.fromEntries(
       platforms.strategy.matrix.include.map((leg) => {
@@ -401,8 +397,15 @@ describe(`${RELEASE}: native Rust oneuptime-agent build and packaging jobs`, () 
       "aarch64-apple-darwin",
       "x86_64-pc-windows-msvc",
       "x86_64-unknown-freebsd",
+      "x86_64-unknown-linux-musl",
     ]);
     expect(platforms.env.RUSTFLAGS).toBe("-D warnings");
+
+    // The allocator of the static Linux programs is C code.
+    const musl = platforms.steps.find((step) => {
+      return stepCommand(step).includes("musl-tools");
+    });
+    expect(musl.if).toBe("endsWith(matrix.target, '-linux-musl')");
 
     const commands = platforms.steps.map(stepCommand).join("\n");
     expect(commands).toContain(

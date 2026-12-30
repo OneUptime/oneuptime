@@ -673,15 +673,13 @@ async fn discovery_d3_covers_fping_scripts_icmp_only_failure_and_cancellation() 
     assert!(icmp_only_err.contains("ICMP only"));
 
     // 7. ICMP+SNMP sweep with fping returning empty alive set -> Phase 3 snmp-fallback runs on skipped host!
-    // Asked again, whether it hears this machine at all, it does.
+    // It hears this machine itself.
     let empty_fping = write_script(
         "empty.sh",
-        r#"cat >/dev/null
-[ -e "$0.asked" ] && echo 127.0.0.1 && exit
-touch "$0.asked"
+        r#"[ "$(cat)" = 127.0.0.1 ] && echo 127.0.0.1 && exit
 exit 1"#,
     )?;
-    let sock = UdpSocket::bind("127.0.0.1:0").await?;
+    let sock = UdpSocket::bind("127.0.0.2:0").await?;
     let snmp_port = sock.local_addr()?.port();
     let stop = Arc::new(AtomicBool::new(false));
     let st_c = Arc::clone(&stop);
@@ -721,7 +719,7 @@ exit 1"#,
     let sf_c = Arc::clone(&saw_fallback);
     let fb_res = sweep_subnet(
         &SubnetScanParams {
-            cidr: "127.0.0.1/32".into(),
+            cidr: "127.0.0.2/32".into(),
             is_snmp_enabled: true,
             snmp_configs: vec![DiscoverySnmpConfig {
                 id: "c1".into(),

@@ -17,6 +17,7 @@ import API from "Common/UI/Utils/API/API";
 import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import { VMwareVirtualMachinesTable } from "../../../Components/VMware/VMwareResourceTables";
+import VMwareUnnamedPartsNote from "../../../Components/VMware/VMwareUnnamedPartsNote";
 import { getVMwarePartRoutes } from "../../../Components/VMware/Part/VMwarePartRoutes";
 
 /*
@@ -84,6 +85,8 @@ const VMwareVCenterVirtualMachines: FunctionComponent<
     return <PageSkeleton shape="table" />;
   }
 
+  const now: Date = OneUptimeDate.getCurrentDate();
+
   return (
     <VMwareVirtualMachinesTable
       error={error}
@@ -91,9 +94,19 @@ const VMwareVCenterVirtualMachines: FunctionComponent<
       context={{
         datacenters: datacenterRows,
         hosts: hostRows,
-        now: OneUptimeDate.getCurrentDate(),
+        now: now,
       }}
       scope="vcenter"
+      note={
+        <VMwareUnnamedPartsNote
+          kind={VMwareResourceKind.VirtualMachine}
+          rows={rows}
+          datacenters={datacenterRows}
+          hosts={hostRows}
+          now={now}
+          vcenterId={modelId}
+        />
+      }
       onRefreshClick={() => {
         fetchData().catch(() => {});
       }}

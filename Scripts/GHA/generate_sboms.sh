@@ -435,6 +435,14 @@ PY
 			return 0
 		fi
 
+		# Nor is the fping that the probe's image builds from its source.
+		if ! node "${REPO_ROOT}/Scripts/Security/AddFping.js" "${TASK_IMAGES[$idx]}" "$out"; then
+			echo "❌ Could not add fping to the SBOM for ${ref} (${platform})" >&2
+			rm -f "$out"
+			echo "fail" >"$status_file"
+			return 0
+		fi
+
 		echo "✅ ${out} (${component_count} components)"
 		echo "ok" >"$status_file"
 	} >"$log_file" 2>&1

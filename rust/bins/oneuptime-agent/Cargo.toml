@@ -18,6 +18,10 @@ tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
+# The static Linux builds' allocator (`src/main.rs`).
+[target.'cfg(target_env = "musl")'.dependencies]
+tikv-jemallocator = "0.7"
+
 # The service manager's API: `run` connects to it, which a Windows service must
 # do within 30 seconds or fail with error 1053, and configure, start, stop and
 # uninstall go through it (#14469).

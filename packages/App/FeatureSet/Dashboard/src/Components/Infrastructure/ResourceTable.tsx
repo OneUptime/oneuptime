@@ -527,6 +527,12 @@ export interface ComponentProps {
    * columns follow, its Capacity first.
    */
   storageUsageColumns?: ResourceStorageUsageColumns | undefined;
+  /*
+   * What the rows cannot say by themselves, in a line of its own above them,
+   * on a phone too: that a vCenter reports a problem on hosts it does not
+   * name. Left out while there is nothing to say.
+   */
+  note?: ReactElement | undefined;
 }
 
 const PAGE_SIZE: number = 25;
@@ -1285,6 +1291,7 @@ const ResourceTable: FunctionComponent<ComponentProps> = (
       headerLayout="toolbar"
       buttons={getTableHeaderButtons(cardButtons)}
     >
+      {props.note || <></>}
       <Table<InfrastructureResource>
         id={`${props.tableIdPrefix || "infrastructure"}-${props.title.toLowerCase().replace(/\s+/g, "-")}-table`}
         columns={tableColumns}

@@ -579,6 +579,23 @@ impl VSphereSoapClient {
         kind: &str,
         paths: &[&str],
     ) -> Result<Option<VSphereObject>, VSphereSoapError> {
+        let objects = self
+            .retrieve_objects(std::slice::from_ref(mo_ref), kind, paths)
+            .await?;
+        Ok(objects.into_iter().next())
+    }
+
+    /// Retrieves properties of the objects `mo_refs`, all in one call. `kind` may be a type they
+    /// share, such as `ManagedEntity`.
+    pub async fn retrieve_objects(
+        &mut self,
+        mo_refs: &[MoRef],
+        kind: &str,
+        paths: &[&str],
+    ) -> Result<Vec<VSphereObject>, VSphereSoapError> {
+        if mo_refs.is_empty() {
+            return Ok(Vec::new());
+        }
         let mut spec = String::from("<specSet><propSet><type>");
         spec.push_str(&escape_xml(kind));
         spec.push_str("</type><all>false</all>");
@@ -587,11 +604,14 @@ impl VSphereSoapClient {
             spec.push_str(&escape_xml(path));
             spec.push_str("</pathSet>");
         }
-        spec.push_str("</propSet><objectSet>");
-        spec.push_str(&moref_xml("obj", mo_ref));
-        spec.push_str("<skip>false</skip></objectSet></specSet>");
-        let objects = self.retrieve_paged(&spec, 1).await?;
-        Ok(objects.into_iter().next())
+        spec.push_str("</propSet>");
+        for mo_ref in mo_refs {
+            spec.push_str("<objectSet>");
+            spec.push_str(&moref_xml("obj", mo_ref));
+            spec.push_str("<skip>false</skip></objectSet>");
+        }
+        spec.push_str("</specSet>");
+        self.retrieve_paged(&spec, mo_refs.len()).await
     }
 
     /// Reads and caches `PerformanceManager.perfCounter`.

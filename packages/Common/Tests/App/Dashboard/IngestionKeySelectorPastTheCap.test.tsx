@@ -33,6 +33,7 @@ import TelemetryIngestionKeyType from "../../../Types/Telemetry/TelemetryIngesti
 import ProjectUtil from "../../../UI/Utils/Project";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 import { getJestSpyOn } from "../../Spy";
+import { searchedWords } from "../../Helpers/SearchedWords";
 
 /*
  * THE INGESTION KEY PICKER OFFERS EVERY KEY OF THE GUIDE'S TYPE (#10646).
@@ -180,9 +181,7 @@ describe("the ingestion key picker", () => {
       },
     );
 
-    expect((searched!.query["name"] as Search<string>).toString()).toBe(
-      "WB kiosk",
-    );
+    expect(searchedWords(searched!.query, "name")).toEqual(["WB", "kiosk"]);
     expect(searched!.query["keyType"]).toBe(TelemetryIngestionKeyType.Server);
 
     await act(async () => {

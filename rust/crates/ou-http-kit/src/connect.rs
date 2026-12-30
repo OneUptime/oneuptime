@@ -9,7 +9,7 @@
 
 use crate::proxy::{ProxyConfig, ProxyNames};
 use async_trait::async_trait;
-use ou_connect::{addresses_for, most_telling, BoxError, Unreached, Whose};
+use ou_connect::{addresses_for, look_up, most_telling, BoxError, Unreached, Whose};
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::ClientBuilder;
 use std::future::Future;
@@ -109,10 +109,7 @@ impl Resolve for SystemResolver {
             true => Whose::Proxy,
             false => Whose::Server,
         };
-        resolved(whose, async move {
-            let found = tokio::net::lookup_host((name.as_str(), 0)).await?;
-            Ok::<_, io::Error>(found.collect())
-        })
+        resolved(whose, async move { look_up(name.as_str(), 0).await })
     }
 }
 

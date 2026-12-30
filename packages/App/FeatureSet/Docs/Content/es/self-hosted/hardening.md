@@ -13,14 +13,13 @@ No existe una DISA STIG para OneUptime. Esta guía sigue lo que las revisiones S
 
 ## Ejecutar los contenedores con el mínimo privilegio
 
-El chart de Helm da a cada contenedor lo que necesita y nada más, sin que tengas que configurar nada. Los servicios de OneUptime se ejecutan como UID 1000, el gateway de entrada como el propio usuario de nginx y la sonda como UID 65532. Ninguno se ejecuta como root, obtiene más permisos mientras se ejecuta ni tiene un token para la API de Kubernetes. Se ejecutan con el perfil seccomp `RuntimeDefault`, sobre un sistema de archivos raíz en el que no pueden escribir.
+El chart de Helm da a cada contenedor lo que necesita y nada más, sin que tengas que configurar nada. Los servicios de OneUptime se ejecutan como UID 1000, el gateway de entrada como el propio usuario de nginx y la sonda como UID 65532. Ninguno se ejecuta como root, obtiene más permisos mientras se ejecuta ni tiene un token para la API de Kubernetes. Se ejecutan con el perfil seccomp `RuntimeDefault`, sobre un sistema de archivos raíz en el que no pueden escribir. Un espacio de nombres que aplica Pod Security `baseline` admite todos los pods del chart.
 
 Algunos contenedores conservan más, a propósito:
 
 | Contenedor | Lo que conserva | Por qué |
 | --- | --- | --- |
 | PostgreSQL y ClickHouse | Arrancan como root y luego pasan a su propio usuario. | Para dar a ese usuario los datos que una instalación ya tiene. |
-| Sonda | Las capabilities `NET_RAW` y `NET_BIND_SERVICE` | Para hacer ping y recibir en puertos por debajo del 1024. |
 | Runner global | El derecho a cambiar de usuario | Para ejecutar cada paso con un usuario propio. |
 
 Para quitar también eso, como exige un namespace que aplica Pod Security `restricted`, define un solo valor. Cada paso se ejecuta entonces como el propio usuario del Runner:
@@ -317,7 +316,7 @@ Esto protege el acuerdo de claves TLS 1.3 contra la captura de tráfico para des
 
 | Requisito | Dónde se cumple |
 | --- | --- |
-| Los contenedores se ejecutan sin root, sin escalada de privilegios y con las capacidades eliminadas | Los valores predeterminados del chart de Helm, y `platform.preset: restricted` para las bases de datos, la sonda y el Runner global |
+| Los contenedores se ejecutan sin root, sin escalada de privilegios y con las capacidades eliminadas | Los valores predeterminados del chart de Helm, y `platform.preset: restricted` para las bases de datos y el Runner global |
 | Ninguna conexión saliente que no haga falta | Los valores para instalaciones aisladas, y tus políticas de red |
 | Transporte cifrado | TLS en tu balanceador de carga o tu ingress |
 | Inicio de sesión central, autenticación multifactor | SSO con **Exigir SSO para iniciar sesión**, los factores de tu proveedor de identidad |

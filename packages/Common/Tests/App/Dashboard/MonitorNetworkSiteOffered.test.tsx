@@ -220,6 +220,7 @@ import ObjectID from "../../../Types/ObjectID";
 import Permission from "../../../Types/Permission";
 import ProductKey from "../../../Types/Product/ProductKey";
 import { ProductUsage } from "../../../Types/Product/ProductUsage";
+import { ServerProductOffReason } from "../../../Types/Product/ServerProductOffReason";
 import {
   ProjectProductsAnswer,
   getEmptyProjectProductsAnswer,
@@ -264,9 +265,9 @@ const ANSWERS_WITHOUT_NETWORK: Array<
     "Network is off on this server",
     {
       ...getEmptyProjectProductsAnswer(),
-      offOnServer: { [ProductKey.Network]: true },
+      offOnServer: { [ProductKey.Network]: ServerProductOffReason.SwitchedOff },
       usage: { [ProductKey.Network]: ProductUsage.InUse },
-    } as ProjectProductsAnswer,
+    },
   ],
 ];
 

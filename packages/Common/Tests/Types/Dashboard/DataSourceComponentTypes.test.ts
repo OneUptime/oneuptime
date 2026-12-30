@@ -131,7 +131,6 @@ const METRIC_ONLY_ARGUMENT_KEYS: Array<string> = [
   "metricQueryConfig",
   "metricQueryConfigs",
   "metricFormulaConfigs",
-  "columns",
   "groupByAttributes",
 ];
 

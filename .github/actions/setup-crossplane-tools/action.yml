@@ -29,17 +29,17 @@ runs:
         # verify: crossplane.sha256 of the CLI's release for the platform, and
         # kind-linux-<arch>.sha256sum of kind's (the kind that
         # test.kubernetes-agent-ebpf-e2e.yaml pins too).
-        crossplane_version="v2.5.0"
+        crossplane_version="v2.5.1"
         kind_version="v0.33.0"
         case "${RUNNER_OS}/${RUNNER_ARCH}" in
           Linux/X64)
             arch="amd64"
-            crossplane_sha256="065dd6b40c9ea5fc71e49900d5c924cc0bec7f58375922ddbde6b402f292347e"
+            crossplane_sha256="00e56a7a40750d8e6d54c9d9d50bf44a22042f9fb2c27435bebabfbe566d9edb"
             kind_sha256="aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d"
             ;;
           Linux/ARM64)
             arch="arm64"
-            crossplane_sha256="2ae3bfe43206e47454c2634dace1427bd35794f616619e8f34ce23ce5b811dfd"
+            crossplane_sha256="928f079f121613b04c42c507823e170c2f80446fea58e8be03747cd8ad14c45d"
             kind_sha256="20022bee6cfcd5086cb7234d218e3454e6090022f2a8f55d1fa7fcf42c3867a2"
             ;;
           *)

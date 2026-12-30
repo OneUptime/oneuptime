@@ -30,8 +30,9 @@ Ogni pochi minuti la sonda accede a vCenter con l'account che hai salvato, legge
 | vCenter più grande | Circa 48 MiB di metriche per raccolta | Nessun limite |
 | Syslog ESXi e l'agent IA | Non inclusi | Inclusi |
 | Se una VM sta facendo swapping adesso | Le velocità di swap proprie di vSphere (`mem.swapoutRate`, `mem.swapinRate`) | Ricavato da come cambia la sua memoria in swap tra due rapporti |
+| Problemi segnalati da vCenter | Ognuno per nome, allarmi e problemi di configurazione | Quanti allarmi ha ogni host e ogni datastore |
 
-Entrambi inviano gli stessi dati, e una sonda aggiunge le velocità di swap proprie di vSphere, che il collector dell'agent non può leggere: vedi [Memoria in swap non vuol dire swapping in corso](/docs/telemetry/vmware#memoria-in-swap-non-vuol-dire-swapping-in-corso). Puoi passare un vCenter dall'uno all'altro in qualsiasi momento dalla sua pagina **Impostazioni**.
+Entrambi inviano gli stessi dati, e una sonda aggiunge le velocità di swap proprie di vSphere, che il collector dell'agent non può leggere: vedi [Memoria in swap non vuol dire swapping in corso](/docs/telemetry/vmware#memoria-in-swap-non-vuol-dire-swapping-in-corso). Una sonda nomina anche gli allarmi e i problemi di configurazione che vCenter segnala, mentre l'agent si limita a contare gli allarmi: vedi [Problemi segnalati da vCenter](/docs/telemetry/vmware#problemi-segnalati-da-vcenter). Puoi passare un vCenter dall'uno all'altro in qualsiasi momento dalla sua pagina **Impostazioni**.
 
 ## Prima di iniziare
 

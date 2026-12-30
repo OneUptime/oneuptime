@@ -299,7 +299,6 @@ for (const widgetCase of WIDGET_CASES) {
       for (const configArgument of configArguments) {
         expect(String(configArgument.id).trim().length).toBeGreaterThan(0);
         expect(configArgument.name.trim().length).toBeGreaterThan(0);
-        expect(configArgument.description.trim().length).toBeGreaterThan(0);
         expect(typeof configArgument.required).toBe("boolean");
         expect(Object.values(ComponentInputType)).toContain(
           configArgument.type,
@@ -312,6 +311,20 @@ for (const widgetCase of WIDGET_CASES) {
           configArgument.section as ComponentArgumentSection;
 
         expect(section.name.trim().length).toBeGreaterThan(0);
+
+        /*
+         * What it is for, in its own words. A setting alone in its section
+         * may leave that to the section's: the two would say it twice.
+         */
+        const isAloneInItsSection: boolean =
+          configArguments.filter((other: ConfigArgumentView): boolean => {
+            return other.section?.name === section.name;
+          }).length === 1;
+        const description: string =
+          configArgument.description ||
+          (isAloneInItsSection ? section.description || "" : "");
+
+        expect(description.trim().length).toBeGreaterThan(0);
         expect(typeof section.order).toBe("number");
         expect(Number.isFinite(section.order)).toBe(true);
 

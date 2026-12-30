@@ -890,7 +890,8 @@ describe("VMware metric descriptions: what each number is made of", () => {
       "Degraded",
       "unknown",
       "an ESXi host vCenter cannot reach",
-      "a critical alarm",
+      // An alarm, or a configuration issue vCenter marks red (#21623).
+      "a critical problem it reports",
       "a VM the host swaps out now",
       "Needs attention lists each, the most urgent first",
       "disconnected",

@@ -530,6 +530,49 @@
       "title": "Critical Host Count"
     },
     {
+      "name": "criticalProblemCount",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadVMwareVCenter",
+          "VMwareAdmin",
+          "VMwareMember",
+          "VMwareViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "How many critical (red) problems vCenter reports on this object: alarms triggered on it and, where a probe collects the vCenter, its configuration issues. The VMware agent reports alarms of hosts and datastores only. Empty when the agent or probe does not say.",
+      "title": "Critical Problem Count"
+    },
+    {
       "name": "criticalVmCount",
       "sqlType": "integer",
       "columnType": "Number",
@@ -2024,6 +2067,49 @@
       "title": "Powered On VM Count"
     },
     {
+      "name": "problems",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadVMwareVCenter",
+          "VMwareAdmin",
+          "VMwareMember",
+          "VMwareViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "The problems vCenter reports on this object, by name, where a probe collects the vCenter: type (alarm or configuration-issue), severity (critical or warning), name (the alarm's name, or vCenter's message for a configuration issue), startedAt, isAcknowledged, and systemName for an alarm vCenter comes with.",
+      "title": "Problems"
+    },
+    {
       "name": "projectId",
       "sqlType": "uuid",
       "columnType": "Object ID",
@@ -2508,6 +2594,49 @@
       "billingAccessControl": null,
       "description": "Hosts with a warning (yellow) overall status in vCenter: vcenter.datacenter.host.count{status=yellow}. Datacenter kinds only.",
       "title": "Warning Host Count"
+    },
+    {
+      "name": "warningProblemCount",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadVMwareVCenter",
+          "VMwareAdmin",
+          "VMwareMember",
+          "VMwareViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "How many warning (yellow) problems vCenter reports on this object, counted as Critical Problem Count is. Empty when the agent or probe does not say.",
+      "title": "Warning Problem Count"
     }
   ],
   "relations": [
@@ -2702,6 +2831,9 @@
     "warningHostCount",
     "criticalVmCount",
     "criticalClusterCount",
+    "criticalProblemCount",
+    "warningProblemCount",
+    "problems",
     "metricsUpdatedAt",
     "lastSeenAt",
     "createdByUser",

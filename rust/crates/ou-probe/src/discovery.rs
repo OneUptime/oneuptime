@@ -27,6 +27,7 @@ use crate::monitors::snmp::{
     poll_snmp_monitor, read_scanned_hardware, ScannedHardware, SnmpPollConfig, SnmpV3AuthProtocol,
     SnmpV3PollAuth, SnmpV3PrivProtocol, SnmpVersion,
 };
+use crate::packet_capture::runner::{current_process_privileges, ProcessPrivilegeInfo};
 use crate::unreadable;
 use crate::wire::SnmpSecurityLevel;
 use futures::stream::{self, StreamExt};

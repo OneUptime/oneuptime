@@ -102,7 +102,7 @@ The `vcenter` receiver sends one OpenTelemetry resource per vSphere object, and 
 | Datastore           | `vcenter.datacenter.name`, `vcenter.datastore.name`                                                                            |
 | Resource pool       | `vcenter.datacenter.name`, `vcenter.resource_pool.name`, `vcenter.resource_pool.inventory_path` (+ `vcenter.cluster.name` or `vcenter.host.name`) |
 
-In monitor filters and group-by keys, resource attributes start with `resource.` (`resource.vcenter.host.name`), while datapoint attributes do not (`disk_state`, `power_state`, `status`, `effective`, `direction`, `object`, `type`). The boolean `effective` attribute is stored as the text `"true"` or `"false"`, so filter it with the text. Filter on an identity attribute to target one object, and group by it to judge each object on its own.
+In monitor filters and group-by keys, resource attributes start with `resource.` (`resource.vcenter.host.name`), while datapoint attributes do not (`disk_state`, `power_state`, `status`, `effective`, `direction`, `object`, `type`, `vcenter.alarm.state`, `vcenter.problem.name`). The boolean `effective` attribute is stored as the text `"true"` or `"false"`, so filter it with the text. Filter on an identity attribute to target one object, and group by it to judge each object on its own.
 
 ## Pre-built Alert Templates
 
@@ -156,13 +156,13 @@ VM Memory Swapping and Resource Pool Memory Swapped used to fire on any swapped 
 
 ## Collected Metrics
 
-The metrics below are the catalog the monitor form offers: the receiver's `vcenter.*` series, and the swap rates OneUptime writes as `oneuptime.vmware.*`. Units are the receiver's own: `MHz`, `%`, `MiBy` (mebibytes), `By` (bytes), `KiBy`, `ms`, `us` (microseconds), `{KiBy/s}`, `By/s` and counts. A metric marked _off by default_ is not collected until you turn it on in the agent's `otel-collector-config.yaml`; the shipped configuration already turns on `vcenter.host.memory.capacity`.
+The metrics below are the catalog the monitor form offers: the receiver's `vcenter.*` series, and the swap rates OneUptime writes as `oneuptime.vmware.*`. Units are the receiver's own: `MHz`, `%`, `MiBy` (mebibytes), `By` (bytes), `KiBy`, `ms`, `us` (microseconds), `{KiBy/s}`, `By/s` and counts. A metric marked _off by default_ is not collected until you turn it on in the agent's `otel-collector-config.yaml`; the shipped configuration already turns on `vcenter.host.memory.capacity`, `vcenter.host.alarm.count` and `vcenter.datastore.alarm.count`.
 
 ### Datacenter
 
 | Metric                               | Unit                | Description                                                                                                                                                    |
 | ------------------------------------ | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `vcenter.datacenter.cluster.count`   | `{clusters}`        | Clusters in the datacenter, fanned out by `status` (`red` / `yellow` / `green` / `gray`). Sum for the total; filter `status = red` for clusters with a critical alarm |
+| `vcenter.datacenter.cluster.count`   | `{clusters}`        | Clusters in the datacenter, fanned out by `status` (`red` / `yellow` / `green` / `gray`). Sum for the total; filter `status = red` for clusters with a critical problem |
 | `vcenter.datacenter.cpu.limit`       | `MHz`               | Total CPU available to the datacenter across every ESXi host                                                                                                   |
 | `vcenter.datacenter.datastore.count` | `{datastores}`      | Datastores in the datacenter                                                                                                                                   |
 | `vcenter.datacenter.disk.space`      | `By`                | Datastore space across the datacenter, fanned out by `disk_state` (`used` / `available`). used ÷ (used + available) is the datacenter-wide storage utilization |
@@ -181,6 +181,7 @@ The metrics below are the catalog the monitor form offers: the receiver's `vcent
 | `vcenter.cluster.memory.limit`      | `By`                          | Total physical memory of every ESXi host in the cluster                                                                                                      |
 | `vcenter.cluster.vm.count`          | `{virtual_machines}`          | Virtual machines in the cluster, fanned out by `power_state`. Sum for the total; filter `power_state = on` for running VMs                                    |
 | `vcenter.cluster.vm_template.count` | `{virtual_machine_templates}` | Virtual machine templates in the cluster                                                                                                                     |
+| `vcenter.cluster.problem` | `{problems}` | 1 for each problem vCenter reports on the object: an alarm triggered on it, or a configuration issue. The `vcenter.problem.name`, `vcenter.problem.type` (`alarm` / `configuration-issue`) and `vcenter.problem.severity` (`critical` / `warning`) datapoint attributes say which. Nothing is sent while there is none. Only a probe-collected vCenter has it |
 
 ### Host (ESXi)
 
@@ -206,6 +207,8 @@ The metrics below are the catalog the monitor form offers: the receiver's `vcent
 | `vcenter.host.network.usage`             | `{KiBy/s}`    | Combined transmit + receive rate across the host's NICs, per `object`                                                                                             |
 | `vcenter.host.memory.swap_in.rate`       | `By/s`        | How fast the host reads swapped memory back from its swap files, from vSphere's `mem.swapinRate`, averaged since the previous collection. Sent by a probe only: the agent's receiver does not read it |
 | `vcenter.host.memory.swap_out.rate`      | `By/s`        | How fast the host swaps memory out to its swap files, from vSphere's `mem.swapoutRate`, averaged since the previous collection. Sent by a probe only |
+| `vcenter.host.alarm.count` | `{alarms}` | Number of alarms triggered in vCenter on the ESXi host, fanned out by the `vcenter.alarm.state` datapoint attribute (`red` = critical, `yellow` = warning). 0 while there is none. Disabled by default upstream; the OneUptime agent config enables it from version 0.167.2 |
+| `vcenter.host.problem` | `{problems}` | 1 for each problem vCenter reports on the object: an alarm triggered on it, or a configuration issue. The `vcenter.problem.name`, `vcenter.problem.type` (`alarm` / `configuration-issue`) and `vcenter.problem.severity` (`critical` / `warning`) datapoint attributes say which. Nothing is sent while there is none. Only a probe-collected vCenter has it |
 
 ### Virtual Machine
 
@@ -234,6 +237,7 @@ The metrics below are the catalog the monitor form offers: the receiver's `vcent
 | `vcenter.vm.network.usage`                 | `{KiBy/s}`    | Combined transmit + receive rate of the VM, per `object`                                                                                                                       |
 | `oneuptime.vmware.vm.memory.swap_out.rate` | `By/s`        | How fast the host swaps the VM's memory out to disk now: vSphere's `mem.swapoutRate` where a probe collects the vCenter, else worked out from the growth of `vcenter.vm.memory.swapped` between two reports. Written by OneUptime, with a `source` attribute (`vsphere` or `derived`) |
 | `oneuptime.vmware.vm.memory.swap_in.rate`  | `By/s`        | How fast the VM reads its swapped memory back: vSphere's `mem.swapinRate`, else worked out from the shrinking of its swapped memory. Written by OneUptime, with a `source` attribute |
+| `vcenter.vm.problem` | `{problems}` | 1 for each problem vCenter reports on the object: an alarm triggered on it, or a configuration issue. The `vcenter.problem.name`, `vcenter.problem.type` (`alarm` / `configuration-issue`) and `vcenter.problem.severity` (`critical` / `warning`) datapoint attributes say which. Nothing is sent while there is none. Only a probe-collected vCenter has it |
 
 ### Datastore
 
@@ -241,6 +245,8 @@ The metrics below are the catalog the monitor form offers: the receiver's `vcent
 | ------------------------------------ | ---- | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | `vcenter.datastore.disk.usage`       | `By` | Space on the datastore, fanned out by `disk_state` (`used` / `available`). used + available is the datastore's capacity                     |
 | `vcenter.datastore.disk.utilization` | `%`  | Percentage (0–100) of the datastore's capacity in use. A full datastore pauses every VM writing to it, so alert well before 100%             |
+| `vcenter.datastore.alarm.count` | `{alarms}` | Number of alarms triggered in vCenter on the datastore, fanned out by the `vcenter.alarm.state` datapoint attribute (`red` = critical, `yellow` = warning). 0 while there is none. Disabled by default upstream; the OneUptime agent config enables it from version 0.167.2 |
+| `vcenter.datastore.problem` | `{problems}` | 1 for each problem vCenter reports on the object: an alarm triggered on it, or a configuration issue. The `vcenter.problem.name`, `vcenter.problem.type` (`alarm` / `configuration-issue`) and `vcenter.problem.severity` (`critical` / `warning`) datapoint attributes say which. Nothing is sent while there is none. Only a probe-collected vCenter has it |
 
 ### Resource Pool
 

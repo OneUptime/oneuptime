@@ -39,6 +39,7 @@ import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommen
 import GoldenMetricTile from "../../Infrastructure/GoldenMetricTile";
 import { VMWARE_METRIC_DESCRIPTIONS } from "../../MetricDescriptions/VMwareMetricDescriptions";
 import NeedsAttentionCard from "../../ResourcePart/NeedsAttentionCard";
+import VMwareProblemsCard from "../Part/VMwareProblemsCard";
 import { ResourcePartAttention } from "../../ResourcePart/ResourcePartTypes";
 import ResourcePartAlertsCard from "../../ResourcePart/ResourcePartAlertsCard";
 import ResourcePartOpenEventsCard from "../../ResourcePart/ResourcePartOpenEventsCard";
@@ -584,6 +585,11 @@ const VMwareHostOverviewTab: FunctionComponent<ComponentProps> = (
         items={props.attention.items}
         current={props.attention.current}
         description={props.attention.description}
+      />
+      <VMwareProblemsCard
+        row={props.row}
+        vcenterId={props.vcenterId}
+        now={OneUptimeDate.getCurrentDate()}
       />
 
       <div className="mb-4 flex flex-wrap items-start justify-between gap-3">

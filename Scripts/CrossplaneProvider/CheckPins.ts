@@ -10,7 +10,8 @@
  * Provider Pins workflow runs it (GH_TOKEN and GH_REPO set): opens it when
  * something is behind, rewrites it while it is open, closes it, saying so,
  * once nothing is. It never fails for a pin that is behind: the issue says
- * so; it fails when the releases cannot be read.
+ * so; it fails when the releases cannot be read. A newer patch release that
+ * the set cannot take yet is said, with the reason, and is not behind.
  */
 import { execFileSync } from "child_process";
 import fs from "fs";
@@ -18,8 +19,12 @@ import os from "os";
 import path from "path";
 import { UPJET_MODULE } from "./Core/GoModule";
 import {
+  findHeldBackReleases,
   findStalePins,
+  HeldBackRelease,
+  heldBackReason,
   IssueAction,
+  newerPatches,
   newestRelease,
   parseGoMod,
   Pins,
@@ -64,6 +69,15 @@ function proxyPath(module: string): string {
   });
 }
 
+async function fetchGoMod(
+  module: string,
+  version: string,
+): Promise<ReturnType<typeof parseGoMod>> {
+  return parseGoMod(
+    await fetchText(`${GO_PROXY}/${proxyPath(module)}/@v/${version}.mod`),
+  );
+}
+
 async function fetchReleases(pins: Pins): Promise<Releases> {
   const moduleVersions: Record<string, Array<string>> = {};
   const moduleLatest: Record<string, string> = {};
@@ -92,14 +106,27 @@ async function fetchReleases(pins: Pins): Promise<Releases> {
     throw new Error(`The Go proxy lists no release of ${UPJET_MODULE}.`);
   }
 
+  const upjetGoMod: Releases["upjetGoMod"] = await fetchGoMod(
+    UPJET_MODULE,
+    upjet,
+  );
+  const patchRequires: Record<string, Record<string, string>> = {};
+
+  for (const pin of pins.modules) {
+    for (const version of newerPatches(pin, { moduleVersions, upjetGoMod })) {
+      patchRequires[`${pin.module}@${version}`] = (
+        await fetchGoMod(pin.module, version)
+      ).require;
+    }
+  }
+
   const charts: string = await fetchText(CROSSPLANE_CHARTS);
 
   return {
     moduleVersions,
     moduleLatest,
-    upjetGoMod: parseGoMod(
-      await fetchText(`${GO_PROXY}/${proxyPath(UPJET_MODULE)}/@v/${upjet}.mod`),
-    ),
+    upjetGoMod,
+    patchRequires,
     crossplaneChartVersions: Array.from(
       charts.matchAll(/^\s+version:\s*"?([^\s"]+)"?\s*$/gm),
     ).map((match: RegExpMatchArray): string => {
@@ -187,7 +214,9 @@ export function keepPinsIssue(data: {
 /* eslint-disable no-console */
 async function main(): Promise<void> {
   const pins: Pins = readPins();
-  const stale: Array<StalePin> = findStalePins(pins, await fetchReleases(pins));
+  const releases: Releases = await fetchReleases(pins);
+  const stale: Array<StalePin> = findStalePins(pins, releases);
+  const heldBack: Array<HeldBackRelease> = findHeldBackReleases(pins, releases);
 
   if (stale.length === 0) {
     console.log("Every pin is at its newest compatible release.");
@@ -195,6 +224,10 @@ async function main(): Promise<void> {
     for (const pin of stale) {
       console.log(`${pin.name}: ${pin.pinned} -> ${pin.newest} (${pin.where})`);
     }
+  }
+
+  for (const release of heldBack) {
+    console.log(`Not to be taken yet: ${heldBackReason(release)}`);
   }
 
   if (!process.argv.includes("--keep-issue")) {
@@ -212,7 +245,7 @@ async function main(): Promise<void> {
     "issue.md",
   );
 
-  fs.writeFileSync(bodyFile, renderPinsIssue(stale, runUrl));
+  fs.writeFileSync(bodyFile, renderPinsIssue(stale, heldBack, runUrl));
 
   const result: { action: IssueAction; openIssue: number | null } =
     keepPinsIssue({

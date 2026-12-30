@@ -3665,6 +3665,7 @@ jobs:
             /Scripts/Security/
             /.github/workflows/
             /rust/Cargo.lock
+            /rust/Dockerfile.probe
             /ee/Rust/Cargo.lock
           sparse-checkout-cone-mode: false
 

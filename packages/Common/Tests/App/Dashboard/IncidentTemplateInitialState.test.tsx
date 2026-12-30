@@ -302,11 +302,18 @@ async function renderTemplateDetails(): Promise<Record<string, unknown>> {
 }
 
 describe("a new incident template", () => {
-  test("starts with no state picked: the page looks no state up and seeds no values", async () => {
+  test("starts with no state picked: the page seeds no values", async () => {
     const table: Record<string, unknown> = await renderTemplatesPage();
 
     expect(table["createInitialValues"]).toBeUndefined();
-    expect(stateReads()).toEqual([]);
+    /*
+     * The one read of the states says which of them the labels picked beside
+     * the field allow (#13775), and is not made to pick one.
+     */
+    expect(stateReads()).toHaveLength(1);
+    expect(stateReads()[0]![0]).toMatchObject({
+      select: { onlyForLabels: { _id: true } },
+    });
     // Every table render saw the same: nothing arrived a moment later.
     for (const props of recordedTables) {
       expect(props["createInitialValues"]).toBeUndefined();

@@ -27,6 +27,9 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  * header gets the event's subscriber notification settings instead - Event
  * Created, Event Ongoing and Event Ended - because moving a quiet event to
  * ongoing or ended by hand also follows that change's own setting.
+ *
+ * The feed is handed the composer of its notes ready-made (#21625): what a
+ * public note starts with is what the page told that composer.
  */
 
 const getItemMock: MockFunction = getJestMockFunction();
@@ -65,6 +68,33 @@ function stubModule(key: string): {
     },
   };
 }
+
+// The composer the feed is handed, with what the page told it.
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/EventNotes/useFeedNoteComposer",
+  () => {
+    return {
+      __esModule: true,
+      default: (
+        options: FeedNoteComposerOptions,
+      ): Pick<
+        FeedNoteComposerControls,
+        "actions" | "openComposer" | "canPostUpdate"
+      > & { composer: ReactElement<NoteComposerStubProps> } => {
+        return {
+          actions: [],
+          openComposer: (): void => {},
+          canPostUpdate: true,
+          composer: React.createElement<NoteComposerStubProps>("div", {
+            isNotifyingByDefault:
+              options.publicNoteKind?.subscriberNotifications
+                ?.isNotifyingByDefault,
+          }),
+        };
+      },
+    };
+  },
+);
 
 jest.mock("react-i18next", () => {
   return {
@@ -174,6 +204,10 @@ jest.mock(
   },
 );
 
+import type {
+  FeedNoteComposerControls,
+  FeedNoteComposerOptions,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/EventNotes/useFeedNoteComposer";
 import ScheduledMaintenanceView from "../../../../App/FeatureSet/Dashboard/src/Pages/ScheduledMaintenanceEvents/View/Index";
 import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/PageComponentProps";
 import ScheduledMaintenance from "../../../Models/DatabaseModels/ScheduledMaintenance";
@@ -239,13 +273,23 @@ function createDeferred<T>(): Deferred<T> {
   return { promise: promise, resolve: resolve, reject: reject };
 }
 
+interface NoteComposerStubProps {
+  isNotifyingByDefault?: boolean | undefined;
+}
+
 interface NotifyDefaultProps {
   scheduledMaintenanceId?: ObjectID;
-  notifyStatusPageSubscribersByDefault?: boolean;
+  // The feed's composer, with the default it starts a public note with.
+  noteComposer?: ReactElement<NoteComposerStubProps>;
   subscriberNotificationSettings?: ScheduledMaintenanceStateChangeSubscriberNotificationSetting;
   title?: string;
   refreshToken?: number;
   onActionComplete?: () => void;
+}
+
+// Where "Notify Status Page Subscribers" starts in the feed that was rendered.
+function notifyDefaultOf(props: NotifyDefaultProps): boolean | undefined {
+  return props.noteComposer?.props.isNotifyingByDefault;
 }
 
 function propsHistory(key: string): Array<NotifyDefaultProps> {
@@ -273,11 +317,7 @@ function notifyDefaultsFor(
   key: string,
   eventId: string,
 ): Array<boolean | undefined> {
-  return propsFor(key, eventId).map(
-    (props: NotifyDefaultProps): boolean | undefined => {
-      return props.notifyStatusPageSubscribersByDefault;
-    },
-  );
+  return propsFor(key, eventId).map(notifyDefaultOf);
 }
 
 /*
@@ -602,7 +642,7 @@ describe("scheduled maintenance overview: where Notify Status Page Subscribers s
       expect(describeSettings(header.subscriberNotificationSettings)).toBe(
         notifyCase.expectedHeaderSettings,
       );
-      expect(header.notifyStatusPageSubscribersByDefault).toBeUndefined();
+      expect(header).not.toHaveProperty("notifyStatusPageSubscribersByDefault");
 
       expect(headerStartsTicked(ONGOING_TARGET)).toBe(
         notifyCase.expectedHeaderOngoing,
@@ -618,9 +658,7 @@ describe("scheduled maintenance overview: where Notify Status Page Subscribers s
       );
 
       // The feed keeps following only how the event was created.
-      expect(feed.notifyStatusPageSubscribersByDefault).toBe(
-        notifyCase.expectedFeed,
-      );
+      expect(notifyDefaultOf(feed)).toBe(notifyCase.expectedFeed);
       expect(feed.subscriberNotificationSettings).toBeUndefined();
       expect(header.scheduledMaintenanceId?.toString()).toBe(EVENT_ID);
       expect(feed.scheduledMaintenanceId?.toString()).toBe(EVENT_ID);
@@ -650,9 +688,7 @@ describe("scheduled maintenance overview: where Notify Status Page Subscribers s
           ?.shouldStatusPageSubscribersBeNotifiedOnEventCreated,
       ).toBe(true);
       expect(headerStartsTicked(CUSTOM_TARGET)).toBe(true);
-      expect(latestProps(FEED_KEY).notifyStatusPageSubscribersByDefault).toBe(
-        true,
-      );
+      expect(notifyDefaultOf(latestProps(FEED_KEY))).toBe(true);
     });
 
     test("no card is rendered with a default before the event has loaded", async () => {
@@ -767,9 +803,7 @@ describe("scheduled maintenance overview: where Notify Status Page Subscribers s
       ).toBe("false/true/false");
       expect(headerStartsTicked(ONGOING_TARGET)).toBe(true);
       expect(headerStartsTicked(ENDED_TARGET)).toBe(false);
-      expect(latestProps(FEED_KEY).notifyStatusPageSubscribersByDefault).toBe(
-        false,
-      );
+      expect(notifyDefaultOf(latestProps(FEED_KEY))).toBe(false);
       expect(mountCounts[CHANGE_STATE_KEY]).toBe(1);
       expect(mountCounts[FEED_KEY]).toBe(1);
     });
@@ -804,9 +838,7 @@ describe("scheduled maintenance overview: where Notify Status Page Subscribers s
       expect(screen.getByTestId(`stub-${FEED_KEY}`)).toBeInTheDocument();
       expect(headerStartsTicked(ONGOING_TARGET)).toBe(false);
       expect(headerStartsTicked(ENDED_TARGET)).toBe(false);
-      expect(latestProps(FEED_KEY).notifyStatusPageSubscribersByDefault).toBe(
-        false,
-      );
+      expect(notifyDefaultOf(latestProps(FEED_KEY))).toBe(false);
       expect(new Set(headerSettingsFor(EVENT_ID))).toEqual(
         new Set(["false/false/false"]),
       );

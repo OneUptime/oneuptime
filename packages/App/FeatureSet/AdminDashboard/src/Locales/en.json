@@ -3103,7 +3103,7 @@
   "Deleting an alert episode also deletes its notes and state timeline. Its alerts stay.": "Deleting an alert episode also deletes its notes and state timeline. Its alerts stay.",
   "Deleting a monitor group takes it off status pages. Its monitors stay.": "Deleting a monitor group takes it off status pages. Its monitors stay.",
   "Deleting an on-call policy also deletes its escalation rules and user overrides, so nobody is paged through it any more.": "Deleting an on-call policy also deletes its escalation rules and user overrides, so nobody is paged through it any more.",
-  "Deleting an on-call schedule also deletes its layers and takes it out of every escalation rule that pages it.": "Deleting an on-call schedule also deletes its layers and takes it out of every escalation rule that pages it.",
+  "Deleting an on-call schedule also deletes its layers and overrides, and takes it out of every escalation rule that pages it.": "Deleting an on-call schedule also deletes its layers and overrides, and takes it out of every escalation rule that pages it.",
   "Deleting an incoming call policy also releases its phone numbers, so they can no longer be called, and deletes its escalation rules and call logs.": "Deleting an incoming call policy also releases its phone numbers, so they can no longer be called, and deletes its escalation rules and call logs.",
   "Deleting a workflow also deletes its variables and run logs.": "Deleting a workflow also deletes its variables and run logs.",
   "Deleting a dashboard also deletes its custom domains.": "Deleting a dashboard also deletes its custom domains.",

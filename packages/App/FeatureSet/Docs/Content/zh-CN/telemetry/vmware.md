@@ -217,10 +217,10 @@ AI 代理自己的设置见 [AI 代理](#ai-代理)。
 | --- | --- | --- |
 | 数据中心 | `vcenter.datacenter.name` | `vcenter.datacenter.cluster.count`、`vcenter.datacenter.host.count`、`vcenter.datacenter.vm.count`、`vcenter.datacenter.datastore.count`、`vcenter.datacenter.disk.space`、`vcenter.datacenter.cpu.limit`、`vcenter.datacenter.memory.limit` |
 | 集群 | + `vcenter.cluster.name` | `vcenter.cluster.cpu.effective`、`vcenter.cluster.cpu.limit`、`vcenter.cluster.memory.effective`、`vcenter.cluster.memory.limit`、`vcenter.cluster.host.count`、`vcenter.cluster.vm.count`、`vcenter.cluster.vm_template.count`、`vcenter.cluster.vsan.*`（吞吐量、操作、延迟、拥塞） |
-| ESXi 主机 | + `vcenter.host.name`（主机在集群中时还有 `vcenter.cluster.name`） | `vcenter.host.cpu.usage` / `.capacity` / `.utilization` / `.reserved`、`vcenter.host.memory.usage` / `.utilization` / `.capacity`、`vcenter.host.disk.latency.avg` / `.latency.max` / `.throughput`、`vcenter.host.network.usage` / `.throughput` / `.packet.rate` / `.packet.drop.rate` / `.packet.error.rate`、`vcenter.host.vsan.*` |
+| ESXi 主机 | + `vcenter.host.name`（主机在集群中时还有 `vcenter.cluster.name`） | `vcenter.host.cpu.usage` / `.capacity` / `.utilization` / `.reserved`、`vcenter.host.memory.usage` / `.utilization` / `.capacity`、`vcenter.host.disk.latency.avg` / `.latency.max` / `.throughput`、`vcenter.host.network.usage` / `.throughput` / `.packet.rate` / `.packet.drop.rate` / `.packet.error.rate`、`vcenter.host.vsan.*`、`vcenter.host.alarm.count` |
 | 虚拟机 | + `vcenter.host.name`、`vcenter.vm.name`、`vcenter.vm.id`（实例 UUID）；`vcenter.resource_pool.*` 或 `vcenter.virtual_app.*` | `vcenter.vm.disk.usage`、`vcenter.vm.disk.utilization`、`vcenter.vm.memory.usage` / `.utilization` / `.ballooned` / `.swapped` / `.swapped_ssd`；仅限已开机的 VM：`vcenter.vm.cpu.usage`、`vcenter.vm.cpu.readiness`、`vcenter.vm.cpu.utilization`、`vcenter.vm.disk.latency.avg` / `.latency.max` / `.throughput`、`vcenter.vm.network.*`、`vcenter.vm.vsan.*` |
 | VM 模板 | `vcenter.vm_template.name`、`vcenter.vm_template.id` | 仅 `vcenter.vm.disk.usage` |
-| 数据存储 | + `vcenter.datastore.name` | `vcenter.datastore.disk.usage`、`vcenter.datastore.disk.utilization` |
+| 数据存储 | + `vcenter.datastore.name` | `vcenter.datastore.disk.usage`、`vcenter.datastore.disk.utilization`、`vcenter.datastore.alarm.count` |
 | 资源池 | + `vcenter.resource_pool.name`、`vcenter.resource_pool.inventory_path` | `vcenter.resource_pool.cpu.usage` / `.cpu.shares`、`vcenter.resource_pool.memory.usage` / `.memory.shares` / `.memory.ballooned` / `.memory.swapped` / `.memory.granted` |
 
 计数和容量类指标会按 **数据点属性** 展开，而这正是你在监控条件中用来筛选和分组的依据：
@@ -230,6 +230,7 @@ AI 代理自己的设置见 [AI 代理](#ai-代理)。
 | `direction` | 磁盘为 `read` / `write`，网络为 `transmitted` / `received` | 磁盘延迟和吞吐量、网络吞吐量和数据包速率 |
 | `disk_state` | `available` / `used` | `vcenter.datastore.disk.usage`、`vcenter.vm.disk.usage`、`vcenter.datacenter.disk.space` |
 | `status` | `red` / `yellow` / `green` / `gray`（对象在 vSphere 中的总体状态） | `vcenter.datacenter.cluster.count` / `.host.count` / `.vm.count` |
+| `vcenter.alarm.state` | `red` / `yellow` | `vcenter.host.alarm.count`、`vcenter.datastore.alarm.count` |
 | `power_state` | 主机：`on` / `off` / `standby` / `unknown`；VM：`on` / `off` / `suspended` / `unknown` | `vcenter.datacenter.host.count` / `.vm.count`、`vcenter.cluster.vm.count` |
 | `effective` | `true` / `false`（以字符串存储） | `vcenter.cluster.host.count` |
 | `object` | 网卡、磁盘或 vCPU 实例（例如 `vmnic0`） | 主机和 VM 按设备划分的磁盘和网络序列 |
@@ -240,7 +241,7 @@ AI 代理自己的设置见 [AI 代理](#ai-代理)。
 
 OneUptime 还会根据接收器发送的数据，写入它用来判断每个 VM 和资源池的交换速率：`oneuptime.vmware.vm.memory.swap_out.rate` / `.swap_in.rate` 和 `oneuptime.vmware.resource_pool.memory.swap_out.rate` / `.swap_in.rate`。请参阅 [已换出的内存不等于正在交换](#已换出的内存不等于正在交换)。
 
-`vcenter.host.memory.capacity` 在上游默认关闭；随附的配置将其打开，因为 OneUptime 计算主机内存利用率时要除以它。`otel-collector-config.yaml` 中的一条注释列出了其他可选指标（`vcenter.vm.cpu.time`、`vcenter.vm.memory.granted`、`vcenter.host.memory.active`、`vcenter.host.memory.ballooned`、`vcenter.host.memory.granted`、`vcenter.vm.network.broadcast.packet.rate`、`vcenter.vm.network.multicast.packet.rate`）：可以用同样的方式打开其中任何一个。
+`vcenter.host.memory.capacity`、`vcenter.host.alarm.count` 和 `vcenter.datastore.alarm.count` 在上游默认关闭；随附的配置将它们打开。OneUptime 计算主机内存利用率时要除以第一个，另外两个说明哪些主机和数据存储在 vCenter 中有警报：它们随代理的 0.167.2 版本加入，更早的代理只告诉 OneUptime 数据中心里有多少台主机存在问题。`otel-collector-config.yaml` 中的一条注释列出了其他可选指标（`vcenter.vm.cpu.time`、`vcenter.vm.memory.granted`、`vcenter.host.memory.active`、`vcenter.host.memory.ballooned`、`vcenter.host.memory.granted`、`vcenter.vm.network.broadcast.packet.rate`、`vcenter.vm.network.multicast.packet.rate`）：可以用同样的方式打开其中任何一个。
 
 ### VM 电源状态
 
@@ -252,7 +253,7 @@ OneUptime 还会根据接收器发送的数据，写入它用来判断每个 VM 
 
 **概览** 页面首先回答“这个 vCenter 是否健康”。它的标题区显示数据是否在到达，以及 vCenter 的状况：**健康**；有需要查看的问题时为 **性能下降**；有需要立即有人处理的问题时为 **不健康**；vCenter 断开连接期间则为 **健康状况未知**，因为它的最后一次报告已不再反映实际情况。它的标签统计数据中心、集群、vCenter 能连接到的 ESXi 主机占全部主机的数量、已开机的 VM 占全部 VM 的数量、模板和数据存储，除数据中心外，每个标签都会打开对应的列表。
 
-接下来是 **需要关注**：所有需要有人处理的问题，最紧急的排在最前，每一项都附有原因，并且一步即可打开它的页面。vCenter 无法连接的 ESXi 主机、使用率超过 90% 的数据存储，以及内存正被主机换出的 VM 属于严重问题。繁忙度超过 90% 的主机、使用率超过 80% 的数据存储、在等待空闲 CPU 的 VM、内存被主机收回的 VM、正在读回已换出内存或已换出内存超过 1 GiB 的 VM、存在未生效主机或没有足够内存承受失去一台主机的集群，以及 vCenter 在每个数据中心统计的警报，都需要查看。每个阈值都可以由你的项目更改或关闭：请参阅 [健康规则](#健康规则)。没有需要关注的问题时，不显示该卡片。
+接下来是 **需要关注**：所有需要有人处理的问题，最紧急的排在最前，每一项都附有原因，并且一步即可打开它的页面。vCenter 无法连接的 ESXi 主机、使用率超过 90% 的数据存储，以及内存正被主机换出的 VM 属于严重问题。繁忙度超过 90% 的主机、使用率超过 80% 的数据存储、在等待空闲 CPU 的 VM、内存被主机收回的 VM、正在读回已换出内存或已换出内存超过 1 GiB 的 VM，以及存在未生效主机或没有足够内存承受失去一台主机的集群，都需要查看。vCenter 自身就某个对象报告的情况也会列在这里：请参阅 [vCenter 报告的问题](#vcenter-报告的问题)。每个阈值都可以由你的项目更改或关闭：请参阅 [健康规则](#健康规则)。没有需要关注的问题时，不显示该卡片。
 
 其下是有效主机、按容量加权的主机 CPU 和内存、最满的数据存储以及 VM 最差的 CPU 就绪时间，并附有它们的图表；**ESXi 主机** 显示每台主机的状态和负载，一步即可打开它的页面；最后是资源消耗最多的对象。
 
@@ -262,13 +263,27 @@ vCenter 只在主机已连接并运行时报告它的 CPU 和内存使用量，�
 
 | 状态 | 条件 |
 | --- | --- |
-| **已连接** | vCenter 能连接到它，它也在报告自己的使用量。当它的 CPU 或内存繁忙度超过 90% 时，需要查看。 |
+| **已连接** | vCenter 能连接到它，它也在报告自己的使用量。当它的 CPU 或内存繁忙度超过 90%，或 vCenter 报告它存在问题时，需要查看。 |
 | **无响应** | vCenter 与它失去了联系：它崩溃了、断电或管理网络中断，或已断开连接。严重：它上面的 VM 显示为 **已断开**，并且已经停止，除非 vSphere HA 在别处重新启动了它们。 |
 | **已关机** | 有人通过 vCenter 关闭了它。这本身不是问题。 |
 | **待机** | vSphere DPM 为了节能让它进入了待机状态，并会在集群需要时唤醒它。这本身不是问题。 |
 | **已关机或待机** | 它不报告任何使用量，而它所在的数据中心既有已关机的主机，也有待机的主机。 |
 | **未报告使用量** | 它不报告任何使用量，而它所在数据中心的统计无法说明原因。需要查看。 |
 | **未上报** | vCenter 已超过 15 分钟没有报告它。 |
+
+### vCenter 报告的问题
+
+vCenter 会在主机、VM、集群和数据存储上触发警报，并列出配置问题，例如一直开着的 SSH，或无法进行故障转移的集群。**需要关注** 会说出对象和问题的名称，它的列表在对象的状态下方说明问题，并把受影响的对象排在最前，对象的页面则在 **vCenter 中的问题** 下列出全部。能说明多少，取决于由什么来采集该 vCenter：
+
+| 由什么采集 | OneUptime 能说明什么 |
+| --- | --- |
+| 探测器（19.1.0 版起） | 每个问题的名称、是警报还是配置问题、严重还是警告、从何时开始，以及是否有人在 vCenter 中确认过 |
+| VMware 代理（0.167.2 版起） | 每台主机和每个数据存储有多少严重警报和警告警报；对于 VM 和集群，只有数据中心里有多少存在严重问题 |
+| 更早的代理或探测器 | 数据中心里有多少主机、VM 和集群存在问题 |
+
+当 OneUptime 不知道是哪些时，列表和对象的页面会说明如何查明：升级代理、[让探测器采集该 vCenter](/docs/telemetry/vmware-agentless)，或在 vSphere Client 的 _Monitor → Issues and Alarms_ 中查看。这一切只需要 Read-Only 角色。
+
+OneUptime 已经说明的内容不会再说一遍：vCenter 无法连接的主机的警报、繁忙主机的 CPU 和内存警报，以及已满数据存储的使用量警报只出现在 **vCenter 中的问题** 下，VM 的警告也是如此。OneUptime 只读取警报：请在 vCenter 中确认或重置它们。
 
 ### 已换出的内存不等于正在交换
 
@@ -289,7 +304,7 @@ vCenter 只在主机已连接并运行时报告它的 CPU 和内存使用量，�
 
 ### 健康规则
 
-上面的每个阈值都是你的项目可以更改的规则：打开 **产品 → 基础设施 → VMware**，然后打开 **设置 → 健康规则**。这些规则适用于项目的每个 vCenter，除非某个 vCenter 有 [自己的规则](#单个-vcenter集群主机或-vm-的规则)：**需要关注**、每个对象的页面、列表的状态列和条形，以及拓扑。概览中对主机或 VM 取平均值的磁贴保留各自的阈值。将阈值留空即可关闭其规则。没有阈值的情况始终会显示：vCenter 无法连接的主机、没有足够内存承受失去一台主机的集群，以及 vCenter 统计的警报。
+上面的每个阈值都是你的项目可以更改的规则：打开 **产品 → 基础设施 → VMware**，然后打开 **设置 → 健康规则**。这些规则适用于项目的每个 vCenter，除非某个 vCenter 有 [自己的规则](#单个-vcenter集群主机或-vm-的规则)：**需要关注**、每个对象的页面、列表的状态列和条形，以及拓扑。概览中对主机或 VM 取平均值的磁贴保留各自的阈值。将阈值留空即可关闭其规则。没有阈值的情况始终会显示：vCenter 无法连接的主机、没有足够内存承受失去一台主机的集群，以及 vCenter 报告的问题。
 
 | 卡片 | 规则 | 默认值 |
 | --- | --- | --- |

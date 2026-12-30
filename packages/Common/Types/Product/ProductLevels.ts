@@ -30,6 +30,14 @@ import { PRODUCT_RECORD_TABLES } from "./ProductRecordTables";
  * SSO, SCIM, billing, probes, ingestion keys and OneUptime AI's setup), so
  * no level reaches any of them.
  *
+ * A few reads aside, which a model's own list names, because a product's
+ * pages cannot be drawn without them: Network's levels read what a monitor
+ * status is called, its color and what it counts as, since a site and a
+ * device are in one, and what a probe picker shows, since a probe polls a
+ * device (#22103); and an infrastructure product's levels read its
+ * resources' AI agent (ResourceAiAgent). Each is held to that by
+ * ProductLevels.test.ts.
+ *
  * THE RULE (withProductLevels): wherever a table of a product lets in the
  * role a level follows, it lets in the level - Viewer's lists take the
  * product's Viewer, Project Member's its Member, Project Admin's its Admin.
@@ -53,7 +61,8 @@ import { PRODUCT_RECORD_TABLES } from "./ProductRecordTables";
  *     that), so the levels are nested too: Admin does all Member does,
  *     Member all Viewer does.
  *   - Only on the product's own tables: never another product's, never
- *     the project's own.
+ *     the project's own, but the few reads named above, which change
+ *     nothing and read no secret.
  *   - Lists written out by hand to keep something to Project Admin - the
  *     project's AI autonomy on a resource, the source code a code fix
  *     reads, every private record - are not product lists, and take no
