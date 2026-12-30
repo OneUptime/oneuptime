@@ -40,6 +40,9 @@ const ANSWER: string = "Dismiss (turn down)";
 const PUT_AWAY: string = "Dismiss";
 const STATUS: string = "Dismissed";
 
+// The word as the English says it, in any form of it.
+const ENGLISH_WORD: RegExp = /dismiss/i;
+
 /*
  * Each language's verb, as its button, its status and its sentences inflect
  * it, in small letters. Persian's is a short word, رد, which other words
@@ -104,7 +107,7 @@ const TEXTS: Array<string> = Object.keys(ENGLISH).filter(
   (key: string): boolean => {
     return (
       typeof ENGLISH[key] === "string" &&
-      /dismiss/i.test(ENGLISH[key]!) &&
+      ENGLISH_WORD.test(ENGLISH[key]!) &&
       !OF_SOMETHING_ELSE.includes(key)
     );
   },
@@ -148,7 +151,7 @@ describe("the verb of Dismissed, in every language", () => {
         answer: locale[ANSWER],
         saysTheVerb: saysTheVerb(language, locale[ANSWER]!),
       }).toEqual({ answer: locale[ANSWER], saysTheVerb: true });
-      expect(locale[ANSWER]).not.toMatch(/dismiss/i);
+      expect(locale[ANSWER]).not.toMatch(ENGLISH_WORD);
     },
   );
 
