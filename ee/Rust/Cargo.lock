@@ -4722,6 +4722,7 @@ dependencies = [
  "hex",
  "hmac 0.12.1",
  "http-body-util",
+ "memchr",
  "ou-admin",
  "ou-blob",
  "ou-cache",
