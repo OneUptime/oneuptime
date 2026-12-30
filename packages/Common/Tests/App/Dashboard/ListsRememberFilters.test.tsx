@@ -239,9 +239,7 @@ const pick: (label: string, option: string) => Promise<void> = async (
     fireEvent.click(button);
   }
 
-  const dialog: HTMLElement = button
-    .closest('[data-testid="filter-chip"]')!
-    .parentElement!.querySelector('[role="dialog"]') as HTMLElement;
+  const dialog: HTMLElement = screen.getByRole("dialog", { name: label });
   const found: HTMLElement = await within(dialog).findByText(option, {
     exact: true,
   });

@@ -422,14 +422,14 @@ impl Run<'_> {
         if self.is_time_up() {
             return Ok(false);
         }
-        let mut partitions = self.rows_by_partition(table, projects).await?;
-        if partitions.is_empty() {
+        let held = self.rows_by_partition(table, projects).await?;
+        if held.is_empty() {
             return Ok(true);
         }
-        found.extend(partitions.values().flat_map(BTreeMap::keys));
-        if self.wait_for_changes(table, EARLIER_CHANGES_WAIT).await? {
-            partitions = self.rows_by_partition(table, projects).await?;
-        }
+        found.extend(held.values().flat_map(BTreeMap::keys));
+        // What a run before this one asked for may only have come through since they were counted.
+        self.wait_for_changes(table, EARLIER_CHANGES_WAIT).await?;
+        let partitions = self.rows_by_partition(table, projects).await?;
         let sizes = self.partition_sizes(table).await?;
         // The newest first: the oldest go soon, with the end of their retention.
         for (partition, held) in partitions.iter().rev() {
@@ -570,8 +570,8 @@ impl Run<'_> {
     }
 
     /// Waits until ClickHouse is through with every change of `table`'s rows it was asked for,
-    /// for as long as `at_most`. Whether there was one.
-    async fn wait_for_changes(&self, table: &str, at_most: Duration) -> Result<bool, Trouble> {
+    /// for as long as `at_most`.
+    async fn wait_for_changes(&self, table: &str, at_most: Duration) -> Result<(), Trouble> {
         let mut read = Statement::from_sql(
             "SELECT count() AS unfinished, \
              anyIf(latest_fail_reason, latest_fail_reason != '') AS reason \
@@ -585,13 +585,12 @@ impl Run<'_> {
             read_settings().with_additional("skip_unavailable_shards", SettingValue::Int(1));
         let started = Instant::now();
         let mut pause = FIRST_PAUSE;
-        let mut waited = false;
         loop {
             let answers = self.answers(&read, &settings).await?;
             let row = answers.first().unwrap_or(&Value::Null);
             let unfinished = number(row, "unfinished")?;
             if unfinished == 0 {
-                return Ok(waited);
+                return Ok(());
             }
             if started.elapsed() >= at_most || self.deadline.has_passed() {
                 let reason: String = text(row, "reason")?.chars().take(300).collect();
@@ -600,7 +599,6 @@ impl Run<'_> {
                     "ClickHouse is not through with {unfinished} change(s) of its rows{because}{reason}"
                 )));
             }
-            waited = true;
             tokio::time::sleep(pause).outside().await;
             pause = (pause * 2).min(LONGEST_PAUSE);
         }

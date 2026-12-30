@@ -148,8 +148,8 @@ export interface EventStateTrackClassNames {
   dot: string;
   line: string;
   // What is said of the state; every one but the last has room under it.
-  text: string;
-  textBeforeNext: string;
+  details: string;
+  detailsBeforeNext: string;
   nameRow: string;
 }
 
@@ -174,8 +174,8 @@ export function getEventStateTrackClassNames(
     rail: `flex w-3 shrink-0 flex-col items-center${across("w-full flex-row")}`,
     dot: "my-1 h-3 w-3 shrink-0 rounded-full",
     line: `w-0.5 flex-1 rounded-full${across("mx-1.5 h-0.5 w-auto")}`,
-    text: `min-w-0 flex-1${across("pe-3 pt-2")}`,
-    textBeforeNext: `pb-3${across("pb-0")}`,
+    details: `min-w-0 flex-1${across("pe-3 pt-2")}`,
+    detailsBeforeNext: `pb-3${across("pb-0")}`,
     nameRow: `flex items-baseline justify-between gap-3${across("block")}`,
   };
 }
@@ -297,8 +297,8 @@ const EventStateTrack: FunctionComponent<ComponentProps> = (
         </span>
         <div
           className={`text-xs leading-[1.125rem] text-gray-500 ${
-            classNames.text
-          } ${isLast ? "" : classNames.textBeforeNext}`}
+            classNames.details
+          } ${isLast ? "" : classNames.detailsBeforeNext}`}
         >
           <div className={classNames.nameRow}>
             <IsolatedLine

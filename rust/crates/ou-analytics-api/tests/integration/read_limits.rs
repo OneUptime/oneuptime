@@ -167,6 +167,11 @@ fn reads_of_the_pages() -> Vec<(&'static str, Value, &'static [Limit])> {
         ),
         ("metrics/get-attributes", json!({}), &[Budget]),
         ("metrics/get-attribute-values", values.clone(), &[Budget]),
+        (
+            "metrics/explain-empty-query",
+            json!({ "query": "http_server_duration" }),
+            &[Budget],
+        ),
         ("exceptions/histogram", json!({}), &[Time]),
         ("exceptions/facets", json!({}), &[Time]),
         ("exceptions/session-count", json!({}), &[Time]),

@@ -16,6 +16,7 @@
 //!   `pendingWorkDueInMs`) matching `ProbePendingWorkState.toResponse`.
 
 use chrono::{DateTime, SecondsFormat, Utc};
+use ou_admin::probe_fleet::helm_deployment_of;
 use ou_cache::{keep_sent_lines, CacheBackend, CacheStructures, LocalCacheBackend};
 use ou_monitor::monitor_keys::KeySecrets;
 use ou_monitor::probe_extras::{ProbePendingWork, ProbePendingWorkHints};
@@ -277,22 +278,6 @@ fn sanitize_egress(value: Option<&Value>) -> Option<Value> {
     }))
 }
 
-fn sanitize_helm_deployment(value: Option<&Value>) -> Option<Value> {
-    let obj = value?.as_object()?;
-    let mut out = Map::new();
-    for key in ["probeName", "autoscaler", "namespace", "releaseName"] {
-        if let Some(v) = read_bounded_string(obj.get(key), 128) {
-            out.insert(key.to_string(), Value::String(v));
-        }
-    }
-    for key in ["minReplicas", "maxReplicas"] {
-        if let Some(n) = read_nullable_non_negative_u64(obj.get(key)) {
-            out.insert(key.to_string(), json!(n));
-        }
-    }
-    (!out.is_empty()).then_some(Value::Object(out))
-}
-
 /// Validates and bounds a replica diagnostics payload sent on `POST /alive`
 /// (`parseProbeReplicaDiagnostics`), stamping `receivedAt` and `clockSkewMs`.
 pub fn parse_probe_replica_diagnostics(raw: &Value, now: DateTime<Utc>) -> Option<Value> {
@@ -341,8 +326,8 @@ pub fn parse_probe_replica_diagnostics(raw: &Value, now: DateTime<Utc>) -> Optio
     if let Some(prefix) = read_probe_config_env_prefix(obj.get("configEnvPrefix")) {
         out.insert("configEnvPrefix".to_string(), Value::String(prefix));
     }
-    if let Some(helm) = sanitize_helm_deployment(obj.get("helmDeployment")) {
-        out.insert("helmDeployment".to_string(), helm);
+    if let Some(helm) = helm_deployment_of(obj.get("helmDeployment")) {
+        out.insert("helmDeployment".to_string(), json!(helm));
     }
     for key in [
         "monitorSlotsUsed",
@@ -770,6 +755,8 @@ impl ProbeHeartbeatStores {
 mod tests {
     use super::*;
     use chrono::Duration as ChronoDuration;
+    use ou_config::EnvSource;
+    use ou_probe::config::ProbeConfig;
     use ou_runtime::log_level::RaisedLogLevel;
 
     impl ProbeReplicaDiagnosticsStore {
@@ -896,6 +883,46 @@ mod tests {
         );
     }
 
+    /// OneUptime Health names the chart's settings by it.
+    #[test]
+    fn what_a_probe_says_of_the_chart_that_runs_it_is_kept(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let kept = |said: &Value| {
+            let raw = json!({ "instanceId": "replica-a", "helmDeployment": said });
+            parse_probe_replica_diagnostics(&raw, Utc::now())
+                .map(|parsed| parsed["helmDeployment"].clone())
+        };
+        for (autoscaler, most, said) in [
+            (
+                "keda",
+                "12",
+                json!({ "valuesPath": "probes.us_east-1", "autoscaler": "keda", "maxReplicas": 12 }),
+            ),
+            (
+                "none",
+                "",
+                json!({ "valuesPath": "probes.us_east-1", "autoscaler": "none", "maxReplicas": null }),
+            ),
+        ] {
+            // As the chart starts a probe.
+            let probe = EnvSource::from_pairs([
+                ("ONEUPTIME_URL", "https://oneuptime.example.com"),
+                ("PROBE_ID", "probe-1"),
+                ("PROBE_KEY", "a-strong-random-key"),
+                ("PROBE_DEPLOYED_BY", "helm"),
+                ("PROBE_HELM_VALUES_PATH", "probes.us_east-1"),
+                ("PROBE_AUTOSCALER", autoscaler),
+                ("PROBE_AUTOSCALER_MAX_REPLICAS", most),
+            ]);
+            let sent = ProbeConfig::from_env(&probe, None)?.helm_deployment;
+            assert_eq!(serde_json::to_value(sent)?, said);
+            assert_eq!(kept(&said), Some(said));
+        }
+        let of_no_chart = json!({ "valuesPath": "elsewhere.one", "autoscaler": "keda" });
+        assert_eq!(kept(&of_no_chart), Some(Value::Null));
+        Ok(())
+    }
+
     #[test]
     fn recent_problems_redacts_secrets_and_merges_lines() {
         let t1 = Utc::now();
@@ -1006,11 +1033,8 @@ mod tests {
                 "monitorFetchLimit": 5,
                 "configEnvPrefix": "GLOBAL_PROBE_0",
                 "helmDeployment": {
-                    "probeName": "us-east",
+                    "valuesPath": "probes.us-east",
                     "autoscaler": "hpa",
-                    "namespace": "obs",
-                    "releaseName": "ou",
-                    "minReplicas": 2,
                     "maxReplicas": 8
                 },
                 "devShmFreeBytes": 4096,
@@ -1029,7 +1053,7 @@ mod tests {
             assert_eq!(d["hostname"], "rep-1");
             assert_eq!(d["invertedBatching"], true);
             assert!(d.get("configEnvPrefix").is_none());
-            assert_eq!(d["helmDeployment"]["minReplicas"], 2);
+            assert_eq!(d["helmDeployment"]["maxReplicas"], 8);
             assert_eq!(d["egress"]["heldMonitorCount"], 1_000_000);
         }
         assert!(read_probe_config_env_prefix(Some(&json!("GLOBAL_PROBE_1234"))).is_none());

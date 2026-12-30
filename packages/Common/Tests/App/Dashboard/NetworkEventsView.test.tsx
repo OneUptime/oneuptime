@@ -504,15 +504,11 @@ async function openDevicePicker(modal: HTMLElement): Promise<void> {
   await flush();
 }
 
-/*
- * What an option of the device picker says: its name, then its hostname.
- * (jsdom's selector engine cannot read ":scope >" on an element whose id
- * React made, ":r1:", so the children are walked.)
- */
+// What an option of the device picker says: its name, then its hostname.
 function deviceOptionText(option: HTMLElement): string {
-  return Array.from(option.children)
+  return Array.from(option.querySelectorAll("span"))
     .filter((part: Element): boolean => {
-      return part.tagName === "SPAN";
+      return part.children.length === 0;
     })
     .map((part: Element): string => {
       return part.textContent || "";
