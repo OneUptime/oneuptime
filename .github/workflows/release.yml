@@ -39,7 +39,9 @@ jobs:
   # skipped. The tag only holds the number, so it points at the default
   # branch's head, where the token may make a ref.
   generate-build-number:
-    permissions: {}
+    # The number is a tag, which this job makes with the run's own token.
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     outputs:
       build_number: ${{ steps.buildnumber.outputs.build_number }}
