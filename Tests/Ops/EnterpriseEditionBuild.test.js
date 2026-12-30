@@ -387,7 +387,9 @@ describe("rust/Dockerfile.app: the production build", () => {
       "binary <- ${rust_image}",
       "postgres-tools <- ${postgres_tools_image}",
       "enterprise-binary <- binary",
-      "runtime <- ${distroless_image}",
+      "distroless <- ${distroless_image}",
+      "newer-libraries <- ${debian_image}",
+      "runtime <- distroless",
       "enterprise <- runtime",
       "community <- runtime",
     ]);
@@ -412,6 +414,8 @@ describe("rust/Dockerfile.app: the production build", () => {
         return s.name;
       }),
     ).toEqual([
+      "distroless",
+      "newer-libraries",
       "binary",
       "postgres-tools",
       "frontends",
@@ -425,6 +429,8 @@ describe("rust/Dockerfile.app: the production build", () => {
         return s.name;
       }),
     ).toEqual([
+      "distroless",
+      "newer-libraries",
       "binary",
       "postgres-tools",
       "frontends",
@@ -489,6 +495,7 @@ describe("rust/Dockerfile.app: the production build", () => {
       "binary",
       "postgres-tools",
       "enterprise-binary",
+      "newer-libraries",
     ]) {
       expect({
         name,
