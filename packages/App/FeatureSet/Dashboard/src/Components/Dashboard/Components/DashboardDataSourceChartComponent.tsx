@@ -343,6 +343,7 @@ const DashboardDataSourceChartComponent: FunctionComponent<ComponentProps> = (
     startAndEndDate,
     getMetricChartType,
     props.component.arguments.unit,
+    translator.language,
   ]);
 
   /*

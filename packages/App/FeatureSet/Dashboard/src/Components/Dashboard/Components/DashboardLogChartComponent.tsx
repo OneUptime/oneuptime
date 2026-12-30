@@ -37,6 +37,8 @@ import DashboardWidgetEmpty from "./DashboardWidgetEmpty";
 import IconProp from "Common/Types/Icon/IconProp";
 import WidgetPlaceholder from "./WidgetPlaceholder";
 import JSONFunctions from "Common/Types/JSONFunctions";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import HistogramTooltip from "Common/UI/Components/LogsViewer/components/HistogramTooltip";
 import {
   SeverityColor,
@@ -86,6 +88,8 @@ const DashboardLogChartComponentElement: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const { isShort, isNarrow }: DashboardWidgetRoom = useDashboardWidgetRoom();
+  // Its ticks are the reader's dates and figures: drawn again as those change.
+  const translator: Translator = useTranslator();
   const [buckets, setBuckets] = useState<Array<LogHistogramBucket>>([]);
   const [chartTimeRange, setChartTimeRange] =
     useState<LogChartTimeRange | null>(null);
@@ -231,7 +235,7 @@ const DashboardLogChartComponentElement: FunctionComponent<ComponentProps> = (
           minWidthInPx: NARROW_VALUE_AXIS_WIDTH_IN_PX,
         })
       : 56;
-  }, [isNarrow, pivotedData, severities]);
+  }, [isNarrow, pivotedData, severities, translator.language]);
 
   const sharedChartElements: ReactElement = (
     <>
