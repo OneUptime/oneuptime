@@ -1752,6 +1752,13 @@ then `npm run i18n:validate` from the root.
   [AuthenticatorAppWordPerLanguage](../../packages/App/Tests/Dashboard/AuthenticatorAppWordPerLanguage.test.ts)
   and
   [PersianPortWordDocs](../../packages/App/Tests/FeatureSet/Docs/PersianPortWordDocs.test.ts).
+- **A language speaks with one voice.** Every word of a text can be right, and the texts together
+  still read as if two people were speaking. OneUptime's Portuguese is Brazil's: some 270 texts were
+  Portugal's, "Anónimo" beside "Anônimo" and "Partilhar" beside "Compartilhar". And a language
+  addresses its reader one way: the server's Spanish said "tú" in most emails and "usted" in 145
+  texts, sometimes both in one email, and three Dutch pages on on-call said "u" in one line and "je"
+  in the next (#22195). Enforced by
+  [OneVoicePerLanguage](../../packages/App/Tests/Dashboard/OneVoicePerLanguage.test.ts).
 - **Two things never share one name in a language.** Arabic called the collector an agent runs
   and a Ceph pool both المجمّع, and a Ceph cluster's pages and its setup guide name the two side by
   side: "the collector reads `CEPH_MGR_ENDPOINTS`" beside the **Pool** row of what it collects
