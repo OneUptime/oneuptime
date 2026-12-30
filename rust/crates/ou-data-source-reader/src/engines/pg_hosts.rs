@@ -119,14 +119,43 @@ pub fn parse_libpq_pairs(value: &str) -> Result<Vec<(String, String)>, String> {
     Ok(pairs)
 }
 
-/// Whether a PostgreSQL `options` parameter carries `-c` or `--` GUC/session-override flags.
+/// Whether a PostgreSQL URL query parameter name uses sqlx's `options[NAME]=VALUE` shorthand
+/// (case-insensitive).
+pub fn is_postgres_options_bracket_param(key: &str) -> bool {
+    key.len() >= 8 && key[..8].eq_ignore_ascii_case("options[")
+}
+
+/// Whether a PostgreSQL `options` parameter carries backend CLI/GUC flags (such as `-c`, `--`,
+/// `-W`, or backslash-escaped variants `\-c` / `\--` that PostgreSQL's `pg_split_opts()`
+/// unescapes at session startup), while still permitting benign router tags such as
+/// `endpoint=ep-cool`.
 pub fn has_unsafe_postgres_options(options_value: &str) -> bool {
-    options_value.split_whitespace().any(|token| {
-        token == "-c"
-            || token.starts_with("-c")
-            || token.starts_with("--")
-            || token.eq_ignore_ascii_case("-W")
-    })
+    let mut chars = options_value.chars().peekable();
+    loop {
+        while chars.peek().is_some_and(|c| c.is_whitespace()) {
+            chars.next();
+        }
+        if chars.peek().is_none() {
+            return false;
+        }
+        let mut token = String::new();
+        while let Some(ch) = chars.next() {
+            if ch.is_whitespace() {
+                break;
+            }
+            if ch == '\\' {
+                match chars.next() {
+                    Some(escaped) => token.push(escaped),
+                    None => return true,
+                }
+            } else {
+                token.push(ch);
+            }
+        }
+        if token.starts_with('-') {
+            return true;
+        }
+    }
 }
 
 fn names_any(url: &url::Url, names: &[&str]) -> bool {
@@ -155,10 +184,10 @@ pub fn extract_postgres_hosts(
             if names_any(&url, POSTGRES_FILE_PARAMETERS) {
                 return Err(POSTGRES_FILE_REFUSAL.to_string());
             }
-            if url
-                .query_pairs()
-                .any(|(k, v)| k.eq_ignore_ascii_case("options") && has_unsafe_postgres_options(&v))
-            {
+            if url.query_pairs().any(|(k, v)| {
+                is_postgres_options_bracket_param(&k)
+                    || (k.eq_ignore_ascii_case("options") && has_unsafe_postgres_options(&v))
+            }) {
                 return Err(POSTGRES_OPTIONS_REFUSAL.to_string());
             }
         }
@@ -261,4 +290,49 @@ pub async fn resolve_postgres_dial_addresses(
         return Err(format!("Database host {dial_host} could not be reached."));
     }
     Ok(resolved)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn postgres_options_refuses_backslash_escaped_flags_and_bracket_params() {
+        for bad in [
+            "-c role=admin",
+            "--default_transaction_read_only=off",
+            "-W 5",
+            r"\-c role=admin",
+            r"\--work_mem=2GB",
+            r"endpoint=ep-cool \-c role=admin",
+            r"endpoint=ep-cool\",
+        ] {
+            assert!(
+                has_unsafe_postgres_options(bad),
+                "must refuse options value: {bad}"
+            );
+        }
+        assert!(!has_unsafe_postgres_options("endpoint=ep-cool"));
+        assert!(!has_unsafe_postgres_options("   "));
+
+        for bad_url in [
+            "postgres://u:p@db.example.com/app?options=%5C-c%20role%3Dadmin",
+            "postgres://u:p@db.example.com/app?options[role]=admin",
+            "postgres://u:p@db.example.com/app?OPTIONS[work_mem]=2GB",
+            r"host=db.example.com options='\\-c work_mem=2GB'",
+        ] {
+            assert_eq!(
+                extract_postgres_hosts(bad_url, true),
+                Err(POSTGRES_OPTIONS_REFUSAL.to_string()),
+                "must refuse: {bad_url}"
+            );
+        }
+        assert_eq!(
+            extract_postgres_hosts(
+                "postgres://u:p@ep-cool.us-east-2.aws.neon.tech/db?options=endpoint%3Dep-cool",
+                true
+            ),
+            Ok(vec!["ep-cool.us-east-2.aws.neon.tech".to_string()])
+        );
+    }
 }
