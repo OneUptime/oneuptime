@@ -224,10 +224,24 @@ async fn pages_refused_to(
     Ok(Some(refused))
 }
 
+/// What a team puts into a role of its own that reads the network: the permissions of Network's
+/// that its pages ask for, and none of another product.
+const READS_THE_NETWORK: [&str; 9] = [
+    "ReadNetworkDevice",
+    "ReadNetworkDeviceLink",
+    "ReadNetworkDeviceLinkRule",
+    "ReadNetworkDeviceRole",
+    "ReadNetworkEndpoint",
+    "ReadNetworkSite",
+    "ReadNetworkSiteLink",
+    "ReadNetworkSiteStatusTimeline",
+    "ReadNetworkTopologySuppression",
+];
+
 /// A Network role reads the network and nothing else of the project (#22103), and so does a role
-/// of a team's own with the permissions to read sites and devices (#22213). Each opens every page
-/// all the same: the status a device or a site is in is read with it, and the monitors at a site
-/// are left out for who may not read them.
+/// of a team's own made of Network's permissions (#22213). Each opens every page all the same: the
+/// status a device or a site is in is read with it, and the monitors at a site are left out for
+/// who may not read them.
 #[tokio::test]
 async fn whoever_reads_the_network_alone_opens_every_network_page() -> TestResult {
     let holding = |permissions: &[&str]| {
@@ -238,10 +252,7 @@ async fn whoever_reads_the_network_alone_opens_every_network_page() -> TestResul
         ("Network Viewer", holding(&["NetworkViewer"])),
         ("Network Member", holding(&["NetworkMember"])),
         ("Network Admin", holding(&["NetworkAdmin"])),
-        (
-            "a role that reads sites and devices",
-            holding(&["ReadNetworkSite", "ReadNetworkDevice"]),
-        ),
+        ("a role of the team's own", holding(&READS_THE_NETWORK)),
     ];
     let refused = or_skip!(pages_refused_to(who).await?);
     assert!(refused.is_empty(), "{}", refused.join("\n"));
