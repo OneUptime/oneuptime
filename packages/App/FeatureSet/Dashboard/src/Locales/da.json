@@ -50337,7 +50337,6 @@
   "The days a team does not work, kept once: a schedule layer can be off on them, and an on-call rule can leave them out of its working hours.": "De dage, et team ikke arbejder, registreret én gang: et lag i en vagtplan kan have fri på dem, og en vagtregel kan udelade dem fra sin arbejdstid.",
   "The days nobody in a layer off on this calendar is on call, and an on-call rule leaving it out of its working hours does not page: whole days, on each schedule's and rule's own clock.": "De dage, hvor ingen i et lag med denne kalender har vagt, og en vagtregel, der udelader den fra sin arbejdstid, ikke tilkalder: hele dage, efter hver vagtplans og hver regels eget ur.",
   "The days resources run. On the others they stay stopped all day.": "De dage, ressourcerne kører. På de andre forbliver de stoppet hele dagen.",
-  "The days your team does not work. Pick one in a schedule layer, and nobody in the layer is on call on its holidays. Pick one in an on-call rule's working hours, and it does not page on them.": "De dage, dit team ikke arbejder. Vælg en i et lag i en vagtplan, så har ingen i laget vagt på dens helligdage. Vælg en i en vagtregels arbejdstid, så tilkalder reglen ikke på de dage.",
   "The decision was not applied to similar findings.": "Beslutningen blev ikke anvendt på lignende fund.",
   "The deepest chain of nested spans": "Den dybeste kæde af indlejrede spans",
   "The default email is used: the custom template \"{{name}}\" has no body.": "Standard-e-mailen bruges: den tilpassede skabelon \"{{name}}\" har intet indhold.",
