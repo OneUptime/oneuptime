@@ -1,4 +1,7 @@
-import { formatReaderFigure } from "Common/Types/DateLanguage";
+import {
+  formatReaderFigure,
+  writeFigureInLanguage,
+} from "Common/Types/DateLanguage";
 import IconProp from "Common/Types/Icon/IconProp";
 import Icon from "Common/UI/Components/Icon/Icon";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
@@ -478,7 +481,7 @@ const TraceWaterfall: FunctionComponent<ComponentProps> = (
                     style={{ left: `${tick.percent}%` }}
                     data-testid="trace-axis-tick"
                   >
-                    {tick.label}
+                    {writeFigureInLanguage(tick.label, translator.language)}
                   </span>
                 );
               })}

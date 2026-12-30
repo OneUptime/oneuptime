@@ -1,6 +1,10 @@
 import React, { FunctionComponent, ReactElement } from "react";
 import DockerSwarmResource from "Common/Models/DatabaseModels/DockerSwarmResource";
 import OneUptimeDate from "Common/Types/Date";
+import {
+  getDateDisplayLanguage,
+  writeFigureInLanguage,
+} from "Common/Types/DateLanguage";
 import ObjectID from "Common/Types/ObjectID";
 import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -164,7 +168,10 @@ const DockerSwarmNodeOverview: FunctionComponent<ComponentProps> = (
     detailRows.push({
       key: "cpus",
       label: "CPUs",
-      value: formatDockerSwarmCpus(cpus),
+      value: writeFigureInLanguage(
+        formatDockerSwarmCpus(cpus),
+        getDateDisplayLanguage(),
+      ),
     });
   }
 

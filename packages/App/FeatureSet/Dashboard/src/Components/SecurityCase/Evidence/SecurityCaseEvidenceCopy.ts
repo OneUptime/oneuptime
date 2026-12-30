@@ -1,5 +1,6 @@
 import SecurityCaseEvidence from "Common/Models/DatabaseModels/SecurityCaseEvidence";
 import URL from "Common/Types/API/URL";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 import MimeType from "Common/Types/File/MimeType";
 import SecurityCaseEvidenceKind from "Common/Types/SecurityCase/SecurityCaseEvidenceKind";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
@@ -151,23 +152,23 @@ export function shortenSha256(sha256: string | undefined | null): string {
   return `${value.substring(0, 8)}…${value.substring(value.length - 4)}`;
 }
 
-// A file's size as people read it: "820 B", "12.4 KB", "3.1 MB".
+// A file's size as people read it: "820 B", "12.4 KB" ("12,4 KB" in German), "3.1 MB".
 export function formatEvidenceSize(bytes: number | undefined | null): string {
   if (bytes === undefined || bytes === null || !Number.isFinite(bytes)) {
     return "";
   }
 
   if (bytes < 1024) {
-    return `${bytes}\u00A0B`;
+    return `${formatReaderFigure(bytes, { decimals: 0 })}\u00A0B`;
   }
 
   const kilobytes: number = bytes / 1024;
+  const isMegabytes: boolean = kilobytes >= 1024;
 
-  if (kilobytes < 1024) {
-    return `${Math.round(kilobytes * 10) / 10}\u00A0KB`;
-  }
-
-  return `${Math.round((kilobytes / 1024) * 10) / 10}\u00A0MB`;
+  return `${formatReaderFigure(
+    Math.round((isMegabytes ? kilobytes / 1024 : kilobytes) * 10) / 10,
+    { decimals: 1, dropTrailingZeros: true },
+  )}\u00A0${isMegabytes ? "MB" : "KB"}`;
 }
 
 /*

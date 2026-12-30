@@ -3,6 +3,8 @@ import ChartSkeleton from "Common/UI/Components/Skeleton/ChartSkeleton";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import Color, { RGB } from "Common/Types/Color";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
+import { writeFigureInLanguage } from "Common/Types/DateLanguage";
+import { withSentenceDigits } from "../ResourcePart/SentenceDigits";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
@@ -172,17 +174,20 @@ const HistoryChartBarColorPreview: FunctionComponent<ComponentProps> = (
     if (entry.kind === BarColorPreviewEntryKind.NoRuleMatches) {
       return translator.translateTemplate(
         StatusPageBrandingCopy.uptimeUnderPercent,
-        { percent: formatUptimePercent(percent) },
+        withSentenceDigits({ percent: formatUptimePercent(percent) }),
       );
     }
 
     if (percent >= 100) {
-      return `${formatUptimePercent(percent)}%`;
+      return writeFigureInLanguage(
+        `${formatUptimePercent(percent)}%`,
+        translator.language,
+      );
     }
 
     return translator.translateTemplate(
       StatusPageBrandingCopy.uptimePercentOrMore,
-      { percent: formatUptimePercent(percent) },
+      withSentenceDigits({ percent: formatUptimePercent(percent) }),
     );
   };
 
@@ -229,9 +234,12 @@ const HistoryChartBarColorPreview: FunctionComponent<ComponentProps> = (
     for (const entry of entries) {
       if (entry.isShadowed) {
         warnings.push(
-          translator.translateTemplate(StatusPageBrandingCopy.shadowedRule, {
-            percent: formatUptimePercent(entry.uptimePercent ?? 0),
-          }),
+          translator.translateTemplate(
+            StatusPageBrandingCopy.shadowedRule,
+            withSentenceDigits({
+              percent: formatUptimePercent(entry.uptimePercent ?? 0),
+            }),
+          ),
         );
       }
     }
@@ -254,9 +262,12 @@ const HistoryChartBarColorPreview: FunctionComponent<ComponentProps> = (
     for (const entry of entries) {
       if (entry.kind === BarColorPreviewEntryKind.NoRuleMatches) {
         notes.push(
-          translator.translateTemplate(StatusPageBrandingCopy.noRuleMatches, {
-            percent: formatUptimePercent(entry.uptimePercent ?? 0),
-          }),
+          translator.translateTemplate(
+            StatusPageBrandingCopy.noRuleMatches,
+            withSentenceDigits({
+              percent: formatUptimePercent(entry.uptimePercent ?? 0),
+            }),
+          ),
         );
       }
     }
