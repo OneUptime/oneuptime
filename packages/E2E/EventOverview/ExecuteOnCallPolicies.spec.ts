@@ -180,9 +180,16 @@ function feedCard(page: Page): Locator {
   });
 }
 
-// The feed's entry that says a policy was started, by its link.
+/*
+ * The feed's entry that says a member started a policy, by its link. The run
+ * the incident began with is not one, though it names Checkout as well: "On-call
+ * policy Checkout primary on-call started paging."
+ */
 function startedEntry(page: Page, policy: Policy): Locator {
-  return feedCard(page).getByRole("link", { name: policy.name, exact: true });
+  return feedCard(page)
+    .getByRole("listitem")
+    .filter({ hasText: `started on-call policy ${policy.name}.` })
+    .getByRole("link", { name: policy.name, exact: true });
 }
 
 /*
