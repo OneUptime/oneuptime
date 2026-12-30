@@ -31,6 +31,7 @@ const INCIDENT: string = `${PROJECT_PATH}/incidents/00000000-0000-4000-8000-0000
 const HEIGHT: number = 800;
 // A small laptop's window, under the browser's own bars.
 const SHORT_HEIGHT: number = 620;
+const PHONE_HEIGHT: number = 844;
 // Well past the place where each panel here starts to stick.
 const FAR_DOWN: number = 1200;
 // What the side menu keeps from the bar, and a panel beside the page with it.
@@ -252,25 +253,29 @@ async function screenshot(page: Page, name: string): Promise<void> {
 test.describe("what stays in sight as its page scrolls", () => {
   for (const panel of PANELS) {
     for (const language of panel.languages || ["en"]) {
-      test(`${panel.name} (${language}): whole, under the top bar`, async ({
-        page,
-      }: {
-        page: Page;
-      }) => {
-        for (const width of panel.widths) {
+      for (const width of panel.widths) {
+        test(`${panel.name}: whole, under the top bar, at ${width}px (${language})`, async ({
+          page,
+        }: {
+          page: Page;
+        }) => {
           // A panel that fits a laptop's window can be too tall for a short one.
-          for (const height of width < 800 ? [844] : [HEIGHT, SHORT_HEIGHT]) {
+          const heights: Array<number> =
+            width < 768 ? [PHONE_HEIGHT] : [HEIGHT, SHORT_HEIGHT];
+
+          await open(page, `${PROJECT_PATH}/${panel.address}`, {
+            pages: "panels",
+            width: width,
+            height: heights[0]!,
+            language: language,
+          });
+          await panel.bringUp?.(page);
+          await expect(panel.panel(page)).toBeVisible();
+
+          for (const height of heights) {
             const at: string = `at ${width}x${height}`;
 
-            await open(page, `${PROJECT_PATH}/${panel.address}`, {
-              pages: "panels",
-              width: width,
-              height: height,
-              language: language,
-            });
-            await panel.bringUp?.(page);
-            await expect(panel.panel(page)).toBeVisible();
-
+            await page.setViewportSize({ width: width, height: height });
             await scrollTo(page, FAR_DOWN);
             await settle(page);
 
@@ -298,8 +303,8 @@ test.describe("what stays in sight as its page scrolls", () => {
               `${panel.address.replace(`/${PAGE_ID}`, "").replace(/\//g, "-")}-${width}x${height}-${language}`,
             );
           }
-        }
-      });
+        });
+      }
     }
   }
 });
