@@ -18,6 +18,7 @@ import NetworkDeviceDiscoveryScan, {
 import Probe from "../../../Models/DatabaseModels/Probe";
 import Project from "../../../Models/DatabaseModels/Project";
 import ObjectID from "../../../Types/ObjectID";
+import { createTranslator, DEFAULT_LANGUAGE } from "../../../Types/Translator";
 import Route from "../../../Types/API/Route";
 import Permission from "../../../Types/Permission";
 import { VoidFunction } from "../../../Types/FunctionTypes";
@@ -230,6 +231,7 @@ function expectedExplanation(data: {
       host: data.host,
       scan: namingFactsOf(data.scan),
       isGlobalProbe: data.isGlobalProbe,
+      translator: createTranslator(undefined, DEFAULT_LANGUAGE),
     });
 
   // A test that expects an explanation for a named host is a broken test.

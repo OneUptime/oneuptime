@@ -207,7 +207,7 @@ interface ExplanationCall {
 }
 
 const EXPLANATION_CALL: RegExp =
-  /const\s+(\w+)\s*(?::[^=]*)?=\s*explainUnnamedDiscoveredHost\(\{\s*host:\s*(\w+)\s*,\s*scan:\s*(\w+)\s*,\s*isGlobalProbe:\s*([\w.]+)\s*,?\s*\}\)\s*;/;
+  /const\s+(\w+)\s*(?::[^=]*)?=\s*explainUnnamedDiscoveredHost\(\{\s*host:\s*(\w+)\s*,\s*scan:\s*(\w+)\s*,\s*isGlobalProbe:\s*([\w.]+)\s*,\s*translator:\s*translator\s*,?\s*\}\)\s*;/;
 
 function explanationCall(): ExplanationCall {
   const match: RegExpMatchArray | null = readCode().match(EXPLANATION_CALL);
@@ -215,8 +215,9 @@ function explanationCall(): ExplanationCall {
   if (!match || match.index === undefined) {
     throw new Error(
       "DiscoveredHostTable.tsx no longer stores `explainUnnamedDiscoveredHost({ host," +
-        " scan, isGlobalProbe })` in a const. The unnamed-host hint (issue" +
-        " #3916) is computed once per row, from exactly those three inputs.",
+        " scan, isGlobalProbe, translator })` in a const. The unnamed-host hint" +
+        " (issue #3916) is computed once per row, from exactly those three" +
+        " inputs, in the reader's words (issue #22199).",
     );
   }
 
@@ -353,10 +354,10 @@ describe("the unnamed-host hint comes from Common and nowhere else (issue #3916)
   test("the label and the (i) render only when there is an explanation", () => {
     const explanation: string = explanationCall().identifier;
 
-    // The label is the explanation's own, looked up in the reader's language.
+    // The label is the explanation's own, already in the reader's language.
     expect(nameLineSection()).toMatch(
       new RegExp(
-        `\\{${explanation}\\s*&&\\s*\\(\\s*<Fragment>\\s*<span\\s+className="[^"]*"\\s*>\\s*\\{translator\\.translateText\\(\\s*${explanation}\\.label\\s*,?\\s*\\)\\}\\s*</span>\\s*<InfoTooltip\\b[^>]*/>\\s*</Fragment>\\s*\\)\\s*\\}`,
+        `\\{${explanation}\\s*&&\\s*\\(\\s*<Fragment>\\s*<span\\s+className="[^"]*"\\s*>\\s*\\{${explanation}\\.label\\}\\s*</span>\\s*<InfoTooltip\\b[^>]*/>\\s*</Fragment>\\s*\\)\\s*\\}`,
       ),
     );
   });

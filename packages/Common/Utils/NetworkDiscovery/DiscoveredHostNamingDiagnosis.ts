@@ -6,6 +6,8 @@ import {
   readDiscoveredHostReverseDnsStatus,
 } from "../../Types/NetworkDevice/DiscoveredHostNamingStatus";
 import { DeviceNameSource } from "../../Types/NetworkDevice/DeviceNameSource";
+import { translationKey, Translator } from "../../Types/Translator";
+import { joinSentences } from "../../UI/Utils/SentenceSeparator";
 import {
   chooseDeviceName,
   normalizeSystemName,
@@ -33,8 +35,10 @@ import { ScanModeUtil } from "./ScanModeUtil";
  * those the reverse-DNS line says only that no name was recorded, which is
  * the most that row can honestly support.
  *
- * Pure and in Common, like UnclaimedScanDiagnosis, so every sentence is
- * unit-tested without rendering a dialog. The dialog calls it once per row.
+ * Pure and in Common, so every sentence is unit-tested without rendering a
+ * dialog. The dialog calls it once per row, with its reader's translator:
+ * every sentence is a translation key of its own, worded and then joined as
+ * the reader's language joins sentences (issue #22199).
  *
  * NOTHING THE SCANNED NETWORK CHOSE IS EVER PUT IN THE TEXT: no name, no
  * sysDescr, not even the address. Every sentence is fixed copy picked by a
@@ -58,15 +62,18 @@ export interface DiscoveredHostNamingScan {
 export interface DiscoveredHostNamingExplanation {
   /*
    * A few words for beside the address — enough to say there is something
-   * to read, never the explanation itself.
+   * to read, never the explanation itself. In the reader's language.
    */
   label: string;
-  // The explanation: short sentences, one per naming source, then a tip.
+  /*
+   * The explanation: short sentences, one per naming source, then a tip. In
+   * the reader's language.
+   */
   text: string;
 }
 
-export const UNNAMED_HOST_LABEL: string = "No name found";
-export const NOT_YET_NAMED_HOST_LABEL: string = "Not named yet";
+export const UNNAMED_HOST_LABEL: string = translationKey("No name found");
+export const NOT_YET_NAMED_HOST_LABEL: string = translationKey("Not named yet");
 
 /*
  * Said for a scan still sweeping. Names are looked up only after the sweep
@@ -75,7 +82,7 @@ export const NOT_YET_NAMED_HOST_LABEL: string = "Not named yet";
  * interesting question has not been asked yet.
  */
 export const IN_PROGRESS_EXPLANATION: string =
-  "Names are looked up after the sweep finishes, so hosts found so far are listed by address. Open Review Results again when the scan completes.";
+  translationKey("Names are looked up after the sweep finishes, so hosts found so far are listed by address. Open Review Results again when the scan completes.");
 
 /*
  * Said for a scan that failed. A sweep that misses its deadline or throws is
@@ -83,7 +90,7 @@ export const IN_PROGRESS_EXPLANATION: string =
  * it had uploaded along the way — which carry no names by design.
  */
 export const FAILED_SCAN_EXPLANATION: string =
-  "This scan stopped before it looked up names, so its hosts are listed by address. Run it again to name them.";
+  translationKey("This scan stopped before it looked up names, so its hosts are listed by address. Run it again to name them.");
 
 /*
  * One sentence per code. None of them says how many times the probe asked:
@@ -94,23 +101,23 @@ export const FAILED_SCAN_EXPLANATION: string =
  */
 const REVERSE_DNS_SENTENCES: Record<DiscoveredHostReverseDnsStatus, string> = {
   [DiscoveredHostReverseDnsStatus.NoRecord]:
-    "Reverse DNS: the probe's DNS server has no PTR record for this address.",
+    translationKey("Reverse DNS: the probe's DNS server has no PTR record for this address."),
   [DiscoveredHostReverseDnsStatus.UnusableName]:
-    "Reverse DNS: a PTR record came back, but it is not a valid hostname, so it was not used.",
+    translationKey("Reverse DNS: a PTR record came back, but it is not a valid hostname, so it was not used."),
   [DiscoveredHostReverseDnsStatus.Timeout]:
-    "Reverse DNS: the probe's DNS server did not answer in time.",
+    translationKey("Reverse DNS: the probe's DNS server did not answer in time."),
   [DiscoveredHostReverseDnsStatus.ServerFailure]:
-    "Reverse DNS: the probe's DNS server answered with a server failure (SERVFAIL).",
+    translationKey("Reverse DNS: the probe's DNS server answered with a server failure (SERVFAIL)."),
   [DiscoveredHostReverseDnsStatus.Refused]:
-    "Reverse DNS: the probe's DNS server refused the query.",
+    translationKey("Reverse DNS: the probe's DNS server refused the query."),
   [DiscoveredHostReverseDnsStatus.Unreachable]:
-    "Reverse DNS: the probe could not reach its DNS server.",
+    translationKey("Reverse DNS: the probe could not reach its DNS server."),
   [DiscoveredHostReverseDnsStatus.Failed]:
-    "Reverse DNS: the lookup failed on the probe.",
+    translationKey("Reverse DNS: the lookup failed on the probe."),
   [DiscoveredHostReverseDnsStatus.SkippedTimeBudget]:
-    "Reverse DNS: not looked up. The scan ran out of time for name lookups before reaching this address.",
+    translationKey("Reverse DNS: not looked up. The scan ran out of time for name lookups before reaching this address."),
   [DiscoveredHostReverseDnsStatus.SkippedNoResolver]:
-    "Reverse DNS: not looked up. The probe's DNS server was not answering, so it stopped asking.",
+    translationKey("Reverse DNS: not looked up. The probe's DNS server was not answering, so it stopped asking."),
 };
 
 /*
@@ -119,37 +126,37 @@ const REVERSE_DNS_SENTENCES: Record<DiscoveredHostReverseDnsStatus, string> = {
  * so this claims neither.
  */
 export const REVERSE_DNS_NOT_RECORDED_SENTENCE: string =
-  "Reverse DNS: no name was recorded for this address.";
+  translationKey("Reverse DNS: no name was recorded for this address.");
 
 const NETBIOS_SENTENCES: Record<DiscoveredHostNetbiosStatus, string> = {
   [DiscoveredHostNetbiosStatus.NoReply]:
-    "NetBIOS: no reply on UDP 137, which is usual for devices that are not Windows, or when a firewall blocks it.",
+    translationKey("NetBIOS: no reply on UDP 137, which is usual for devices that are not Windows, or when a firewall blocks it."),
   [DiscoveredHostNetbiosStatus.NoUsableName]:
-    "NetBIOS: the device replied, but reported no usable name.",
+    translationKey("NetBIOS: the device replied, but reported no usable name."),
   [DiscoveredHostNetbiosStatus.SendFailed]:
-    "NetBIOS: the query could not be sent from the probe.",
+    translationKey("NetBIOS: the query could not be sent from the probe."),
   [DiscoveredHostNetbiosStatus.Skipped]:
-    "NetBIOS: not asked. The lookup stopped before reaching this address.",
+    translationKey("NetBIOS: not asked. The lookup stopped before reaching this address."),
   [DiscoveredHostNetbiosStatus.SkippedHostCap]:
-    "NetBIOS: not asked. The scan reached the probe's NetBIOS host limit.",
+    translationKey("NetBIOS: not asked. The scan reached the probe's NetBIOS host limit."),
   [DiscoveredHostNetbiosStatus.SkippedIneligibleAddress]:
-    "NetBIOS: not asked. Only private addresses are asked.",
+    translationKey("NetBIOS: not asked. Only private addresses are asked."),
   [DiscoveredHostNetbiosStatus.SkippedGlobalProbe]:
-    "NetBIOS: not asked. This scan ran on a global probe, and global probes never send NetBIOS queries.",
+    translationKey("NetBIOS: not asked. This scan ran on a global probe, and global probes never send NetBIOS queries."),
 };
 
-export const NETBIOS_OFF_SENTENCE: string = "NetBIOS: off for this scan.";
+export const NETBIOS_OFF_SENTENCE: string = translationKey("NetBIOS: off for this scan.");
 
 // NetBIOS was on, and yet the row carries no code: an older probe's row.
 export const NETBIOS_NOT_RECORDED_SENTENCE: string =
-  "NetBIOS: no name was recorded.";
+  translationKey("NetBIOS: no name was recorded.");
 
 export const SNMP_NOT_CHECKED_SENTENCE: string =
-  "SNMP: not checked by this scan.";
+  translationKey("SNMP: not checked by this scan.");
 export const SNMP_NO_ANSWER_SENTENCE: string =
-  "SNMP: no answer with this scan's credentials.";
+  translationKey("SNMP: no answer with this scan's credentials.");
 export const SNMP_NO_SYSNAME_SENTENCE: string =
-  "SNMP: the device answered, but reported no name (sysName).";
+  translationKey("SNMP: the device answered, but reported no name (sysName).");
 /*
  * The device answered with a sysName the naming rule does not take as a name
  * (OneUptime issue #4518): a placeholder such as "localhost", an IP address,
@@ -157,7 +164,7 @@ export const SNMP_NO_SYSNAME_SENTENCE: string =
  * for the reason the header gives.
  */
 export const SNMP_UNUSABLE_SYSNAME_SENTENCE: string =
-  "SNMP: the device answered, but the name it reported (sysName) is not usable as a name, such as localhost or an IP address.";
+  translationKey("SNMP: the device answered, but the name it reported (sysName) is not usable as a name, such as localhost or an IP address.");
 
 /*
  * The one piece of advice that fits the reverse-DNS code best, when any
@@ -173,9 +180,9 @@ export const SNMP_UNUSABLE_SYSNAME_SENTENCE: string =
  * 19.1 have nslookup instead, which the docs say (probe/custom-probe).
  */
 export const NO_RECORD_TIP: string =
-  "The probe uses its own DNS server, which may not be the one you asked. Run oneuptime lookup on this address inside the probe's container or pod to compare.";
+  translationKey("The probe uses its own DNS server, which may not be the one you asked. Run oneuptime lookup on this address inside the probe's container or pod to compare.");
 export const TRANSIENT_FAILURE_TIP: string =
-  "Rescan to try again. If it keeps happening, check the DNS servers the probe uses, inside its container or pod.";
+  translationKey("Rescan to try again. If it keeps happening, check the DNS servers the probe uses, inside its container or pod.");
 
 /*
  * Offered when the scan left one or both of the ways of asking the DEVICE for
@@ -187,11 +194,11 @@ export const TRANSIENT_FAILURE_TIP: string =
  * would query at all (isNetbiosQueryableIPv4Address).
  */
 export const ASK_THE_DEVICE_TIP: string =
-  "Checking SNMP, or NetBIOS lookup for Windows hosts, asks the device for its own name.";
+  translationKey("Checking SNMP, or NetBIOS lookup for Windows hosts, asks the device for its own name.");
 export const ASK_THE_DEVICE_SNMP_TIP: string =
-  "Checking SNMP asks the device for its own name.";
+  translationKey("Checking SNMP asks the device for its own name.");
 export const ASK_THE_DEVICE_NETBIOS_TIP: string =
-  "NetBIOS lookup asks Windows hosts for their own name.";
+  translationKey("NetBIOS lookup asks Windows hosts for their own name.");
 
 /*
  * The codes that get TRANSIENT_FAILURE_TIP: the lookup failed rather than
@@ -306,9 +313,25 @@ function describeNetbios(data: {
   return NETBIOS_NOT_RECORDED_SENTENCE;
 }
 
+// The label and the sentences beside an unnamed host, in the reader's words.
+function inReadersWords(
+  translator: Translator,
+  label: string,
+  sentences: ReadonlyArray<string>,
+): DiscoveredHostNamingExplanation {
+  return {
+    label: translator.translateText(label) || label,
+    text: joinSentences(
+      sentences.map((sentence: string): string => {
+        return translator.translateText(sentence) || sentence;
+      }),
+    ),
+  };
+}
+
 /**
  * Why this discovered host has no name, or undefined when it has one (or has
- * no address, which its row already explains).
+ * no address, which its row already explains). `translator` is the reader's.
  *
  * `isGlobalProbe` is whether the scan's probe is a global one, when the
  * caller knows. It matters only for rows that carry no NetBIOS code, and for
@@ -318,6 +341,7 @@ export function explainUnnamedDiscoveredHost(data: {
   host: DiscoveredNetworkDevice | null | undefined;
   scan?: DiscoveredHostNamingScan | null | undefined;
   isGlobalProbe?: boolean | undefined;
+  translator: Translator;
 }): DiscoveredHostNamingExplanation | undefined {
   const host: DiscoveredNetworkDevice | null | undefined = data.host;
 
@@ -355,14 +379,15 @@ export function explainUnnamedDiscoveredHost(data: {
    */
   if (!dnsHostnameStatus && !netbiosNameStatus) {
     if (data.scan?.status === DiscoveryScanStatus.InProgress) {
-      return {
-        label: NOT_YET_NAMED_HOST_LABEL,
-        text: IN_PROGRESS_EXPLANATION,
-      };
+      return inReadersWords(data.translator, NOT_YET_NAMED_HOST_LABEL, [
+        IN_PROGRESS_EXPLANATION,
+      ]);
     }
 
     if (data.scan?.status === DiscoveryScanStatus.Failed) {
-      return { label: UNNAMED_HOST_LABEL, text: FAILED_SCAN_EXPLANATION };
+      return inReadersWords(data.translator, UNNAMED_HOST_LABEL, [
+        FAILED_SCAN_EXPLANATION,
+      ]);
     }
   }
 
@@ -440,7 +465,7 @@ export function explainUnnamedDiscoveredHost(data: {
     sentences.push(ASK_THE_DEVICE_NETBIOS_TIP);
   }
 
-  return { label: UNNAMED_HOST_LABEL, text: sentences.join(" ") };
+  return inReadersWords(data.translator, UNNAMED_HOST_LABEL, sentences);
 }
 
 export default explainUnnamedDiscoveredHost;
