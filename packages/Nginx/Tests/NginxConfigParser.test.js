@@ -27,12 +27,15 @@ const {
   hasDirective,
   locationRegexSource,
   resolveLocation,
+  resolveNestedLocation,
 } = require("./NginxConfigParser");
 
 test("stripComments removes trailing and whole-line comments", () => {
-  const source = ["# a whole line", "gzip on; # why", "keepalive_timeout 65;"].join(
-    "\n",
-  );
+  const source = [
+    "# a whole line",
+    "gzip on; # why",
+    "keepalive_timeout 65;",
+  ].join("\n");
 
   assert.deepEqual(stripComments(source).split("\n"), [
     "",
@@ -44,7 +47,10 @@ test("stripComments removes trailing and whole-line comments", () => {
 test("stripComments keeps line numbering, so block boundaries do not shift", () => {
   const source = "# one\n# two\nserver {\n}\n";
 
-  assert.equal(stripComments(source).split("\n").length, source.split("\n").length);
+  assert.equal(
+    stripComments(source).split("\n").length,
+    source.split("\n").length,
+  );
 });
 
 test("getDirectives normalises whitespace", () => {
@@ -162,7 +168,10 @@ test("findBlocks refuses to guess at unbalanced braces", () => {
 
 test("locationRegexSource unwraps both the quoted and bare spellings", () => {
   assert.equal(locationRegexSource('~ "^/a/[A-Z]{2,}$"'), "^/a/[A-Z]{2,}$");
-  assert.equal(locationRegexSource("~* ^/(manifest\\.json)$"), "^/(manifest\\.json)$");
+  assert.equal(
+    locationRegexSource("~* ^/(manifest\\.json)$"),
+    "^/(manifest\\.json)$",
+  );
   assert.equal(locationRegexSource("~ ^/api/"), "^/api/");
 });
 
@@ -183,12 +192,16 @@ test("resolveLocation lets a regex location win over a longer prefix", () => {
   const locations = getLocationBlocks(getServerBlocks(source)[0].body);
 
   assert.equal(
-    resolveLocation(locations, "/dashboard/dist/chunk-ABCDEFGH.js").spec.startsWith(
-      "~",
-    ),
+    resolveLocation(
+      locations,
+      "/dashboard/dist/chunk-ABCDEFGH.js",
+    ).spec.startsWith("~"),
     true,
   );
-  assert.equal(resolveLocation(locations, "/dashboard/home").spec, "/dashboard");
+  assert.equal(
+    resolveLocation(locations, "/dashboard/home").spec,
+    "/dashboard",
+  );
 });
 
 test("resolveLocation picks the longest matching prefix", () => {
@@ -212,14 +225,21 @@ test("resolveLocation picks the longest matching prefix", () => {
     resolveLocation(locations, "/status-page-api/announcement").spec,
     "/status-page-api/",
   );
-  assert.equal(resolveLocation(locations, "/status-page/abc").spec, "/status-page");
+  assert.equal(
+    resolveLocation(locations, "/status-page/abc").spec,
+    "/status-page",
+  );
   assert.equal(resolveLocation(locations, "/anything-else").spec, "/");
 });
 
 test("resolveLocation returns null when nothing matches", () => {
-  const source = ["server {", "  location /only {", "    internal;", "  }", "}"].join(
-    "\n",
-  );
+  const source = [
+    "server {",
+    "  location /only {",
+    "    internal;",
+    "  }",
+    "}",
+  ].join("\n");
 
   const locations = getLocationBlocks(getServerBlocks(source)[0].body);
 
@@ -227,7 +247,10 @@ test("resolveLocation returns null when nothing matches", () => {
 });
 
 test("findBlocks is exported and reads an arbitrary block header", () => {
-  const blocks = findBlocks("upstream app {\n  server a:80;\n}\n", /^upstream\s+(\S+)\s*\{[^\S\n]*$/);
+  const blocks = findBlocks(
+    "upstream app {\n  server a:80;\n}\n",
+    /^upstream\s+(\S+)\s*\{[^\S\n]*$/,
+  );
 
   assert.equal(blocks.length, 1);
   assert.equal(blocks[0].spec, "app");
@@ -337,4 +360,83 @@ test("resolveLocation lets a ^~ prefix that is the longest match skip the regexe
   assert.equal(resolveLocation(locations, "/other/app.js").spec, "~ \\.js$");
   assert.equal(resolveLocation(locations, "/static/js/").spec, "/static/js/");
   assert.equal(resolveLocation(locations, "/static").spec, "/");
+});
+
+// Locations inside others, and a regex beside them that would match as well.
+const NESTED = [
+  "server {",
+  "  location /api {",
+  "    proxy_pass http://app;",
+  "",
+  "    location ~ ^/api/key/ {",
+  "      error_log /dev/null crit;",
+  "      proxy_pass http://app;",
+  "    }",
+  "",
+  "    client_max_body_size 50M;",
+  "  }",
+  "  location / {",
+  "    proxy_pass http://home;",
+  '    location ~ "^/l/[a-z]{3,}$" {',
+  "      proxy_pass http://links;",
+  "    }",
+  "  }",
+  "  location ~ ^/(assets|l|api/key)/ {",
+  "    proxy_pass http://assets;",
+  "    location ~ [.]map$ {",
+  "      proxy_pass http://maps;",
+  "    }",
+  "  }",
+  "}",
+].join("\n");
+
+test("getLocationBlocks keeps what is nested in a location apart from what stands in it", () => {
+  const locations = getLocationBlocks(getServerBlocks(NESTED)[0].body);
+
+  assert.deepEqual(
+    locations.map(({ spec, nested }) => {
+      return [
+        spec,
+        ...nested.map((location) => {
+          return location.spec;
+        }),
+      ];
+    }),
+    [
+      ["/api", "~ ^/api/key/"],
+      ["/", '~ "^/l/[a-z]{3,}$"'],
+      ["~ ^/(assets|l|api/key)/", "~ [.]map$"],
+    ],
+  );
+
+  const [api] = locations;
+
+  assert.equal(hasDirective(api.nested[0].body, "error_log"), true);
+  assert.equal(hasDirective(api.body, "error_log"), false);
+  assert.deepEqual(getDirectives(api.body, "proxy_pass"), [
+    "proxy_pass http://app;",
+  ]);
+  // What follows the nested one is still the outer one's.
+  assert.equal(hasDirective(api.body, "client_max_body_size"), true);
+});
+
+test("resolveNestedLocation takes a URI where nginx does", () => {
+  const locations = getLocationBlocks(getServerBlocks(NESTED)[0].body);
+
+  for (const [uri, spec] of [
+    // In the longest prefix, before the regex beside it.
+    ["/api/key/1", "~ ^/api/key/"],
+    ["/l/abc", '~ "^/l/[a-z]{3,}$"'],
+    // None in there takes it: the regex beside it, and what is in that.
+    ["/l/a", "~ ^/(assets|l|api/key)/"],
+    ["/assets/a.js", "~ ^/(assets|l|api/key)/"],
+    ["/assets/a.map", "~ [.]map$"],
+    // Neither: the prefix itself.
+    ["/api/other", "/api"],
+    ["/other", "/"],
+  ]) {
+    assert.equal(resolveNestedLocation(locations, uri).spec, spec, uri);
+  }
+
+  assert.equal(resolveNestedLocation([], "/other"), null);
 });
