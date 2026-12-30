@@ -191,15 +191,15 @@ const ConversationComposer: FunctionComponent<ComponentProps> = (
         A keyboard hint is no use on a phone. The keys keep their names in
         every language; the sentence around them is translated whole.
       */}
-      <p className="mt-2 text-[11px] leading-4 text-gray-400 max-sm:hidden">
+      <p className="mt-2 text-xs text-gray-500 max-sm:hidden">
         <TranslatedSentence
           template="{{enter}} to send · {{shiftEnter}} for a new line"
           slots={{
             enter: (
-              <kbd className="font-sans font-medium text-gray-500">Enter</kbd>
+              <kbd className="font-sans font-medium text-gray-600">Enter</kbd>
             ),
             shiftEnter: (
-              <kbd className="font-sans font-medium text-gray-500">
+              <kbd className="font-sans font-medium text-gray-600">
                 Shift + Enter
               </kbd>
             ),

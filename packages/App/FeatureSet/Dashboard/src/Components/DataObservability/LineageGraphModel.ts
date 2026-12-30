@@ -53,7 +53,7 @@ export const LINEAGE_CARD_HEIGHT: number = 84;
 export const LINEAGE_COLUMN_GAP: number = 96;
 export const LINEAGE_EDGE_LABEL_MAX_WIDTH: number = LINEAGE_COLUMN_GAP - 12;
 // The tallest an arrow's label is: a pipeline's name with Cause, or Consequence, under it - never both.
-export const LINEAGE_EDGE_LABEL_MAX_HEIGHT: number = 32;
+export const LINEAGE_EDGE_LABEL_MAX_HEIGHT: number = 36;
 // How far over a level arrow its label sits: clear of the arrow's halo.
 export const LINEAGE_EDGE_LABEL_CLEARANCE: number = 6;
 export const LINEAGE_ROW_GAP: number = 16;
