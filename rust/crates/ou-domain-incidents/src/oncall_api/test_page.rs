@@ -10,6 +10,7 @@ use crate::escalation::{
 use crate::fire_drill::{fire_drill_failure_record, fire_drill_policy_too_soon_message};
 use crate::state::DispatchPageOutcome;
 use ou_db_pg::{find_table, DbError};
+use ou_notifications::test_send_limit::count_tests;
 use request::{person_sent, policy_sent, TestedPage};
 use serde_json::Map;
 
@@ -52,25 +53,33 @@ struct TestPageLimitKey<'a> {
     too_soon_message: &'a str,
 }
 
-/// Claims the window of each of `keys` and as many of the test pages that the project may send this
-/// hour, all of them or none (Node's `OnCallTestPageService.claimLimitsOfEach`, #16604). Where the
+/// Who sends test pages, and in which project.
+struct TestPageSender<'a> {
+    project_id: &'a str,
+    user_id: &'a str,
+}
+
+/// Claims the window of each of `keys`, and counts as many test pages as sent by `sender` and by
+/// their project this hour (Node's `OnCallTestPageService.claimLimitsOfEach`, #16604; the
+/// sender's own, #14381). All of them may go out or none: then no window stays claimed. Where the
 /// shared cache cannot be asked, no test page goes out.
 async fn claim_test_page_limits(
     state: &IncidentsDomainState,
-    project_id: &str,
+    sender: &TestPageSender<'_>,
     keys: &[TestPageLimitKey<'_>],
     now: DateTime<Utc>,
 ) -> Result<(), DomainError> {
-    let refusal = |why: &str| DomainError::TooManyRequests(why.to_string());
-    let cache = (state.atomic_cache_backend())
-        .ok_or_else(|| refusal(ON_CALL_TEST_PAGE_LIMIT_UNREADABLE_MESSAGE))?;
+    let project_id = sender.project_id;
+    let cache = state.atomic_cache_backend().ok_or_else(|| {
+        DomainError::TooManyRequests(ON_CALL_TEST_PAGE_LIMIT_UNREADABLE_MESSAGE.to_string())
+    })?;
     let mut windows: Vec<(String, String)> = Vec::with_capacity(keys.len());
-    let refused = match claim_each(cache.as_ref(), project_id, keys, now, &mut windows).await {
+    let refused = match claim_each(cache.as_ref(), sender, keys, now, &mut windows).await {
         Ok(None) => return Ok(()),
         Ok(Some(why)) => why,
         Err(error) => {
             tracing::error!(project_id, %error, "Could not read how often test pages are sent");
-            ON_CALL_TEST_PAGE_LIMIT_UNREADABLE_MESSAGE
+            ON_CALL_TEST_PAGE_LIMIT_UNREADABLE_MESSAGE.to_string()
         }
     };
     for (window, token) in &windows {
@@ -78,19 +87,19 @@ async fn claim_test_page_limits(
             tracing::error!(window, %error, "Could not hand back the window of a test page");
         }
     }
-    Err(refusal(refused))
+    Err(DomainError::TooManyRequests(refused))
 }
 
 /// Claims what [`claim_test_page_limits`] does, and notes in `windows` each window that it asks for
 /// and the token that it holds it by. The words that refuse the test pages, if they may not go out.
-async fn claim_each<'a>(
+async fn claim_each(
     cache: &dyn ou_cache::AtomicCacheBackend,
-    project_id: &str,
-    keys: &[TestPageLimitKey<'a>],
+    sender: &TestPageSender<'_>,
+    keys: &[TestPageLimitKey<'_>],
     now: DateTime<Utc>,
     windows: &mut Vec<(String, String)>,
-) -> Result<Option<&'a str>, ou_cache::CacheError> {
-    let project = project_id.to_lowercase();
+) -> Result<Option<String>, ou_cache::CacheError> {
+    let project = sender.project_id.to_lowercase();
     for key in keys {
         let window = format!("{}-{project}:{}", key.namespace, key.id.to_lowercase());
         if windows.iter().any(|(claimed, _)| *claimed == window) {
@@ -100,22 +109,29 @@ async fn claim_each<'a>(
         windows.push((window.clone(), token.clone()));
         let interval = StdDuration::from_secs(key.interval_secs);
         if !cache.set_if_absent(&window, token, interval).await? {
-            return Ok(Some(key.too_soon_message));
+            return Ok(Some(key.too_soon_message.to_string()));
         }
     }
     if windows.is_empty() {
         return Ok(None);
     }
+    // The sender's own first: one person who goes on past it does not use up the project's. What
+    // the project's refuses stays counted as theirs until the next hour, which begins both anew.
+    let tests = windows.len() as u64;
+    let too_many = count_tests(cache, sender.user_id, tests, now).await?;
+    if too_many.is_some() {
+        return Ok(too_many);
+    }
     let hour = now.timestamp().div_euclid(PROJECT_LIMIT_WINDOW_SECS as i64);
     let counted = cache
         .increment_if_below(
             &format!("{PROJECT_LIMIT_NAMESPACE}-{project}:{hour}"),
-            windows.len() as u64,
+            tests,
             PROJECT_LIMIT_PER_HOUR,
             StdDuration::from_secs(PROJECT_LIMIT_WINDOW_SECS),
         )
         .await?;
-    Ok((counted.is_none()).then_some(ON_CALL_TEST_PAGE_PROJECT_LIMIT_MESSAGE))
+    Ok((counted.is_none()).then(|| ON_CALL_TEST_PAGE_PROJECT_LIMIT_MESSAGE.to_string()))
 }
 
 /// Ensures `target_uid` is an accepted member of `project_id`
@@ -264,7 +280,10 @@ pub(super) async fn test_page_person(
     let now = state.clock.now();
     claim_test_page_limits(
         &state,
-        &project_id,
+        &TestPageSender {
+            project_id: &project_id,
+            user_id: &caller_id,
+        },
         &[TestPageLimitKey {
             namespace: PERSON_LIMIT_NAMESPACE,
             id: &target_uid,
@@ -429,7 +448,10 @@ pub(super) async fn test_page_policy(
     let tested = TestedPage::read(&state, &project_id, &body).await?;
     claim_test_page_limits(
         &state,
-        &project_id,
+        &TestPageSender {
+            project_id: &project_id,
+            user_id: &caller_id,
+        },
         &[TestPageLimitKey {
             namespace: POLICY_LIMIT_NAMESPACE,
             id: &pol.id,
@@ -686,7 +708,11 @@ pub(super) async fn fire_drill_start(
             too_soon_message,
         })
         .collect();
-    claim_test_page_limits(&state, &project_id, &limit_keys, state.clock.now()).await?;
+    let sender = TestPageSender {
+        project_id: &project_id,
+        user_id: &caller_id,
+    };
+    claim_test_page_limits(&state, &sender, &limit_keys, state.clock.now()).await?;
 
     let mut exec_ids = Vec::with_capacity(policies.len());
     let mut runs = Vec::with_capacity(policies.len());

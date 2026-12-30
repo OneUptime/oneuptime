@@ -20,7 +20,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use ou_base_api::AuthResolver;
-use ou_cache::{AtomicCacheBackend, CacheBackend};
+use ou_cache::{AtomicCacheBackend, CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::PgService;
@@ -111,6 +111,9 @@ use messaging_handlers::{
     handle_telegram_test, handle_telegram_verify_bot, handle_telegram_webhook,
     handle_telegram_webhook_info, handle_whatsapp_webhook_event, handle_whatsapp_webhook_verify,
 };
+
+/// How many people's tests are counted at a time by a router that shares no cache with others.
+const PEOPLE_COUNTED_IN_PROCESS: u64 = 10_000;
 
 /// Shared state backing all notification HTTP routers.
 pub struct NotificationRouterState {
@@ -254,6 +257,10 @@ pub struct NotificationRouterState {
     /// Which messages are being saved as notes right now, so that two people reacting to one at
     /// once save it once: all the servers of an installation share it.
     pub note_claims: Option<Arc<dyn AtomicCacheBackend>>,
+    /// Where the test SMS messages and calls that one person sends are counted, with the test pages
+    /// that the on-call routes count (`crate::test_send_limit`): in the process, or in the cache that
+    /// the servers share.
+    pub test_send_counts: Arc<dyn AtomicCacheBackend>,
     /// The calls Azure said were answered, each spoken to once.
     pub answered_azure_calls: SeenDeliveries,
     /// The events the email providers sent, each recorded once.
@@ -399,6 +406,7 @@ impl NotificationRouterState {
             seen_teams_messages: SeenDeliveries::default(),
             seen_slack_events: SeenDeliveries::default(),
             note_claims: None,
+            test_send_counts: Arc::new(LocalCacheBackend::new(PEOPLE_COUNTED_IN_PROCESS)),
             answered_azure_calls: SeenDeliveries::default(),
             seen_email_events: SeenDeliveries::default(),
             webhook_ssrf_policy: crate::custom_channel::webhook_ssrf_policy_from_process_env(),
