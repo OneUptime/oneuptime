@@ -22,6 +22,10 @@ import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
  *     (#13560), where it is fixed a link away, and a long word (a
  *     migration's name) broken inside the card on a phone, not run out of
  *     it;
+ *   - what the doctor in the cluster could not check, one by one, with why
+ *     and How to fix, under what it found (#22232), a namespace with a long
+ *     name broken inside its row on a phone, its English read from the left
+ *     in Persian, and never "Everything looks right." beside it;
  *   - the doctor's command at the page's foot, one box with a copy button;
  *   - a read that failed: what failed in the band's headline, said once,
  *     the server's reference with its copy button at the start of the lines
@@ -80,6 +84,8 @@ const WORDS: {
   openLogLines: string;
   serverDown: string;
   howToFix: string;
+  skipped: string;
+  skippedNothingFound: string;
   diagnostics: string;
 } = {
   title: "What needs attention",
@@ -95,9 +101,39 @@ const WORDS: {
   serverDown: "The OneUptime server did not answer.",
   // A finding's fold, where its fix, its guide and its links are (#13560).
   howToFix: "How to fix",
+  // How many checks the doctor left out, over them (#22232).
+  skipped: "{{count}} checks could not run.",
+  skippedNothingFound:
+    "Nothing wrong found, but {{count}} checks could not run.",
   // The side menu's folded section of tools for digging deeper (#13562).
   diagnostics: "Diagnostics",
 };
+
+/*
+ * What the fixture's doctor could not check, in its own words, which are
+ * English in every language, to the full stop the page ends them with.
+ */
+const NAMESPACE: string = "acme-commerce-observability-production-eu-central-1";
+const SKIPPED: Array<{ sentence: RegExp; asked: string }> = [
+  {
+    sentence: new RegExp(
+      `^Kubernetes does not let the doctor list events in namespace ${NAMESPACE}, so these were not checked: the namespace's recent warning events\\.$`,
+    ),
+    asked: "list events",
+  },
+  {
+    sentence: new RegExp(
+      `^Kubernetes does not let the doctor list PersistentVolumeClaims in namespace ${NAMESPACE}, so these were not checked: whether every PersistentVolumeClaim is bound\\.$`,
+    ),
+    asked: "list persistentvolumeclaims",
+  },
+  {
+    sentence: new RegExp(
+      `^Kubernetes does not let the doctor list HorizontalPodAutoscalers in namespace ${NAMESPACE} \\(Error from server \\(Forbidden\\): .+\\), so these were not checked: the HorizontalPodAutoscalers\\.$`,
+    ),
+    asked: "list horizontalpodautoscalers.autoscaling",
+  },
+];
 
 type Words = Record<string, unknown>;
 
@@ -168,7 +204,14 @@ async function recordOf(page: Page): Promise<FixtureRecord> {
 async function open(
   page: Page,
   options: {
-    scene?: "attention" | "all-right" | "reference" | "down" | undefined;
+    scene?:
+      | "attention"
+      | "all-right"
+      | "reference"
+      | "down"
+      | "doctor"
+      | "left-out"
+      | undefined;
     lang?: "de" | "fa" | undefined;
     theme?: "dark" | undefined;
     size?: { width: number; height: number } | undefined;
@@ -259,6 +302,40 @@ async function linesOf(locator: Locator): Promise<number> {
 
     return tops.size;
   });
+}
+
+// The rows of the checks the doctor could not make, each saying which and why.
+async function expectSkippedRows(view: Locator): Promise<Locator> {
+  const rows: Locator = view.getByTestId(
+    "installation-health-host-check-skipped",
+  );
+
+  await expect(rows).toHaveCount(SKIPPED.length);
+
+  for (const [index, skipped] of SKIPPED.entries()) {
+    const row: Locator = rows.nth(index);
+    const words: Locator = row.getByTestId(
+      "installation-health-host-check-skipped-words",
+    );
+
+    await expect(words).toHaveText(skipped.sentence);
+    await expectInside(words, row);
+  }
+
+  return rows;
+}
+
+// Text that breaks where it must, rather than run out of the box it is in.
+async function expectInside(text: Locator, box: Locator): Promise<void> {
+  const [inner, outer] = await boxesInOneFrame([text, box]);
+
+  expect(inner!.x).toBeGreaterThanOrEqual(outer!.x);
+  expect(inner!.x + inner!.width).toBeLessThanOrEqual(outer!.x + outer!.width);
+  expect(
+    await text.evaluate((element: Element): number => {
+      return element.scrollWidth - element.clientWidth;
+    }),
+  ).toBeLessThanOrEqual(0);
 }
 
 test.describe("Admin > OneUptime Health: What needs attention", () => {
@@ -631,6 +708,154 @@ test.describe("Admin > OneUptime Health: What needs attention", () => {
       card.getByTestId("error-where-to-look-command").locator("code"),
     ).toHaveText("npm run doctor");
     await shoot(page, "down-1280-dark");
+  });
+
+  test("what the doctor in the cluster could not check is said one by one under what it found, with why and how to let it, at a laptop's and a phone's width, light and dark", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    for (const size of [LAPTOP, PHONE]) {
+      for (const theme of [undefined, "dark" as const]) {
+        const at: string = `${size.width}${theme ? "-dark" : ""}`;
+        const card: Locator = await open(page, {
+          scene: "doctor",
+          size,
+          theme,
+        });
+        const cluster: Locator = card.getByTestId(
+          "installation-health-host-checks-cluster",
+        );
+        const line: Locator = cluster.getByTestId(
+          "installation-health-host-checks-skipped",
+        );
+        const rows: Locator = await expectSkippedRows(cluster);
+
+        await expect(line).toHaveText(WORDS.skipped.replace("{{count}}", "3"));
+
+        // What was found, then how many checks were left out, then each.
+        const drawn: Array<FrameBox | null> = await boxesInOneFrame([
+          cluster.locator('[data-level="fix"]'),
+          line,
+          ...SKIPPED.map((_: unknown, index: number): Locator => {
+            return rows.nth(index);
+          }),
+        ]);
+
+        for (let index: number = 1; index < drawn.length; index++) {
+          expect(
+            drawn[index - 1]!.y + drawn[index - 1]!.height,
+          ).toBeLessThanOrEqual(drawn[index]!.y + 1);
+        }
+
+        // Each has its own fix, with the command that asks about it.
+        for (const [index, skipped] of SKIPPED.entries()) {
+          const fold: Locator = await openFold(rows.nth(index));
+
+          await expect(fold).toHaveText(
+            new RegExp(
+              `^Run helm upgrade: .+ kubectl auth can-i ${skipped.asked} -n ${NAMESPACE} --as=system:serviceaccount:${NAMESPACE}:oneuptime-doctor$`,
+            ),
+          );
+          await expectInside(fold, rows.nth(index));
+        }
+
+        await expectNoSidewaysScroll(page, { message: `doctor, ${at}` });
+        await shoot(page, `doctor-${at}`);
+      }
+    }
+
+    await expectEverythingModelled(page);
+  });
+
+  test("a doctor that found nothing and left checks out never reads as all right", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    for (const size of [LAPTOP, PHONE]) {
+      const card: Locator = await open(page, { scene: "left-out", size });
+      const cluster: Locator = card.getByTestId(
+        "installation-health-host-checks-cluster",
+      );
+
+      await expectSkippedRows(cluster);
+      await expect(
+        cluster.getByTestId("installation-health-host-checks-skipped"),
+      ).toHaveText(WORDS.skippedNothingFound.replace("{{count}}", "3"));
+      await expect(
+        cluster.getByTestId("installation-health-host-checks-nothing-found"),
+      ).toHaveCount(0);
+
+      // The verdict counts them among the checks, and is not the green one.
+      await expect(
+        card.getByTestId("installation-health-all-right"),
+      ).toHaveCount(0);
+      await expect(
+        card.getByTestId("installation-health-unchecked-summary"),
+      ).toHaveText(
+        /^Nothing wrong found in \d+ of \d+ checks; 3 could not run\.$/,
+      );
+      await expect(
+        card.getByTestId("installation-health-verdict"),
+      ).toHaveAttribute("data-level", "warn");
+
+      // The first part under the verdict's band has no line over it.
+      expect(
+        await cluster.evaluate((element: Element): string => {
+          return window.getComputedStyle(element).borderTopWidth;
+        }),
+      ).toBe("0px");
+      await expectNoSidewaysScroll(page, {
+        message: `left out, ${size.width}`,
+      });
+      await shoot(page, `left-out-${size.width}`);
+    }
+
+    await expectEverythingModelled(page);
+  });
+
+  test("in Persian, what the doctor could not check is counted in Persian and read from the left in its own English, its fix too", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    for (const size of [LAPTOP, PHONE]) {
+      const card: Locator = await open(page, {
+        scene: "doctor",
+        lang: "fa",
+        size,
+      });
+      const cluster: Locator = card.getByTestId(
+        "installation-health-host-checks-cluster",
+      );
+
+      await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
+      expect(
+        await readText(
+          cluster.getByTestId("installation-health-host-checks-skipped"),
+        ),
+      ).toBe(adminWord("fa", WORDS.skipped).replace("{{count}}", "۳"));
+
+      const row: Locator = (await expectSkippedRows(cluster)).first();
+
+      await expect(
+        row.getByTestId("installation-health-host-check-skipped-words"),
+      ).toHaveAttribute("dir", "ltr");
+      await expect(
+        (await openFold(row, "fa")).getByText(/^Run helm upgrade: /),
+      ).toHaveAttribute("dir", "ltr");
+      // The fix of what it found is the doctor's English too, to its full stop.
+      await expect(
+        (await openFold(cluster.locator('[data-level="fix"]'), "fa")).getByText(
+          /^Raise the container's memory limit .+\.$/,
+        ),
+      ).toHaveAttribute("dir", "ltr");
+      await expectNoSidewaysScroll(page, {
+        message: `Persian doctor, ${size.width}`,
+      });
+      await shoot(page, `doctor-fa-${size.width}`);
+    }
   });
 
   for (const language of ["de", "fa"] as Array<"de" | "fa">) {

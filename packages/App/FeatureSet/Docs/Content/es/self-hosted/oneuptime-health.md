@@ -1364,7 +1364,7 @@ OneUptime se comprueba desde dentro, así que no puede ver un contenedor propio 
 
 ### Visto desde el host o el clúster
 
-Cada hallazgo da lo que encontró el doctor, y su solución. Cuando el doctor no pudo comprobar nada, ese es el hallazgo, con el motivo y lo que necesita. Ejecuta el doctor para ver cada uno completo:
+Cada hallazgo da lo que encontró el doctor, y su solución. Una comprobación que no se pudo ejecutar aparece debajo, con el motivo y lo que hay que hacer. Cuando el doctor no pudo comprobar nada, ese es el hallazgo, con el motivo y lo que necesita. Ejecuta el doctor para ver cada uno completo:
 
 :::tabs
 @tab Docker Compose

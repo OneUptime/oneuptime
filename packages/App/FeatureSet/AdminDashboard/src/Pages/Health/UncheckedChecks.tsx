@@ -1,4 +1,8 @@
+import FindingFold, { FINDING_ROW_COPY, FindingFix } from "./FindingFold";
 import IconProp from "Common/Types/Icon/IconProp";
+import HostChecksUtil, {
+  InstallationHealthSkippedCheck,
+} from "Common/Types/InstallationHealth/HostChecks";
 import {
   InstallationHealthAnswer,
   InstallationHealthFinding,
@@ -14,9 +18,15 @@ import {
   translationKey,
 } from "Common/Types/Translator";
 import Icon, { SizeProp } from "Common/UI/Components/Icon/Icon";
+import IsolatedLine from "Common/UI/Components/IsolatedText/IsolatedLine";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import React, { FunctionComponent, ReactElement } from "react";
+import React, {
+  FunctionComponent,
+  ReactElement,
+  ReactNode,
+  useId,
+} from "react";
 
 /*
  * THE CHECKS THAT COULD NOT RUN, ON "WHAT NEEDS ATTENTION" (#12759).
@@ -27,6 +37,9 @@ import React, { FunctionComponent, ReactElement } from "react";
  * findings, a row for each reason, naming its checks. With nothing found
  * and a check that could not run, the card never says everything looks
  * right: it says how many checks ran, and how many could not.
+ *
+ * The checks the scheduled doctor could not make (#22232) count as those
+ * do, and are listed under the doctor's view (HostChecksGroup), a row each.
  */
 
 export const UNCHECKED_COPY: { summary: PluralTemplate } = {
@@ -86,6 +99,16 @@ export const groupUnchecked: (
   return groups;
 };
 
+// How many checks could not run: the server's own, and the scheduled doctors' (#22232).
+export const countUnchecked: (answer: InstallationHealthAnswer) => number = (
+  answer: InstallationHealthAnswer,
+): number => {
+  return (
+    (answer.unchecked || []).length +
+    HostChecksUtil.countSkippedChecks(answer.hostChecks || [])
+  );
+};
+
 /*
  * In place of "Everything looks right.": how many checks ran and found
  * nothing, of how many, and how many could not run. The verdict's headline,
@@ -95,7 +118,7 @@ export const UncheckedSummary: FunctionComponent<{
   answer: InstallationHealthAnswer;
 }> = (props: { answer: InstallationHealthAnswer }): ReactElement => {
   const translator: Translator = useTranslator();
-  const uncheckedCount: number = (props.answer.unchecked || []).length;
+  const uncheckedCount: number = countUnchecked(props.answer);
   const checkedCount: number = props.answer.checked.length;
 
   return (
@@ -132,6 +155,26 @@ export const getUncheckedReaderValues: (
   return values;
 };
 
+// A row of the card's lists for what could not be checked: calm, and marked as no finding is.
+const UncheckedItem: FunctionComponent<{
+  dataTestId: string;
+  children: ReactNode;
+}> = (props: { dataTestId: string; children: ReactNode }): ReactElement => {
+  return (
+    <li
+      className="flex items-start gap-3 px-4 py-3"
+      data-testid={props.dataTestId}
+    >
+      <Icon
+        icon={IconProp.Info}
+        size={SizeProp.Regular}
+        className="mt-0.5 h-5 w-5 flex-shrink-0 text-gray-400"
+      />
+      <div className="min-w-0 flex-1 break-words text-sm">{props.children}</div>
+    </li>
+  );
+};
+
 // A row of checks that could not run for one reason: their names, then why.
 export const UncheckedRow: FunctionComponent<{
   entries: Array<InstallationHealthUnchecked>;
@@ -140,38 +183,61 @@ export const UncheckedRow: FunctionComponent<{
   const first: InstallationHealthUnchecked = props.entries[0]!;
 
   return (
-    <li
-      className="flex items-start gap-3 px-4 py-3"
-      data-testid={`installation-health-unchecked-${first.check}`}
-    >
-      <Icon
-        icon={IconProp.Info}
-        size={SizeProp.Regular}
-        className="mt-0.5 h-5 w-5 flex-shrink-0 text-gray-400"
-      />
-      <div className="min-w-0 flex-1 space-y-1 break-words text-sm">
-        <p
-          className="font-semibold text-gray-900"
-          data-testid="installation-health-unchecked-title"
-        >
-          {formatList(
-            props.entries.map((entry: InstallationHealthUnchecked): string => {
-              return translator.translateTemplate(entry.title);
-            }),
-            translator,
-          )}
-        </p>
-        <p
-          className="text-gray-700"
-          data-testid="installation-health-unchecked-words"
-        >
-          {translator.translateTemplate(
-            first.words,
-            getUncheckedReaderValues(first),
-          )}
-        </p>
+    <UncheckedItem dataTestId={`installation-health-unchecked-${first.check}`}>
+      <p
+        className="font-semibold text-gray-900"
+        data-testid="installation-health-unchecked-title"
+      >
+        {formatList(
+          props.entries.map((entry: InstallationHealthUnchecked): string => {
+            return translator.translateTemplate(entry.title);
+          }),
+          translator,
+        )}
+      </p>
+      <p
+        className="mt-1 text-gray-700"
+        data-testid="installation-health-unchecked-words"
+      >
+        {translator.translateTemplate(
+          first.words,
+          getUncheckedReaderValues(first),
+        )}
+      </p>
+    </UncheckedItem>
+  );
+};
+
+/*
+ * A row of a check the scheduled doctor could not make (#22232): what was
+ * not checked and why, in the report's own sentence, and how to let it run
+ * behind the control a finding's fix waits behind. The report is written in
+ * English, so on a page read from the right its words keep their own
+ * direction. A report without the sentence leaves the check's name.
+ */
+export const SkippedCheckRow: FunctionComponent<{
+  check: InstallationHealthSkippedCheck;
+}> = (props: { check: InstallationHealthSkippedCheck }): ReactElement => {
+  const wordsId: string = useId();
+
+  return (
+    <UncheckedItem dataTestId="installation-health-host-check-skipped">
+      <div id={wordsId}>
+        <IsolatedLine
+          as="p"
+          className="break-words text-gray-700"
+          text={props.check.title || props.check.name}
+          dataTestId="installation-health-host-check-skipped-words"
+        />
       </div>
-    </li>
+      {props.check.fix ? (
+        <FindingFold label={FINDING_ROW_COPY.howToFix} describedBy={wordsId}>
+          <FindingFix text={props.check.fix} />
+        </FindingFold>
+      ) : (
+        <></>
+      )}
+    </UncheckedItem>
   );
 };
 
