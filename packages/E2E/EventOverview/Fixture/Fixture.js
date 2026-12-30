@@ -658,6 +658,14 @@ const ownStatesMode = ["one", "many", "certificates", "german"].includes(
 )
   ? params.get("states")
   : "default";
+/*
+ * What a record's first state is called: "Created" in the tests, and
+ * "Identified" with ?states=new-project, as in a project whose states nobody
+ * renamed (project_defaults in the server). The docs' pictures ask for it: a
+ * reader compares them with a project of their own (#21832).
+ */
+const FIRST_STATE =
+  params.get("states") === "new-project" ? "Identified" : "Created";
 // ?labels=certificate: the records under test have the label those states are for.
 const isCertificateRecord = params.get("labels") === "certificate";
 const aiMode = params.get("ai") || "report";
@@ -1713,7 +1721,7 @@ function eventStates(modelType, prefixId) {
     modelType,
     prefixId,
     {
-      created: { name: "Created", color: "#ef4444", isCreatedState: true },
+      created: { name: FIRST_STATE, color: "#ef4444", isCreatedState: true },
       acknowledged: {
         name: "Acknowledged",
         color: "#f59e0b",
@@ -1994,7 +2002,7 @@ function defineIncident(spec) {
     });
   });
 
-  let created = `#### 🚨 Incident #${spec.number} Created:\n\n**${spec.title}**:\n\n${spec.description}\n\n🔴 **Incident State**: Created \n\n⚠️ **Severity**: ${spec.severity.name} \n\n`;
+  let created = `#### 🚨 Incident #${spec.number} Created:\n\n**${spec.title}**:\n\n${spec.description}\n\n🔴 **Incident State**: ${FIRST_STATE} \n\n⚠️ **Severity**: ${spec.severity.name} \n\n`;
   if ((spec.monitors || []).length > 0) {
     created += "🌎 **Resources Affected**:\n";
     for (const item of spec.monitors) {
@@ -2741,7 +2749,7 @@ function defineAlert(spec) {
   insert(AlertFeed, {
     alertId,
     alertFeedEventType: AlertFeedEventType.AlertCreated,
-    feedInfoInMarkdown: `#### 🔔 Alert #${spec.number} Created:\n\n**${spec.title}**:\n\n${spec.description}\n\n🔴 **Alert State**: Created \n\n⚠️ **Severity**: ${spec.severity.name} \n\n${spec.monitor ? `🌎 **Monitor**: [${spec.monitor.name}](${monitorLink(spec.monitor)})\n\n` : ""}`,
+    feedInfoInMarkdown: `#### 🔔 Alert #${spec.number} Created:\n\n**${spec.title}**:\n\n${spec.description}\n\n🔴 **Alert State**: ${FIRST_STATE} \n\n⚠️ **Severity**: ${spec.severity.name} \n\n${spec.monitor ? `🌎 **Monitor**: [${spec.monitor.name}](${monitorLink(spec.monitor)})\n\n` : ""}`,
     displayColor: new Color("#ef4444"),
     postedAt: spec.createdAt,
     createdAt: spec.createdAt,
