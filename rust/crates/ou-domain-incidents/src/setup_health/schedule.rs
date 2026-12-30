@@ -592,6 +592,7 @@ mod tests {
             on_call_duty_policy_schedule_id: None,
             starts_at: at(9, 0),
             ends_at: at(9, 0) + Duration::days(2),
+            cover_is_no_member: false,
         }];
         assert_eq!(
             schedule_reason_over_week(&inputs, &away, at(10, 0)),

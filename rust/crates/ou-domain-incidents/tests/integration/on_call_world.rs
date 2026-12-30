@@ -1072,6 +1072,7 @@ impl OnCallWorld {
             on_call_duty_policy_schedule_id: None,
             starts_at: Utc::now() - Duration::hours(1),
             ends_at: until,
+            cover_is_no_member: false,
         })
         .await
     }
@@ -1091,6 +1092,7 @@ impl OnCallWorld {
             on_call_duty_policy_schedule_id: Some(schedule.to_string()),
             starts_at: Utc::now() - Duration::hours(1),
             ends_at: until,
+            cover_is_no_member: false,
         })
         .await
     }

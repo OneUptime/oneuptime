@@ -326,6 +326,7 @@ mod tests {
                 on_call_duty_policy_schedule_id: schedule.map(str::to_string),
                 starts_at: day(0),
                 ends_at: day(365),
+                cover_is_no_member: false,
             },
         }
     }

@@ -29,6 +29,7 @@
 //! `joined_and_left` reads what somebody who joins the project or a team, or leaves one, is told;
 //! `rule_reach` reads whom an escalation rule pages now, and through which of its rows;
 //! `policy_rosters` keeps who is on call in a schedule, for the schedule and for each policy;
+//! `without_cover` finds whoever stays on call because their cover is no member of the project;
 //! `on_call_time` keeps how long people are on call.
 
 pub(crate) mod acknowledgement_clocks;
@@ -63,6 +64,7 @@ pub(crate) mod policy_notices;
 pub(crate) mod policy_rosters;
 pub(crate) mod resolved_shifts;
 pub(crate) mod rule_reach;
+mod without_cover;
 
 pub use jobs::register_executors;
 pub use run_message::RunMessageRefresher;
