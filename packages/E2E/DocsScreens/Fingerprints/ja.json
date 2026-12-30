@@ -149,7 +149,7 @@
       "button: テストをスキップ"
     ],
     "width": 784,
-    "height": 207
+    "height": 215
   },
   "website-down-summary": {
     "text": [
@@ -215,7 +215,7 @@
       "button: 再確認"
     ],
     "width": 784,
-    "height": 687
+    "height": 693
   },
   "paging-phone": {
     "text": [
@@ -246,8 +246,8 @@
       "button: 続行",
       "button: 再確認"
     ],
-    "width": 768,
-    "height": 590
+    "width": 784,
+    "height": 627
   },
   "paging-who-else": {
     "text": [
@@ -268,8 +268,8 @@
       "button: メールで招待",
       "button: 保存して続行"
     ],
-    "width": 768,
-    "height": 342
+    "width": 784,
+    "height": 359
   },
   "paging-no-answer": {
     "text": [
@@ -299,8 +299,8 @@
       "button: Grace Hopper を削除",
       "button: 保存して続行"
     ],
-    "width": 768,
-    "height": 510
+    "width": 784,
+    "height": 547
   },
   "paging-test": {
     "text": [
@@ -315,7 +315,7 @@
       "button: テストをスキップ"
     ],
     "width": 784,
-    "height": 207
+    "height": 215
   },
   "paging-summary": {
     "text": [
@@ -376,8 +376,8 @@
       "field checkbox: ",
       "button: ステータスページを作成"
     ],
-    "width": 768,
-    "height": 408
+    "width": 784,
+    "height": 445
   },
   "status-page-review": {
     "text": [
@@ -399,8 +399,8 @@
       "link: https://oneuptime.acme-commerce.example/status-page/90000000-0000-4000-8000-0000",
       "button: 問題なし"
     ],
-    "width": 768,
-    "height": 466
+    "width": 784,
+    "height": 479
   },
   "status-page-summary": {
     "text": [
@@ -667,6 +667,8 @@
       "インシデントのフィード",
       "このインシデントに起きたすべてのこと：ステータスの変更、メモ、所有者、送信されたすべての通知。",
       "アクション",
+      "非公開メモを書く…",
+      "公開メモを追加",
       "2026年9月14日月曜日",
       "今日",
       "BST",
@@ -677,7 +679,8 @@
       "19:09",
       "11 分前",
       "Maya Chen",
-      "Private note: Rolling checkout-api back to 2026.09.14-1 to restore DB_POOL_MAX=40. Watching p95 on the checkout dashboard.",
+      "posted private note for this Incident #1042:",
+      "Rolling checkout-api back to 2026.09.14-1 to restore DB_POOL_MAX=40. Watching p95 on the checkout dashboard.",
       "19:05",
       "15 分前",
       "Maya Chen",
@@ -688,11 +691,11 @@
       "changed Incident #1042 State to Acknowledged",
       "19:01",
       "19 分前",
-      "On Call Policy Started Executing: On Call Policy Checkout primary on-call started executing for Incident #1042. Users on call on this policy will now be notified.",
+      "On-call policy Checkout primary on-call started paging.",
       "Incident #1042 Created:",
       "Checkout API p95 latency above 2s:",
       "The API monitor for POST /api/checkout reported p95 latency of 2.4s for 3 consecutive checks from the eu-west-1 probe.",
-      "🔴 Incident State: Created",
+      "🔴 Incident State: Identified",
       "⚠️ Severity: SEV-2",
       "🌎 Resources Affected:",
       "Checkout API p95 latency",
@@ -702,31 +705,38 @@
       "heading: インシデントのフィード",
       "button: アクション",
       "button: その他のオプション",
+      "button: 非公開メモを書く…",
+      "button: 公開メモを追加",
       "heading: 2026年9月14日月曜日",
       "link: Incident #1042",
       "link: Incident #1042",
       "link: Incident #1042",
       "link: Incident #1042",
+      "link: Checkout primary on-call",
       "heading: Incident #1042 Created:",
       "link: Checkout API p95 latency",
       "link: Orders DB connection pool"
     ],
     "width": 576,
-    "height": 950
+    "height": 1073
   },
   "incident-resolve": {
     "text": [
-      "#1042",
-      "確認済み",
       "SEV-2",
-      "Checkout API p95 latency above 2s",
-      "解決",
-      "アップデートを投稿",
-      "Created",
-      "確認済み",
-      "解決済み",
       "継続時間",
       "19 分",
+      "解決",
+      "アップデートを投稿",
+      "原因特定",
+      "9月14日, 19:01 BST",
+      "eu-west-1 probe",
+      "影響の開始から 3 分",
+      "確認済み",
+      "19:04",
+      "SR",
+      "Sam Rivera",
+      "宣言から 3 分",
+      "解決済み",
       "インシデントコマンダー",
       "MC",
       "Maya Chen",
@@ -736,23 +746,17 @@
       "SR",
       "Sam Rivera",
       "追加",
-      "所有者を追加",
-      "モニター",
-      "Checkout API p95 latency",
-      "Orders DB connection pool"
+      "所有者を追加"
     ],
     "outline": [
       "button: 重大度を変更: SEV-2",
-      "heading: Checkout API p95 latency above 2s",
       "button: 解決",
       "button: アップデートを投稿",
       "button: Maya Chen の インシデントコマンダー を再割り当て",
-      "button: 追加 所有者を追加",
-      "link: Checkout API p95 latency",
-      "link: Orders DB connection pool"
+      "button: 追加 所有者を追加"
     ],
     "width": 876,
-    "height": 299
+    "height": 319
   },
   "vcenter-overview": {
     "text": [

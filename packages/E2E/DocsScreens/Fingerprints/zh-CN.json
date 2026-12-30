@@ -134,7 +134,7 @@
       "button: 保存并继续"
     ],
     "width": 784,
-    "height": 291
+    "height": 299
   },
   "website-down-test": {
     "text": [
@@ -149,7 +149,7 @@
       "button: 跳过测试"
     ],
     "width": 784,
-    "height": 207
+    "height": 195
   },
   "website-down-summary": {
     "text": [
@@ -214,8 +214,8 @@
       "button: 继续",
       "button: 重新检查"
     ],
-    "width": 768,
-    "height": 578
+    "width": 784,
+    "height": 613
   },
   "paging-phone": {
     "text": [
@@ -246,8 +246,8 @@
       "button: 继续",
       "button: 重新检查"
     ],
-    "width": 768,
-    "height": 550
+    "width": 784,
+    "height": 587
   },
   "paging-who-else": {
     "text": [
@@ -299,8 +299,8 @@
       "button: 移除 Grace Hopper",
       "button: 保存并继续"
     ],
-    "width": 768,
-    "height": 510
+    "width": 784,
+    "height": 547
   },
   "paging-test": {
     "text": [
@@ -315,7 +315,7 @@
       "button: 跳过测试"
     ],
     "width": 784,
-    "height": 187
+    "height": 195
   },
   "paging-summary": {
     "text": [
@@ -376,8 +376,8 @@
       "field checkbox: ",
       "button: 创建状态页"
     ],
-    "width": 768,
-    "height": 388
+    "width": 784,
+    "height": 425
   },
   "status-page-review": {
     "text": [
@@ -399,8 +399,8 @@
       "link: https://oneuptime.acme-commerce.example/status-page/90000000-0000-4000-8000-0000",
       "button: 看起来不错"
     ],
-    "width": 768,
-    "height": 466
+    "width": 784,
+    "height": 479
   },
   "status-page-summary": {
     "text": [
@@ -478,7 +478,7 @@
       "添加升级规则",
       "添加此策略的级别 2：呼叫谁，以及何时呼叫。",
       "通知",
-      "值班计划会通知当前值班的人；“轮换中的下一个人”会通知其后的人。团队会通知每位成员。",
+      "值班排班会通知当前值班的人；“轮换中的下一个人”会通知其后的人。团队会通知每位成员。",
       "添加响应人",
       "此规则决定呼叫谁。每个人通过哪种方式、在多久之后被联系，由其本人的 如何联系我 决定。",
       "呼叫延迟（分钟）",
@@ -667,6 +667,8 @@
       "事件信息流",
       "此事件发生过的一切：状态变化、备注、所有者以及发送的每条通知。",
       "操作",
+      "写一条私密备注…",
+      "添加公开备注",
       "2026年9月14日星期一",
       "今天",
       "BST",
@@ -677,7 +679,8 @@
       "19:09",
       "11分钟前",
       "Maya Chen",
-      "Private note: Rolling checkout-api back to 2026.09.14-1 to restore DB_POOL_MAX=40. Watching p95 on the checkout dashboard.",
+      "posted private note for this Incident #1042:",
+      "Rolling checkout-api back to 2026.09.14-1 to restore DB_POOL_MAX=40. Watching p95 on the checkout dashboard.",
       "19:05",
       "15分钟前",
       "Maya Chen",
@@ -688,11 +691,11 @@
       "changed Incident #1042 State to Acknowledged",
       "19:01",
       "19分钟前",
-      "On Call Policy Started Executing: On Call Policy Checkout primary on-call started executing for Incident #1042. Users on call on this policy will now be notified.",
+      "On-call policy Checkout primary on-call started paging.",
       "Incident #1042 Created:",
       "Checkout API p95 latency above 2s:",
       "The API monitor for POST /api/checkout reported p95 latency of 2.4s for 3 consecutive checks from the eu-west-1 probe.",
-      "🔴 Incident State: Created",
+      "🔴 Incident State: Identified",
       "⚠️ Severity: SEV-2",
       "🌎 Resources Affected:",
       "Checkout API p95 latency",
@@ -702,31 +705,38 @@
       "heading: 事件信息流",
       "button: 操作",
       "button: 更多选项",
+      "button: 写一条私密备注…",
+      "button: 添加公开备注",
       "heading: 2026年9月14日星期一",
       "link: Incident #1042",
       "link: Incident #1042",
       "link: Incident #1042",
       "link: Incident #1042",
+      "link: Checkout primary on-call",
       "heading: Incident #1042 Created:",
       "link: Checkout API p95 latency",
       "link: Orders DB connection pool"
     ],
     "width": 576,
-    "height": 927
+    "height": 1050
   },
   "incident-resolve": {
     "text": [
-      "#1042",
-      "已确认",
       "SEV-2",
-      "Checkout API p95 latency above 2s",
-      "解决",
-      "发布更新",
-      "Created",
-      "已确认",
-      "已解决",
       "已持续",
       "19分钟",
+      "解决",
+      "发布更新",
+      "已识别",
+      "9月14日, 19:01 BST",
+      "eu-west-1 probe",
+      "影响开始后 3分钟",
+      "已确认",
+      "19:04",
+      "SR",
+      "Sam Rivera",
+      "声明后 3分钟",
+      "已解决",
       "事件指挥官",
       "MC",
       "Maya Chen",
@@ -736,23 +746,17 @@
       "SR",
       "Sam Rivera",
       "添加",
-      "添加所有者",
-      "监视器",
-      "Checkout API p95 latency",
-      "Orders DB connection pool"
+      "添加所有者"
     ],
     "outline": [
       "button: 更改严重级别：SEV-2",
-      "heading: Checkout API p95 latency above 2s",
       "button: 解决",
       "button: 发布更新",
       "button: 重新分配 Maya Chen 的 事件指挥官",
-      "button: 添加 添加所有者",
-      "link: Checkout API p95 latency",
-      "link: Orders DB connection pool"
+      "button: 添加 添加所有者"
     ],
     "width": 876,
-    "height": 299
+    "height": 319
   },
   "vcenter-overview": {
     "text": [
