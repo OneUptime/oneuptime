@@ -1,7 +1,7 @@
 # The provider's runtime image: the provider binary, built for the image's
 # platform into bin/<os>_<arch>/ (Scripts/CrossplaneProvider/build-package.sh),
 # on a distroless base that has nothing else, run as a user that is not root.
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM gcr.io/distroless/static-debian13:nonroot
 
 # Links the package GHCR keeps to the repository it is made in, as the
 # repository's other images do.

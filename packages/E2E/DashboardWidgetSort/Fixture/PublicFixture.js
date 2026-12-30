@@ -13,6 +13,9 @@
  * DashboardWidgetSorts), whatever order the browser itself asked for - and
  * kept to the rows the route's policy keeps it to (POLICY_QUERY_BY_RESOURCE).
  *
+ * ?view=honeycomb draws the monitor list as a honeycomb, as it does the
+ * dashboard's inside OneUptime (AppFixture.js).
+ *
  * Everything the page asks for is recorded on window.__dashboardWidgetSortFixture:
  * every resource list request's body (resourceLists), and every request the
  * fixture does not answer (unexpected - the suite fails on any).
@@ -51,6 +54,9 @@ const record = {
 window.__dashboardWidgetSortFixture = record;
 
 const API_PREFIX = "/public-dashboard-api";
+
+const isHoneycomb =
+  new URLSearchParams(window.location.search).get("view") === "honeycomb";
 
 const ROWS_BY_RESOURCE = {
   monitor: () => monitors(),
@@ -159,7 +165,7 @@ const answer = async (route, dashboardId, rest, body) => {
           pageTitle: "Operations wall",
           pageDescription: "Monitors and pods",
           dashboardViewConfig: JSONFunctions.serialize(
-            buildConfig({ isPublic: true }),
+            buildConfig({ isPublic: true, isHoneycomb }),
           ),
         },
       };
