@@ -5,7 +5,7 @@
 //! `9d77202ce4e`).
 
 use crate::data_observability::asset_facts::read_data_asset_columns;
-use crate::data_observability::attention::late_by_seconds;
+use crate::data_observability::attention::needs_someone::late_if_due_by;
 use crate::data_observability::js::{clamp_utf16, js_trim, json_number};
 use crate::data_observability::personal_data_columns::data_type_of_column_name;
 use crate::data_observability::read_scope::{
@@ -585,17 +585,16 @@ pub async fn late_tables_of_ai_apps(
     now: DateTime<Utc>,
 ) -> Result<Vec<Value>, DbError> {
     let usages = sqlx::query(
-        r#"SELECT u."serviceName", a."_id", a."name", a."schemaName", a."assetKind",
-                  a."lastChangedAt", a."updateIntervalInSeconds"
+        r#"SELECT u."serviceName", a."_id", a."name", a."schemaName", a."lastChangedAt"
            FROM "DataAssetUsage" u
            INNER JOIN "DataAsset" a ON a."_id" = u."dataAssetId" AND a."deletedAt" IS NULL
            WHERE u."projectId" = $1 AND u."isAiApp" = true AND u."accessKind" = 'Read'
-             AND u."deletedAt" IS NULL AND a."isDropped" = false
-             AND a."lastCollectedAt" IS NOT NULL
+             AND u."deletedAt" IS NULL AND a."isDropped" = false AND a."lateAt" <= $2
            ORDER BY u."createdAt" DESC, u."_id" ASC
-           LIMIT $2"#,
+           LIMIT $3"#,
     )
     .bind(scope.project_id)
+    .bind(late_if_due_by(now))
     .bind(MAX_USAGES_READ)
     .fetch_all(pool)
     .await
@@ -604,11 +603,6 @@ pub async fn late_tables_of_ai_apps(
     for usage in &usages {
         let text = |column: &str| usage.try_get::<Option<String>, _>(column).map_err(db);
         let changed_at: Option<DateTime<Utc>> = usage.try_get("lastChangedAt").map_err(db)?;
-        let interval: Option<i32> = usage.try_get("updateIntervalInSeconds").map_err(db)?;
-        let kind = text("assetKind")?;
-        if late_by_seconds(kind.as_deref(), changed_at, interval.map(i64::from), now).is_none() {
-            continue;
-        }
         let id: Uuid = usage.try_get("_id").map_err(db)?;
         let name = text("name")?.unwrap_or_default();
         let table = match text("schemaName")?.filter(|schema| !schema.is_empty()) {

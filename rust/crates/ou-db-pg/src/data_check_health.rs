@@ -22,7 +22,7 @@
 use crate::service::found_out::{write_found, FoundRow};
 use chrono::{DateTime, Utc};
 use ou_runtime::job_failures::one_failed;
-use sqlx::{PgPool, Row};
+use sqlx::{AssertSqlSafe, PgPool, Row};
 use std::collections::{BTreeMap, HashSet};
 use uuid::Uuid;
 
@@ -230,9 +230,29 @@ pub async fn read_check_health_rows(
         .collect()
 }
 
-/// The monitors of `monitor_ids` with an alert of `project_id` open now that
-/// no one is kept from: not private, in a state that is not resolved by the
-/// project's rule (at or below its resolved state, or flagged resolved).
+/// The monitors with an alert of the project `$1` open now, of the alerts that what follows picks:
+/// in a state that is not resolved by the project's rule (at or below its resolved state, or
+/// flagged resolved).
+const MONITORS_WITH_OPEN_ALERTS: &str = r#"
+    WITH resolved AS (
+        SELECT MIN("order") AS min_order
+        FROM "AlertState"
+        WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "isResolvedState" = TRUE
+    )
+    SELECT DISTINCT alert_row."monitorId"
+    FROM "Alert" alert_row
+    JOIN "AlertState" state_row
+      ON state_row."_id" = alert_row."currentAlertStateId"
+     AND state_row."projectId" = $1
+     AND state_row."deletedAt" IS NULL
+    CROSS JOIN resolved
+    WHERE alert_row."projectId" = $1
+      AND alert_row."deletedAt" IS NULL
+      AND COALESCE(state_row."isResolvedState", FALSE) = FALSE
+      AND (resolved.min_order IS NULL OR state_row."order" < resolved.min_order)"#;
+
+/// The monitors of `monitor_ids` with an alert of `project_id` open now that no one is kept from:
+/// not private.
 pub async fn monitors_with_open_public_alerts(
     pool: &PgPool,
     project_id: Uuid,
@@ -241,31 +261,37 @@ pub async fn monitors_with_open_public_alerts(
     if monitor_ids.is_empty() {
         return Ok(HashSet::new());
     }
-    let rows: Vec<(Uuid,)> = sqlx::query_as(
-        r#"WITH resolved AS (
-               SELECT MIN("order") AS min_order
-               FROM "AlertState"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "isResolvedState" = TRUE
-           )
-           SELECT DISTINCT alert_row."monitorId"
-           FROM "Alert" alert_row
-           JOIN "AlertState" state_row
-             ON state_row."_id" = alert_row."currentAlertStateId"
-            AND state_row."projectId" = $1
-            AND state_row."deletedAt" IS NULL
-           CROSS JOIN resolved
-           WHERE alert_row."projectId" = $1
-             AND alert_row."monitorId" = ANY($2)
-             AND alert_row."deletedAt" IS NULL
-             AND (alert_row."isPrivate" IS NULL OR alert_row."isPrivate" = FALSE)
-             AND COALESCE(state_row."isResolvedState", FALSE) = FALSE
-             AND (resolved.min_order IS NULL OR state_row."order" < resolved.min_order)"#,
-    )
+    // Composed only of this file's constants: no value is spliced in.
+    let monitors: Vec<Uuid> = sqlx::query_scalar(AssertSqlSafe(format!(
+        r#"{MONITORS_WITH_OPEN_ALERTS}
+           AND alert_row."monitorId" = ANY($2) AND alert_row."isPrivate" IS NOT TRUE"#
+    )))
     .bind(project_id)
     .bind(monitor_ids)
     .fetch_all(pool)
     .await?;
-    Ok(rows.into_iter().map(|(id,)| id).collect())
+    Ok(monitors.into_iter().collect())
+}
+
+/// The monitors that checks alert through with a private alert of `project_id` open now. Such an
+/// alert does not count in the health a check keeps, so its check fails for those alone who may
+/// see it.
+pub async fn monitors_with_open_private_alerts(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<HashSet<Uuid>, sqlx::Error> {
+    // Composed only of this file's constants: no value is spliced in.
+    let monitors: Vec<Uuid> = sqlx::query_scalar(AssertSqlSafe(format!(
+        r#"{MONITORS_WITH_OPEN_ALERTS}
+           AND alert_row."isPrivate" = TRUE
+           AND EXISTS (SELECT 1 FROM "DataCheck" checked
+                       WHERE checked."monitorId" = alert_row."monitorId"
+                         AND checked."deletedAt" IS NULL)"#
+    )))
+    .bind(project_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(monitors.into_iter().collect())
 }
 
 /// The check `id` of `project_id`, for a write of how its run went. All of that moves with every

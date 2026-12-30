@@ -124,6 +124,7 @@ async fn watched(platform: &Platform, alert_is_private: bool) -> TestResult<Watc
             ),
         ])
         .await?;
+    platform.refresh_checks().await?;
     Ok(of)
 }
 
@@ -231,6 +232,21 @@ async fn a_private_alert_is_told_of_to_those_who_may_see_it_alone() -> TestResul
         !overview.to_string().contains("Orders have no customer"),
         "{overview}"
     );
+    // The check fails for the one, wherever they look, and passes for the other.
+    let (told_owner, told_member) = (platform.told(&owner).await?, platform.told(&member).await?);
+    let others = [
+        "Collection Failed",
+        "Pipeline Failed",
+        "Data Product Late",
+        "Table Late",
+        "Check Could Not Run",
+    ];
+    let mut every = others.to_vec();
+    every.insert(2, "Check Failing");
+    assert_eq!(kinds(&json!(told_owner)), every);
+    assert_eq!(told_owner[2]["name"], "orders_not_null");
+    assert_eq!(told_owner[2]["alert"]["number"], "ALT-7");
+    assert_eq!(kinds(&json!(told_member)), others);
     Ok(())
 }
 
@@ -339,14 +355,14 @@ async fn what_needs_someone_is_found_among_many_others() -> TestResult {
                SELECT 1, '{project}', named."name", named."name", 'Metrics', status."_id"
                FROM "MonitorStatus" status, (VALUES ('quiet'), ('busy')) AS named("name")"#,
             r#"INSERT INTO "DataCheck" ("version", "projectId", "dataStoreId", "dataAssetId", "name", "checkType",
-                                        "monitorId", "lastRunAt", "lastRunStatus")
+                                        "monitorId", "lastRunAt", "lastRunStatus", "health", "healthRank")
                SELECT 1, '{project}'::uuid, orders."dataStoreId", orders."_id", 'passes_' || n, 'Row Count',
-                      monitor."_id", now(), 'Ran'
+                      monitor."_id", now(), 'Ran', 'Passing', 2
                FROM "DataAsset" orders, "Monitor" monitor, generate_series(1, 5500) AS n
                WHERE orders."name" = 'orders' AND monitor."name" = 'quiet'
                UNION ALL
                SELECT 1, '{project}'::uuid, refunds."dataStoreId", refunds."_id", 'refunds_row_count', 'Row Count',
-                      monitor."_id", now(), 'Ran'
+                      monitor."_id", now(), 'Ran', 'Passing', 2
                FROM "DataAsset" refunds, "Monitor" monitor
                WHERE refunds."name" = 'refunds' AND monitor."name" = 'busy'"#,
             r#"INSERT INTO "Alert" ("version", "projectId", "title", "currentAlertStateId", "alertSeverityId",
@@ -364,17 +380,19 @@ async fn what_needs_someone_is_found_among_many_others() -> TestResult {
                FROM "Alert" alert, "DataAsset" orders
                WHERE alert."title" = 'Orders were late' AND orders."name" = 'orders'"#,
             r#"INSERT INTO "DataPipeline" ("version", "projectId", "jobNamespace", "jobName", "pipelineKey",
-                                           "lastRunState", "lastRunStartedAt", "expectedRunIntervalInSeconds")
-               SELECT 1, '{project}', 'airflow', 'on_time_' || n, 'airflow/on_time_' || n, 'COMPLETE', now(), 3600
+                                           "lastRunState", "lastRunStartedAt", "expectedRunIntervalInSeconds",
+                                           "lateAt")
+               SELECT 1, '{project}', 'airflow', 'on_time_' || n, 'airflow/on_time_' || n, 'COMPLETE', now(), 3600,
+                      now() + interval '2 hours'
                FROM generate_series(1, 5500) AS n"#,
         ])
         .await?;
+    platform.refresh_checks().await?;
 
-    let issues = platform.ask(&ada, "/issues", json!({})).await?;
-    let told: Vec<Value> = issues["items"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    let told: Vec<Value> = platform
+        .told(&ada)
+        .await?
+        .iter()
         .map(|item| json!([item["kind"], item["name"], item["alert"]["title"]]))
         .collect();
     let orders = "Orders have no customer";
@@ -387,7 +405,7 @@ async fn what_needs_someone_is_found_among_many_others() -> TestResult {
     ] {
         assert!(told.contains(&expected), "{expected}: {told:?}");
     }
-    assert_eq!(issues["count"], 7);
+    assert_eq!(told.len(), 7);
 
     let overview = platform.ask(&ada, "/overview", json!({})).await?;
     assert_eq!(overview["failingCheckCount"], 2);

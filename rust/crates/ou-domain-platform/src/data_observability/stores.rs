@@ -7,6 +7,7 @@
 //! string. A caller whose reads are narrowed sees the stores they reach
 //! ([`DatabaseReach`]), in each of these lists.
 
+use crate::data_observability::attention::needs_someone::late_tables;
 use crate::data_observability::collection::{BIGQUERY_DATASET_KIND, OBJECT_STORE_KINDS};
 use crate::data_observability::database_agent_state::{
     agent_state_for_store, read_agents_by_server,
@@ -15,7 +16,7 @@ use crate::data_observability::read_scope::{
     any_of, db, iso, page_asked_for, query, table, DatabaseReach, ReadScope,
 };
 use crate::data_observability::skipped_tables::skipped_tables_for_page;
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use futures::TryStreamExt;
 use ou_db_pg::data_store_kinds::DATA_OBSERVABILITY_KINDS;
 use ou_db_pg::{DbError, PgService};
@@ -27,9 +28,9 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use uuid::Uuid;
 
-/// The most stores of each list read. Its query picks the ones the list is of, so that no others
-/// count: few projects have a tenth of that.
-const MAX_STORES: i64 = 5_000;
+/// The most stores of each list read, databases and buckets together. Its query picks the ones the
+/// list is of, so that no others count: few projects have a tenth of that.
+const MAX_STORES: i64 = 10_000;
 /// The most buckets one page of Storage Paths holds, and how many it holds when not asked.
 const MAX_BUCKETS: usize = 500;
 /// The most databases suggested at once.
@@ -137,17 +138,17 @@ struct PageStore {
     database_name: Option<String>,
 }
 
-/// The stores of these `kinds` that something reads, by name: those of the database server
-/// `of_server` alone, if one is given. A store nothing reads is one of the suggestions, not a
-/// database waiting for its first collection.
+/// The databases that something reads, then the buckets, by name: those of the database server
+/// `of_server` alone, if one is given, and with `only_failed` the watched ones whose last
+/// collection failed. A store nothing reads is one of the suggestions, not a database waiting for
+/// its first collection. Buckets count once someone named paths of them, and a project can have
+/// thousands that don't.
 async fn read_page_stores(
     pool: &PgPool,
     project_id: Uuid,
-    kinds: &[&str],
-    with_paths_only: bool,
     of_server: Option<Uuid>,
+    only_failed: bool,
 ) -> Result<Vec<PageStore>, sqlx::Error> {
-    let kinds: Vec<String> = kinds.iter().map(|kind| (*kind).to_string()).collect();
     // Composed only of this file's constants: no value is spliced in.
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT s."_id", s."name", {}, s."isTableHealthEnabled", p."name" AS "probeName",
@@ -157,18 +158,20 @@ async fn read_page_stores(
            FROM "DataStore" s
            LEFT JOIN "Probe" p ON p."_id" = s."scanProbeId" AND p."deletedAt" IS NULL
            WHERE s."projectId" = $1 AND s."deletedAt" IS NULL AND s."isArchived" = false
-             AND s."kind" = ANY($2) AND s."tableHealthRemovedAt" IS NULL AND {}
-             AND ($3 = false OR s."watchedPaths" IS NOT NULL)
+             AND (s."kind" = ANY($2) OR (s."kind" = ANY($3) AND s."watchedPaths" IS NOT NULL))
+             AND s."tableHealthRemovedAt" IS NULL AND {}
              AND ($4::uuid IS NULL OR s."databaseServerId" = $4)
-           ORDER BY s."name" ASC, s."_id" ASC
-           LIMIT $5"#,
+             AND ($5 = false OR (s."isTableHealthEnabled" AND s."tableHealthStatus" = 'Failed'))
+           ORDER BY s."kind" = ANY($3), s."name" ASC, s."_id" ASC
+           LIMIT $6"#,
         WayIn::COLUMNS,
         WayIn::is_connected()
     )))
     .bind(project_id)
-    .bind(&kinds)
-    .bind(with_paths_only)
+    .bind(&DATA_OBSERVABILITY_KINDS[..])
+    .bind(&OBJECT_STORE_KINDS[..])
     .bind(of_server)
+    .bind(only_failed)
     .bind(MAX_STORES)
     .fetch_all(pool)
     .await?;
@@ -269,18 +272,8 @@ async fn count_tables_by_store(
 pub struct StoreSummary {
     /// The store.
     pub id: Uuid,
-    /// Its name.
-    pub name: String,
-    /// Its kind.
-    pub kind: String,
     /// Whether its tables are watched.
     pub is_watched: bool,
-    /// How its last collection ended: `Collected`, `Failed`, or none before the first.
-    pub status: Option<String>,
-    /// What that collection said.
-    pub message: Option<String>,
-    /// When it was last collected.
-    pub collected_at: Option<DateTime<Utc>>,
     /// The monitors on, scoped to the whole store.
     pub alert_monitor_count: u64,
     /// The store, as the pages read it.
@@ -298,32 +291,14 @@ pub async fn store_summaries(
     now: DateTime<Utc>,
 ) -> Result<Vec<StoreSummary>, DbError> {
     let project_id = scope.project_id;
-    let (databases, buckets) = tokio::try_join!(
-        read_page_stores(
-            pool,
-            project_id,
-            &DATA_OBSERVABILITY_KINDS,
-            false,
-            of_server
-        ),
-        // Buckets count once someone named paths of them, and a project can have thousands that
-        // don't.
-        read_page_stores(pool, project_id, &OBJECT_STORE_KINDS, true, of_server),
-    )
-    .map_err(db)?;
-    let stores: Vec<PageStore> = databases.into_iter().chain(buckets).collect();
+    let stores = read_page_stores(pool, project_id, of_server, false)
+        .await
+        .map_err(db)?;
     let ids: Vec<Uuid> = stores.iter().map(|store| store.id).collect();
     let servers: Vec<Uuid> = stores
         .iter()
         .filter_map(|store| store.way_in.database_server_id)
         .collect();
-    let late = query([
-        ("isDropped", json!(false)),
-        (
-            "lateAt",
-            json!({ "_type": "LessThanOrEqual", "value": iso(now - Duration::seconds(1)) }),
-        ),
-    ]);
     let databases = scope.databases(service);
     let agents = async {
         read_agents_by_server(pool, project_id, &servers, now)
@@ -332,7 +307,7 @@ pub async fn store_summaries(
     };
     let alerts = async { Ok(alert_monitor_count_by_store(pool, project_id).await) };
     let (late_by_store, readable_stores, agents, alerts_by_store) = tokio::try_join!(
-        count_tables_by_store(service, scope, &ids, late),
+        count_tables_by_store(service, scope, &ids, late_tables(now)),
         databases.readable(&ids),
         agents,
         alerts,
@@ -385,17 +360,50 @@ pub async fn store_summaries(
             }
             StoreSummary {
                 id: store.id,
-                name: store.name.clone().unwrap_or_default(),
-                kind: store.way_in.kind.clone(),
                 is_watched: store.is_watched,
-                status: text_or_none(store.status.as_deref()).map(str::to_string),
-                message: text_or_none(store.message.as_deref()).map(str::to_string),
-                collected_at: store.collected_at,
                 alert_monitor_count,
                 json: summary,
             }
         })
         .collect())
+}
+
+/// A database or bucket whose last collection failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedStore {
+    /// The store.
+    pub id: Uuid,
+    /// Its name.
+    pub name: String,
+    /// Its kind.
+    pub kind: String,
+    /// What that collection said.
+    pub message: Option<String>,
+    /// When it was last collected.
+    pub collected_at: Option<DateTime<Utc>>,
+}
+
+/// The watched databases and buckets whose last collection failed, of those the caller reaches, by
+/// name.
+pub async fn failed_stores(
+    service: &PgService,
+    pool: &PgPool,
+    scope: &ReadScope<'_>,
+) -> Result<Vec<FailedStore>, DbError> {
+    let failed = read_page_stores(pool, scope.project_id, None, true)
+        .await
+        .map_err(db)?;
+    let said = failed.into_iter().map(|store| {
+        let failed = FailedStore {
+            id: store.id,
+            name: store.name.unwrap_or_default(),
+            kind: store.way_in.kind,
+            message: store.message.filter(|message| !message.is_empty()),
+            collected_at: store.collected_at,
+        };
+        (failed.id, failed)
+    });
+    of_readable_stores(&scope.databases(service), said.collect()).await
 }
 
 /// `value || null` of a text.

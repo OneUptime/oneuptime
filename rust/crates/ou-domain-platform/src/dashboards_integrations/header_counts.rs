@@ -1,19 +1,16 @@
-mod attention;
 mod unacknowledged;
 
-pub(super) use attention::*;
 use unacknowledged::BellCounts;
 
 use super::*;
-use crate::data_observability::attention::AttentionKind;
-use crate::data_observability::issue_dismissals::Dismissals;
+use crate::data_observability::attention::needs_someone::NeedsSomeone;
+use crate::data_observability::read_scope::ReadScope;
 use crate::state::{CallerPrincipal, PlatformDomainState};
 use crate::{PlatformError, RequestHeaders};
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::Json;
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings, SsoCheckStatus};
 use ou_db_pg::{
     find_table, DbError, InteractionProps, PgRow, PgService, PgServiceConfig, ProjectPlan,
@@ -32,9 +29,6 @@ use std::sync::Arc;
 pub(super) const HOME_ATTENTION_LIST_LIMIT: usize = 5;
 pub(super) const HOME_OVERVIEW_SIGNAL_GRACE_MS: u64 = 250;
 pub(super) const DASHBOARD_LIMIT_PER_PROJECT: u32 = 10_000;
-pub(super) const DATA_OBSERVABILITY_MAX_FAILED_STORES: u32 = 500;
-pub(super) const DATA_OBSERVABILITY_MAX_ATTENTION_RECORDS: u32 = 5_000;
-pub(super) const DATA_OBSERVABILITY_RETIRED_PIPELINE_SECS: i64 = 30 * 24 * 60 * 60;
 
 pub(super) const HOME_OVERVIEW_PARTS: &[&str] = &[
     "activeIncidents",
@@ -51,61 +45,6 @@ pub(super) const HOME_OVERVIEW_SIGNALS: &[&str] = &[
     "openDataObservabilityIssues",
     "unresolvedExceptions",
     "newAiInsights",
-];
-
-pub(super) const DATA_OBSERVABILITY_READ_PERMISSIONS: &[&str] = &[
-    "ProjectOwner",
-    "ProjectAdmin",
-    "ProjectMember",
-    "Viewer",
-    "TelemetryAdmin",
-    "TelemetryMember",
-    "TelemetryViewer",
-    "DataObservabilityAdmin",
-    "DataObservabilityMember",
-    "DataObservabilityViewer",
-    "ReadDataAsset",
-];
-
-pub(super) const DATA_OBSERVABILITY_OBJECT_STORE_KINDS: &[&str] = &[
-    "AWS S3 Bucket",
-    "Google Cloud Storage Bucket",
-    "Azure Storage Account",
-];
-
-pub(super) const DATA_OBSERVABILITY_COUNTED_STORE_KINDS: &[&str] = &[
-    "PostgreSQL",
-    "MySQL",
-    "SQL Server",
-    "AWS Redshift Cluster",
-    "Snowflake",
-    "Google BigQuery Dataset",
-    "ClickHouse",
-    "Databricks",
-    "Amazon Athena",
-    "Oracle",
-    "MongoDB",
-    "Microsoft Dataverse",
-    "AWS S3 Bucket",
-    "Google Cloud Storage Bucket",
-    "Azure Storage Account",
-];
-
-pub(super) const DATA_OBSERVABILITY_FAILED_RUN_STATES: &[&str] = &["ABORT", "FAIL"];
-pub(super) const DATA_OBSERVABILITY_ATTENTION_CHECK_HEALTHS: &[&str] =
-    &["Failing", "Could Not Run"];
-
-pub(super) const DATA_ATTENTION_KIND_ORDER: &[&str] = &[
-    "Collection Failed",
-    "Pipeline Failed",
-    "Pipeline Stopped",
-    "Check Failing",
-    "Reconciliation Drifted",
-    "Data Product Late",
-    "Table Late",
-    "Pipeline Late",
-    "Check Could Not Run",
-    "Reconciliation Could Not Run",
 ];
 
 /// A `PgService` over `pool` reading with the platform's secrets and RBAC.
@@ -173,15 +112,6 @@ pub(super) fn includes_value<S: AsRef<str>>(values: &[S]) -> Value {
     })
 }
 
-pub(super) fn has_data_observability_read(principal: &CallerPrincipal) -> bool {
-    if principal.is_master_admin {
-        return true;
-    }
-    DATA_OBSERVABILITY_READ_PERMISSIONS.iter().any(|perm| {
-        principal.permissions.contains(*perm) && !principal.blocked_permissions.contains(*perm)
-    })
-}
-
 pub(super) fn unique_caller_project_ids(props: &InteractionProps) -> Vec<String> {
     let mut seen: HashSet<String> = HashSet::new();
     let mut out: Vec<String> = Vec::new();
@@ -221,37 +151,6 @@ pub(super) fn row_id_of(row: &PgRow, column: &str) -> String {
     row.get(column)
         .and_then(ou_db_pg::relation_id::read)
         .unwrap_or_default()
-}
-
-pub(super) fn row_str<'a>(row: &'a PgRow, column: &str) -> Option<&'a str> {
-    row.get(column)
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-}
-
-pub(super) fn row_timestamp(row: &PgRow, column: &str) -> Option<DateTime<Utc>> {
-    let raw = row.get(column)?;
-    let text = match raw {
-        Value::String(s) => s.as_str(),
-        Value::Object(obj) => obj.get("value").and_then(Value::as_str)?,
-        _ => return None,
-    };
-    DateTime::parse_from_rfc3339(text.trim())
-        .ok()
-        .map(|dt| dt.with_timezone(&Utc))
-}
-
-pub(super) fn is_store_connected(row: &PgRow) -> bool {
-    let has_str = |col: &str| row_str(row, col).is_some();
-    let has_id = |col: &str| !row_id_of(row, col).is_empty();
-    let kind = row_str(row, "kind").unwrap_or_default();
-    has_str("connectionString")
-        || has_id("scanProbeId")
-        || has_id("tableHealthDatabaseServerId")
-        || (kind == "Google BigQuery Dataset" && has_id("cloudConnectionId"))
-        || (DATA_OBSERVABILITY_OBJECT_STORE_KINDS.contains(&kind)
-            && has_id("cloudConnectionId")
-            && has_str("watchedPaths"))
 }
 
 /// Resolves created state IDs (`isCreatedState = true`) across `project_ids` for `state_table`.
@@ -475,269 +374,21 @@ where
     }
 }
 
-/// The dismissals that hold of the project's data issues; none without a database.
-async fn dismissed_data_issues(service: &PgService, project_id: &str) -> Dismissals {
-    match (service.primary_pool(), uuid::Uuid::parse_str(project_id)) {
-        (Some(pool), Ok(project_id)) => Dismissals::as_far_as_known(pool, project_id).await,
-        _ => Dismissals::default(),
-    }
-}
-
-/// How many things need someone in Data Observability, of what the caller may read and nobody
-/// dismissed.
-pub(crate) async fn count_data_observability_attention(
-    service: &PgService,
+/// What the caller may read of a project's Data Observability, and the database it is read from.
+/// Refused for who may not read it.
+pub(super) fn data_observability_of<'a>(
+    service: &'a PgService,
     project_id: &str,
-    props: &InteractionProps,
+    props: &'a InteractionProps,
     principal: &CallerPrincipal,
-    now: DateTime<Utc>,
-) -> Result<u64, DbError> {
-    if !has_data_observability_read(principal) {
-        return Err(DbError::NotAuthorized(
-            "You do not have permission to read Data Observability.".to_string(),
-        ));
-    }
-    let root = InteractionProps::root();
-    let late_before = (now - ChronoDuration::seconds(1)).to_rfc3339();
-    let now_iso = now.to_rfc3339();
-    let retired_before =
-        (now - ChronoDuration::seconds(DATA_OBSERVABILITY_RETIRED_PIPELINE_SECS)).to_rfc3339();
-    let retired_before_gt_or_null = (now
-        - ChronoDuration::seconds(DATA_OBSERVABILITY_RETIRED_PIPELINE_SECS)
-        - ChronoDuration::milliseconds(1))
-    .to_rfc3339();
-
-    let stores_table = db_table("DataStore")?;
-    let assets_table = db_table("DataAsset")?;
-    let pipelines_table = db_table("DataPipeline")?;
-    let checks_table = db_table("DataCheck")?;
-    let products_table = db_table("DataProduct")?;
-    let reconciliations_table = db_table("DataReconciliation")?;
-
-    let reads_all_assets = principal.reads_every_record_of("DataAsset");
-    let asset_props = if reads_all_assets { &root } else { props };
-    let pipeline_props = if principal.reads_every_record_of("DataPipeline") {
-        &root
-    } else {
-        props
-    };
-    let check_props = if principal.reads_every_record_of("DataCheck") {
-        &root
-    } else {
-        props
-    };
-    let dismissed = dismissed_data_issues(service, project_id).await;
-
-    let failed_stores_fut = async {
-        let select = json_object([
-            ("_id", json!(true)),
-            ("kind", json!(true)),
-            ("connectionString", json!(true)),
-            ("scanProbeId", json!(true)),
-            ("cloudConnectionId", json!(true)),
-            ("watchedPaths", json!(true)),
-            ("tableHealthDatabaseServerId", json!(true)),
-        ]);
-        let found = service
-            .find_by(
-                stores_table,
-                json_object([
-                    ("projectId", json!(project_id)),
-                    ("isArchived", json!(false)),
-                    ("isTableHealthEnabled", json!(true)),
-                    ("tableHealthStatus", json!("Failed")),
-                    (
-                        "kind",
-                        includes_value(DATA_OBSERVABILITY_COUNTED_STORE_KINDS),
-                    ),
-                    dismissed.left_out(AttentionKind::CollectionFailed),
-                ]),
-                Some(&select),
-                None,
-                0,
-                DATA_OBSERVABILITY_MAX_FAILED_STORES,
-                &root,
-                false,
-            )
-            .await?;
-        let connected: Vec<String> = found
-            .rows
-            .iter()
-            .filter(|row| is_store_connected(row))
-            .map(|row| row_id_of(row, "_id"))
-            .filter(|id| !id.is_empty())
-            .collect();
-        if reads_all_assets || connected.is_empty() {
-            return Ok::<u64, DbError>(connected.len() as u64);
-        }
-        let mut visible = 0u64;
-        for store_id in connected {
-            let count = service
-                .count_by(
-                    assets_table,
-                    json_object([
-                        ("projectId", json!(project_id)),
-                        ("dataStoreId", json!(store_id)),
-                    ]),
-                    None,
-                    asset_props,
-                    false,
-                )
-                .await?
-                .count;
-            if count > 0 {
-                visible += 1;
-            }
-        }
-        Ok(visible)
-    };
-
-    let late_tables_fut = service.count_by(
-        assets_table,
-        json_object([
-            ("projectId", json!(project_id)),
-            ("isDropped", json!(false)),
-            (
-                "lateAt",
-                json!({ "_type": "LessThanOrEqual", "value": late_before }),
-            ),
-            dismissed.left_out(AttentionKind::TableLate),
-        ]),
-        None,
-        asset_props,
-        false,
-    );
-
-    let failed_pipelines_fut = service.count_by(
-        pipelines_table,
-        json_object([
-            ("projectId", json!(project_id)),
-            (
-                "lastRunState",
-                includes_value(DATA_OBSERVABILITY_FAILED_RUN_STATES),
-            ),
-            (
-                "lastRunStartedAt",
-                json!({ "_type": "GreaterThanOrNull", "value": retired_before_gt_or_null }),
-            ),
-            ("circuitBreakerStoppedAt", json!({ "_type": "IsNull" })),
-            dismissed.left_out(AttentionKind::PipelineFailed),
-        ]),
-        None,
-        pipeline_props,
-        false,
-    );
-
-    let late_pipelines_fut = service.count_by(
-        pipelines_table,
-        json_object([
-            ("projectId", json!(project_id)),
-            (
-                "lateAt",
-                json!({ "_type": "LessThanOrEqual", "value": now_iso }),
-            ),
-            (
-                "lastRunStartedAt",
-                json!({ "_type": "GreaterThanOrEqual", "value": retired_before }),
-            ),
-            (
-                "lastRunState",
-                json!({
-                    "_type": "IncludesNoneOrNull",
-                    "value": DATA_OBSERVABILITY_FAILED_RUN_STATES
-                }),
-            ),
-            ("circuitBreakerStoppedAt", json!({ "_type": "IsNull" })),
-            dismissed.left_out(AttentionKind::PipelineLate),
-        ]),
-        None,
-        pipeline_props,
-        false,
-    );
-
-    let stopped_pipelines_fut = service.count_by(
-        pipelines_table,
-        json_object([
-            ("projectId", json!(project_id)),
-            (
-                "circuitBreakerStoppedAt",
-                json!({ "_type": "GreaterThanOrEqual", "value": retired_before }),
-            ),
-            dismissed.left_out(AttentionKind::PipelineStopped),
-        ]),
-        None,
-        pipeline_props,
-        false,
-    );
-
-    let checks_fut = service.count_by(
-        checks_table,
-        json_object([
-            ("projectId", json!(project_id)),
-            ("dataReconciliationId", json!({ "_type": "IsNull" })),
-            (
-                "health",
-                includes_value(DATA_OBSERVABILITY_ATTENTION_CHECK_HEALTHS),
-            ),
-            dismissed.left_out(AttentionKind::CheckFailing),
-        ]),
-        None,
-        check_props,
-        false,
-    );
-
-    let late_products_fut = service.count_by(
-        products_table,
-        json_object([
-            ("projectId", json!(project_id)),
-            ("status", json!("Late")),
-            dismissed.left_out(AttentionKind::DataProductLate),
-        ]),
-        None,
-        &root,
-        false,
-    );
-
-    let reconciliations_fut = service.count_by(
-        reconciliations_table,
-        json_object([
-            ("projectId", json!(project_id)),
-            ("status", includes_value(&["Drifted", "Failed"])),
-            dismissed.left_out(AttentionKind::ReconciliationDrifted),
-        ]),
-        None,
-        &root,
-        false,
-    );
-
-    let (
-        failed_stores,
-        late_tables,
-        failed_pipelines,
-        late_pipelines,
-        stopped_pipelines,
-        checks,
-        late_products,
-        reconciliations,
-    ) = tokio::try_join!(
-        failed_stores_fut,
-        late_tables_fut,
-        failed_pipelines_fut,
-        late_pipelines_fut,
-        stopped_pipelines_fut,
-        checks_fut,
-        late_products_fut,
-        reconciliations_fut,
-    )?;
-
-    Ok(failed_stores
-        + late_tables.count
-        + failed_pipelines.count
-        + late_pipelines.count
-        + stopped_pipelines.count
-        + checks.count
-        + late_products.count
-        + reconciliations.count)
+) -> Result<(&'a sqlx::PgPool, ReadScope<'a>), DbError> {
+    let project = uuid::Uuid::parse_str(project_id)
+        .map_err(|_| DbError::BadData("The ID of the project is not one.".to_string()))?;
+    let scope = ReadScope::of(service, project, props, principal)?;
+    let pool = service
+        .primary_pool()
+        .ok_or_else(|| DbError::Database("There is no database to read.".to_string()))?;
+    Ok((pool, scope))
 }
 
 /// Hydrates per-project permissions across every project the caller belongs to
@@ -1018,14 +669,9 @@ async fn count_project_header_badges(
             return Ok::<u64, PlatformError>(0);
         };
         count_or_zero_if_unauthorized(|| async {
-            count_data_observability_attention(
-                service,
-                pid,
-                project_props,
-                principal,
-                state.config.now(),
-            )
-            .await
+            let (pool, scope) = data_observability_of(service, pid, project_props, principal)?;
+            let needs = NeedsSomeone::of(service, pool, &scope, state.config.now()).await?;
+            needs.count().await
         })
         .await
     };
@@ -1219,9 +865,6 @@ pub(super) async fn dashboard_header_counts(
 
 #[cfg(test)]
 mod tests {
-    use super::attention::{
-        collect_data_observability_attention_candidates, DataObservabilityAttentionRows,
-    };
     use super::*;
     use crate::build_api_router;
     use crate::caller::PlatformAuth;
@@ -1230,177 +873,14 @@ mod tests {
     use http_body_util::BodyExt;
     use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
     use ou_db_pg::props::{PlanType, UserPermission, UserTenantAccessPermission};
-    use ou_db_pg::{PgServiceConfig, SqlxPgExecutor};
     use tower::ServiceExt;
     use uuid::Uuid;
 
     type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
     #[tokio::test]
-    async fn live_pg_collect_data_observability_attention_candidates_covers_all_eight_kinds(
-    ) -> TestResult {
-        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
-            return Ok(());
-        };
-        let service = PgService::new(
-            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-            PgServiceConfig::default(),
-        );
+    async fn header_counts_are_answered_without_a_database() -> TestResult {
         let project_id = Uuid::new_v4();
-        let store_id = Uuid::new_v4();
-        let now = Utc::now();
-        let late_at = (now - chrono::Duration::minutes(30)).to_rfc3339();
-        let ts = now.to_rfc3339();
-
-        sqlx::query(
-            r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Hdr Co', $2)"#,
-        )
-        .bind(project_id)
-        .bind(format!("hdr-{}", project_id.simple()))
-        .execute(&pool)
-        .await?;
-        sqlx::query(
-            r#"INSERT INTO "DataStore"
-                 ("_id", "version", "projectId", "name", "kind", "storeKey", "sensitivity", "exposure")
-               VALUES ($1, 1, $2, 'Warehouse', 'PostgreSQL', 'pg:wh', 'Internal', 'Private')"#,
-        )
-        .bind(store_id)
-        .bind(project_id)
-        .execute(&pool)
-        .await?;
-        sqlx::query(
-            r#"INSERT INTO "DataAsset"
-                 ("_id", "version", "projectId", "dataStoreId", "name", "assetKey", "isDropped")
-               VALUES ($1, 1, $2, $3, 'orders', 'pg.orders', FALSE)"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(project_id)
-        .bind(store_id)
-        .execute(&pool)
-        .await?;
-
-        let disconnected_store = json_object([
-            ("_id", json!(Uuid::new_v4().to_string())),
-            ("name", json!("Disconnected")),
-            ("kind", json!("PostgreSQL")),
-            ("dataSourceId", Value::Null),
-        ]);
-        let connected_store = json_object([
-            ("_id", json!(store_id.to_string())),
-            ("name", json!("Warehouse")),
-            ("kind", json!("PostgreSQL")),
-            ("connectionString", json!("postgres://wh.internal/db")),
-            ("tableHealthMessage", json!("connection refused")),
-            ("tableHealthAttemptedAt", json!(ts)),
-        ]);
-        let rows = DataObservabilityAttentionRows {
-            failed_stores: vec![disconnected_store, connected_store],
-            failed_pipelines: vec![json_object([
-                ("_id", json!(Uuid::new_v4().to_string())),
-                ("jobName", json!("etl_orders")),
-                ("jobNamespace", json!("airflow")),
-                ("lastErrorMessage", json!("OOM")),
-                ("lastFailureAt", json!(ts)),
-            ])],
-            stopped_pipelines: vec![json_object([
-                ("_id", json!(Uuid::new_v4().to_string())),
-                ("jobName", json!("etl_billing")),
-                ("jobNamespace", json!("airflow")),
-                ("circuitBreakerStoppedAt", json!(ts)),
-            ])],
-            checks: vec![
-                json_object([
-                    ("_id", json!(Uuid::new_v4().to_string())),
-                    ("dataAssetId", json!(Uuid::new_v4().to_string())),
-                    ("name", json!("not_null_id")),
-                    ("health", json!("Failing")),
-                    ("lastRunMessage", json!("3 nulls")),
-                    ("lastRunAt", json!(ts)),
-                ]),
-                json_object([
-                    ("_id", json!(Uuid::new_v4().to_string())),
-                    ("dataAssetId", json!(Uuid::new_v4().to_string())),
-                    ("name", json!("bad_sql_check")),
-                    ("health", json!("Could Not Run")),
-                    ("lastRunAt", json!(ts)),
-                ]),
-            ],
-            reconciliations: vec![
-                json_object([
-                    ("_id", json!(Uuid::new_v4().to_string())),
-                    ("name", json!("Stripe vs Ledger")),
-                    ("status", json!("Drifted")),
-                    ("statusMessage", json!("delta 12")),
-                    ("statusChangedAt", json!(ts)),
-                ]),
-                json_object([
-                    ("_id", json!(Uuid::new_v4().to_string())),
-                    ("name", json!("Broken Recon")),
-                    ("status", json!("Failed")),
-                    ("comparedAt", json!(ts)),
-                ]),
-            ],
-            late_products: vec![json_object([
-                ("_id", json!(Uuid::new_v4().to_string())),
-                ("name", json!("Revenue Mart")),
-                ("dataAsOf", json!(ts)),
-            ])],
-            late_tables: vec![json_object([
-                ("_id", json!(Uuid::new_v4().to_string())),
-                ("dataStoreId", json!(store_id.to_string())),
-                ("name", json!("orders")),
-                ("dataStoreName", json!("Warehouse")),
-                ("lateAt", json!(late_at)),
-                ("lastChangedAt", json!(late_at)),
-            ])],
-            late_pipelines: vec![json_object([
-                ("_id", json!(Uuid::new_v4().to_string())),
-                ("jobName", json!("nightly_rollup")),
-                ("jobNamespace", json!("dbt")),
-                ("lateAt", json!(late_at)),
-            ])],
-        };
-
-        // 1. reads_all_assets = true -> all 10 candidates returned
-        let all = collect_data_observability_attention_candidates(
-            &service,
-            &project_id.to_string(),
-            true,
-            &InteractionProps::root(),
-            &rows,
-            now,
-        )
-        .await?;
-        assert_eq!(all.len(), 10);
-        let kinds: Vec<&str> = all.iter().map(|c| c.kind).collect();
-        for expected in [
-            "Collection Failed",
-            "Pipeline Failed",
-            "Pipeline Stopped",
-            "Check Failing",
-            "Check Could Not Run",
-            "Reconciliation Drifted",
-            "Reconciliation Could Not Run",
-            "Data Product Late",
-            "Table Late",
-            "Pipeline Late",
-        ] {
-            assert!(kinds.contains(&expected), "missing {expected} in {kinds:?}");
-        }
-
-        // 2. reads_all_assets = false with root props -> checks DataAsset readability per failed store!
-        let filtered = collect_data_observability_attention_candidates(
-            &service,
-            &project_id.to_string(),
-            false,
-            &InteractionProps::root(),
-            &rows,
-            now,
-        )
-        .await?;
-        assert_eq!(filtered.len(), 10);
-
-        // 3. In-memory fallback for POST /api/dashboard/header-counts
         let resolver = Arc::new(InMemoryAuthResolver::default());
         let uid = Uuid::new_v4();
         resolver.add_project(ProjectAuthState {
@@ -1653,7 +1133,20 @@ mod tests {
             .get(&sso_project_id.to_string().to_ascii_lowercase())
             .is_some_and(|p| p.is_sso_sign_in_awaited));
 
-        // Count AND list Data Observability attention items via PgService (master admin, scoped, and unauthorized)
+        // What needs someone in Data Observability, as the header counts it and Home lists it: for
+        // an admin, for one whose role is limited, and refused for one without a role.
+        async fn told(
+            service: &PgService,
+            project_id: Uuid,
+            props: &InteractionProps,
+            principal: &CallerPrincipal,
+        ) -> Result<(u64, usize), DbError> {
+            let project_id = project_id.to_string();
+            let (pool, scope) = data_observability_of(service, &project_id, props, principal)?;
+            let needs = NeedsSomeone::of(service, pool, &scope, chrono::Utc::now()).await?;
+            let worst = needs.worst(HOME_ATTENTION_LIST_LIMIT).await?;
+            Ok((needs.count().await?, worst.len()))
+        }
         let svc = dashboard_pg_service(&pool, &state);
         let root_props = InteractionProps::root();
         let admin_principal = crate::state::CallerPrincipal {
@@ -1669,63 +1162,27 @@ mod tests {
             is_project_member: true,
             is_read_only: false,
         };
-        let now_obs = Utc::now();
-        let total = count_data_observability_attention(
-            &svc,
-            &project_id.to_string(),
-            &root_props,
-            &admin_principal,
-            now_obs,
-        )
-        .await?;
-        assert_eq!(total, 8);
-        let (admin_items, admin_list_total) = read_data_observability_attention_items(
-            &svc,
-            &project_id.to_string(),
-            &root_props,
-            &admin_principal,
-            now_obs,
-        )
-        .await?;
-        assert_eq!(admin_list_total, 8);
-        assert!(!admin_items.is_empty());
+        let to_admin = told(&svc, project_id, &root_props, &admin_principal).await?;
+        assert_eq!(to_admin, (8, 5));
 
         let mut scoped_principal = admin_principal.clone();
         scoped_principal.is_master_admin = false;
         scoped_principal.project_wide_permissions.clear();
-        let scoped_total = count_data_observability_attention(
-            &svc,
-            &project_id.to_string(),
-            &root_props,
-            &scoped_principal,
-            now_obs,
-        )
-        .await?;
-        assert_eq!(scoped_total, 8);
-        let (scoped_items, scoped_list_total) = read_data_observability_attention_items(
-            &svc,
-            &project_id.to_string(),
-            &root_props,
-            &scoped_principal,
-            now_obs,
-        )
-        .await?;
-        assert_eq!(scoped_list_total, 8);
-        assert!(!scoped_items.is_empty());
+        let to_scoped = told(&svc, project_id, &root_props, &scoped_principal).await?;
+        assert_eq!(to_scoped, (8, 5));
 
         let mut unauth_principal = admin_principal;
         unauth_principal.is_master_admin = false;
         unauth_principal.permissions.clear();
         unauth_principal.project_wide_permissions.clear();
-        assert!(read_data_observability_attention_items(
-            &svc,
-            &project_id.to_string(),
-            &root_props,
-            &unauth_principal,
-            now_obs,
-        )
-        .await
-        .is_err());
+        let unauth_props = InteractionProps {
+            user_id: Some(user_id.to_string()),
+            tenant_id: Some(project_id.to_string()),
+            user_type: ou_db_pg::UserType::User,
+            ..Default::default()
+        };
+        let refused = told(&svc, project_id, &unauth_props, &unauth_principal).await;
+        assert!(refused.is_err_and(|error| is_permission_refusal(&error)));
 
         // Cleanup
         let _ = sqlx::query(r#"DELETE FROM "DataReconciliation" WHERE "_id" = $1"#)
