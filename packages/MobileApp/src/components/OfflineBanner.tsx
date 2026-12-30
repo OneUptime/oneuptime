@@ -7,6 +7,7 @@ import {
 } from "react-native";
 import { StatusBar } from "expo-status-bar";
 import { Ionicons } from "@expo/vector-icons";
+import { focusManager } from "@tanstack/react-query";
 import {
   SafeAreaInsetsContext,
   type EdgeInsets,
@@ -68,16 +69,7 @@ export default function OfflineBanner({
   const reachesServer: boolean =
     isConnected && (!isWithoutInternet || serverAnswers === true);
 
-  const isWaitingToRetry: boolean =
-    isConnected &&
-    !queue.isFlushing &&
-    queue.queuedCount > 0 &&
-    queue.waitingToRetry;
-  const isSyncing: boolean =
-    isConnected &&
-    !isWaitingToRetry &&
-    (queue.isFlushing || queue.queuedCount > 0);
-  const hasRejection: boolean = isConnected && !isSyncing && !isWaitingToRetry;
+  const isWaitingToRetry: boolean = isConnected && queue.waitingToRetry;
   const isOffline: boolean =
     !isConnected || (isWithoutInternet && serverAnswers === false);
 
@@ -105,9 +97,18 @@ export default function OfflineBanner({
     }
   }, [reachesServer]);
 
+  // Nor does anybody who comes back to the app wait for the next try.
+  useEffect((): (() => void) => {
+    return focusManager.subscribe((isOnScreen: boolean): void => {
+      if (isOnScreen) {
+        void flushOfflineMutationQueue({ queryClient });
+      }
+    });
+  }, []);
+
   let line: BannerLine | null = null;
 
-  if (hasRejection && queue.lastRejection) {
+  if (isConnected && queue.lastRejection) {
     line = {
       message: `${queue.lastRejection.label}: ${queue.lastRejection.message}`,
       icon: "alert-circle-outline",
@@ -133,7 +134,7 @@ export default function OfflineBanner({
         run: queue.retryFlush,
       },
     };
-  } else if (isSyncing) {
+  } else if (isConnected && queue.isFlushing) {
     line = {
       message: `Syncing ${queuedChanges(queue.queuedCount || 1)}…`,
       icon: "cloud-upload-outline",

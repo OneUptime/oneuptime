@@ -1,6 +1,7 @@
 import React, { useContext, useEffect } from "react";
 import { StyleSheet, Text, type TextStyle, type ViewStyle } from "react-native";
-import axios from "axios";
+import axios, { AxiosError, type AxiosResponse } from "axios";
+import { focusManager } from "@tanstack/react-query";
 import {
   act,
   fireEvent,
@@ -299,6 +300,17 @@ const notReached: Error = Object.assign(new Error("Network Error"), {
   isAxiosError: true,
 });
 
+const refused: AxiosError = new AxiosError(
+  "Request failed with status code 422",
+  "ERR_BAD_REQUEST",
+  undefined,
+  undefined,
+  {
+    status: 422,
+    data: { message: "You do not have permission." },
+  } as AxiosResponse,
+);
+
 const send: jest.Mock<() => Promise<void>> = jest.fn<() => Promise<void>>();
 
 describe("Retrying stalled offline sync", () => {
@@ -440,6 +452,47 @@ describe("What waits goes out with the next network", () => {
       expect(screen.getByTestId("offline-retry-banner")).toBeTruthy();
     });
     expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  test("and as soon as somebody comes back to the app, on the same network", async () => {
+    send.mockRejectedValue(notReached);
+    await render(<BannerWithApp />);
+    await executeOrQueueMutation(acknowledge, send);
+    await waitFor(() => {
+      expect(screen.getByTestId("offline-retry-banner")).toBeTruthy();
+    });
+    send.mockReset().mockResolvedValue(undefined);
+
+    await act(async () => {
+      focusManager.setFocused(false);
+    });
+    expect(send).not.toHaveBeenCalled();
+    await act(async () => {
+      focusManager.setFocused(true);
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByText(/queued|Syncing/)).toBeNull();
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+    focusManager.setFocused(undefined);
+  });
+
+  test("what the server refused is told, though something else still waits", async () => {
+    setNetworkOnline(false);
+    await executeOrQueueMutation(acknowledge, send);
+    await executeOrQueueMutation({ ...acknowledge, incidentId: "inc-2" }, send);
+    send.mockRejectedValueOnce(refused).mockRejectedValueOnce(notReached);
+    await render(<BannerWithApp />);
+
+    fireEvent.press(
+      await screen.findByRole("button", {
+        name: "Dismiss sync error: Incident state change to Acknowledged",
+      }),
+    );
+    expect(
+      await screen.findByText("1 queued change · Tap to retry"),
+    ).toBeTruthy();
   });
 });
 

@@ -14,13 +14,19 @@ import { getFriendlyErrorMessage } from "../utils/error";
  * as soon as connectivity returns.
  *
  * Server rejections (HTTP 4xx/5xx responses) are NEVER queued: they fail
- * immediately when online, and if a queued item is rejected by the server on
- * reconnect, it is dropped (so it cannot block subsequent actions) and surfaced
- * via `lastRejection` using `getFriendlyErrorMessage`.
+ * immediately when online. A queued item waits for as long as sending it again
+ * may help: while nobody answers, and while the server's answer is one that
+ * passes by itself (`passesByItself`). It is then sent again by itself, with
+ * growing pauses. Any other rejection drops it (so it cannot block subsequent
+ * actions) and is surfaced via `lastRejection` using `getFriendlyErrorMessage`.
  */
 
 export const OFFLINE_MUTATION_QUEUE_KEY: string =
   "oneuptime_offline_mutation_queue_v1";
+
+// The pause before what waits is sent again: twice as long after every try, up to the longest.
+const FIRST_RETRY_PAUSE_MS: number = 10 * 1000;
+const LONGEST_RETRY_PAUSE_MS: number = 60 * 1000;
 
 export type OfflineMutationPayload =
   | {
@@ -114,6 +120,8 @@ let networkOnline: boolean = true;
 let activeFlushPromise: Promise<void> | null = null;
 /** The network came back since the request under way was sent. */
 let isNetworkNew: boolean = false;
+let retryPauseMs: number = FIRST_RETRY_PAUSE_MS;
+let retryTimer: ReturnType<typeof setTimeout> | undefined;
 let idCounter: number = 0;
 
 let cachedSnapshot: OfflineMutationQueueSnapshot = {
@@ -260,6 +268,29 @@ export function isOfflineOrNetworkError(err: unknown): boolean {
   }
 
   return false;
+}
+
+/*
+ * Whether the server's answer passes by itself: it restarts or has a fault
+ * (5xx), it took too long (408), or it has too much to do (429). So does a
+ * 401: the app renews its session at one (api/client), and where the session
+ * is over it signs out, which empties the queue. A 401 that comes this far is
+ * one whose renewal nobody answered.
+ */
+function passesByItself(err: unknown): boolean {
+  const status: number | undefined = axios.isAxiosError(err)
+    ? err.response?.status
+    : undefined;
+  return (
+    status !== undefined && (status >= 500 || [401, 408, 429].includes(status))
+  );
+}
+
+function recordIdOf(payload: OfflineMutationPayload): string {
+  if ("incidentId" in payload) {
+    return payload.incidentId;
+  }
+  return "alertId" in payload ? payload.alertId : payload.episodeId;
 }
 
 function describePayload(payload: OfflineMutationPayload): string {
@@ -507,8 +538,15 @@ async function invalidateQueriesForPayload(
 export async function flushOfflineMutationQueue(options?: {
   queryClient?: QueryClient;
   executor?: (payload: OfflineMutationPayload) => Promise<void>;
+  /** Nobody asked for it: until it has gone, it is still said to wait. */
+  isByItself?: boolean;
 }): Promise<void> {
   if (activeFlushPromise) {
+    if (waitingToRetryQueue && !options?.isByItself) {
+      // Somebody taps while it is being sent by itself: now the line says that it is.
+      waitingToRetryQueue = false;
+      emitChange();
+    }
     return activeFlushPromise;
   }
 
@@ -533,22 +571,34 @@ export async function flushOfflineMutationQueue(options?: {
         return;
       }
 
+      clearTimeout(retryTimer);
       isFlushingQueue = true;
-      waitingToRetryQueue = false;
+      waitingToRetryQueue = options?.isByItself === true;
       emitChange();
 
-      while (
-        flushGeneration === queueGeneration &&
-        queueItems.length > 0 &&
-        networkOnline
-      ) {
-        const next: QueuedOfflineMutation = queueItems[0]!;
+      /*
+       * The incidents, alerts and episodes the server did not take a change to
+       * just now. What else was done to one of them waits behind it, in order,
+       * and holds nothing else back.
+       */
+      const heldRecordIds: Set<string> = new Set();
+
+      while (flushGeneration === queueGeneration && networkOnline) {
+        const next: QueuedOfflineMutation | undefined = queueItems.find(
+          (entry: QueuedOfflineMutation): boolean => {
+            return !heldRecordIds.has(recordIdOf(entry.payload));
+          },
+        );
+        if (!next) {
+          break;
+        }
         isNetworkNew = false;
         try {
           await runPayload(next.payload);
           if (flushGeneration !== queueGeneration) {
             break;
           }
+          retryPauseMs = FIRST_RETRY_PAUSE_MS;
           queueItems = queueItems.filter((entry: QueuedOfflineMutation) => {
             return entry.id !== next.id;
           });
@@ -569,13 +619,16 @@ export async function flushOfflineMutationQueue(options?: {
               // It was lost with the network it went out on: send it on this one.
               continue;
             }
-            // Still unreachable while OS reports online: let the user tap to retry.
-            waitingToRetryQueue = networkOnline;
             break;
           }
 
+          if (passesByItself(err)) {
+            heldRecordIds.add(recordIdOf(next.payload));
+            continue;
+          }
+
           /*
-           * Server rejected the mutation (4xx/5xx): drop it so it won't wedge the queue,
+           * Server rejected the mutation (4xx): drop it so it won't wedge the queue,
            * and surface the server's friendly message to the responder.
            */
           queueItems = queueItems.filter((entry: QueuedOfflineMutation) => {
@@ -596,8 +649,16 @@ export async function flushOfflineMutationQueue(options?: {
           emitChange();
         }
       }
-      if (queueItems.length === 0) {
-        waitingToRetryQueue = false;
+
+      if (flushGeneration === queueGeneration) {
+        // The network is there, and something did not arrive: it goes out again by itself, or at a tap.
+        waitingToRetryQueue = networkOnline && queueItems.length > 0;
+        if (waitingToRetryQueue) {
+          retryTimer = setTimeout((): void => {
+            void flushOfflineMutationQueue({ ...options, isByItself: true });
+          }, retryPauseMs);
+          retryPauseMs = Math.min(retryPauseMs * 2, LONGEST_RETRY_PAUSE_MS);
+        }
       }
     } finally {
       // Whatever came of it: a send that is over must not stand in for the next one.
@@ -628,6 +689,8 @@ export function clearOfflineMutationQueue(): void {
   hydrationPromise = null;
   // A request still out belongs to whoever was signed in: nobody waits for it.
   activeFlushPromise = null;
+  clearTimeout(retryTimer);
+  retryPauseMs = FIRST_RETRY_PAUSE_MS;
   isFlushingQueue = false;
   waitingToRetryQueue = false;
   lastRejectionNotice = null;
@@ -647,6 +710,8 @@ export function resetOfflineMutationQueueForTesting(): void {
   lastRejectionNotice = null;
   networkOnline = true;
   activeFlushPromise = null;
+  clearTimeout(retryTimer);
+  retryPauseMs = FIRST_RETRY_PAUSE_MS;
   idCounter = 0;
   emitChange();
 }
