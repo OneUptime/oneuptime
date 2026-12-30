@@ -319,6 +319,35 @@ async fn an_empty_answer_is_told_the_reason_for() -> TestResult {
                 &["incidentSeverity"],
             )],
         ),
+        // So is a label it is grouped by, joined on, or read for. A range too short comes first.
+        (
+            "sum by (status_code) (rate(http_requests_total[5m])) > 1e9",
+            vec![missing(
+                "http_requests_total",
+                &["status_code"],
+                &labels_of_requests("http_status_code"),
+            )],
+        ),
+        (
+            "rate(http_requests_total[5m]) / on (http_status_code) \
+             rate(http_server_request_duration_seconds_count[5m])",
+            vec![missing(duration[1], &["http_status_code"], &["http_route"])],
+        ),
+        (
+            r#"label_replace(http_requests_total, "url", "$1", "zone", "(.*)") > 1e9"#,
+            vec![missing(
+                "http_requests_total",
+                &["zone"],
+                &labels_of_requests("customer"),
+            )],
+        ),
+        (
+            "sum by (jobb) (rate(http_requests_total[1m]))",
+            vec![
+                short_range("1m"),
+                missing("http_requests_total", &["jobb"], &labels_of_requests("job")),
+            ],
+        ),
         // It has the labels, and other values: which matcher keeps nothing is told alone.
         (
             r#"http_requests_total{job="shop", http_status_code=~"5.."}"#,

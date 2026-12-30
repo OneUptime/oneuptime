@@ -118,9 +118,15 @@ pub(super) fn missing_labels(
             missing.push(label.clone());
         }
     }
-    if missing.is_empty() {
-        return None;
-    }
+    (!missing.is_empty()).then(|| labels_not_of(metric, missing, labels))
+}
+
+/// The reason that `metric`, whose series have `labels`, has none of the `missing` ones.
+pub(super) fn labels_not_of(
+    metric: &str,
+    missing: Vec<String>,
+    labels: &BTreeSet<String>,
+) -> Reason {
     let labels: Vec<String> = labels.iter().cloned().collect();
     let mut told: Vec<&String> = Vec::new();
     for missing in &missing {
@@ -138,12 +144,12 @@ pub(super) fn missing_labels(
             first.push(label.clone());
         }
     }
-    Some(Reason::MissingLabels {
+    Reason::MissingLabels {
         metric: metric.to_string(),
         missing,
         more_labels: labels.len() - first.len(),
         labels: first,
-    })
+    }
 }
 
 /// What a metric's name says besides which metric it is.
