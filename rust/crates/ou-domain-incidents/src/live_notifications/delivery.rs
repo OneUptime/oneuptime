@@ -843,8 +843,10 @@ impl LiveNotificationDispatcher {
         .fetch_optional(&self.pool)
         .await
         .map_err(|error| {
-            tracing::warn!(user_id = %page.user_id, %error, "Could not read who is paged through a custom channel");
-            NotSent::for_now("Could not read the name and email address of the person.")
+            NotSent::without(
+                &format!("the name and email address of user {}", page.user_id),
+                &error,
+            )
         })?;
         let user = CustomChannelPerson {
             id: page.user_id.to_string(),

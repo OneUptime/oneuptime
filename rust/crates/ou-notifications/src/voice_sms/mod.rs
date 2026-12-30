@@ -171,6 +171,8 @@ mod alternative_providers;
 mod alternative_signing;
 mod call_words;
 mod gateway_client;
+#[cfg(test)]
+mod message_lines_tests;
 mod provider_address;
 mod provider_check;
 mod provider_config;
@@ -217,7 +219,7 @@ pub(crate) use providers::azure::{hang_up as hang_up_azure_call, PlacedCall as P
 pub(crate) use providers::plivo::answer_of_log as plivo_answer_of_log;
 pub(crate) use providers::CallScript;
 pub use sender::{Sender, TwilioAccount, TwilioSender};
-pub use sent_lines::{delivery_status_line, CallEnd, TakenMessage};
+pub use sent_lines::{delivery_status_line, CallEnd, TakenMessage, PLACING_CALL, SENDING_SMS};
 pub(crate) use twilio_client::{
     node_error_code, node_fs_error, server_twilio_http_client, twilio_error_code, twilio_sentence,
 };

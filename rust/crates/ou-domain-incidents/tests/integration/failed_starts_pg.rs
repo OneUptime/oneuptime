@@ -353,14 +353,10 @@ async fn a_page_that_keeps_failing_ends_in_error_after_ten_tries() -> TestResult
     }
     let (minute, (status, message)) = ended.ok_or("the page never ended")?;
     assert_eq!((minute, status.as_str()), (38, "Error"));
-    assert!(
-        message.starts_with("OneUptime tried 10 times in 37 minutes to send this page's notifications, and every try failed, so it stopped. The last try failed with: error returned from database: column "),
-        "{message}"
-    );
-    assert!(message.contains(" does not exist"), "{message}");
-    assert!(
-        message.ends_with(". If the incident still needs this person, page them again."),
-        "{message}"
+    // The database's own words are in the server's log.
+    assert_eq!(
+        message,
+        "OneUptime tried 10 times in 37 minutes to send this page's notifications, and every try failed, so it stopped. The last try failed with: the database could not be read or written. If the incident still needs this person, page them again."
     );
     let on_the_run = w.lines(Kind::Incident, incident).await?;
     assert_eq!(on_the_run.len(), 1, "{on_the_run:?}");

@@ -127,15 +127,23 @@ impl WhyNoAnswer {
 pub(crate) fn not_reached(who: &str, error: reqwest::Error) -> String {
     let why = WhyNoAnswer::of(&error);
     tracing::warn!(who, error = ?error.without_url(), "a request got no answer");
+    not_reached_line(who, &why)
+}
+
+/// What [`not_reached`] says.
+pub(crate) fn not_reached_line(who: &str, why: &WhyNoAnswer) -> String {
     format!("{who} could not be reached: {why}.")
 }
+
+/// What follows the line of a message that may have arrived.
+pub(crate) const MAY_HAVE_BEEN_SENT: &str = " The message may have been sent all the same.";
 
 /// [`not_reached`] of a message, which says so where it may have been sent all the same.
 pub(crate) fn message_not_reached(who: &str, error: reqwest::Error) -> String {
     let may_be_there = WhyNoAnswer::of(&error).may_have_been_taken();
     let mut words = not_reached(who, error);
     if may_be_there {
-        words.push_str(" The message may have been sent all the same.");
+        words.push_str(MAY_HAVE_BEEN_SENT);
     }
     words
 }
