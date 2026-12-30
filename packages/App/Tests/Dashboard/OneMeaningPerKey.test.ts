@@ -941,6 +941,39 @@ describe("one meaning per key", () => {
   });
 
   /*
+   * #21832: the Columns panel of a log list moves a column with "Up" and
+   * "Down", which the bare keys word as a machine's state: the buttons read
+   * "En service" and "Hors service" in French, 正常 and 宕机 in Chinese.
+   */
+  test("the buttons that move a log list's column are keys of their own, never worded as a machine's state", () => {
+    const picker: string =
+      "packages/Common/UI/Components/LogsViewer/components/ColumnSelector.tsx";
+
+    for (const [key, word] of [
+      ["Up (move a column)", "Up"],
+      ["Down (move a column)", "Down"],
+    ] as Array<[string, string]>) {
+      expect(MEANING_KEYS).toContain(key);
+      expect({ key, files: filesLookingUp(key) }).toEqual({
+        key,
+        files: [picker],
+      });
+      expect(filesLookingUp(word)).not.toContain(picker);
+      for (const language of LANGUAGES.filter((code: string): boolean => {
+        return code !== "en";
+      })) {
+        const locale: Record<string, string> = readLocale(language);
+        expect({
+          language,
+          key,
+          worded: Boolean(locale[key]) && locale[key] !== key,
+          asTheState: locale[key] === locale[word],
+        }).toEqual({ language, key, worded: true, asTheState: false });
+      }
+    }
+  });
+
+  /*
    * #8078: Paid, Void and Uncollectible are worded for an invoice - Spanish
    * "Pagada", "Anulada", as a factura is - so a new place that looks one up
    * is checked to mean an invoice too.

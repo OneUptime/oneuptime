@@ -195,7 +195,7 @@ Hier sind sich beide Richtlinien einig, und es zählt mehr, als es klingt:
 - Ein Monitor, der nur sagt, ob ein Netzwerkgerät antwortet, stimmt dort nicht ab, wo dieses Gerät zählt, damit ein Ausfall eine Stimme ist. Das sind der an ein Gerät gebundene Monitor, ein Netzwerkgerät-Monitor, der es überwacht, und ein Ping- oder IP-Monitor, der für es hinzugefügt oder angelegt wurde. Ein Monitor eines Ports oder einer Website auf demselben Gerät stimmt für sich selbst ab: Er kann ausgefallen sein, während das Gerät antwortet.
 - Ein Monitor, den ein laufendes Wartungsereignis abdeckt, stimmt nicht ab, bis das Ereignis endet.
 
-Ein Netzwerkgerät-Monitor auf einem sondenabgefragten Gerät ändert nicht, wie das Gerät abstimmt. Ein Monitor mit dem Kriterium „Schnittstelle ausgefallen, also Offline“ würde Offline auf einen Switch stempeln, der jeden Ping beantwortet, und ein dunkler Port würde einen ganzen Standort rot färben, während jede Gerätezeile darunter Up zeigt: Der Standort würde der Liste widersprechen, die er zusammenfasst. Für ein abgefragtes Gerät ist die Abfrage die Quelle seiner Integrität; der Monitor ist dafür da, Vorfälle auszulösen.
+Ein Netzwerkgerät-Monitor auf einem sondenabgefragten Gerät ändert nicht, wie das Gerät abstimmt. Ein Monitor mit dem Kriterium „Schnittstelle ausgefallen, also Offline“ würde Offline auf einen Switch stempeln, der jeden Ping beantwortet, und ein dunkler Port würde einen ganzen Standort rot färben, während jede Gerätezeile darunter Aktiv zeigt: Der Standort würde der Liste widersprechen, die er zusammenfasst. Für ein abgefragtes Gerät ist die Abfrage die Quelle seiner Integrität; der Monitor ist dafür da, Vorfälle auszulösen.
 
 ### Eine Richtlinie wählen
 

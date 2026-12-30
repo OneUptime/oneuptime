@@ -2,6 +2,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { scanSourceText } from "../../FeatureSet/Dashboard/scripts/i18n/ExtractStrings";
 import { PairedLine, pairedLines } from "../FeatureSet/Docs/DocsLinePairing";
 import {
   isWordedInDashboardLocale,
@@ -312,6 +313,39 @@ describe("the check of the sentences", () => {
     expect(swedish.except!.test("Alert notification settings")).toBe(true);
     expect(swedish.except!.test("Turn on critical alerts")).toBe(true);
     expect(swedish.except!.test("Create Alert")).toBe(false);
+  });
+
+  test("lets German say aktiv for a state that is up, and keep what another program prints (#21832)", () => {
+    const german: SentenceRule = ruleOf("de", "Up");
+
+    expect(german.english.test("Each device shows Up or Down")).toBe(true);
+    expect(german.dropped.test("sein Status wird Up oder Ausgefallen")).toBe(
+      true,
+    );
+    expect(german.dropped.test("sein Status wird Aktiv oder Ausgefallen")).toBe(
+      false,
+    );
+    // OpenTelemetry's up-down counter is no state.
+    expect(german.dropped.test("ein Up-Down-Zähler")).toBe(false);
+
+    for (const english of [
+      "OSDs Up",
+      "Up/in matrix across {{count}} OSDs.",
+      "Up or down, in or out, with the usage of each OSD.",
+      "The {{containerName}} container should be listed and Up.",
+      "Guest Not Backed Up",
+      "Click Compose Up",
+      "the colour for its status (Up, Down or Unknown)",
+    ]) {
+      expect({ english, except: german.except!.test(english) }).toEqual({
+        english,
+        except: true,
+      });
+    }
+
+    expect(german.except!.test("Up means enabled with a working link")).toBe(
+      false,
+    );
   });
 
   test("lets Dutch and Danish say an alert one way, and keep the words that name something else (#13441)", () => {
@@ -687,6 +721,73 @@ describe("a thing's sentences in each language", () => {
     (_language: string, _thing: string, rule: SentenceRule) => {
       expect(stillDropped(rule)).toEqual([]);
       expect(sayingTheWord(rule)).toBeGreaterThan(10);
+    },
+  );
+});
+
+/*
+ * ONE PAGE SAYS ONE WORD, WHERE A LANGUAGE STILL SAYS TWO (#21832).
+ *
+ * German says Dienst for a service: the menu's Services is "Dienste". An
+ * OpenStack cloud's Overview headed its card "Dienste", said "jedes
+ * OpenStack-Services" under it and ended in "Alle Services ansehen", beside a
+ * tile that counted "{{count}} Services ausgefallen". OpenStack's other pages
+ * still say Service in most of their sentences, so German has no rule for the
+ * thing yet, and what is read here is this page, from its own source: a page
+ * joins the list as its sentences are reworded.
+ */
+describe("a page that names a thing its language still names two ways elsewhere", () => {
+  const SERVICE: RegExp = /\bservices?\b/i;
+  const DIENST: RegExp = /Dienst/;
+
+  const PAGES: ReadonlyArray<[string, ReadonlyArray<string>]> = [
+    [
+      "an OpenStack cloud's Overview",
+      [
+        "Pages/OpenStack/View/Index.tsx",
+        "Components/OpenStack/OpenStackServicesCard.tsx",
+      ],
+    ],
+  ];
+
+  test.each(PAGES)(
+    "%s says Dienst for a service in German",
+    (_page: string, files: ReadonlyArray<string>) => {
+      const german: Record<string, string> = readDashboardLocale("de");
+      const keys: Set<string> = new Set<string>();
+
+      for (const file of files) {
+        const source: string = `packages/App/FeatureSet/Dashboard/src/${file}`;
+
+        for (const found of scanSourceText(
+          source,
+          fs.readFileSync(
+            path.resolve(__dirname, "../../../..", source),
+            "utf8",
+          ),
+          { kind: "ui" },
+        ).strings) {
+          if (SERVICE.test(found.text.replace(NOT_WORDS, " "))) {
+            keys.add(found.text);
+
+            if (found.pluralOne !== undefined) {
+              keys.add(`${found.text}_one`);
+            }
+          }
+        }
+      }
+
+      expect(keys.size).toBeGreaterThan(5);
+
+      for (const key of keys) {
+        const words: string = (german[key] || "").replace(NOT_WORDS, " ");
+
+        expect({
+          key,
+          dienst: DIENST.test(words),
+          service: SERVICE.test(words),
+        }).toEqual({ key, dienst: true, service: false });
+      }
     },
   );
 });

@@ -84,7 +84,7 @@ Geben Sie unter **Hostname** seine IP-Adresse oder seinen Hostnamen ein. Lassen 
 Wählen Sie den **Standort** des Geräts, wenn Sie Standorte verwenden. **Sonde** füllt sich mit der Standardsonde des Standorts oder mit der einzigen benutzerdefinierten Sonde des Projekts; achten Sie darauf, dass sie das Gerät erreicht.
 
 ### Das Gerät hinzufügen
-Klicken Sie auf **Gerät hinzufügen**. Innerhalb weniger Minuten pingt die Sonde das Gerät an, und sein Status wird **Up** oder **Ausgefallen**. Mit SNMP-Anmeldedaten füllt sich nach dem ersten erfolgreichen Walk auch seine Übersicht mit der Identität, den Schnittstellen und der Integrität des Geräts.
+Klicken Sie auf **Gerät hinzufügen**. Innerhalb weniger Minuten pingt die Sonde das Gerät an, und sein Status wird **Aktiv** oder **Ausgefallen**. Mit SNMP-Anmeldedaten füllt sich nach dem ersten erfolgreichen Walk auch seine Übersicht mit der Identität, den Schnittstellen und der Integrität des Geräts.
 :::
 
 Das Formular ist eine Seite — der Hostname, ein Name, der Standort und die Sonde —, darunter eingeklappt **SNMP** und **Weitere Felder**. Es fragt nicht, wie das Gerät überwacht wird: Jedes Gerät, das Sie hinzufügen, wird von seiner Sonde abgefragt, und die [Überschreibung mit gebundenem Monitor](#die-überschreibung-mit-gebundenem-monitor) befindet sich für die wenigen Geräte, die sie brauchen, auf der **Einstellungen**-Seite des Geräts.
@@ -162,15 +162,15 @@ Die übrigen Massenaktionen werden dort beschrieben, wo sie hingehören: **OID-S
 
 ## Was eine Abfrage tatsächlich tut
 
-Jede Abfrage eines sondenabgefragten Geräts ist ein Ping. Wenn das Gerät brauchbare SNMP-Anmeldedaten hat, führt die Sonde zusätzlich einen vollständigen SNMP-Walk aus. Beide laufen nebeneinander, und der Walk wartet nie auf den Ping, sodass SNMP-Geräte hinter einer ACL, die ICMP verwirft, trotzdem **Up** melden.
+Jede Abfrage eines sondenabgefragten Geräts ist ein Ping. Wenn das Gerät brauchbare SNMP-Anmeldedaten hat, führt die Sonde zusätzlich einen vollständigen SNMP-Walk aus. Beide laufen nebeneinander, und der Walk wartet nie auf den Ping, sodass SNMP-Geräte hinter einer ACL, die ICMP verwirft, trotzdem **Aktiv** melden.
 
 Die Sonde pingt die IPv4-Geräte, deren Abfragen gleichzeitig beginnen, aus einem einzigen `fping`-Prozess, mit den zwei Echos im Abstand von einer Sekunde, die `ping` jedem von ihnen schicken würde. Ein Gerät, das auf keines antwortet, wird noch einmal mit dem `ping` des Betriebssystems gepingt, das den Grund meldet. Geräte, die über einen Hostnamen oder eine IPv6-Adresse angegeben sind, und alle Geräte auf einer Sonde ohne `fping` werden mit `ping` gepingt, was die Sonde mehr CPU kostet.
 
-Eine Sonde, die keine Pings senden kann, verbindet sich stattdessen mit dem TCP-Port `80` des Geräts. Ein Gerät, das die Verbindung annimmt oder ablehnt, ist **Up**, und eines, das dort früher geantwortet hat und nun schweigt, ist **Ausgefallen**. Das Schweigen eines Geräts, das dort nie geantwortet hat, besagt nichts, da niemand es angepingt hat: Mit SNMP-Zugangsdaten entscheidet der Walk allein, und ohne sie behält das Gerät den Status, den es hatte, seine Monitore werden nicht ausgewertet, und nach 15 Minuten erfahren es deren Besitzer. Umlaufzeit und Paketverlust werden ohne Pings nicht gemessen. Siehe [Was eine Sonde zum Pingen braucht](/docs/probe/custom-probe#was-eine-sonde-zum-pingen-braucht).
+Eine Sonde, die keine Pings senden kann, verbindet sich stattdessen mit dem TCP-Port `80` des Geräts. Ein Gerät, das die Verbindung annimmt oder ablehnt, ist **Aktiv**, und eines, das dort früher geantwortet hat und nun schweigt, ist **Ausgefallen**. Das Schweigen eines Geräts, das dort nie geantwortet hat, besagt nichts, da niemand es angepingt hat: Mit SNMP-Zugangsdaten entscheidet der Walk allein, und ohne sie behält das Gerät den Status, den es hatte, seine Monitore werden nicht ausgewertet, und nach 15 Minuten erfahren es deren Besitzer. Umlaufzeit und Paketverlust werden ohne Pings nicht gemessen. Siehe [Was eine Sonde zum Pingen braucht](/docs/probe/custom-probe#was-eine-sonde-zum-pingen-braucht).
 
 | Ergebnis | Nur angepingtes Gerät | Gerät mit SNMP-Anmeldedaten |
 | --- | --- | --- |
-| Status (Up oder Ausgefallen) | Aus dem Ping | Aus dem Ping oder dem Walk: Es genügt, wenn einer antwortet |
+| Status (Aktiv oder Ausgefallen) | Aus dem Ping | Aus dem Ping oder dem Walk: Es genügt, wenn einer antwortet |
 | Ping-Round-Trip-Zeit und Paketverlust | Als Gerätemetriken erfasst | Als Gerätemetriken erfasst |
 | SNMP-Antwortzeit | — | Die Dauer des Walks, nie die des Pings |
 | Schnittstellen, Nachbarn, Endpunkte | — | Aus einem erfolgreichen Walk |
@@ -203,7 +203,7 @@ Ein Gerät, das Sie verschieben, zählt ab seiner nächsten Abfrage zum neuen St
 
 ### „SNMP schlägt fehl“ ist nicht „Ausgefallen“
 
-Ein Gerät, das auf Ping antwortet, dessen Walk aber fehlschlägt, ist **Up** und markiert mit **SNMP schlägt fehl**, und beide Hälften zählen:
+Ein Gerät, das auf Ping antwortet, dessen Walk aber fehlschlägt, ist **Aktiv** und markiert mit **SNMP schlägt fehl**, und beide Hälften zählen:
 
 - Es ist erreichbar, weil unter dieser Adresse etwas antwortet. Es rot zu färben, würde ein einwandfrei laufendes Gerät in Ihre Vorfallzahl bringen.
 - SNMP schlägt fehl, weil seine Schnittstellen, sein Inventar und seine Integritäts-OIDs nicht mehr aktualisiert werden, fast immer wegen der Anmeldedaten, eines abgeschalteten SNMP-Agenten oder einer ACL. Nichts anderes auf der Seite würde Ihnen sagen, dass die Zahlen eingefroren sind.
@@ -218,7 +218,7 @@ Jede Stelle, die ein Gerät zeigt — die Geräteliste, die Geräte-Seite eines 
 
 | Urteil | Bedeutet |
 | --- | --- |
-| **Up** | Die letzte Abfrage (Ping oder SNMP) oder der gebundene Monitor hat das Gerät erreicht. |
+| **Aktiv** | Die letzte Abfrage (Ping oder SNMP) oder der gebundene Monitor hat das Gerät erreicht. |
 | **Ausgefallen** | Die letzte Abfrage (Ping oder SNMP) oder der gebundene Monitor konnte das Gerät nicht erreichen. |
 | **Ausstehend** | Kein Urteil: nie abgefragt, Abfrage ausgeschaltet, keine Sonde zugewiesen, kein Monitor gebunden, oder der gebundene Monitor ist ausgeschaltet oder archiviert. |
 
@@ -279,7 +279,7 @@ Wählen Sie Geräte in der Liste **Geräte** aus und verwenden Sie:
 
 - **Set SNMP Credential Profile** / **Clear SNMP Credential Profile**: ein Profil einer Auswahl zuweisen oder es wieder entfernen.
 - **Switch to Probe Polling**: für Geräte mit der Überschreibung mit gebundenem Monitor. Wählen Sie eine Sonde, und jedes ausgewählte Gerät wird ab dann nach seinem Zeitplan angepingt und abgefragt, sobald es Anmeldedaten hat. Ein bereits gebundener Monitor bleibt gebunden; der Status des Geräts kommt jetzt von der Sonde.
-- **Ping-Monitore erstellen**: für Geräte mit der Überschreibung mit gebundenem Monitor; legt auf dem Hostnamen jedes Geräts einen Ping-Monitor an und bindet ihn, sodass das Gerät Up oder Ausgefallen anzeigt.
+- **Ping-Monitore erstellen**: für Geräte mit der Überschreibung mit gebundenem Monitor; legt auf dem Hostnamen jedes Geräts einen Ping-Monitor an und bindet ihn, sodass das Gerät Aktiv oder Ausgefallen anzeigt.
 
 Die Seite **Geräte** zeigt ein Banner, wenn das Projekt Geräte mit der Überschreibung mit gebundenem Monitor ohne gebundenen Monitor hat — Geräte, die nichts abfragt und über die nichts berichtet —, und verlinkt auf die Auswahl, die sie behebt.
 
@@ -1269,7 +1269,7 @@ Ein nur angepingtes Gerät bleibt auch dann auf Ausstehend, wenn seine Sonde kei
 Wenn ein nur angepingtes Gerät stundenlang auf Ausstehend bleibt, während Geräte mit Anmeldedaten auf derselben Sonde in Ordnung sind, prüfen Sie die Version dieser Sonde. Eine Sonde aus der Zeit vor der Ping-zuerst-Abfrage kann ein Gerät nicht anpingen, und ihr ein Gerät ohne Anmeldedaten zu geben, würde sie mit einer Standard-Community abfragen und ein gesundes Gerät als ausgefallen melden lassen. Der Server hält deshalb nur angepingte Geräte von einer alten Sonde zurück und protokolliert pro Stapel eine Warnung, die die Sonde und die Zahl der zurückgehaltenen Geräte nennt. Diese Geräte bleiben auf Ausstehend, sichtbar wartend und nie fälschlich ausgefallen, bis die Sonde aktualisiert ist; dann melden sie beim nächsten Zyklus, ohne dass sonst etwas zu tun ist.
 :::
 
-:::details Ein Gerät ist Up, aber mit „SNMP schlägt fehl“ markiert
+:::details Ein Gerät ist Aktiv, aber mit „SNMP schlägt fehl“ markiert
 Das Gerät antwortet auf Ping, sein SNMP-Walk aber nicht. In der Reihenfolge der Wahrscheinlichkeit:
 
 - Die Anmeldedaten sind falsch oder wurden rotiert. Prüfen Sie die [Anmeldedatenkette](#snmp-anmeldedaten-und-anmeldedatenprofile): Die eigenen Anmeldedaten des Geräts haben Vorrang vor seinem Profil, das Vorrang vor dem seines Standorts hat.

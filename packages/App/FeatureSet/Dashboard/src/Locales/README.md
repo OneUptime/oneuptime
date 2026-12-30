@@ -766,13 +766,11 @@ English, and the lower of the two untranslated counts.
   Metric Groups switch does, says why in the reader's words and keeps the
   database's own error as written (`Common/Utils/Monitor/DatabaseCollectionIssueReading`,
   #8609); the translated docs name the groups the same way.
-- "Up", "Down", "Manual", "Not evaluated yet", "Interfaces" and "Security
-  Events" are still English in some languages, the monitor overview's
-  verdicts among them. The translated docs quote each label as that
-  language's Dashboard draws it, so a label is translated in the same change
-  as the docs pages that quote it. The labels the resource showcases draw
-  (Stale, Devices, Broker health, Queries, Page loads and the rest) were
-  translated that way.
+- The translated docs quote each label as that language's Dashboard draws
+  it, so a label is translated in the same change as the docs pages that
+  quote it. The labels the resource showcases draw (Stale, Devices, Broker
+  health, Queries, Page loads and the rest) and German's "Up" (Aktiv,
+  #21832) were translated that way.
 - A chart's legend draws its series names as given, because most series
   are named by data (a service, a container, eth0). `ChartCard` translates
   the lines it plots, which the overviews name in the product's words, and

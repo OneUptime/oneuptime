@@ -102,6 +102,34 @@ describe("the logs toolbar's Columns", () => {
     ).toHaveTextContent(/^Columns\s*3$/);
   });
 
+  /*
+   * Its rows' buttons looked up the bare "Up" and "Down", which every
+   * language words as a machine's state: a Persian row offered to move a
+   * column "فعال" (active) and "از کار افتاده" (failed) (#21832).
+   */
+  test("moves a column with words for up and down, never a machine's state", async () => {
+    renderSelector();
+    fireEvent.click(screen.getByRole("button", { expanded: false }));
+
+    expect(screen.getAllByRole("button", { name: "Up" })).toHaveLength(3);
+    expect(screen.getAllByRole("button", { name: "Down" })).toHaveLength(3);
+
+    await act(async () => {
+      await i18next.changeLanguage("fa");
+    });
+
+    expect(screen.getAllByRole("button", { name: "بالا" })).toHaveLength(3);
+    expect(screen.getAllByRole("button", { name: "پایین" })).toHaveLength(3);
+
+    for (const state of ["Up", "Down"]) {
+      expect(
+        screen.queryByRole("button", {
+          name: readLocale("fa")[state] as string,
+        }),
+      ).toBeNull();
+    }
+  });
+
   test("opens its panel over the page, in the page's direction", async () => {
     await act(async () => {
       await i18next.changeLanguage("fa");

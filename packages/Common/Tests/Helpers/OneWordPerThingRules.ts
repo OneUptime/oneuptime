@@ -688,6 +688,23 @@ export const ONE_WORD_RULES: ReadonlyArray<SentenceRule> = [
     word: /Warnung/,
     dropped: /\bAlarm(?!ier)/,
   },
+  /*
+   * A state, Up: aktiv, as German says an API, a port or an interface that
+   * is up, beside Ausgefallen, its Down (#21832). The network map's key, a
+   * device's page and a monitor's probes read "Up". What another program
+   * prints stays as it prints it - Ceph's up and in, the Up docker ps lists
+   * a container with, a map's PDF, which is written in English - and so
+   * does a name: the alert template VM Not Backed Up, Docker's Compose Up.
+   */
+  {
+    language: "de",
+    thing: "Up",
+    english: /\bUp\b(?!-)/,
+    except:
+      /\bOSDs? Up\b|\bUp(?:\/in| or down, in)\b|\blisted and Up\b|\b(?:Backed|Compose) Up\b|\(Up, Down or Unknown\)/,
+    word: /\baktiv/i,
+    dropped: /\bUp\b(?!-)/,
+  },
   {
     language: "sv",
     thing: "Alerts",
