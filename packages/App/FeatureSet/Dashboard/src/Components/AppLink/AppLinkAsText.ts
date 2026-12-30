@@ -2,12 +2,16 @@ import React from "react";
 
 /*
  * Inside it, a link is its words only - no link, nothing to click - drawn
- * as the link is. A dashboard widget's live preview gives it
- * (DashboardWidgetPreview, issue #6859): the preview sits over a board
- * being edited, and a click that went to another page would drop the
- * widgets not saved yet.
+ * as the link is. A dashboard's widgets are given it (DashboardWidgetPreview)
+ * in two places:
  *
- * A module of its own, apart from AppLink's: the preview's provider needs
+ *   - in the widget settings' live preview (issue #6859), which sits over a
+ *     board being edited: a click that went to another page would drop the
+ *     widgets not saved yet;
+ *   - on a public dashboard (issue #22101), whose visitor has no account to
+ *     open that page with.
+ *
+ * A module of its own, apart from AppLink's: the widgets' provider needs
  * only this, so a page whose AppLink is stood in for - as many suites do,
  * with a plain span - still draws its widgets.
  */

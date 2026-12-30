@@ -43,7 +43,8 @@ import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
  *     moving no button (#7403).
  *   - A honeycomb's legend says what each tile colour means (#7344).
  *   - A widget's Live Preview opens nothing a click on the board would
- *     open: a row's page, a tile's, a Markdown link's (#7174).
+ *     open: a row's page, a tile's, a Markdown link's (#7174). Nor does a
+ *     list on a public dashboard, whose visitor has no account (#22101).
  *
  * Screenshots of the sorted widgets (light, dark, German, the settings and
  * a phone) are saved for review under output/playwright/dashboard-widget-sort-ui.
@@ -2373,6 +2374,93 @@ test.describe("a list on a public dashboard", () => {
     await page.reload();
     await expect(monitorsTable(page)).toBeVisible({ timeout: 60000 });
     await expectRows(monitorsTable(page), MONITORS_WORST_FIRST);
+  });
+
+  /*
+   * Inside OneUptime a row's name opens its page (the Live Preview's test
+   * above clicks one). A visitor has no account to open it with, and the
+   * click left the dashboard for a "not found" (#22101).
+   */
+  test("the names are words, and a click on one stays on the dashboard", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openPublic(page);
+
+    for (const [table, name] of [
+      [monitorsTable(page), MONITORS_BY_NAME[0]!],
+      [podsTable(page), PODS_BY_NAMESPACE[0]!],
+    ] as Array<[Locator, string]>) {
+      const words: Locator = table.getByText(name, { exact: true });
+
+      await expect(words).toBeVisible();
+      await expect(table.locator("a")).toHaveCount(0);
+      await words.click();
+
+      await expect(page).toHaveURL(new RegExp(`${PUBLIC_PATH}$`));
+      await expect(words).toBeVisible();
+    }
+  });
+
+  /*
+   * A tile stands for a monitor by its color alone, so a visitor still reads
+   * which one it is: from its tooltip, under the pointer, for the keyboard,
+   * and after a tap on a phone, where nothing rests on a tile.
+   */
+  test("a tile opens nothing, and still says which monitor it is: to a pointer, a tap and the keyboard", async ({
+    page,
+  }: {
+    page: Page;
+  }, testInfo: TestInfo) => {
+    await page.goto(`${PUBLIC_PATH}?view=honeycomb`);
+
+    const tiles: Locator = page.getByTestId("dashboard-honeycomb-tile");
+    const tooltip: Locator = page.getByTestId("dashboard-honeycomb-tooltip");
+    const address: RegExp = new RegExp(`${PUBLIC_PATH}[?]view=honeycomb$`);
+
+    await expect(tiles).toHaveCount(MONITORS_BY_NAME.length, {
+      timeout: 60000,
+    });
+
+    const isPhone: boolean = Boolean(testInfo.project.use.isMobile);
+    const first: Locator = tiles.first();
+    const name: string = (await first.getAttribute("aria-label"))!;
+
+    expect(MONITORS_BY_NAME).toContain(name);
+    await expect(page.getByRole("img", { name, exact: true })).toHaveCount(1);
+    await expect(page.getByRole("button", { name })).toHaveCount(0);
+
+    if (isPhone) {
+      await first.tap();
+      // The browser's own pointer for the tap is gone again by now.
+      await waitForFrames(page, 5);
+    } else {
+      await first.click();
+    }
+
+    await expect(tooltip).toHaveCount(1);
+    await expect(tooltip).toContainText(name);
+    await expect(tooltip).toContainText("Status");
+    await expect(tooltip).not.toContainText("Click to open");
+    await expect(page).toHaveURL(address);
+    await shoot(page, testInfo, "public-honeycomb", undefined);
+
+    if (isPhone) {
+      // A tap beside the tiles puts it away.
+      await page.getByText("Pods", { exact: true }).first().tap();
+      await expect(tooltip).toHaveCount(0);
+      return;
+    }
+
+    await page.keyboard.press("Tab");
+    await expect(tiles.nth(1)).toBeFocused();
+    await expect(tooltip).toHaveCount(1);
+    await expect(tooltip).not.toContainText("Press Enter to open");
+
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(address);
+    await expect(tiles.nth(1)).toBeFocused();
   });
 
   test("the server reads a pod list's phases rank by rank for the visitor", async ({
