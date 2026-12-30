@@ -19,6 +19,9 @@ import {
 } from "@testing-library/react";
 import React, { ReactElement } from "react";
 import type { SpyInstance } from "jest-mock";
+import { format } from "util";
+import * as awarenessProtocol from "y-protocols/awareness";
+import * as Y from "yjs";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 import FakePostmortemDocumentServer from "../../Helpers/FakePostmortemDocumentServer";
 
@@ -596,6 +599,31 @@ beforeAll(() => {
   };
 });
 
+/*
+ * Everything written to the console as an error since the first test. That
+ * drawing one part of the page changed another is said once only, for the
+ * first postmortem opened, whichever test opens it.
+ */
+const errorsWritten: Array<Array<Array<unknown>>> = [];
+
+beforeEach(() => {
+  errorsWritten.push(jest.spyOn(console, "error").mock.calls);
+});
+
+// How a test waits (act) is about the test, not about the page.
+const ABOUT_THE_TEST: RegExp = /\bact\b/;
+
+function reactWarnings(): Array<string> {
+  return errorsWritten
+    .flat()
+    .map((args: Array<unknown>): string => {
+      return format(...args);
+    })
+    .filter((message: string): boolean => {
+      return message.startsWith("Warning: ") && !ABOUT_THE_TEST.test(message);
+    });
+}
+
 beforeEach(() => {
   permissionsForTest = OWNER;
   stored = UNPUBLISHED;
@@ -970,6 +998,55 @@ describe("the postmortem, written together", () => {
     expect(editorContent()).toHaveAttribute("contenteditable", "true");
     expect(screen.queryByTestId("collaborative-editor-toolbar")).toBeNull();
     expect(screen.queryByRole("button", { name: "Heading 2" })).toBeNull();
+  });
+
+  test("opens without a warning from React", async () => {
+    await renderPage();
+    await within(editorContent()).findByText("Stored note", {}, WAIT);
+
+    expect(reactWarnings()).toEqual([]);
+  });
+
+  test("shows who else has it open: not the reader, who has it open in a second tab too", async () => {
+    await renderPage();
+    await within(editorContent()).findByText("Stored note", {}, WAIT);
+
+    // Each page's cursor, with its person as the server writes them in.
+    const pages: Array<awarenessProtocol.Awareness> = [
+      { id: ME_ID, name: "Morgan Lee", color: "#4f46e5" },
+      { id: BOB_USER_ID, name: "Bob Jones", color: "#0ea5e9" },
+    ].map(
+      (person: {
+        id: string;
+        name: string;
+        color: string;
+      }): awarenessProtocol.Awareness => {
+        const page: awarenessProtocol.Awareness =
+          new awarenessProtocol.Awareness(new Y.Doc());
+        page.setLocalStateField("user", person);
+        return page;
+      },
+    );
+
+    await act(async () => {
+      for (const page of pages) {
+        documentServer.sendAwarenessAsSomeoneElse(
+          awarenessProtocol.encodeAwarenessUpdate(page, [page.clientID]),
+        );
+      }
+    });
+
+    expect(
+      screen
+        .getAllByTestId("document-person")
+        .map((shown: HTMLElement): string | null => {
+          return shown.querySelector(".sr-only")!.textContent;
+        }),
+    ).toEqual(["Bob Jones"]);
+
+    for (const page of pages) {
+      page.destroy();
+    }
   });
 
   test("what someone else writes shows as they write it", async () => {
