@@ -204,7 +204,7 @@ async fn the_job_saved_with_a_membership_gives_them_a_way_to_be_paged() -> TestR
     .bind(person)
     .fetch_one(&pool)
     .await?;
-    assert_eq!(has, (1, 55));
+    assert_eq!(has, (1, 56));
     Ok(())
 }
 

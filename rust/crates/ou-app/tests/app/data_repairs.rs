@@ -524,8 +524,8 @@ async fn members_whom_no_page_could_reach_get_a_way_to_be_paged() -> TestResult 
         .await?;
         for (person, expected) in [
             // A rule for incidents, for alerts and for the episodes of each, and two of shifts.
-            (left_without, (1, 6, 1, 55)),
-            (set_up, (0, 0, 1, 55)),
+            (left_without, (1, 6, 1, 56)),
+            (set_up, (0, 0, 1, 56)),
             (invited, (0, 0, 0, 0)),
             (unverified, (0, 0, 0, 0)),
         ] {
@@ -752,7 +752,7 @@ async fn invited_members_without_billing_are_verified_and_set_up() -> TestResult
     .bind(affected)
     .fetch_one(&pool)
     .await?;
-    assert_eq!(setup_counts, (1, 6, 1, 55));
+    assert_eq!(setup_counts, (1, 6, 1, 56));
 
     pool.close().await;
     Ok(())

@@ -2815,8 +2815,9 @@ async fn monitors_templates_and_criteria_replaced_cover_pg_sync_link_unlink_and_
     Ok(())
 }
 
-/// A template names a cluster; the monitors that take its steps are tied to their own project's
-/// (#17367). A synced monitor held no id, and read nothing once somebody renamed the cluster.
+/// A template names a cluster; the monitors that take it from there are tied to their own
+/// project's (#17367). A synced monitor held no id, and read nothing once somebody renamed the
+/// cluster.
 #[tokio::test]
 async fn a_monitor_synced_from_a_template_is_tied_to_the_cluster_that_names() -> TestResult {
     let (_pg, pool) = or_skip!(fresh_pool().await?);
@@ -2858,15 +2859,23 @@ async fn a_monitor_synced_from_a_template_is_tied_to_the_cluster_that_names() ->
     .bind(steps(json!({"clusterIdentifier": "PVE-2"})))
     .fetch_one(&pool)
     .await?;
-    let monitor: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "Monitor" ("version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "monitorSteps")
-           VALUES (1, $1, 'Rack 1', 'rack-1', 'Proxmox', $2, $3) RETURNING "_id""#,
-    )
-    .bind(project)
-    .bind(status)
-    .bind(steps(json!({"clusterIdentifier": "pve-1", "resourceId": first})))
-    .fetch_one(&pool)
-    .await?;
+    let monitor = async |name: &str, watched: &Value| {
+        sqlx::query_scalar::<_, Uuid>(
+            r#"INSERT INTO "Monitor" ("version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "monitorSteps")
+               VALUES (1, $1, $2, $2, 'Proxmox', $3, $4) RETURNING "_id""#,
+        )
+        .bind(project)
+        .bind(name)
+        .bind(status)
+        .bind(steps(watched.clone()))
+        .fetch_one(&pool)
+        .await
+    };
+    let own = json!({"clusterIdentifier": "pve-1", "resourceId": first});
+    let (old, new) = (
+        monitor("rack-1", &own).await?,
+        monitor("rack-2", &json!({})).await?,
+    );
 
     let (auth, token) = setup_auth(user_id, project)?;
     let store = Arc::new(PgCoreStore::new(pool.clone()).with_encryption_secret(ENC_SECRET));
@@ -2888,16 +2897,21 @@ async fn a_monitor_synced_from_a_template_is_tied_to_the_cluster_that_names() ->
     )));
     let app = build_router(Arc::new(state));
     let tenant = project.to_string();
-    for (route, body) in [
-        (
-            format!("link-monitor/{monitor}"),
-            json!({"applyTemplateSettings": true}),
-        ),
-        (format!("sync-to-monitor/{monitor}"), json!({})),
-        ("sync-to-linked-monitors".to_string(), json!({})),
+    let (link, sync) = (json!({"applyTemplateSettings": true}), json!({}));
+    let tied = json!({"clusterIdentifier": "PVE-2", "resourceId": second});
+    for (route, body, monitor, watched) in [
+        // A link leaves a monitor the cluster it watches (#16490). One that watches none yet takes
+        // the template's.
+        (format!("link-monitor/{old}"), &link, old, &own),
+        (format!("link-monitor/{new}"), &link, new, &tied),
+        (format!("sync-to-monitor/{old}"), &sync, old, &tied),
+        // Renamed, it is still the one the monitors were tied to.
+        (format!("sync-to-monitor/{old}"), &sync, old, &tied),
+        ("sync-to-linked-monitors".to_string(), &sync, new, &tied),
     ] {
         let uri = format!("/monitor-template/{template}/{route}");
-        let answer = req_json(&app, Method::POST, &uri, &token, Some(&tenant), Some(body));
+        let body = Some(body.clone());
+        let answer = req_json(&app, Method::POST, &uri, &token, Some(&tenant), body);
         let (code, answer) = answer.await?;
         assert_eq!(code, StatusCode::OK, "{route}: {answer}");
         let stored: Value = sqlx::query_scalar(
@@ -2907,13 +2921,13 @@ async fn a_monitor_synced_from_a_template_is_tied_to_the_cluster_that_names() ->
         .bind(monitor)
         .fetch_one(&pool)
         .await?;
-        let tied = json!({"clusterIdentifier": "PVE-2", "resourceId": second});
-        assert_eq!(stored, tied, "{route}");
-        // Renamed, it is still the one the monitor was tied to.
-        sqlx::query(r#"UPDATE "ProxmoxCluster" SET "name" = 'pve-two' WHERE "_id" = $1"#)
-            .bind(second)
-            .execute(&pool)
-            .await?;
+        assert_eq!(&stored, watched, "{route}");
+        if route.starts_with("sync") {
+            sqlx::query(r#"UPDATE "ProxmoxCluster" SET "name" = 'pve-two' WHERE "_id" = $1"#)
+                .bind(second)
+                .execute(&pool)
+                .await?;
+        }
     }
     Ok(())
 }
