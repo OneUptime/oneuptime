@@ -156,7 +156,7 @@ PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true
 ALLOW_PRIVATE_NETWORK_WEBHOOKS=true
 ```
 
-剩下的連線就是[仍會向外連線的項目](#仍會向外連線的項目)中列出的那些。它們的設定也在 `config.env` 中：MCP 登入使用 `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true`，ClamAV 使用 `CLAMAV_PRIVATE_MIRROR`、`CLAMAV_DISABLE_FRESHCLAM=true` 或 `CLAMAV_HOST`。
+剩下的連線就是[仍會向外連線的項目](#仍會向外連線的項目)中列出的那些。它們的設定也在 `config.env` 中：MCP 登入使用 `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true`，憑證撤銷檢查使用 `GLOBAL_PROBE_1_CERTIFICATE_REVOCATION_CHECK_ENABLED=false`，ClamAV 使用 `CLAMAV_PRIVATE_MIRROR`、`CLAMAV_DISABLE_FRESHCLAM=true` 或 `CLAMAV_HOST`。
 
 ### 從離線套件更新
 
@@ -197,6 +197,7 @@ IMAGE_REGISTRY=registry.example.com
 | 行動應用程式推播 | 有人在這台伺服器上登入 OneUptime 行動應用程式：推播會經由 OneUptime 位於 `oneuptime.com` 的推播中繼，或使用你自己權杖的 Expo。 | 改為透過電子郵件、Webhook 或你網路內的聊天伺服器呼叫人員。請參閱[推播通知](/docs/self-hosted/push-notifications)。 For air-gapped mobile alerting without APNs/FCM, you can also publish directly to an internal MQTT broker using Enterprise [Custom Notification Channels](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport). Pair it with the auditable, zero-GMS pure-Kotlin [Android MQTT On-Call Companion template](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion) for MDM-managed Android alerting. |
 | DNS 監測器的 DNSSEC 檢查 | 沒有設定自己 DNS 伺服器的 DNS 監測器，會向 `8.8.8.8` 檢查 DNSSEC。 | 為每個 DNS 監測器設定你自己的 DNS 伺服器。 |
 | 網域監測器 | 它們會從透過 IANA 找到的各註冊管理機構 RDAP 伺服器讀取註冊資料。 | 不使用網域監測器。 |
+| 憑證撤銷檢查 | 對於 `https` 位址的監測器，探測器會依憑證中載明的位址，詢問其簽發者是否已撤銷該憑證。 | 對於你自己的憑證授權單位簽發的憑證，請保持開啟：它會在隔離網路內回應。對於公開授權單位簽發的憑證，請設定 `probes.one.certificateRevocationCheckEnabled: false`：否則探測器會為每個無法連到的簽發者等待幾秒。 |
 | MCP 登入 | 以位址指明其中繼資料的 MCP 用戶端，會從該位址讀取中繼資料。 | 設定 `mcpOAuth.disableClientIdMetadataDocuments: true`。 |
 | 憑證 | 當你開啟 `ssl.provision` 時，安裝會為它自己的位址向 Let's Encrypt 申請憑證；對於沒有上傳憑證的狀態頁面自有網域，也會如此。 | 以你自己的憑證為它自己的位址提供服務，憑證來自 `ssl.certificate.existingSecret`（請參閱[使用你自己的憑證](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate)），並為每個狀態頁面的網域上傳憑證。 若要在不停用 TLS 驗證的情況下讓 OneUptime、ClickHouse S3/Ceph/MinIO 備份與冷分層以及 SIP Voice Gateway 信任內部 PKI CA，請在 Helm 中設定 `ssl.trustedCaBundle` 或在 Docker Compose 中設定 `TRUSTED_CA_CERTIFICATES_FILE`。 |
 | 惡意軟體掃描 | 開啟 `clamav.enabled` 後，chart 的 ClamAV 會在啟動時從 `database.clamav.net` 下載病毒碼，並保持其更新。 | Point `clamav.privateMirror` at an internal CVD signature mirror (with `ssl.trustedCaBundle` for internal-CA HTTPS mirrors), set `clamav.disableFreshclam: true` with preloaded signatures in `clamav.existingSignaturesPvc`, or run a ClamAV daemon of your own and set `clamav.host` to its address. On Docker Compose, set `CLAMAV_PRIVATE_MIRROR` or `CLAMAV_DISABLE_FRESHCLAM=true`. |

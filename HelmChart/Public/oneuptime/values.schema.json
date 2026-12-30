@@ -5440,6 +5440,13 @@
                             ],
                             "description": "Whether this probe checks that it reaches the internet, by asking google.com and four other well-known sites. Unset uses the probe's own default (true). Set to false on a network that is kept off the internet: the probe then asks none of them, and reports every failed check as it is."
                         },
+                        "certificateRevocationCheckEnabled": {
+                            "type": [
+                                "boolean",
+                                "null"
+                            ],
+                            "description": "Whether this probe asks a certificate's issuer whether it has revoked the certificate, when a monitor checks an https address. Unset uses the probe's own default (true). Set to false where the probe reaches no issuer: each one it cannot reach costs a check a few seconds."
+                        },
                         "sendRecentLogs": {
                             "type": [
                                 "boolean",

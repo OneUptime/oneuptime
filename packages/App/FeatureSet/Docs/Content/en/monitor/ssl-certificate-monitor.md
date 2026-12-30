@@ -157,7 +157,7 @@ The probe could not open a TLS connection to the host and port. Check the port i
 :::details The certificate's revocation status could not be checked
 When the probe cannot get a signed answer from the certificate's issuer, the monitor's summary shows **Revocation Status** as **Could Not Be Checked**, and **Revocation Check Problem**, under **Show More Details**, says why: the certificate names no OCSP responder or CRL, the issuer did not answer in time, or its answer could not be verified. As in a browser, such a certificate is not treated as revoked, and the probe asks again after 5 minutes.
 
-A [custom probe](/docs/probe/custom-probe) with no internet access cannot reach any issuer. It still checks certificates: it waits a few seconds for each responder it cannot reach, about once every 5 minutes. To stop it asking, set `PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED` to `false` on the probe and restart it.
+A [custom probe](/docs/probe/custom-probe) with no internet access cannot reach any issuer. It still checks certificates: it waits a few seconds for each responder it cannot reach, about once every 5 minutes. To stop it asking, set `PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED` to `false` on the probe and restart it. For the probes a self-hosted OneUptime runs, set `GLOBAL_PROBE_1_CERTIFICATE_REVOCATION_CHECK_ENABLED=false` in `config.env` with Docker Compose and run `npm start`, or set `probes.<name>.certificateRevocationCheckEnabled: false` in the Helm chart's values and run `helm upgrade`.
 :::
 
 ## Next steps
