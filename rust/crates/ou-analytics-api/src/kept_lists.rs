@@ -153,18 +153,26 @@ pub(crate) enum Keep {
     Names,
     /// Five minutes: pods and versions come and go.
     Values,
+    /// An hour: how often metrics are sent seldom changes. Where their points do not tell yet, they
+    /// are asked again after a minute.
+    Pace,
 }
 
 impl Keep {
     const fn step_ms(self) -> i64 {
         match self {
-            Self::Names => HOUR_MS,
+            Self::Names | Self::Pace => HOUR_MS,
             Self::Values => HOUR_MS / 12,
         }
     }
 
-    const fn time(self) -> Duration {
-        Duration::from_millis(self.step_ms().unsigned_abs())
+    /// How long a list is kept, or one that `is_empty`: `None` where it is not.
+    const fn time(self, is_empty: bool) -> Option<Duration> {
+        match self {
+            Self::Names if is_empty => None,
+            Self::Pace if is_empty => Some(Duration::from_secs(60)),
+            _ => Some(Duration::from_millis(self.step_ms().unsigned_abs())),
+        }
     }
 }
 
@@ -281,10 +289,10 @@ impl KeptLists {
                     .reads
                     .read(&key, || async {
                         let (kept, time) = match read().await {
-                            Ok(list) if list.entries.is_empty() && keep == Keep::Names => {
-                                (Kept::Found(list), None)
+                            Ok(list) => {
+                                let time = keep.time(list.entries.is_empty());
+                                (Kept::Found(list), time)
                             }
-                            Ok(list) => (Kept::Found(list), Some(keep.time())),
                             Err(AnalyticsApiError::Timeout(message)) => {
                                 (Kept::Stopped(message), Some(STOPPED_KEPT_FOR))
                             }
@@ -434,6 +442,18 @@ mod tests {
             asked(60 * minute, 60 * minute).widened(Keep::Values),
             asked(60 * minute, 65 * minute)
         );
+    }
+
+    #[test]
+    fn what_was_not_found_is_looked_for_again_sooner() {
+        let minutes = |minutes: u64| Some(Duration::from_secs(60 * minutes));
+        for (keep, found, nothing) in [
+            (Keep::Names, minutes(60), None),
+            (Keep::Values, minutes(5), minutes(5)),
+            (Keep::Pace, minutes(60), minutes(1)),
+        ] {
+            assert_eq!((keep.time(false), keep.time(true)), (found, nothing));
+        }
     }
 
     #[tokio::test]

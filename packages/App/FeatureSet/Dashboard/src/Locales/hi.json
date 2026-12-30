@@ -70912,6 +70912,7 @@
   "Your permissions do not reach this record.": "आपकी अनुमतियां इस रिकॉर्ड तक नहीं पहुंचतीं।",
   "Daily Uptime — Last {{count}} Days": "दैनिक अपटाइम — पिछले {{count}} दिन",
   "Daily Uptime — Last {{count}} Days_one": "दैनिक अपटाइम — पिछला {{count}} दिन",
+  "Grafana's $__rate_interval is four minutes here, long enough for a metric sent once a minute.": "Grafana का $__rate_interval यहाँ चार मिनट का है, जो हर मिनट एक बार भेजे जाने वाले मेट्रिक के लिए काफ़ी है।",
   "Past 1 Minute": "पिछला 1 मिनट",
   "Past 10 Minutes": "पिछले 10 मिनट",
   "Past 12 Hours": "पिछले 12 घंटे",

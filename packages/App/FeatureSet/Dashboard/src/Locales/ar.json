@@ -70912,6 +70912,7 @@
   "Your permissions do not reach this record.": "أذوناتك لا تشمل هذا العنصر.",
   "Daily Uptime — Last {{count}} Days": "وقت التشغيل اليومي — الأيام الـ{{count}} الماضية",
   "Daily Uptime — Last {{count}} Days_one": "وقت التشغيل اليومي — آخر {{count}} يوم",
+  "Grafana's $__rate_interval is four minutes here, long enough for a metric sent once a minute.": "قيمة $__rate_interval من Grafana هنا أربع دقائق، وهي كافية لمقياس يُرسَل مرة كل دقيقة.",
   "Past 1 Minute": "آخر دقيقة",
   "Past 10 Minutes": "آخر 10 دقائق",
   "Past 12 Hours": "آخر 12 ساعة",

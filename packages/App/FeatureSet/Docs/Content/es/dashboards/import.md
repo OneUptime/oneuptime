@@ -44,7 +44,9 @@ En Grafana, copia el modelo JSON desde los ajustes del panel. En Datadog, export
 Revisa en qué se convierte cada panel y cada variable, da un nombre al panel y elige **Crear panel**. Se abre el panel nuevo.
 :::
 
-El PromQL de Grafana se conserva tal como está escrito: OneUptime completa `$__interval`, `$__rate_interval` y `$__range` como lo hace Grafana, y una variable en All coincide con todos los valores. Una consulta de Datadog se convierte en PromQL sobre las métricas que envió el Datadog Agent: `avg:system.cpu.user{host:web-1}` lee `system_cpu_user{resource_host_name="web-1"}`, y `.as_count()` vuelve a convertir un conteo que el Agent envió como tasa en el número contado en cada intervalo. Un widget de Datadog que lista registros se convierte en un **Flujo de registros**, y una serie temporal que los cuenta, en un **Gráfico de registros**, ambos sobre los registros que envió el Datadog Agent y filtrados por la búsqueda de Datadog.
+El PromQL de Grafana se conserva tal como está escrito: OneUptime completa `$__interval`, `$__rate_interval` y `$__range` como lo hace Grafana, y una variable en All coincide con todos los valores. Desde la 19.1.0, `$__rate_interval` depende de cada cuánto se envía una métrica, algo que a Grafana hay que indicarle: mira al menos un minuto atrás para una métrica que se envía cada 15 segundos, y al menos cuatro minutos para una que se envía una vez por minuto.
+
+Una consulta de Datadog se convierte en PromQL sobre las métricas que envió el Datadog Agent: `avg:system.cpu.user{host:web-1}` lee `system_cpu_user{resource_host_name="web-1"}`, y `.as_count()` vuelve a convertir un conteo que el Agent envió como tasa en el número contado en cada intervalo. Un widget de Datadog que lista registros se convierte en un **Flujo de registros**, y una serie temporal que los cuenta, en un **Gráfico de registros**, ambos sobre los registros que envió el Datadog Agent y filtrados por la búsqueda de Datadog.
 
 ## Importar reglas de alerta
 
@@ -62,7 +64,7 @@ Pega un archivo de reglas de Prometheus o un recurso PrometheusRule, la exportac
 Desmarca las reglas que no quieras, elige en **Cuando se dispara una regla** qué abre una regla que se dispara y elige **Crear monitores**.
 :::
 
-Cada regla se convierte en un monitor de métricas con una consulta PromQL, la condición de la regla y su ventana. Abre una alerta, o un incidente, por cada serie que supera el umbral, y lo resuelve cuando la serie se recupera. Su título y su descripción salen del resumen o del mensaje de la regla, con las etiquetas de la serie ya completadas.
+Cada regla se convierte en un monitor de métricas con una consulta PromQL, la condición de la regla y su ventana. Abre una alerta, o un incidente, por cada serie que supera el umbral, y lo resuelve cuando la serie se recupera. Su título y su descripción salen del resumen o del mensaje de la regla, con las etiquetas de la serie ya completadas. En una regla de Grafana, `$__rate_interval` se convierte en `240s`, suficiente para una métrica que se envía una vez por minuto.
 
 Un monitor de anomalías o de previsiones de Datadog se convierte en un monitor de métricas con la condición de anomalía o de previsión de OneUptime, y un monitor de registros de Datadog, en un monitor de registros que cuenta los registros que coinciden con su búsqueda.
 

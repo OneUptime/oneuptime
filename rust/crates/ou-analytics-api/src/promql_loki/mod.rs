@@ -11,6 +11,7 @@ mod loki;
 mod matcher_sql;
 mod metric_catalog;
 mod metric_names;
+mod metric_pace;
 mod metric_rows;
 mod metric_sql;
 mod prom_http;

@@ -70912,6 +70912,7 @@
   "Your permissions do not reach this record.": "您的權限不涵蓋此記錄。",
   "Daily Uptime — Last {{count}} Days": "每日正常運作時間——過去 {{count}} 天",
   "Daily Uptime — Last {{count}} Days_one": "Daily Uptime — Last {{count}} Day",
+  "Grafana's $__rate_interval is four minutes here, long enough for a metric sent once a minute.": "Grafana 的 $__rate_interval 在這裡是四分鐘，對每分鐘傳送一次的指標來說夠長。",
   "Past 1 Minute": "過去 1 分鐘",
   "Past 10 Minutes": "過去 10 分鐘",
   "Past 12 Hours": "過去 12 小時",

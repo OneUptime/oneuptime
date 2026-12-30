@@ -116,6 +116,10 @@ Ställ in **Prometheus server URL** på din OneUptime-adress följd av `/api/pro
 
 Under **HTTP headers** lägger du till huvudet `Authorization` med värdet `Bearer` följt av ett mellanslag och din API-nyckel. Basic-autentisering fungerar också: valfritt användarnamn, med API-nyckeln som lösenord.
 
+### Ange scrape-intervallet
+
+Under **Interval behavior** anger du i **Scrape interval** hur ofta dina mätvärden skickas: `60s` för OpenTelemetrys SDK:er, om du inte har angett något annat. Grafana utgår från 15 sekunder, så `$__rate_interval` är en minut där, och `rate()` hittar för få punkter av ett mätvärde som skickas en gång i minuten.
+
 ### Spara och testa
 
 Klicka på **Save & test**. Grafana kör en fråga och meddelar att datakällan fungerar.
