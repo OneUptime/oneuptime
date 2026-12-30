@@ -122,7 +122,7 @@ for case in \
 	"oneuptime/app:enterprise-18.8-test|" \
 	"docker.io/oneuptime/nginx:18.8.0|" \
 	"ghcr.io/oneuptime/e2e:18.8.0|" \
-	"mcr.microsoft.com/playwright:v1.63.0-noble|" \
+	"mcr.microsoft.com/playwright:v1.66.1-noble|" \
 	"localhost:5000/postgres:15|" \
 	"localhost/postgres:15|"; do
 	image="${case%%|*}"

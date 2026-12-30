@@ -169,11 +169,11 @@
     "@types/node": "^26.1.1"
   },
   "dependencies": {
-    "@playwright/test": "^1.63.0",
+    "@playwright/test": "^1.66.1",
     "Common": "file:../Common",
     "js-yaml": "^4.3.2",
     "lighthouse": "^13.5.0",
-    "playwright": "^1.63.0",
+    "playwright": "^1.66.1",
     "typescript": "^5.9.2"
   }
 }
