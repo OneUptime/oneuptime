@@ -25,6 +25,7 @@ import {
   translationKey,
 } from "Common/UI/Utils/TranslateTemplate";
 import { formatNameList } from "../../AiAccess/AiAccessModes";
+import { percentInSentence } from "../../ResourcePart/SentenceDigits";
 import { formatLlmUsageDay } from "../Connect/LlmConnectionHealth";
 import {
   LlmConnectionTestWords,
@@ -658,9 +659,9 @@ export function getAppsLines(data: {
         key: "apps-content",
         tone: "ok",
         text: translator.translateTemplate(CONTENT_SHARE, {
-          share: `${Math.round(
-            (apps.answersWithContent / apps.answersRecently) * 100,
-          )}%`,
+          share: percentInSentence(
+            Math.round((apps.answersWithContent / apps.answersRecently) * 100),
+          ),
         }),
       });
     }

@@ -6,6 +6,7 @@ import SloOverviewEmptyState from "../../Slo/SloOverviewEmptyState";
 import MonitorStatusDot from "./MonitorStatusDot";
 import MonitorStatus from "Common/Models/DatabaseModels/MonitorStatus";
 import Route from "Common/Types/API/Route";
+import { writeFigureInLanguage } from "Common/Types/DateLanguage";
 import { Green } from "Common/Types/BrandColors";
 import Color from "Common/Types/Color";
 import OneUptimeDate from "Common/Types/Date";
@@ -402,7 +403,7 @@ const MonitorUptimeHistoryCard: FunctionComponent<ComponentProps> = (
         data-testid="monitor-uptime-90d"
         className="text-sm font-semibold tabular-nums text-gray-900"
       >
-        {presentation90.valueText}{" "}
+        {writeFigureInLanguage(presentation90.valueText, translator.language)}{" "}
         <span className="font-normal text-gray-500">
           {presentation90.isPartial
             ? translator.translateTemplate("measured over {{duration}}", {

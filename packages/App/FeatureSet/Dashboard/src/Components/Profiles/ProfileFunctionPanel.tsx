@@ -8,6 +8,7 @@ import React, {
 import Route from "Common/Types/API/Route";
 import URL from "Common/Types/API/URL";
 import IconProp from "Common/Types/Icon/IconProp";
+import { inEnglishDates } from "Common/Types/DateLanguage";
 import Incident from "Common/Models/DatabaseModels/Incident";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Icon from "Common/UI/Components/Icon/Icon";
@@ -80,6 +81,7 @@ import {
   VIEW_YOUR_CODE,
 } from "./ProfileCopy";
 import ProfileFixStrip from "./ProfileFixStrip";
+import { percentInSentence } from "../ResourcePart/SentenceDigits";
 import { findSourceLink } from "./ProfileFunctionTable";
 import {
   ProfileFunctionFocus,
@@ -288,7 +290,10 @@ const ProfileFunctionPanel: FunctionComponent<ComponentProps> = (
     const summaryLines: Array<string> = [
       `**Function:** \`${props.functionName}\``,
       `**Profile type:** ${kindLabel}`,
-      `**Self share:** ${formatProfileShare(selfShare)} · **Total share:** ${formatProfileShare(totalShare)}`,
+      // English like the words around it: the incident is everybody's.
+      inEnglishDates((): string => {
+        return `**Self share:** ${formatProfileShare(selfShare)} · **Total share:** ${formatProfileShare(totalShare)}`;
+      }),
     ];
 
     if (props.fileName) {
@@ -581,7 +586,9 @@ const ProfileFunctionPanel: FunctionComponent<ComponentProps> = (
             <>
               <Icon icon={IconProp.Bell} className="h-4 w-4" />
               {translator.translateTemplate(PANEL_WATCH, {
-                threshold: `${suggestFunctionShareThreshold(totalShare)}%`,
+                threshold: percentInSentence(
+                  suggestFunctionShareThreshold(totalShare),
+                ),
               })}
             </>
           </Link>

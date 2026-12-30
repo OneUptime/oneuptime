@@ -1466,7 +1466,11 @@ const CephClusterOverview: FunctionComponent<
           description={CEPH_METRIC_DESCRIPTIONS.osdsUp}
           icon={IconProp.Database}
           iconColor="emerald"
-          value={osdTotal > 0 ? `${osdUp}/${osdTotal}` : undefined}
+          value={
+            osdTotal > 0
+              ? `${formatInt(osdUp)}/${formatInt(osdTotal)}`
+              : undefined
+          }
           sublabel={
             osdTotal > 0
               ? translator.translateTemplate("{{in}} in", {
@@ -1486,9 +1490,9 @@ const CephClusterOverview: FunctionComponent<
           iconColor="sky"
           value={
             monsTotal !== null
-              ? `${monsInQuorum || 0}/${monsTotal}`
+              ? `${formatInt(monsInQuorum || 0)}/${formatInt(monsTotal)}`
               : cluster.monCount
-                ? String(cluster.monCount)
+                ? formatInt(cluster.monCount)
                 : undefined
           }
           sublabel="monitor daemons"

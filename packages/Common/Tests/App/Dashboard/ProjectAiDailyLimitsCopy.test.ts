@@ -13,6 +13,7 @@ import {
   PROJECT_AI_DAILY_TOKEN_LIMIT_COLUMN,
   ProjectAiDailyLimitValues,
 } from "../../../Types/AI/ProjectAiDailyLimits";
+import { formatReaderDollars } from "../../../Types/DateLanguage";
 import { FoldedSectionItem } from "../../../UI/Components/FoldedSection/FoldedSectionItem";
 import {
   createTranslator,
@@ -264,8 +265,33 @@ describe("the folded sentence", () => {
     expect(translated).not.toBe(english);
     expect(translated).not.toContain("At most");
     expect(translated).not.toContain("Used today");
-    expect(translated).toContain("$25");
-    expect(translated).toContain("$3.20");
+    expect(translated).toContain(
+      formatReaderDollars(25, { decimals: 0, language }),
+    );
+    expect(translated).toContain(
+      formatReaderDollars(3.2, { decimals: 2, language }),
+    );
+  });
+
+  test("the amounts are written as the language writes money (#22160)", () => {
+    const amountsIn: (language: string) => string = (
+      language: string,
+    ): string => {
+      return (
+        summary({
+          limits: { tokenLimit: null, spendLimitInUSD: 25 },
+          usage: { usedTokensToday: 45210, spentTodayInUSDCents: 320 },
+          isBillingEnabled: true,
+          translator: translatorFor(language),
+        }) as string
+      ).replace(/\u00a0/g, " ");
+    };
+
+    expect(amountsIn("de")).toContain("25 $");
+    expect(amountsIn("de")).toContain("3,20 $");
+    expect(amountsIn("de")).not.toContain("$3.20");
+    expect(amountsIn("fa")).toContain("۲۵");
+    expect(amountsIn("fa")).toContain("۳٫۲۰");
   });
 });
 

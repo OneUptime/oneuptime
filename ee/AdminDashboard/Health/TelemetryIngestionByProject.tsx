@@ -350,7 +350,7 @@ const TelemetryIngestionByProject: FunctionComponent = (): ReactElement => {
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           <StatTile
             label="Projects ingesting"
-            value={summary.projectCount.toLocaleString()}
+            value={formatCount(summary.projectCount)}
             hint={
               summary.topProject
                 ? translator.translateTemplate("Top: {{project}}", {

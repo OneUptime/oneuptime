@@ -22,6 +22,7 @@ import ProfileUtil from "../../Utils/ProfileUtil";
 import { FLAME_TRUNCATED } from "./ProfileCopy";
 import Icon from "Common/UI/Components/Icon/Icon";
 import IconProp from "Common/Types/Icon/IconProp";
+import { figureInSentence } from "../ResourcePart/SentenceDigits";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 
@@ -491,7 +492,7 @@ const DiffFlamegraph: FunctionComponent<DiffFlamegraphProps> = (
         "{{name}} ({{delta}}% of total)",
         {
           name: node.functionName,
-          delta: `${shareDelta >= 0 ? "+" : ""}${shareDelta.toFixed(1)}`,
+          delta: figureInSentence(shareDelta, { decimals: 1, showsSign: true }),
         },
       );
 
@@ -701,8 +702,9 @@ const DiffFlamegraph: FunctionComponent<DiffFlamegraphProps> = (
                   tooltip.baselineValue,
                   unit,
                 ),
-                share: tooltip.baselineShare.toFixed(1),
+                share: figureInSentence(tooltip.baselineShare, { decimals: 1 }),
               },
+              { setsValuesApart: true },
             )}
           </div>
           <div>
@@ -713,8 +715,11 @@ const DiffFlamegraph: FunctionComponent<DiffFlamegraphProps> = (
                   tooltip.comparisonValue,
                   unit,
                 ),
-                share: tooltip.comparisonShare.toFixed(1),
+                share: figureInSentence(tooltip.comparisonShare, {
+                  decimals: 1,
+                }),
               },
+              { setsValuesApart: true },
             )}
           </div>
           <div
@@ -733,8 +738,12 @@ const DiffFlamegraph: FunctionComponent<DiffFlamegraphProps> = (
                   Math.abs(tooltip.delta),
                   unit,
                 )}`,
-                shareDelta: `${tooltipShareDelta >= 0 ? "+" : ""}${tooltipShareDelta.toFixed(1)}`,
+                shareDelta: figureInSentence(tooltipShareDelta, {
+                  decimals: 1,
+                  showsSign: true,
+                }),
               },
+              { setsValuesApart: true },
             )}
           </div>
         </div>

@@ -13,6 +13,7 @@ import ProfileUtil from "../../Utils/ProfileUtil";
 import DirectionArrow from "Common/UI/Components/DirectionArrow/DirectionArrow";
 import Icon from "Common/UI/Components/Icon/Icon";
 import IconProp from "Common/Types/Icon/IconProp";
+import { figureInSentence } from "../ResourcePart/SentenceDigits";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -509,7 +510,10 @@ const DiffFlamegraphWithPresets: FunctionComponent<
                             }`}
                           >
                             {translator.translateTemplate("{{delta}} pp", {
-                              delta: `${row.deltaPercentagePoints >= 0 ? "+" : ""}${row.deltaPercentagePoints.toFixed(1)}`,
+                              delta: figureInSentence(
+                                row.deltaPercentagePoints,
+                                { decimals: 1, showsSign: true },
+                              ),
                             })}
                           </div>
                         </div>

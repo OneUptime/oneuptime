@@ -271,7 +271,11 @@ const IoTFleetDevices: FunctionComponent<
               return (
                 <span className="text-sm text-gray-700">
                   <bdi>
-                    {formatSignalStrength(Number(item.latestSignalStrengthDbm))}
+                    {getValueOrQuietDash(
+                      formatSignalStrength(
+                        Number(item.latestSignalStrengthDbm),
+                      ),
+                    )}
                   </bdi>
                 </span>
               );
@@ -295,7 +299,9 @@ const IoTFleetDevices: FunctionComponent<
               return (
                 <span className="text-sm text-gray-700">
                   <bdi>
-                    {formatTemperature(Number(item.latestTemperatureCelsius))}
+                    {getValueOrQuietDash(
+                      formatTemperature(Number(item.latestTemperatureCelsius)),
+                    )}
                   </bdi>
                 </span>
               );

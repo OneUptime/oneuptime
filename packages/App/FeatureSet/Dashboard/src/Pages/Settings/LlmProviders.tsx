@@ -32,6 +32,7 @@ import Pill from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 import { Green } from "Common/Types/BrandColors";
+import { formatReaderDollars } from "Common/Types/DateLanguage";
 import Card from "Common/UI/Components/Card/Card";
 import ProductKey from "Common/Types/Product/ProductKey";
 import { useIsProductOffOnServer } from "../../Utils/ProjectProducts/UseProjectProducts";
@@ -324,8 +325,6 @@ const LlmPage: FunctionComponent<PageComponentProps> = (): ReactElement => {
 
                       const costPerMillionInUSD: number =
                         costPerMillionInCents / 100;
-                      const formattedCost: string =
-                        costPerMillionInUSD.toFixed(2);
 
                       /*
                        * Show a "Free" pill when there is no cost, or when the
@@ -333,12 +332,22 @@ const LlmPage: FunctionComponent<PageComponentProps> = (): ReactElement => {
                        * display - otherwise we'd render a meaningless
                        * "$0.00 USD".
                        */
-                      if (Number(formattedCost) <= 0) {
+                      if (Math.round(costPerMillionInCents) <= 0) {
                         return <Pill text="Free" color={Green} />;
                       }
 
                       // The cost held to its unit (#8826).
-                      return <span>{`$${formattedCost}\u00A0USD`}</span>;
+                      return (
+                        <span>
+                          {formatReaderDollars(costPerMillionInUSD, {
+                            decimals: 2,
+                            english: `${formatReaderDollars(
+                              costPerMillionInUSD,
+                              { decimals: 2, language: "en" },
+                            )}\u00A0USD`,
+                          })}
+                        </span>
+                      );
                     },
                   },
                 ]

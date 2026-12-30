@@ -22,8 +22,9 @@ import {
   TelemetrySortDirection,
   toCountOrNull,
 } from "../../../AdminDashboard/Health/TelemetryIngestionUtils";
+import { setDateDisplayLanguage } from "Common/Types/DateLanguage";
 import { JSONObject } from "Common/Types/JSON";
-import { describe, expect, test } from "@jest/globals";
+import { afterEach, describe, expect, test } from "@jest/globals";
 
 /*
  * The view model behind Instance Health > Diagnostics > Telemetry.
@@ -693,4 +694,38 @@ describe("formatPercent", () => {
   test("never renders NaN", () => {
     expect(formatPercent(NaN)).toBe("0%");
   });
+});
+
+/*
+ * The page an operator reads is in their language: its counts, sizes and
+ * shares too (#22160).
+ */
+describe("the figures of the page, in its language", () => {
+  afterEach(() => {
+    setDateDisplayLanguage("en");
+  });
+
+  test.each([
+    ["en", "1,234,567", "1.5K", "1.5\u00A0GB", "33%", "<1%"],
+    ["de", "1.234.567", "1,5K", "1,5\u00A0GB", "33\u00A0%", "<1\u00A0%"],
+    ["fa", "۱٬۲۳۴٬۵۶۷", "۱٫۵K", "۱٫۵\u00A0GB", "۳۳٪", "<۱٪"],
+  ])(
+    "in %s",
+    (
+      language: string,
+      count: string,
+      compact: string,
+      size: string,
+      share: string,
+      tiny: string,
+    ) => {
+      setDateDisplayLanguage(language);
+
+      expect(formatCount(1234567)).toBe(count);
+      expect(formatCompactCount(1500)).toBe(compact);
+      expect(formatBytes(1.5 * 1024 * 1024 * 1024)).toBe(size);
+      expect(formatPercent(33.4)).toBe(share);
+      expect(formatPercent(0.2)).toBe(tiny);
+    },
+  );
 });

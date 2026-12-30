@@ -43,7 +43,10 @@ import React, {
 import TableEmptyValue, {
   getValueOrQuietDash,
 } from "Common/UI/Components/Table/TableEmptyValue";
-import { formatReaderFigure } from "Common/Types/DateLanguage";
+import {
+  formatReaderFigure,
+  formatReaderNumber,
+} from "Common/Types/DateLanguage";
 
 // How many standby / slot / table rows to list before truncating.
 const MAX_ROWS_TO_SHOW: number = 10;
@@ -80,7 +83,7 @@ const isNum: (value: unknown) => boolean = (value: unknown): boolean => {
 
 const formatNumber: (value: unknown) => string = (value: unknown): string => {
   const parsed: number = Number(value);
-  return isNaN(parsed) ? EMPTY_VALUE_MARK : parsed.toLocaleString();
+  return isNaN(parsed) ? EMPTY_VALUE_MARK : formatReaderNumber(parsed);
 };
 
 // Format a byte count into a human-readable string. Accepts unknown because values arrive as JSON.
@@ -94,7 +97,7 @@ const bytesToReadable: (value: unknown) => string = (
   }
 
   if (bytes === 0) {
-    return "0\u00A0B";
+    return `${formatReaderFigure(0, { decimals: 0 })}\u00A0B`;
   }
 
   const units: Array<string> = ["B", "KB", "MB", "GB", "TB", "PB"];
@@ -106,7 +109,7 @@ const bytesToReadable: (value: unknown) => string = (
   const decimals: number = scaled >= 10 || exponent === 0 ? 0 : 1;
 
   // The figure held to its unit by a no-break space (#8720).
-  return `${scaled.toFixed(decimals)}\u00A0${units[exponent]}`;
+  return `${formatReaderFigure(scaled, { decimals: decimals })}\u00A0${units[exponent]}`;
 };
 
 // Format a duration in seconds into a compact human string (lag, transaction age, uptime).
@@ -118,18 +121,18 @@ const formatDuration: (value: unknown) => string = (value: unknown): string => {
   }
 
   if (seconds < 60) {
-    return `${seconds.toFixed(seconds < 10 ? 1 : 0)}s`;
+    return `${formatReaderFigure(seconds, { decimals: seconds < 10 ? 1 : 0 })}s`;
   }
 
   if (seconds < 3600) {
-    return `${Math.round(seconds / 60)}m`;
+    return `${formatReaderFigure(seconds / 60, { decimals: 0 })}m`;
   }
 
   if (seconds < 86400) {
-    return `${Math.round(seconds / 3600)}h`;
+    return `${formatReaderFigure(seconds / 3600, { decimals: 0 })}h`;
   }
 
-  return `${Math.round(seconds / 86400)}d`;
+  return `${formatReaderFigure(seconds / 86400, { decimals: 0 })}d`;
 };
 
 // Format a millisecond count (pg_stat_statements timings) into a compact human string.
@@ -884,7 +887,10 @@ const PostgresCluster: FunctionComponent = (): ReactElement => {
             <ResourceUsageBar
               label={translator.translateText("Connections") as string}
               value={connPercent}
-              valueLabel={`${connPercent.toFixed(0)}%`}
+              valueLabel={formatReaderFigure(connPercent, {
+                decimals: 0,
+                isPercent: true,
+              })}
               secondaryLabel={`${formatNumber(totalConn)} / ${formatNumber(
                 maxConn,
               )}`}
@@ -937,7 +943,9 @@ const PostgresCluster: FunctionComponent = (): ReactElement => {
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
           {renderStat(
             "Cache hit ratio",
-            cacheHit !== null ? `${cacheHit.toFixed(1)}%` : EMPTY_VALUE_MARK,
+            cacheHit !== null
+              ? formatReaderFigure(cacheHit, { decimals: 1, isPercent: true })
+              : EMPTY_VALUE_MARK,
             undefined,
             METRIC_INFO.cacheHitRatio,
           )}
@@ -956,7 +964,10 @@ const PostgresCluster: FunctionComponent = (): ReactElement => {
           {renderStat(
             "Wraparound headroom",
             wrapHeadroom !== null
-              ? `${wrapHeadroom.toFixed(0)}%`
+              ? formatReaderFigure(wrapHeadroom, {
+                  decimals: 0,
+                  isPercent: true,
+                })
               : EMPTY_VALUE_MARK,
             undefined,
             METRIC_INFO.wraparoundHeadroom,
@@ -1491,7 +1502,10 @@ const PostgresCluster: FunctionComponent = (): ReactElement => {
                       key={index}
                       label={label}
                       value={percent}
-                      valueLabel={`${percent.toFixed(0)}%`}
+                      valueLabel={formatReaderFigure(percent, {
+                        decimals: 0,
+                        isPercent: true,
+                      })}
                       secondaryLabel={`${formatNumber(
                         vacuum["heapBlocksScanned"],
                       )} / ${formatNumber(vacuum["heapBlocksTotal"])} blocks`}
@@ -1691,7 +1705,10 @@ const PostgresCluster: FunctionComponent = (): ReactElement => {
                     </td>
                     <td className="py-2 pl-4 text-sm text-right text-gray-700 tabular-nums">
                       {isNum(statement["cacheHitRatio"]) ? (
-                        `${toNum(statement["cacheHitRatio"]).toFixed(1)}%`
+                        formatReaderFigure(toNum(statement["cacheHitRatio"]), {
+                          decimals: 1,
+                          isPercent: true,
+                        })
                       ) : (
                         <TableEmptyValue />
                       )}

@@ -2,6 +2,12 @@ import LlmObservabilityConnection from "Common/Models/DatabaseModels/LlmObservab
 import { Gray500, Green, Red, Yellow } from "Common/Types/BrandColors";
 import Color from "Common/Types/Color";
 import OneUptimeDate from "Common/Types/Date";
+import {
+  formatReaderCount,
+  formatReaderFigure,
+  getDateDisplayLanguage,
+  getNumberLocale,
+} from "Common/Types/DateLanguage";
 import { JSONObject, JSONValue } from "Common/Types/JSON";
 import {
   PluralTemplate,
@@ -91,6 +97,11 @@ export function getLlmConnectionHealth(
   };
 }
 
+// A whole number of a read, in the page's language: "30", "1.204" in German.
+function writeWhole(value: number): string {
+  return formatReaderFigure(value, { decimals: 0 });
+}
+
 function readNumber(result: JSONObject, key: string): number | undefined {
   const value: JSONValue | undefined = result[key];
   return typeof value === "number" && Number.isFinite(value)
@@ -126,7 +137,10 @@ export function getLlmConnectionLastReadSummary(
       template: translationKey(
         "{{turns}} answers in {{conversations}} conversations",
       ),
-      values: { turns: String(turns), conversations: String(conversations) },
+      values: {
+        turns: writeWhole(turns),
+        conversations: writeWhole(conversations),
+      },
     };
   }
 
@@ -140,13 +154,13 @@ export function getLlmConnectionLastReadSummary(
     if (cost !== undefined && cost > 0) {
       return {
         template: translationKey("${{cost}} over the last {{days}} days"),
-        // "12,345.67": the template has the dollar sign.
+        // "12,345.67", "12.345,67" in German: the template has the dollar sign.
         values: {
-          cost: cost.toLocaleString("en-US", {
+          cost: cost.toLocaleString(getNumberLocale(getDateDisplayLanguage()), {
             minimumFractionDigits: 2,
             maximumFractionDigits: 2,
           }),
-          days: String(days),
+          days: writeWhole(days),
         },
       };
     }
@@ -156,7 +170,7 @@ export function getLlmConnectionLastReadSummary(
         template: translationKey(
           "{{tokens}} tokens over the last {{days}} days",
         ),
-        values: { tokens: tokens.toLocaleString("en-US"), days: String(days) },
+        values: { tokens: formatReaderCount(tokens), days: writeWhole(days) },
       };
     }
 

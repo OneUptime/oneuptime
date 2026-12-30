@@ -84,6 +84,7 @@ import React, {
   useState,
 } from "react";
 import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
+import { percentInSentence } from "../ResourcePart/SentenceDigits";
 import { getUnresolvedExceptionsListQuery } from "../../Utils/ExceptionsCoveringTimeRange";
 
 /*
@@ -445,11 +446,7 @@ const sloRow: (
   } else if (remaining !== undefined) {
     subtitle = translator.translateTemplate(
       "{{remaining}} of the error budget left",
-      {
-        remaining: `${translator.formatNumber(
-          Math.round(remaining * 10) / 10,
-        )}%`,
-      },
+      { remaining: percentInSentence(Math.round(remaining * 10) / 10) },
     );
   }
 

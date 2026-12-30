@@ -12,6 +12,7 @@ import TelemetryDetailPanel, {
 } from "Common/UI/Components/TelemetryViewer/components/TelemetryDetailPanel";
 import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 import Icon from "Common/UI/Components/Icon/Icon";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 import IconProp from "Common/Types/Icon/IconProp";
 import {
   SessionReplayGap,
@@ -642,7 +643,7 @@ function formatBytes(bytes: number): string {
   }
 
   // Plain bytes are whole: "512 B", never "512.0 B" (issue #7417).
-  return `${value.toFixed(index === 0 ? 0 : 1)}\u00A0${units[index]}`;
+  return `${formatReaderFigure(value, { decimals: index === 0 ? 0 : 1 })}\u00A0${units[index]}`;
 }
 
 function hasEntries(

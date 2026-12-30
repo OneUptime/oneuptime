@@ -13,7 +13,10 @@ import {
   translationKey,
   Translator,
 } from "Common/Types/Translator";
-import { formatReaderFigure } from "Common/Types/DateLanguage";
+import {
+  ENGLISH_DATE_LANGUAGE,
+  formatReaderFigure,
+} from "Common/Types/DateLanguage";
 import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import {
   getReadingDirection,
@@ -155,20 +158,17 @@ export function getVolumeLatencyState(
 /*
  * A figure with `decimals` decimals: in the reader's digits and decimal sign
  * when a translator is handed in ("۰٫۴۲" in Persian, "0,42" in German, Latin
- * digits in Arabic), exactly as toFixed writes it otherwise - and in English,
- * which formatReaderFigure writes as toFixed does (#7521).
+ * digits in Arabic), in English otherwise, as toFixed writes it (#7521).
  */
 function writeFigure(
   value: number,
   decimals: number,
   translator: Translator | undefined,
 ): string {
-  return translator
-    ? formatReaderFigure(value, {
-        decimals: decimals,
-        language: translator.language,
-      })
-    : value.toFixed(decimals);
+  return formatReaderFigure(value, {
+    decimals: decimals,
+    language: translator ? translator.language : ENGLISH_DATE_LANGUAGE,
+  });
 }
 
 /*
@@ -322,13 +322,11 @@ export function formatStorageBytes(
     scaled = scaled / 1024;
     unitIndex++;
   }
-  const decimals: number = unitIndex === 0 ? 0 : 1;
-  const figure: string = translator
-    ? formatReaderFigure(scaled, {
-        decimals: decimals,
-        language: translator.language,
-      })
-    : scaled.toFixed(decimals);
+  const figure: string = writeFigure(
+    scaled,
+    unitIndex === 0 ? 0 : 1,
+    translator,
+  );
   return `${figure}\u00A0${units[unitIndex]}`;
 }
 

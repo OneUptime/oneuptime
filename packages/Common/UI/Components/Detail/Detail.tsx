@@ -56,6 +56,11 @@ import { formatJson } from "../../../Types/Code/JsonSyntax";
 import Color from "../../../Types/Color";
 import DatabaseProperty from "../../../Types/Database/DatabaseProperty";
 import OneUptimeDate from "../../../Types/Date";
+import {
+  getDateDisplayLanguage,
+  getNumberLocale,
+  isEnglishDateLanguage,
+} from "../../../Types/DateLanguage";
 import Dictionary from "../../../Types/Dictionary";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import GenericObject from "../../../Types/GenericObject";
@@ -464,7 +469,8 @@ const Detail: DetailFunction = <T extends GenericObject>(
    * An amount, read like the values around it: "$12.50 USD", the number in
    * the value's weight and the currency after it in grey. It was a green box
    * with a coin icon - louder than the card's name - and a zero balance
-   * showed a bare "0" outside it.
+   * showed a bare "0" outside it. Another language writes its number its own
+   * way and names the currency once: "12,50 USD" in German (#22160).
    */
   const getUSDCentsField: GetUSDCentsFieldFunction = (
     usdCents: number | null,
@@ -473,17 +479,20 @@ const Detail: DetailFunction = <T extends GenericObject>(
       return "";
     }
 
-    const formattedAmount: string = (usdCents / 100).toLocaleString("en-US", {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    });
+    const language: string = getDateDisplayLanguage();
+    const amount: string = (usdCents / 100).toLocaleString(
+      getNumberLocale(language),
+      { minimumFractionDigits: 2, maximumFractionDigits: 2 },
+    );
 
     return (
       <span
         className="inline-flex items-baseline gap-1.5"
         data-testid="detail-usd-value"
       >
-        <span className="font-medium tabular-nums">${formattedAmount}</span>
+        <span className="font-medium tabular-nums">
+          {isEnglishDateLanguage(language) ? `$${amount}` : amount}
+        </span>
         <span className="text-xs font-medium text-gray-500">USD</span>
       </span>
     );

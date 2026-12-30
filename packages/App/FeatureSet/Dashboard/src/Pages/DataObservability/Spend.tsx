@@ -31,7 +31,10 @@ import IsolatedLine from "Common/UI/Components/IsolatedText/IsolatedLine";
 import TableEmptyValue, {
   getValueOrQuietDash,
 } from "Common/UI/Components/Table/TableEmptyValue";
-import { formatReaderNumber } from "Common/Types/DateLanguage";
+import {
+  formatReaderFigure,
+  formatReaderNumber,
+} from "Common/Types/DateLanguage";
 
 /*
  * What the project's warehouses spent over the last day: Snowflake credits
@@ -53,13 +56,15 @@ export function formatBytesBilled(bytes: number | null | undefined): string {
     unit++;
   }
 
-  return `${scaled >= 100 || unit === 0 ? Math.round(scaled) : scaled.toFixed(1)}\u00A0${units[unit]}`;
+  return `${formatReaderFigure(scaled, {
+    decimals: scaled >= 100 || unit === 0 ? 0 : 1,
+  })}\u00A0${units[unit]}`;
 }
 
 export function formatCredits(credits: number | null | undefined): string {
   const value: number = Number(credits) || 0;
 
-  return value >= 100 ? value.toFixed(0) : value.toFixed(2);
+  return formatReaderFigure(value, { decimals: value >= 100 ? 0 : 2 });
 }
 
 const Stat: FunctionComponent<{

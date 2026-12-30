@@ -1,5 +1,9 @@
 import URL from "Common/Types/API/URL";
 import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
+import {
+  formatReaderFigure,
+  formatReaderNumber,
+} from "Common/Types/DateLanguage";
 import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
@@ -50,7 +54,7 @@ const bytesToReadable: (value: number | null) => string = (
     return EMPTY_VALUE_MARK;
   }
   if (value === 0) {
-    return "0\u00A0B";
+    return `${formatReaderFigure(0, { decimals: 0 })}\u00A0B`;
   }
 
   const units: Array<string> = ["B", "KB", "MB", "GB", "TB", "PB"];
@@ -62,7 +66,7 @@ const bytesToReadable: (value: number | null) => string = (
   const decimals: number = scaled >= 10 || exponent === 0 ? 0 : 1;
 
   // The figure held to its unit by a no-break space (#8720).
-  return `${scaled.toFixed(decimals)}\u00A0${units[exponent]}`;
+  return `${formatReaderFigure(scaled, { decimals: decimals })}\u00A0${units[exponent]}`;
 };
 
 /*
@@ -324,7 +328,10 @@ const RedisHealth: FunctionComponent = (): ReactElement => {
                       <ResourceUsageBar
                         label="Valkey memory"
                         value={memoryPercent}
-                        valueLabel={`${memoryPercent.toFixed(0)}%`}
+                        valueLabel={formatReaderFigure(memoryPercent, {
+                          decimals: 0,
+                          isPercent: true,
+                        })}
                         secondaryLabel={`${bytesToReadable(
                           usedMemory,
                         )} / ${bytesToReadable(maxMemory)}`}
@@ -344,7 +351,10 @@ const RedisHealth: FunctionComponent = (): ReactElement => {
                       <ResourceUsageBar
                         label="Valkey connections"
                         value={connectionPercent}
-                        valueLabel={`${connectionPercent.toFixed(0)}%`}
+                        valueLabel={formatReaderFigure(connectionPercent, {
+                          decimals: 0,
+                          isPercent: true,
+                        })}
                         secondaryLabel={`${connectedClients} / ${maxClients} clients`}
                       />
                     </div>
@@ -383,7 +393,7 @@ const RedisHealth: FunctionComponent = (): ReactElement => {
                     "Keys evicted",
                     evictedKeys === null
                       ? EMPTY_VALUE_MARK
-                      : evictedKeys.toLocaleString(),
+                      : formatReaderNumber(evictedKeys),
                     METRIC_INFO.evictedKeys,
                     evictedKeys !== null && evictedKeys > 0,
                   )}
@@ -391,7 +401,7 @@ const RedisHealth: FunctionComponent = (): ReactElement => {
                     "Rejected connections",
                     rejectedConnections === null
                       ? EMPTY_VALUE_MARK
-                      : rejectedConnections.toLocaleString(),
+                      : formatReaderNumber(rejectedConnections),
                     METRIC_INFO.rejectedConnections,
                     rejectedConnections !== null && rejectedConnections > 0,
                   )}

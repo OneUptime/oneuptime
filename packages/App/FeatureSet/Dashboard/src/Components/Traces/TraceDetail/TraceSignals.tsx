@@ -112,6 +112,7 @@ import TraceScopedFlamegraph from "../TraceScopedFlamegraph";
 import TraceProfilerLink from "./TraceProfilerLink";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import {
+  formatReaderFigure,
   formatReaderNumber,
   getReaderNumberLocale,
 } from "Common/Types/DateLanguage";
@@ -223,7 +224,7 @@ export function formatTraceMetricValue(value: number): string {
   if (Number.isInteger(value)) {
     return value.toLocaleString(getReaderNumberLocale());
   }
-  return value.toFixed(2);
+  return formatReaderFigure(value, { decimals: 2 });
 }
 
 /*

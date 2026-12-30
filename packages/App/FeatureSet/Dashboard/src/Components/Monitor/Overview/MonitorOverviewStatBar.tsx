@@ -5,6 +5,7 @@ import EventStatTile from "../../EventView/EventStatTile";
 import { getMonitorPageRoute } from "./MonitorOverviewLinks";
 import { MonitorOpenWork, MonitorOpenWorkSide } from "./MonitorOverviewTypes";
 import IconProp from "Common/Types/Icon/IconProp";
+import { writeFigureInLanguage } from "Common/Types/DateLanguage";
 import {
   MonitorUptimeSummary,
   MonitorUptimeWindowKey,
@@ -153,7 +154,10 @@ export const getUptimeTileContent: (data: {
           presentation.kind === "NoData" ? "text-gray-500" : "text-gray-900"
         }
       >
-        {presentation.valueText}
+        {writeFigureInLanguage(
+          presentation.valueText,
+          data.translator?.language,
+        )}
       </span>
     ),
     description: presentation.description,

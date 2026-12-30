@@ -1,11 +1,17 @@
+import {
+  getDateDisplayLanguage,
+  getNumberLocale,
+} from "../../Types/DateLanguage";
+
 /*
  * An invoice's amount as Project Settings > Billing and Invoices > Invoices
  * lists it, and as the Admin Dashboard lists the same invoices for staff, so
  * both read one amount alike: the payment provider's minor units (cents) as the currency's own
  * amount, always with two decimals, then the currency - "22.00 USD", "1,250.50
  * USD", "0.00 USD". Money reads the way the dashboard's other amounts do
- * (Detail's USD cents: two decimals, grouped thousands), never "1250.5 USD". An
- * invoice without a currency is in dollars, as its email assumes.
+ * (Detail's USD cents: two decimals, grouped thousands), never "1250.5 USD",
+ * and in the page's language: "1.250,50 USD" in German (#22160). An invoice
+ * without a currency is in dollars, as its email assumes.
  *
  * The API answers the amount as a JSON number since #4719 (a decimal column
  * Postgres hands back as text). Text that spells a number still reads as
@@ -29,10 +35,10 @@ export function formatInvoiceAmount(data: {
     return "";
   }
 
-  const amount: string = (minorUnits / 100).toLocaleString("en-US", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
+  const amount: string = (minorUnits / 100).toLocaleString(
+    getNumberLocale(getDateDisplayLanguage()),
+    { minimumFractionDigits: 2, maximumFractionDigits: 2 },
+  );
 
   const currency: string =
     data.currencyCode?.toString().trim().toUpperCase() || "USD";

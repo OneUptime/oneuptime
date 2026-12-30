@@ -1,6 +1,7 @@
 import {
   formatReaderFigure,
   formatReaderNumber,
+  writeFigureInLanguage,
 } from "Common/Types/DateLanguage";
 import IconProp from "Common/Types/Icon/IconProp";
 import Icon from "Common/UI/Components/Icon/Icon";
@@ -481,7 +482,7 @@ const TraceWaterfall: FunctionComponent<ComponentProps> = (
                     style={{ left: `${tick.percent}%` }}
                     data-testid="trace-axis-tick"
                   >
-                    {tick.label}
+                    {writeFigureInLanguage(tick.label, translator.language)}
                   </span>
                 );
               })}
@@ -847,7 +848,13 @@ const TraceWaterfall: FunctionComponent<ComponentProps> = (
                                 );
                               },
                             )}
+                            {/*
+                             * dir="auto": the time axis reads left to right,
+                             * the label the way its own words do. A Persian
+                             * share stood between a time and its unit.
+                             */}
                             <span
+                              dir="auto"
                               className={`pointer-events-none absolute top-1/2 -translate-y-1/2 whitespace-nowrap text-xs tabular-nums ${
                                 geometry.labelPlacement === "inside"
                                   ? "font-medium text-white"

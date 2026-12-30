@@ -8,6 +8,10 @@ import AggregationInterval from "Common/Types/BaseDatabase/AggregationInterval";
 import AggregationType from "Common/Types/BaseDatabase/AggregationType";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
 import OneUptimeDate from "Common/Types/Date";
+import {
+  formatReaderCount,
+  formatReaderDollars,
+} from "Common/Types/DateLanguage";
 import IconProp from "Common/Types/Icon/IconProp";
 import {
   getLlmConnectionDefinition,
@@ -115,15 +119,18 @@ type LoadState =
   | { kind: "loaded"; summary: LlmProviderUsageSummary };
 
 function formatWhole(value: number): string {
-  return Math.round(value).toLocaleString("en-US");
+  return formatReaderCount(Math.round(value));
 }
 
-// A bill's amount: "$1,204.50".
+// A bill's amount: "$1,204.50", "1.204,50 $" in German.
 function formatCost(value: number): string {
-  return `$${value.toLocaleString("en-US", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
+  return formatReaderDollars(value, {
+    decimals: 2,
+    english: `$${value.toLocaleString("en-US", {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })}`,
+  });
 }
 
 const LlmProviderUsage: FunctionComponent = (): ReactElement => {

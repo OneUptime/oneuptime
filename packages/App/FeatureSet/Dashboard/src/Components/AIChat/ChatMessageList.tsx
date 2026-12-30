@@ -11,6 +11,7 @@ import {
   AIChatWidget,
 } from "Common/Types/AI/AIChatTypes";
 import OneUptimeDate from "Common/Types/Date";
+import { formatReaderDollars } from "Common/Types/DateLanguage";
 import IconProp from "Common/Types/Icon/IconProp";
 import { getHandDrawnButtonStateClassName } from "Common/UI/Components/Button/ButtonStates";
 import Icon from "Common/UI/Components/Icon/Icon";
@@ -346,7 +347,9 @@ const ChatMessageList: FunctionComponent<ComponentProps> = (
           )
         : "",
       props.latestRun.totalCostInUSDCents
-        ? `$${(props.latestRun.totalCostInUSDCents / 100).toFixed(4)}`
+        ? formatReaderDollars(props.latestRun.totalCostInUSDCents / 100, {
+            decimals: 4,
+          })
         : "",
       props.latestRun.egressManifest?.modelName || "",
     ]
