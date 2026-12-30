@@ -2103,6 +2103,12 @@ const ReplayStage: FunctionComponent<ReplayStageProps> = (
   return (
     <div
       ref={outerRef}
+      /*
+       * The recorded page is scaled and placed from its top-left corner in
+       * every language: on a page read from the right its left part stood
+       * outside the stage.
+       */
+      dir="ltr"
       data-testid="replay-stage"
       data-replay-phase={snapshot.phase}
       data-replay-fit={fit}
