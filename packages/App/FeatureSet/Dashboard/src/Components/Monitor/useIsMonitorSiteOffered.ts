@@ -1,4 +1,4 @@
-import { useIsProductUsed } from "../../Utils/ProjectProducts/ProductsInResources";
+import useIsProductUsed from "../../Utils/ProjectProducts/UseIsProductUsed";
 import { canReadMonitorSite } from "./MonitorSiteField";
 import ProductKey from "Common/Types/Product/ProductKey";
 

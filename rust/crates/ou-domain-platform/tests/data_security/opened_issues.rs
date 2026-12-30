@@ -476,7 +476,7 @@ async fn each_owner_is_emailed_once_and_the_timeline_says_how_many_were() -> Tes
             told(&h).await?,
             [json!({
                 "marked": true,
-                "line": "2 of the store's 3 owners were emailed about this issue. OneUptime could not email the others.",
+                "line": "2 of the store's 3 owners were emailed about this issue. OneUptime could not email the other.",
             })]
         );
     }

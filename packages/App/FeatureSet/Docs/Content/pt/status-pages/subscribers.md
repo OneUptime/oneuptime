@@ -363,7 +363,7 @@ Toda notificação a assinantes tem um status próprio, ao lado daquilo de que e
 | **Notifications Being Sent** | **Notificando os assinantes** | O job está percorrendo os assinantes. A mensagem diz quantas foram enviadas até agora. |
 | **Notificações enviadas** | **Assinantes notificados** | Saiu. Veja abaixo o que isso significa. |
 | **Falhou** | **Falha na notificação** | Nem todo assinante a recebeu, ou o envio parou. A mensagem diz o que foi enviado e o que **Tentar novamente** faz. |
-| **Notifications skipped.** | **Assinantes não notificados** | Não havia nada para enviar, por exemplo porque o incidente está oculto das páginas de status. A mensagem diz por quê. |
+| **Notifications skipped.** | **Assinantes não notificados** | Nada foi enviado, por exemplo porque o incidente está oculto das páginas de status, nenhuma página de status o lista ou nenhum assinante correspondeu. A mensagem diz por quê. |
 
 ### Como um envio é contado
 

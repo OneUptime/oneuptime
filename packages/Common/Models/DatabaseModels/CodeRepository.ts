@@ -24,7 +24,7 @@ import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import CodeRepositoryType from "../../Types/CodeRepository/CodeRepositoryType";
-import { ProductionReviewPullRequestContent } from "../../Types/CodeRepository/ProductionReview";
+import ProductionReviewPullRequestContent from "../../Types/CodeRepository/ProductionReviewPullRequestContent";
 import URL from "../../Types/API/URL";
 
 @AccessControlColumn("labels")

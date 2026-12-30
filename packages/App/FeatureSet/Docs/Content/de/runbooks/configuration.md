@@ -40,7 +40,7 @@ flowchart TB
 
 ## Wie Runner-Schritte verteilt werden
 
-JavaScript-, Bash-, SSH- und kubectl-Schritte **laufen nie auf dem OneUptime Worker**. Sie werden als Jobs an einen bestimmten [Runbook-Agent](/docs/runbooks/agents) verteilt: einen kleinen Prozess, den Sie auf einem Host in Ihrer eigenen Infrastruktur installieren. Ein Schritt, der keinen wählt, geht an den [Standard-Runner des Projekts](/docs/runbooks/agents#der-standard-runner-des-projekts), wenn es einen hat; ein JavaScript-Schritt geht sonst an die [globalen Runner](/docs/runbooks/agents#globale-runner), die OneUptime für jedes Projekt betreibt.
+JavaScript-, Bash-, SSH- und kubectl-Schritte **laufen nie auf dem OneUptime Worker**. Sie werden als Jobs an einen bestimmten [Runner](/docs/runbooks/agents) verteilt: einen kleinen Prozess, den Sie auf einem Host in Ihrer eigenen Infrastruktur installieren. Ein Schritt, der keinen wählt, geht an den [Standard-Runner des Projekts](/docs/runbooks/agents#der-standard-runner-des-projekts), wenn es einen hat; ein JavaScript-Schritt geht sonst an die [globalen Runner](/docs/runbooks/agents#globale-runner), die OneUptime für jedes Projekt betreibt.
 
 Das Verteilungsmodell:
 
@@ -125,7 +125,7 @@ Der Job einer eingereihten Ausführung kann verloren gehen, bevor ein Worker ihn
 ## Nächste Schritte
 
 :::cards
-- [Runbook-Agents](/docs/runbooks/agents): Runner installieren, betreiben und Fehler beheben.
+- [Runner](/docs/runbooks/agents): Runner installieren, betreiben und Fehler beheben.
 - [Runbook-Variablen](/docs/runbooks/variables): Die Werte und Geheimnisse, die Schritte verwenden, und die Runner, die sie erhalten.
 - [Benutzer, Teams & Berechtigungen](/docs/permissions/index): Wie Rollen, Beschriftungen und Teams entscheiden, wer was ausführt.
 :::

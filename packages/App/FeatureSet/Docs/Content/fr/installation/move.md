@@ -132,7 +132,7 @@ Sur l'ancien serveur, `move` se trouve dans le volume `clickhouse`, qui reste te
 
 ### Faire pointer le DNS vers le nouveau serveur
 
-Faites pointer l'enregistrement DNS de `HOST` vers le nouveau serveur. Sa sonde et son agent Runbook tournent avec les anciennes clés : ce sont donc ceux de l'ancien serveur, moniteurs compris. Les sondes, agents et collecteurs que vous faites tourner ailleurs se connectent à `HOST`, et suivent l'enregistrement DNS. Gardez l'ancien serveur arrêté, avec ses volumes, jusqu'à ce que le nouveau ait fonctionné comme prévu pendant quelques jours.
+Faites pointer l'enregistrement DNS de `HOST` vers le nouveau serveur. Sa sonde et son Runner tournent avec les anciennes clés : ce sont donc ceux de l'ancien serveur, moniteurs compris. Les sondes, agents et collecteurs que vous faites tourner ailleurs se connectent à `HOST`, et suivent l'enregistrement DNS. Gardez l'ancien serveur arrêté, avec ses volumes, jusqu'à ce que le nouveau ait fonctionné comme prévu pendant quelques jours.
 :::
 
 ## De Docker Compose à Kubernetes
@@ -153,7 +153,7 @@ Sur le serveur Docker Compose, dans le dossier `oneuptime` :
 npm run export-helm-values
 ```
 
-Il écrit `oneuptime-values.yaml` : les valeurs du chart pour chaque paramètre que `config.env` a changé par rapport à `config.example.env`, et toujours pour l'adresse, `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET`, les clés de la sonde et de l'agent Runbook, et les mots de passe des bases de données. Un paramètre que lit OneUptime et pour lequel le chart n'a pas de valeur propre va dans `extraEnv`. Il affiche la valeur qu'est devenu chaque paramètre, et nomme chaque paramètre qu'il n'a pas repris, avec la raison : lisez cette liste. Le fichier contient vos clés : gardez-le donc aussi précieusement que `config.env`. Copiez-le sur l'ordinateur où vous exécutez `helm`.
+Il écrit `oneuptime-values.yaml` : les valeurs du chart pour chaque paramètre que `config.env` a changé par rapport à `config.example.env`, et toujours pour l'adresse, `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET`, les clés de la sonde et du Runner, et les mots de passe des bases de données. Un paramètre que lit OneUptime et pour lequel le chart n'a pas de valeur propre va dans `extraEnv`. Il affiche la valeur qu'est devenu chaque paramètre, et nomme chaque paramètre qu'il n'a pas repris, avec la raison : lisez cette liste. Le fichier contient vos clés : gardez-le donc aussi précieusement que `config.env`. Copiez-le sur l'ordinateur où vous exécutez `helm`.
 
 Un paramètre encore à une valeur par défaut qu'un `config.example.env` plus ancien livrait, comme `VAPID_SUBJECT=mailto:support@oneuptime.com`, n'est pas un choix de votre part. Si `npm run update` change de lui-même cette valeur par défaut, l'export laisse le paramètre à la valeur par défaut du chart. Si `npm run update` vous laisse décider, l'export le reprend. Dans les deux cas, l'export nomme le paramètre et dit pourquoi. Un paramètre que nomme `ONEUPTIME_KEEP_OLD_DEFAULTS` est repris comme le vôtre.
 

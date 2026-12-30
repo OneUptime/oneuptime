@@ -655,10 +655,11 @@ describe("BulkAddUsersToProjectModal", () => {
             "pages.users.bulkAddToProjectJoinDescription userCount=2",
           ),
         ).toBeVisible();
+        // The form follows what the dialog says a moment later.
+        expect(view.queryByRole("checkbox")).toBeNull();
       },
       { timeout: WAIT_FOR_TIMEOUT },
     );
-    expect(view.queryByRole("checkbox")).toBeNull();
     expect(
       view.queryByText("pages.users.bulkAddToProjectFieldAutoAccept"),
     ).toBeNull();

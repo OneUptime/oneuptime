@@ -1,6 +1,6 @@
 import GlobalConfigUtil, { GlobalConfigVars } from "../../Utils/GlobalConfig";
 import { translationKey } from "../../Utils/TranslateTemplate";
-import { INVITATION_LINK_COPY } from "./InvitationLinkModal";
+import { INVITATION_LINK_COPY } from "./InvitationLinkCopy";
 import { useEffect, useState } from "react";
 
 /*

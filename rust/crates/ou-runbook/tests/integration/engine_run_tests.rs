@@ -557,7 +557,7 @@ async fn a_step_nobody_picked_up_says_who_did_not_and_what_to_do() -> TestResult
         (
             h.runner_step("restart", "Restart the API"),
             5_000,
-            "No runbook agent picked up this step before the wait window expired. The agent may be offline — check that it is running and reachable, then try again."
+            "No Runner picked up this step before the wait window expired. The Runner may be offline — check that it is running and reachable, then try again."
                 .to_string(),
         ),
         (

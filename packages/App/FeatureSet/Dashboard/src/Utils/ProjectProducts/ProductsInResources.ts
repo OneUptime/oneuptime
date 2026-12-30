@@ -1,15 +1,13 @@
 import { RESOURCE_PAGE_PRODUCTS } from "./ProductOfRoute";
-import ProjectProducts, { ProjectProductsState } from "./ProjectProductsStore";
+import { ProjectProductsState } from "./ProjectProductsStore";
+import { isProductShownInResources } from "./UseIsProductUsed";
 import useProjectProducts from "./UseProjectProducts";
 import PageMap from "../PageMap";
 import SecurityEvent from "Common/Models/AnalyticsModels/SecurityEvent";
 import DataStore from "Common/Models/DatabaseModels/DataStore";
 import ProductKey from "Common/Types/Product/ProductKey";
-import { ProductUsage } from "Common/Types/Product/ProductUsage";
 import { ProjectProductsAnswer } from "Common/Types/Product/ProjectProductsAnswer";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
-import ProjectUtil from "Common/UI/Utils/Project";
-import { useSyncExternalStore } from "react";
 
 /*
  * ANOTHER PRODUCT, INSIDE A RESOURCE'S OWN PAGES (#9547).
@@ -46,18 +44,6 @@ export const PRODUCTS_IN_RESOURCES: ReadonlyArray<ProductInResources> = [
   ProductKey.SecurityEvents,
   ProductKey.DataSecurity,
 ];
-
-// Whether the project's answer lets a product show inside its resources.
-export function isProductShownInResources(
-  answer: ProjectProductsAnswer,
-  product: ProductKey,
-): boolean {
-  return (
-    !(answer.offOnServer || {})[product] &&
-    !(answer.hidden || []).includes(product) &&
-    (answer.usage || {})[product] === ProductUsage.InUse
-  );
-}
 
 // Whether the person may read the product's records, by their own permissions.
 export function canReadProductInResources(
@@ -107,23 +93,3 @@ const useIsProductShownInResources: (product: ProductInResources) => boolean = (
 };
 
 export default useIsProductShownInResources;
-
-/*
- * The same rule for one field or column of another product's, whose own
- * permission its page asks: a monitor offers the network site it is at only
- * where the project uses Network (#22009). Drawn again when this changes,
- * and not with every answer of the store: a form a person is filling in
- * reads its pickers again each time it is drawn.
- */
-export const useIsProductUsed: (product: ProductKey) => boolean = (
-  product: ProductKey,
-): boolean => {
-  const isUsed: () => boolean = (): boolean => {
-    return isProductShownInResources(
-      ProjectProducts.getState(ProjectUtil.getCurrentProjectId()).answer,
-      product,
-    );
-  };
-
-  return useSyncExternalStore(ProjectProducts.subscribe, isUsed, isUsed);
-};

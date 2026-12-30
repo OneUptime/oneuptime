@@ -26,7 +26,7 @@ import {
   RunnerPickerWork,
   buildRunnerPickerModel,
 } from "../Runner/RunnerPickerModel";
-import { ProductionReviewPullRequestContent } from "Common/Types/CodeRepository/ProductionReview";
+import ProductionReviewPullRequestContent from "Common/Types/CodeRepository/ProductionReviewPullRequestContent";
 import {
   CodeHost,
   CodeHostCapability,
@@ -92,13 +92,10 @@ import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
  */
 
 /*
- * The settings of a repository, by their places on its Settings page, in
- * the order the page draws them under More settings - kept in Common, so
- * the server's links into the page (the GitHub App's answer when commands
- * are off) name the same places.
+ * The settings of a repository, by their places on its Settings page
+ * (CodeRepositorySetting), in the order the page draws them under More
+ * settings.
  */
-export { CodeRepositorySetting };
-
 export const CODE_REPOSITORY_SETTINGS_IN_ORDER: ReadonlyArray<CodeRepositorySetting> =
   [
     CodeRepositorySetting.GitHubCommands,

@@ -116,6 +116,6 @@ Runbook क्रेडेंशियल बाद में हटा दि�
 
 :::cards
 - [Runbook लिखना](/docs/runbooks/authoring): वेरिएबल इस्तेमाल करने वाले SSH और kubectl चरण लिखें।
-- [Runbook एजेंट](/docs/runbooks/agents): वह Runner इंस्टॉल करें जिसे सीक्रेट दिया जाता है।
+- [Runner](/docs/runbooks/agents): वह Runner इंस्टॉल करें जिसे सीक्रेट दिया जाता है।
 - [Runbook कॉन्फ़िगरेशन और सुरक्षा](/docs/runbooks/configuration): पूरे runbook स्टैक के लिए अनुमतियाँ और हार्डनिंग।
 :::

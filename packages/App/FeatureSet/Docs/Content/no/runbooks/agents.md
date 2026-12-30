@@ -1,6 +1,6 @@
-# Runners
+# Runnere
 
-En **Runner**, også kalt runbook-agent, er en liten selvhostet prosess som kjører JavaScript-, Bash-, SSH- og kubectl-trinnene i runbookene dine **i din egen infrastruktur**. OneUptime Worker kjører aldri skriptene dine: den setter dem i kø, og Runneren som forfatteren av trinnet valgte, tar hver jobb, kjører den og sender resultatet tilbake. Denne siden er for dem som installerer og drifter Runnere. Et trinn som ikke velger noen Runner, kjører på [prosjektets standard-Runner](#prosjektets-standard-runner), hvis du har angitt en; ellers kjører et JavaScript-trinn på en [global Runner](#globale-runnere), en av dem OneUptime kjører for alle prosjekter.
+En **Runner**, tidligere kalt runbook-agent, er en liten selvhostet prosess som kjører JavaScript-, Bash-, SSH- og kubectl-trinnene i runbookene dine **i din egen infrastruktur**. OneUptime Worker kjører aldri skriptene dine: den setter dem i kø, og Runneren som forfatteren av trinnet valgte, tar hver jobb, kjører den og sender resultatet tilbake. Denne siden er for dem som installerer og drifter Runnere. Et trinn som ikke velger noen Runner, kjører på [prosjektets standard-Runner](#prosjektets-standard-runner), hvis du har angitt en; ellers kjører et JavaScript-trinn på en [global Runner](#globale-runnere), en av dem OneUptime kjører for alle prosjekter.
 
 :::cards
 - [Installer en Runner](#installer-en-runner): Fra dashbordet til en tilkoblet container i fem trinn.
@@ -108,9 +108,9 @@ Siden **Globale Runnere** sier også hver enkelts utgivelse under statusen, og n
 
 ## Installer en Runner
 
-### 1. Opprett agentposten
+### 1. Opprett Runneren
 
-Gå til **Runbooks → Runnere**, og opprett en ny agent. Klikk **Opprett Runner**, og fyll ut feltene, alle på én side:
+Gå til **Runbooks → Runnere**, og opprett en ny Runner. Klikk **Opprett Runner**, og fyll ut feltene, alle på én side:
 
 | Felt | Hvor | Merknader |
 | --- | --- | --- |
@@ -152,13 +152,13 @@ ONEUPTIME_URL=https://oneuptime.yourdomain.com \
   bash install.sh
 ```
 
-### 4. Kontroller at agenten er tilkoblet
+### 4. Kontroller at Runneren er tilkoblet
 
 Gå tilbake til **Runbooks → Runnere**. Innen et minutt etter at containeren har startet, skal Runnerens **Status** vise **Tilkoblet** med en fersk **Sist sett**. På Runnerens egen side viser kortet **Runnerens status** dens **Runnerens versjon** og **Vert**. Hvis den fortsetter å vise **Aldri tilkoblet** eller **Frakoblet**, se [Feilsøking](#feilsøking).
 
-### 5. Hold agenten oppdatert
+### 5. Hold Runneren oppdatert
 
-Når en agent kjører en eldre versjon enn OneUptime-en din, vises et varseltegn ved siden av **Runnerens versjon** på siden dens. Velg det for å se hvordan du oppgraderer: hent det nye imaget, fjern containeren, og kjør deretter installasjonskommandoen fra trinn 2 på nytt. En agent som chartet til Kubernetes-agenten installerte, oppgraderes i stedet med chartet.
+Når en Runner kjører en eldre versjon enn OneUptime-en din, vises et varseltegn ved siden av **Runnerens versjon** på siden dens. Velg det for å se hvordan du oppgraderer: hent det nye imaget, fjern containeren, og kjør deretter installasjonskommandoen fra trinn 2 på nytt. En Runner som chartet til Kubernetes-agenten installerte, oppgraderes i stedet med chartet.
 
 ```bash
 docker pull oneuptime/runner:{{RUNNER_IMAGE_TAG}}
@@ -254,9 +254,9 @@ En runbook-kjøring kjører på én Worker fra start til slutt, så en utrulling
 
 Det eneste dette ikke kan fortelle deg, er hvor langt et skript kom før Workeren forsvant. Et trinn som var midt i kjøringen, rapporteres som mislykket med en merknad om at det kanskje har kjørt delvis: kontroller målsystemet før du kjører runbooket på nytt.
 
-### Ingen agent tilkoblet
+### Ingen Runner tilkoblet
 
-Hvis den valgte Runneren er offline når trinnet kjører, venter jobben som `Pending` til claim timeout er gått, og så feiler trinnet med "No runbook agent picked up this step before the wait window expired." Siden **Runnere** er stedet der du kontrollerer dekningen før du kjører et runbook på ordentlig. Et trinn på en global Runner feiler i stedet med "No global Runner picked up this step before the wait window expired."
+Hvis den valgte Runneren er offline når trinnet kjører, venter jobben som `Pending` til claim timeout er gått, og så feiler trinnet med "No Runner picked up this step before the wait window expired." Siden **Runnere** er stedet der du kontrollerer dekningen før du kjører et runbook på ordentlig. Et trinn på en global Runner feiler i stedet med "No global Runner picked up this step before the wait window expired."
 
 For at du skal høre om det før en runbook gjør det, får eierne av en Runner, på siden dens, beskjed én gang når den går offline, etter 5 minutter uten heartbeat, og én gang når den er tilbake. En Runner uten eiere varsler Prosjekteierne. Hver person velger hvordan de får høre om det med **Runner-status endret**, under **Brukerinnstillinger → Varslingsinnstillinger**: Den er på via e-post fra start.
 
@@ -289,7 +289,7 @@ Runneren leser disse ved oppstart:
 | `ONEUPTIME_RUNNER_ENABLE_CODE_FIXES` | nei | — | Sett til `false` for å få denne Runneren til å slutte å ta AI-koderettelser, også for et koderepositorium som velger den. Repositoriet sier da at denne Runneren ikke tar noen. |
 | `ONEUPTIME_RUNNER_ENABLE_AI_COMMANDS` | nei | — | Sett til `false` for å få denne Runneren til å slutte å kjøre AI-utbedringskommandoer, uansett hva dashbordet sier. |
 
-## Bytt en agentnøkkel
+## Bytt nøkkelen til en Runner
 
 Hvis en nøkkel lekker, tilbakestiller du den. Den gamle nøkkelen slutter å virke med en gang.
 
@@ -313,9 +313,9 @@ Under **Runbooks → Runnere** går Runnerens **Status** tilbake til **Tilkoblet
 
 ## Tillatelser
 
-Administrasjon av agenter ligger i den eksisterende tillatelsesgruppen Runbooks:
+Administrasjon av Runnere ligger i den eksisterende tillatelsesgruppen Runbooks:
 
-- `CreateRunner`, `EditRunner`, `DeleteRunner`, `ReadRunner` — administrer agentposter.
+- `CreateRunner`, `EditRunner`, `DeleteRunner`, `ReadRunner` — administrer Runnere.
 - `RunbookAdmin`, `RunbookMember`, `RunbookViewer` (roller) — `RunbookAdmin` bygger runbooks, reglene deres og Runnerne de kjører på, og kjører dem. `RunbookMember` åpner runbooks og kjøringene deres og kjører dem — starter en kjøring, fullfører eller hopper over trinnene og avbryter den — men oppretter, endrer og sletter ingen runbooks eller Runnere. `RunbookViewer` leser runbooks og kjøringene deres og kjører ingenting. `RunbookAdmin` samler alle de detaljerte tillatelsene ovenfor.
 - Globale Runnere hører ikke til noe prosjekt: Bare en masteradministrator legger til, endrer eller fjerner en, i Admin-dashbordet. Alle som kan lese et prosjekts Runnere, ser dem, og å slå av **Bruk globale Runnere** krever tillatelse til å redigere prosjektet.
 
@@ -323,7 +323,7 @@ Administrasjon av agenter ligger i den eksisterende tillatelsesgruppen Runbooks:
 
 Nøkkelen til en Runner kan bare leses av Prosjekteiere, Prosjektadministratorer og Runbook-administratorer.
 
-## API for agenter
+## Runnerens API
 
 For de nysgjerrige: Runneren bruker disse endepunktene, montert under `/runner-ingest`. Stien fra før sammenslåingen, `/runbook-agent-ingest`, betjenes fortsatt for agenter som ennå ikke er rullet ut på nytt, slik at en serveroppgradering ikke ødelegger dem. De autentiseres med Runnerens ID og nøkkel i JSON-body-en (`agentId` og `agentKey`) eller i headerne `x-agent-id` og `x-agent-key`.
 
@@ -335,7 +335,7 @@ For de nysgjerrige: Runneren bruker disse endepunktene, montert under `/runner-i
 | `POST /job/:jobId/result` | Send inn det endelige resultatet. Ignoreres hvis leasen allerede har gått videre. |
 | `POST /disconnect` | Logg av ved en ryddig avslutning. |
 
-Du skal ikke trenge å kalle dem manuelt: Runner-containeren gjør det. De er dokumentert her slik at du kan bygge din egen agent hvis du har en begrensning som vår ikke passer til.
+Du skal ikke trenge å kalle dem manuelt: Runner-containeren gjør det. De er dokumentert her slik at du kan bygge din egen Runner hvis du har en begrensning som vår ikke passer til.
 
 ## Feilsøking
 
@@ -347,11 +347,11 @@ Du skal ikke trenge å kalle dem manuelt: Runner-containeren gjør det. De er do
 **Aldri tilkoblet** betyr at Runneren aldri har meldt seg. **Frakoblet** betyr at den har det, men ikke i løpet av de siste 5 minuttene.
 :::
 
-:::details Trinn feiler med "No runbook agent picked up this step before the wait window expired."
+:::details Trinn feiler med "No Runner picked up this step before the wait window expired."
 Trinnets Runner tok ikke jobben innenfor sin claim timeout. Kontroller at Runneren er **Tilkoblet**, at **Kjører runbooks** er slått på for den, og at den ikke er opptatt med et langt trinn: den kjører én jobb om gangen med mindre du øker `ONEUPTIME_RUNNER_CONCURRENCY`. En claim timeout kortere enn polling-intervallet feiler på samme måte.
 :::
 
-:::details Trinn feiler med "The runbook agent stopped responding while this step was running."
+:::details Trinn feiler med "The Runner stopped responding while this step was running."
 Runneren tok jobben og sluttet så å fornye leasen: den krasjet, startet på nytt eller mistet nettverket. Kontroller at den er tilkoblet, og kontroller deretter målsystemet før du kjører runbooket på nytt.
 :::
 
@@ -364,7 +364,7 @@ Trinnet nevner en hemmelig variabel som ikke lar Runneren bruke den, så Runnere
 :::
 
 :::details Et kubectl-trinn feiler fordi Runneren er for gammel
-Trinnet feilet med "This kubectl step runs a script, and this Runner is too old to run one, so it was not run." En Runner som er eldre enn kubectl-skript, kan ikke kjøre et. Et Kubernetes-trinn som ble flyttet til et kubectl-skript ved oppgraderingen, kjører fortsatt på den som handlingen det ble skrevet som, til skriptet eller kubeconfig-en endres. Oppdater Runneren, slik [Hold agenten oppdatert](#5-hold-agenten-oppdatert) viser, og kjør deretter runbooken på nytt.
+Trinnet feilet med "This kubectl step runs a script, and this Runner is too old to run one, so it was not run." En Runner som er eldre enn kubectl-skript, kan ikke kjøre et. Et Kubernetes-trinn som ble flyttet til et kubectl-skript ved oppgraderingen, kjører fortsatt på den som handlingen det ble skrevet som, til skriptet eller kubeconfig-en endres. Oppdater Runneren, slik [Hold Runneren oppdatert](#5-hold-runneren-oppdatert) viser, og kjør deretter runbooken på nytt.
 :::
 
 ## Neste steg

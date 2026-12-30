@@ -74,7 +74,7 @@ Brug det til det, kun et menneske kan kontrollere eller gøre: "Bekræft i load 
 
 ### JavaScript
 
-Et stykke JavaScript, der kører i JavaScript-sandkassen på en [runbook-agent](/docs/runbooks/agents), ikke på OneUptime Worker: på en af dine egne, eller på en [global Runner](/docs/runbooks/agents#globale-runnere), når trinnet ikke vælger nogen.
+Et stykke JavaScript, der kører i JavaScript-sandkassen på en [Runner](/docs/runbooks/agents), ikke på OneUptime Worker: på en af dine egne, eller på en [global Runner](/docs/runbooks/agents#globale-runnere), når trinnet ikke vælger nogen.
 
 | Felt | Hvad det gør | Standard |
 | --- | --- | --- |
@@ -135,7 +135,7 @@ config = {
 
 ### Bash
 
-Et bash-script, der køres med `bash -c <script>` på en [runbook-agent](/docs/runbooks/agents) i din egen infrastruktur. Bash kører aldrig på OneUptime Worker.
+Et bash-script, der køres med `bash -c <script>` på en [Runner](/docs/runbooks/agents) i din egen infrastruktur. Bash kører aldrig på OneUptime Worker.
 
 | Felt | Hvad det gør | Standard |
 | --- | --- | --- |
@@ -159,7 +159,7 @@ fi
 
 Et trin kører som imagets bruger `node` (UID 1000), hvis hjemmemappe er `/home/node`: montér de nøgler og den kubeconfig, dine trin bruger, på `/home/node/.ssh` og `/home/node/.kube`, så den bruger kan læse dem. Imaget har Debians grundlæggende kommandoer samt `bash`, `bzip2`, `curl`, `git`, `kubectl`, `node`, `npm`, `npx`, `openssl`, `pgrep`, `pkill`, `ps`, `scp`, `sftp`, `ssh`, `ssh-keygen`, `ssh-keyscan`, `top`, `unzip`, `wget` og `xz`.
 
-Hvis den valgte Runner er offline, når kørslen når dette trin, venter trinnet op til **claim timeout** (2 minutter som standard) og fejler derefter på grund af timeout. Tilføj en agent under **Runbooks → Runnere**, før du regner med et Bash-trin.
+Hvis den valgte Runner er offline, når kørslen når dette trin, venter trinnet op til **claim timeout** (2 minutter som standard) og fejler derefter på grund af timeout. Tilføj en Runner under **Runbooks → Runnere**, før du regner med et Bash-trin.
 
 > [!TIP]
 > Hold adgangskoder og tokens ude af scriptet. Gem dem som hemmelige [runbook-variabler](/docs/runbooks/variables), og skriv `{{global.variables.NAME}}`, hvor værdien skal stå: Runneren modtager scriptet med værdien indsat, og trinnets output viser `[REDACTED]` i stedet.
@@ -276,6 +276,6 @@ Den, der reagerer, ser trin 1 køre, afkrydser trin 2, ser trin 3 køre, afkryds
 :::cards
 - [Kør et runbook](/docs/runbooks/running): Start en kørsel, og fuldfør, godkend eller spring dens trin over.
 - [Runbook-regler](/docs/runbooks/rules): Start dette runbook automatisk ved matchende hændelser.
-- [Runbook-agenter](/docs/runbooks/agents): Installer den Runner, dine scripttrin har brug for.
+- [Runnere](/docs/runbooks/agents): Installer den Runner, dine scripttrin har brug for.
 - [Runbook-variabler](/docs/runbooks/variables): Hold værter, nøgler, adgangskoder og kubeconfigs ude af dine trin.
 :::

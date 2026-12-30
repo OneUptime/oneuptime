@@ -40,7 +40,7 @@ flowchart TB
 
 ## Hoe Runner-stappen worden verstuurd
 
-JavaScript-, Bash-, SSH- en kubectl-stappen **lopen nooit op de OneUptime Worker**. Ze worden als taken verstuurd naar een bepaalde [runbook-agent](/docs/runbooks/agents): een klein proces dat u op een host in uw eigen infrastructuur installeert. Een stap die er geen kiest, gaat naar de [standaard-Runner van het project](/docs/runbooks/agents#de-standaard-runner-van-het-project), als het er een heeft; anders gaat een JavaScript-stap naar de [globale Runners](/docs/runbooks/agents#globale-runners) die OneUptime voor elk project draait.
+JavaScript-, Bash-, SSH- en kubectl-stappen **lopen nooit op de OneUptime Worker**. Ze worden als taken verstuurd naar een bepaalde [Runner](/docs/runbooks/agents): een klein proces dat u op een host in uw eigen infrastructuur installeert. Een stap die er geen kiest, gaat naar de [standaard-Runner van het project](/docs/runbooks/agents#de-standaard-runner-van-het-project), als het er een heeft; anders gaat een JavaScript-stap naar de [globale Runners](/docs/runbooks/agents#globale-runners) die OneUptime voor elk project draait.
 
 Het verzendmodel:
 
@@ -125,7 +125,7 @@ De taak van een uitvoering in de wachtrij kan verloren gaan voordat een Worker h
 ## Volgende stappen
 
 :::cards
-- [Runbook-agenten](/docs/runbooks/agents): Runners installeren, beheren en problemen oplossen.
+- [Runners](/docs/runbooks/agents): Runners installeren, beheren en problemen oplossen.
 - [Runbook-variabelen](/docs/runbooks/variables): De waarden en geheimen die stappen gebruiken, en de Runners die ze ontvangen.
 - [Gebruikers, teams en machtigingen](/docs/permissions/index): Hoe rollen, labels en teams bepalen wie wat uitvoert.
 :::

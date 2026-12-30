@@ -119,7 +119,7 @@ const PlannedWindowFact: FunctionComponent<ComponentProps> = (
       })
     : null;
 
-  const getMinutes: (milliseconds: number) => string = (
+  const formatMinutes: (milliseconds: number) => string = (
     milliseconds: number,
   ): string => {
     return formatCompactDurationInMinutes(
@@ -173,8 +173,8 @@ const PlannedWindowFact: FunctionComponent<ComponentProps> = (
               {translator.translateTemplate(
                 "{{elapsed}} of {{planned}} elapsed",
                 {
-                  elapsed: getMinutes(progress.elapsedMs),
-                  planned: getMinutes(progress.plannedMs),
+                  elapsed: formatMinutes(progress.elapsedMs),
+                  planned: formatMinutes(progress.plannedMs),
                 },
               )}
             </span>
@@ -192,7 +192,7 @@ const PlannedWindowFact: FunctionComponent<ComponentProps> = (
                   "{{percent}}% · {{remaining}} remaining",
                   {
                     percent: translator.formatNumber(progress.percent),
-                    remaining: getMinutes(progress.remainingMs),
+                    remaining: formatMinutes(progress.remainingMs),
                   },
                 )}
               </span>

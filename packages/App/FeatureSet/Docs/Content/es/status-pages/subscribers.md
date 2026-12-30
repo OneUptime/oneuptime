@@ -363,7 +363,7 @@ Cada notificación a suscriptores tiene un estado propio, junto a aquello de lo 
 | **Notificaciones en curso de envío** | **Notificando a los suscriptores** | El trabajo está recorriendo los suscriptores. El mensaje dice cuántos se han enviado hasta ahora. |
 | **Notificaciones enviadas** | **Suscriptores notificados** | Salió. Consulta abajo lo que eso significa. |
 | **Fallido** | **La notificación falló** | No se envió a todos los suscriptores, o el envío se detuvo. El mensaje dice lo que se envió y lo que hace **Reintentar**. |
-| **Notificaciones omitidas.** | **Suscriptores no notificados** | No había nada que enviar, por ejemplo porque el incidente está oculto en las páginas de estado. El mensaje dice por qué. |
+| **Notificaciones omitidas.** | **Suscriptores no notificados** | No se envió nada, por ejemplo porque el incidente está oculto en las páginas de estado, ninguna página de estado lo muestra o ningún suscriptor coincidía. El mensaje dice por qué. |
 
 ### Cómo se cuenta un envío
 

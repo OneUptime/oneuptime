@@ -116,6 +116,6 @@ Runbook-autentiseringsuppgifter har sedan tagits bort, och ett steg som fortfara
 
 :::cards
 - [Skriv en runbook](/docs/runbooks/authoring): Skriv de SSH- och kubectl-steg som använder en variabel.
-- [Runbook-agenter](/docs/runbooks/agents): Installera den Runner som en hemlighet lämnas till.
+- [Runners](/docs/runbooks/agents): Installera den Runner som en hemlighet lämnas till.
 - [Runbook-konfiguration och säkerhet](/docs/runbooks/configuration): Behörigheter och härdning för hela runbook-stacken.
 :::

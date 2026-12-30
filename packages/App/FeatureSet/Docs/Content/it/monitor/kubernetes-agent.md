@@ -35,7 +35,7 @@ flowchart LR
 | Collector di nodo | DaemonSet | Log dei pod da `/var/log/pods`, metriche di kubelet e, se attivate, le metriche di cAdvisor e del sistema operativo del nodo. | Sì |
 | Instrumentazione eBPF (OBI) | DaemonSet | Tracce HTTP, gRPC, SQL e Redis e metriche delle richieste di ogni pod, e la mappa dei servizi. | No |
 | Agente IA di Kubernetes | Deployment | Consente a OneUptime AI di eseguire `kubectl` in sola lettura mentre indaga su un incidente o un avviso di questo cluster. | No |
-| Motore dei costi e poller | Deployments | Quanto costa ogni namespace e ogni workload: OpenCost, il piccolo Prometheus che gli serve e l'agente dei costi che invia ciò che calcolano. | Sì, tranne con i preset `gke-autopilot` ed `eks-fargate` |
+| Motore dei costi e poller | Deployments | Quanto costa ogni namespace e ogni workload: OpenCost, il piccolo Prometheus che gli serve e l'agente dei costi che invia ciò che calcolano. | No (se attivato, viene eseguito tranne con i preset `gke-autopilot` ed `eks-fargate`) |
 | Lettore di log | Deployment | Log dei pod tramite l'API di Kubernetes, dove il collector di nodo non può leggerli. | Con i preset `gke-autopilot`, `eks-fargate` e `openshift-restricted` |
 | Profiler eBPF | DaemonSet | Flame graph continui della CPU di ogni processo. | No |
 | kube-state-metrics | Deployment | Fasi dei pod, motivi di attesa dei container e quote di risorse. | No |

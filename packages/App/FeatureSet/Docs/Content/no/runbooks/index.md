@@ -8,7 +8,7 @@ Et runbook er en gjenbrukbar responsprosedyre: en ordnet liste med manuelle og a
 - [Kjøre et runbook](/docs/runbooks/running): Start en kjøring, fullfør og godkjenn trinnene, avbryt den.
 - [Runbook-utløsere](/docs/runbooks/triggers): Kjør et runbook etter en tidsplan, eller fra et annet verktøy via webhook-URL-en dets.
 - [Runbook-variabler](/docs/runbooks/variables): Vertene, nøklene, passordene og kubeconfigene som trinnene dine bruker ved navn.
-- [Runbook-agenter](/docs/runbooks/agents): Installer Runneren som kjører skriptene dine i din egen infrastruktur.
+- [Runnere](/docs/runbooks/agents): Installer Runneren som kjører skriptene dine i din egen infrastruktur.
 :::
 
 ## Slik kjører et runbook
@@ -49,7 +49,7 @@ Se [Ordliste](/docs/introduction/glossary) for ordene som brukes på tvers av On
 | **Runbook-regel** | En regel som automatisk knytter ett eller flere runbooks til hendelser, varsler eller vedlikeholdshendelser som oppfyller betingelsene: monitorene deres, alvorlighetsgrad, etiketter, monitoretiketter, tittel eller beskrivelse. |
 | **Kjøring** | Én kjøring av et runbook. Opprettes når en regel utløses, når noen klikker **Kjør runbook** på en begivenhet, eller når noen klikker **Kjør nå** på selve runbooket. Den inneholder et øyeblikksbilde av trinnene og hvert trinns status og output. |
 | **Øyeblikksbilde** | Den frosne kopien av runbookets trinn som ligger på hver kjøring. Du kan redigere runbooket senere uten å skrive om historikken for tidligere kjøringer. |
-| **Runner** | En liten agent som du kjører på en vert i din egen infrastruktur. Den kjører JavaScript-, Bash-, SSH- og kubectl-trinnene som peker på den. Kalles også en runbook-agent. En global Runner, en av dem OneUptime kjører for alle prosjekter, kjører JavaScript-trinnene som ikke nevner noen, med mindre prosjektet har en standard-Runner. |
+| **Runner** | En liten agent som du kjører på en vert i din egen infrastruktur. Den kjører JavaScript-, Bash-, SSH- og kubectl-trinnene som peker på den. Ble tidligere kalt en runbook-agent. En global Runner, en av dem OneUptime kjører for alle prosjekter, kjører JavaScript-trinnene som ikke nevner noen, med mindre prosjektet har en standard-Runner. |
 | **Variabel** | En verdi som trinn bruker ved navn, for eksempel en vert eller en URL: `{{global.variables.NAME}}` for en av prosjektets, som hver runbook kan bruke, eller `{{local.variables.NAME}}` for en av runbookens egne. |
 | **Hemmelighet** | En variabel der verdien er kryptert i hvile, aldri vises igjen og skjules i det trinnene skriver ut, for eksempel en SSH-nøkkel, et passord, en kubeconfig eller et API-token. Bare utlevert til Runnerne du lar bruke den; globale Runnere får den bare hvis du lar dem. |
 
@@ -173,7 +173,7 @@ Kjøringen blir liggende på hendelsens side **Runbooks**. Når du skriver postm
 
 :::cards
 - [Skrive et runbook](/docs/runbooks/authoring): Opprett ditt første runbook og trinnene i det.
-- [Runbook-agenter](/docs/runbooks/agents): Installer en Runner før du skriver et Bash-, SSH- eller kubectl-trinn.
+- [Runnere](/docs/runbooks/agents): Installer en Runner før du skriver et Bash-, SSH- eller kubectl-trinn.
 - [Runbook-regler](/docs/runbooks/rules): Start runbooks automatisk når det opprettes hendelser.
 - [Runbook-konfigurasjon & sikkerhet](/docs/runbooks/configuration): Grenser, tidsavbrudd, tillatelser og herding.
 :::

@@ -46,7 +46,6 @@ import {
 import CodeRepositoryCommandsCard from "../../../Components/Code/CodeRepositoryCommandsCard";
 import {
   CODE_REPOSITORY_SETTINGS_COPY,
-  CodeRepositorySetting,
   CodeRepositorySettingsValues,
   DEFAULT_GITHUB_TRIGGER_LABEL,
   getPullRequestsCardCopy,
@@ -66,7 +65,8 @@ import {
   inReviewHostWords,
   readProductionReviewContent,
 } from "../../../Components/Code/CodeProductionReviewCopy";
-import { ProductionReviewPullRequestContent } from "Common/Types/CodeRepository/ProductionReview";
+import { CodeRepositorySetting } from "Common/Types/CodeRepository/CodeRepositorySetting";
+import ProductionReviewPullRequestContent from "Common/Types/CodeRepository/ProductionReviewPullRequestContent";
 import { CustomElementProps } from "Common/UI/Components/Forms/Types/Field";
 import {
   RuleLlmProviderFieldHint,

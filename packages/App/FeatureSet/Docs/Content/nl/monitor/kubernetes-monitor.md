@@ -137,7 +137,7 @@ De lijst onder **Waarover te waarschuwen** toont deze sjablonen, gegroepeerd per
 | Sjabloon | Categorie | Gaat af als | Ernst |
 | --- | --- | --- | --- |
 | Cluster Stopped Reporting | Beschikbaarheid | Er 10 minuten lang geen gegevens van de agent van het cluster binnenkomen | Kritiek |
-| CrashLoopBackOff Detection | Werklast | Een container binnen 15 minuten is herstart en minder dan de helft daarvan gereed was | Kritiek |
+| CrashLoopBackOff Detection | Werklast | Een container binnen 15 minuten meer dan eens is herstart en minder dan de helft daarvan gereed was | Kritiek |
 | Pod Stuck in Pending | Plannen | Een pod in elke meting van een venster van 15 minuten in de fase Pending staat | Waarschuwing |
 | Node Not Ready | Node | Een node NotReady meldt of zijn status niet meer meldt (Unknown) | Kritiek |
 | Node Under Pressure | Node | Een node 10 minuten lang MemoryPressure, DiskPressure of PIDPressure meldt | Waarschuwing |
@@ -206,7 +206,7 @@ Clusters registreren zichzelf uit de gegevens van de agent, onder de `clusterNam
 :::
 
 :::details CrashLoopBackOff Detection ging niet af bij een herstart
-Het sjabloon gaat af als een container binnen 15 minuten herstart terwijl hij minder dan de helft daarvan gereed was, dus een container die één keer herstartte en meteen terugkwam, waarschuwt niet. Het leest `k8s.container.restarts.increase`, dat een oudere agent niet stuurt: [upgrade de agent](/docs/monitor/kubernetes-agent#upgraden). Een monitor die daarvoor uit het sjabloon is gemaakt, leest hoeveel `k8s.container.restarts` groeide tussen twee metingen van dezelfde minuut, en mist de herstarts tussen de metingen van twee minuten: verwijder hem en maak het sjabloon opnieuw aan. Als `filters.metrics.include` de metrics opsomt die de agent stuurt, voeg dan `k8s.container.restarts.increase` toe. Een monitor die tot een werklast is beperkt, heeft ook de werklastnamen op `k8s.container.restarts.increase` nodig, die een oudere agent er niet bij stuurt: [upgrade de agent](/docs/monitor/kubernetes-agent#upgraden).
+Het sjabloon gaat af als een container binnen 15 minuten meer dan eens herstart terwijl hij minder dan de helft daarvan gereed was, dus één losse herstart (of een container die herstartte en meteen terugkwam) waarschuwt niet. Het leest `k8s.container.restarts.increase`, dat een oudere agent niet stuurt: [upgrade de agent](/docs/monitor/kubernetes-agent#upgraden). Een monitor die daarvoor uit het sjabloon is gemaakt, leest hoeveel `k8s.container.restarts` groeide tussen twee metingen van dezelfde minuut, en mist de herstarts tussen de metingen van twee minuten: verwijder hem en maak het sjabloon opnieuw aan. Als `filters.metrics.include` de metrics opsomt die de agent stuurt, voeg dan `k8s.container.restarts.increase` toe. Een monitor die tot een werklast is beperkt, heeft ook de werklastnamen op `k8s.container.restarts.increase` nodig, die een oudere agent er niet bij stuurt: [upgrade de agent](/docs/monitor/kubernetes-agent#upgraden).
 :::
 
 :::details Job Failures ging niet af bij een mislukte Job

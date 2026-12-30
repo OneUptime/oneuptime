@@ -5,9 +5,9 @@ import Icon, { SizeProp } from "../Icon/Icon";
 import Image from "../Image/Image";
 import UserUtil from "../../Utils/User";
 import {
-  getPeoplePickerKindDefinition,
+  PEOPLE_PICKER_AVATARS,
   PeoplePickerAvatarStyle,
-} from "./PeoplePickerKinds";
+} from "./PeoplePickerAvatars";
 import { PeoplePickerKind } from "./PeoplePickerTypes";
 import React, { FunctionComponent, ReactElement } from "react";
 
@@ -84,7 +84,7 @@ export const getPeopleAvatarPalette: (
   name: string,
 ): AvatarPaletteEntry => {
   const palette: Array<AvatarPaletteEntry> =
-    getPeoplePickerKindDefinition(kind).avatar.type === "person"
+    PEOPLE_PICKER_AVATARS[kind].type === "person"
       ? PERSON_AVATAR_PALETTE
       : GROUP_AVATAR_PALETTE;
 
@@ -179,9 +179,7 @@ const PeopleAvatar: FunctionComponent<ComponentProps> = (
 ): ReactElement => {
   const size: PeopleAvatarSize = props.size || "md";
   const { item } = props;
-  const style: PeoplePickerAvatarStyle = getPeoplePickerKindDefinition(
-    item.kind,
-  ).avatar;
+  const style: PeoplePickerAvatarStyle = PEOPLE_PICKER_AVATARS[item.kind];
   const sizeClasses: string = SIZE_CLASSES[size];
   const userId: string = item.userId ? item.userId.toString() : "";
   // The white ring that parts stacked avatars, left off a "mini" one.

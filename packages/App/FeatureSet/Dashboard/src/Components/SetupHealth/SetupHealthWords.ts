@@ -1,6 +1,6 @@
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
-import { FLEET_UPDATE_AVAILABLE_QUERY } from "../Fleet/FleetUrlState";
+import { FLEET_UPDATE_AVAILABLE_QUERY } from "../Fleet/FleetShow";
 import {
   getChannelName,
   OWNER_FIX_WORDS,

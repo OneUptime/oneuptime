@@ -8,7 +8,7 @@ Un runbook è una procedura di risposta riutilizzabile: un elenco ordinato di pa
 - [Eseguire un runbook](/docs/runbooks/running): Avviare un'esecuzione, completarne e approvarne i passaggi, annullarla.
 - [Trigger dei runbook](/docs/runbooks/triggers): Eseguire un runbook secondo una pianificazione, o da un altro strumento tramite il suo URL del webhook.
 - [Variabili dei runbook](/docs/runbooks/variables): Gli host, le chiavi, le password e i kubeconfig che i tuoi passaggi usano per nome.
-- [Agenti di runbook](/docs/runbooks/agents): Installare il Runner che esegue i tuoi script nella tua infrastruttura.
+- [Runner](/docs/runbooks/agents): Installare il Runner che esegue i tuoi script nella tua infrastruttura.
 :::
 
 ## Come viene eseguito un runbook
@@ -49,7 +49,7 @@ Le parole usate in tutto OneUptime sono nel [Glossario](/docs/introduction/gloss
 | **Regola di runbook** | Una regola che collega automaticamente uno o più runbook agli incidenti, agli avvisi o agli eventi di manutenzione che soddisfano le sue condizioni: i loro monitor, la gravità, le etichette, le etichette dei monitor, il titolo o la descrizione. |
 | **Esecuzione** | Un'esecuzione di un runbook. Viene creata quando scatta una regola, quando qualcuno fa clic su **Esegui Runbook** su un evento o quando qualcuno fa clic su **Esegui ora** sul runbook stesso. Contiene un'istantanea dei passaggi e lo stato e l'output di ciascuno. |
 | **Istantanea** | La copia congelata dei passaggi del runbook che vive su ogni esecuzione. Puoi modificare il runbook in seguito senza riscrivere la storia delle esecuzioni passate. |
-| **Runner** | Un piccolo agente che esegui su un host della tua infrastruttura. Esegue i passaggi JavaScript, Bash, SSH e kubectl che lo indicano. Detto anche agente di runbook. Un Runner globale, uno di quelli che OneUptime esegue per ogni progetto, esegue i passaggi JavaScript che non ne nominano nessuno, a meno che il progetto non abbia un Runner predefinito. |
+| **Runner** | Un piccolo agente che esegui su un host della tua infrastruttura. Esegue i passaggi JavaScript, Bash, SSH e kubectl che lo indicano. In precedenza si chiamava agente di runbook. Un Runner globale, uno di quelli che OneUptime esegue per ogni progetto, esegue i passaggi JavaScript che non ne nominano nessuno, a meno che il progetto non abbia un Runner predefinito. |
 | **Variabile** | Un valore che i passaggi usano per nome, come un host o un URL: `{{global.variables.NAME}}` per uno del progetto, che ogni runbook può usare, oppure `{{local.variables.NAME}}` per uno proprio del runbook. |
 | **Segreto** | Una variabile il cui valore è cifrato a riposo, non viene mai più mostrato ed è nascosto in ciò che i passaggi stampano, come una chiave SSH, una password, un kubeconfig o un token API. Consegnato solo ai Runner a cui consenti di usarlo; i Runner globali lo ricevono solo se lo consenti. |
 
@@ -173,7 +173,7 @@ L'esecuzione resta nella pagina **Runbook** dell'incidente. Quando scrivi il pos
 
 :::cards
 - [Scrivere un runbook](/docs/runbooks/authoring): Creare il tuo primo runbook e i suoi passaggi.
-- [Agenti di runbook](/docs/runbooks/agents): Installare un Runner prima di scrivere un passaggio Bash, SSH o kubectl.
+- [Runner](/docs/runbooks/agents): Installare un Runner prima di scrivere un passaggio Bash, SSH o kubectl.
 - [Regole di runbook](/docs/runbooks/rules): Avviare i runbook automaticamente alla creazione degli incidenti.
 - [Configurazione e sicurezza dei runbook](/docs/runbooks/configuration): Limiti, timeout, autorizzazioni e protezione.
 :::

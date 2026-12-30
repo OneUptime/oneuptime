@@ -44,7 +44,9 @@ pub use cluster_key::{
     post_internal_with_cluster_key_for_answer, ClusterKeyError, InternalServiceClient,
     CLUSTER_KEY_HEADER, SHIPPED_SECRET_FALLBACK, SHIPPED_SECRET_PLACEHOLDER_MARK,
 };
-pub use connect::{connect_in_turn, connect_to_one_of, connecting_within, Hosts};
+pub use connect::{
+    connect_from_a_port_of_its_own, connect_in_turn, connect_to_one_of, connecting_within, Hosts,
+};
 pub use database_answers::{behind_a_port, AnswerSize, CountedAnswers};
 pub use decompression::{
     decompress_bounded, has_supported_encoding, parse_content_encodings, ChunkControl,

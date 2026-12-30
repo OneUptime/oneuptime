@@ -69,7 +69,7 @@ I componenti vengono importati come operativi. L'anteprima nomina ognuno di quel
 
 ## Limiti
 
-Un'importazione crea al massimo 2.000 record: al massimo 1.000 monitor e 50 pagine di stato. Gli iscritti non contano per questo totale: un'importazione porta al massimo 5.000 iscritti. Ciò che supera un limite viene mostrato come non importato. Esegui di nuovo l'importazione per portare il resto.
+Un'importazione crea al massimo 2.000 record: al massimo 1.000 monitor e 50 pagine di stato. Gli iscritti non contano per questo totale: un'importazione porta al massimo 5.000 iscritti e salta quelli già portati da importazioni precedenti, senza elencarli di nuovo. Ciò che supera un limite viene mostrato come non importato. Esegui di nuovo l'importazione per portare il resto.
 
 Su OneUptime Cloud, le pagine di stato e gli iscritti per cui il tuo piano non ha spazio vengono mostrati come non importati, con ciò che serve.
 

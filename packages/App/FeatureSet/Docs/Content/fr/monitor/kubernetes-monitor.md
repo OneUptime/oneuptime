@@ -137,7 +137,7 @@ La liste de **Sur quoi alerter** présente ces modèles, regroupés par catégor
 | Modèle | Catégorie | Se déclenche quand | Gravité |
 | --- | --- | --- | --- |
 | Cluster Stopped Reporting | Disponibilité | Aucune donnée n'arrive de l'agent du cluster pendant 10 minutes | Critique |
-| CrashLoopBackOff Detection | Charge de travail | Un conteneur a redémarré en 15 minutes et a été prêt moins de la moitié de ce temps | Critique |
+| CrashLoopBackOff Detection | Charge de travail | Un conteneur a redémarré plus d'une fois en 15 minutes et a été prêt moins de la moitié de ce temps | Critique |
 | Pod Stuck in Pending | Planification | Un pod est en phase Pending dans chaque mesure d'une fenêtre de 15 minutes | Avertissement |
 | Node Not Ready | Nœud | Un nœud signale NotReady ou cesse de signaler son état (Unknown) | Critique |
 | Node Under Pressure | Nœud | Un nœud signale MemoryPressure, DiskPressure ou PIDPressure pendant 10 minutes | Avertissement |
@@ -206,7 +206,7 @@ Les clusters s'enregistrent eux-mêmes à partir des données de l'agent, sous l
 :::
 
 :::details CrashLoopBackOff Detection ne s'est pas déclenché pour un redémarrage
-Le modèle se déclenche quand un conteneur redémarre en 15 minutes alors qu'il a été prêt moins de la moitié de ce temps : un conteneur qui a redémarré une fois et est revenu aussitôt n'alerte donc pas. Il lit `k8s.container.restarts.increase`, qu'un agent plus ancien n'envoie pas : [mettez l'agent à niveau](/docs/monitor/kubernetes-agent#mise-à-niveau). Un moniteur créé à partir du modèle avant cela lit de combien `k8s.container.restarts` a augmenté entre deux échantillons d'une même minute, et manque les redémarrages entre les échantillons de deux minutes : supprimez-le et créez le modèle à nouveau. Si `filters.metrics.include` liste les métriques que l'agent envoie, ajoutez-y `k8s.container.restarts.increase`. Un moniteur limité à une charge de travail a aussi besoin des noms des charges de travail sur `k8s.container.restarts.increase`, qu'un agent plus ancien envoie sans eux : [mettez l'agent à niveau](/docs/monitor/kubernetes-agent#mise-à-niveau).
+Le modèle se déclenche quand un conteneur redémarre plus d'une fois en 15 minutes alors qu'il a été prêt moins de la moitié de ce temps : un redémarrage isolé (ou un conteneur qui a redémarré et est revenu aussitôt) n'alerte donc pas. Il lit `k8s.container.restarts.increase`, qu'un agent plus ancien n'envoie pas : [mettez l'agent à niveau](/docs/monitor/kubernetes-agent#mise-à-niveau). Un moniteur créé à partir du modèle avant cela lit de combien `k8s.container.restarts` a augmenté entre deux échantillons d'une même minute, et manque les redémarrages entre les échantillons de deux minutes : supprimez-le et créez le modèle à nouveau. Si `filters.metrics.include` liste les métriques que l'agent envoie, ajoutez-y `k8s.container.restarts.increase`. Un moniteur limité à une charge de travail a aussi besoin des noms des charges de travail sur `k8s.container.restarts.increase`, qu'un agent plus ancien envoie sans eux : [mettez l'agent à niveau](/docs/monitor/kubernetes-agent#mise-à-niveau).
 :::
 
 :::details Job Failures ne s'est pas déclenché pour un Job en échec

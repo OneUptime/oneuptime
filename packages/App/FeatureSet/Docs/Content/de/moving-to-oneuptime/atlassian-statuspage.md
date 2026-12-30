@@ -69,7 +69,7 @@ Komponenten werden als betriebsbereit übernommen. Die Vorschau nennt jede, die 
 
 ## Grenzen
 
-Ein Import erstellt höchstens 2.000 Datensätze: höchstens 1.000 Monitore und 50 Statusseiten. Abonnenten zählen nicht dazu: Ein Import übernimmt höchstens 5.000 Abonnenten. Alles über einer Grenze wird als nicht übernommen angezeigt. Führen Sie den Import erneut aus, um den Rest zu übernehmen.
+Ein Import erstellt höchstens 2.000 Datensätze: höchstens 1.000 Monitore und 50 Statusseiten. Abonnenten zählen nicht dazu: Ein Import übernimmt höchstens 5.000 Abonnenten und überspringt die, die frühere Importe schon übernommen haben, ohne sie noch einmal aufzulisten. Alles über einer Grenze wird als nicht übernommen angezeigt. Führen Sie den Import erneut aus, um den Rest zu übernehmen.
 
 In OneUptime Cloud werden Statusseiten und Abonnenten, für die Ihr Tarif keinen Platz hat, als nicht übernommen angezeigt, mit dem, was sie brauchen.
 

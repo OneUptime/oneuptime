@@ -281,8 +281,13 @@ test.describe("a runbook's side menu", () => {
       reached.push(stop);
     }
 
-    // Basic's two rows, then the three folded sections' titles: nothing else.
-    expect(reached).toEqual([RUNBOOK_PATH, `${RUNBOOK_PATH}/steps`, ...FOLDED]);
+    // Basic's two rows, the three folded sections' titles and the menu's own button: nothing else.
+    expect(reached).toEqual([
+      RUNBOOK_PATH,
+      `${RUNBOOK_PATH}/steps`,
+      ...FOLDED,
+      "Collapse sidebar",
+    ]);
     for (const advancedPath of ADVANCED_PATHS) {
       expect(reached).not.toContain(advancedPath);
     }

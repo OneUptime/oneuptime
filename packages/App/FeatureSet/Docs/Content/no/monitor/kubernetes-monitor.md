@@ -137,7 +137,7 @@ Listen under **Hva det skal varsles om** viser disse malene, gruppert etter kate
 | Mal | Kategori | Utløses når | Alvorlighetsgrad |
 | --- | --- | --- | --- |
 | Cluster Stopped Reporting | Tilgjengelighet | Ingen data kommer fra klyngens agent på 10 minutter | Kritisk |
-| CrashLoopBackOff Detection | Arbeidsbelastning | En container startet på nytt innen 15 minutter og var klar mindre enn halvparten av dem | Kritisk |
+| CrashLoopBackOff Detection | Arbeidsbelastning | En container startet på nytt mer enn én gang innen 15 minutter og var klar mindre enn halvparten av dem | Kritisk |
 | Pod Stuck in Pending | Planlegging | En pod er i fasen Pending i hver måling i et vindu på 15 minutter | Advarsel |
 | Node Not Ready | Node | En node melder NotReady eller slutter å melde statusen sin (Unknown) | Kritisk |
 | Node Under Pressure | Node | En node melder MemoryPressure, DiskPressure eller PIDPressure i 10 minutter | Advarsel |
@@ -206,7 +206,7 @@ Klynger registrerer seg selv fra agentens data, under det `clusterName` agenten 
 :::
 
 :::details CrashLoopBackOff Detection ble ikke utløst ved en omstart
-Malen utløses når en container starter på nytt innen 15 minutter mens den var klar mindre enn halvparten av dem, så en container som startet på nytt én gang og kom straks tilbake, varsler ikke. Den leser `k8s.container.restarts.increase`, som en eldre agent ikke sender: [oppgrader agenten](/docs/monitor/kubernetes-agent#oppgradering). En monitor som ble opprettet fra malen før det, leser hvor mye `k8s.container.restarts` vokste mellom to målinger i samme minutt, og går glipp av omstartene mellom målingene i to minutter: slett den og opprett malen på nytt. Hvis `filters.metrics.include` lister opp målingene agenten sender, legg til `k8s.container.restarts.increase`. En monitor som er avgrenset til en arbeidsbelastning, trenger også arbeidsbelastningsnavnene på `k8s.container.restarts.increase`, som en eldre agent sender uten dem: [oppgrader agenten](/docs/monitor/kubernetes-agent#oppgradering).
+Malen utløses når en container starter på nytt mer enn én gang innen 15 minutter mens den var klar mindre enn halvparten av dem, så én enkelt omstart (eller en container som startet på nytt og kom straks tilbake) varsler ikke. Den leser `k8s.container.restarts.increase`, som en eldre agent ikke sender: [oppgrader agenten](/docs/monitor/kubernetes-agent#oppgradering). En monitor som ble opprettet fra malen før det, leser hvor mye `k8s.container.restarts` vokste mellom to målinger i samme minutt, og går glipp av omstartene mellom målingene i to minutter: slett den og opprett malen på nytt. Hvis `filters.metrics.include` lister opp målingene agenten sender, legg til `k8s.container.restarts.increase`. En monitor som er avgrenset til en arbeidsbelastning, trenger også arbeidsbelastningsnavnene på `k8s.container.restarts.increase`, som en eldre agent sender uten dem: [oppgrader agenten](/docs/monitor/kubernetes-agent#oppgradering).
 :::
 
 :::details Job Failures ble ikke utløst ved en mislykket Job

@@ -116,6 +116,6 @@ Runbook 변수는 Runbook 시크릿과, SSH 및 Kubernetes 단계가 지정하�
 
 :::cards
 - [Runbook 작성하기](/docs/runbooks/authoring): 변수를 사용하는 SSH와 kubectl 단계를 작성합니다.
-- [Runbook 에이전트](/docs/runbooks/agents): 시크릿을 전달받는 Runner를 설치합니다.
+- [Runner](/docs/runbooks/agents): 시크릿을 전달받는 Runner를 설치합니다.
 - [Runbook 구성과 안전](/docs/runbooks/configuration): Runbook 전체의 권한과 보안 강화.
 :::

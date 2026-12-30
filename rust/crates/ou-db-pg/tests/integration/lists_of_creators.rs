@@ -29,8 +29,15 @@ const WORKFLOW: &str = "55555555-5555-4555-8555-555555555555";
 const CONNECTION: &str = "66666666-6666-4666-8666-666666666666";
 const OPERATIONAL: &str = "77777777-7777-4777-8777-777777777777";
 
-/// The monitors, and who and what created each: their kind, its ID and the person.
-const MONITORS: [(&str, Option<&str>, Option<&str>, Option<&str>); 9] = [
+/// A monitor, and who and what created it: their kind, its ID and the person.
+type Created = (
+    &'static str,
+    Option<&'static str>,
+    Option<&'static str>,
+    Option<&'static str>,
+);
+
+const MONITORS: [Created; 9] = [
     ("checkout", Some("User"), None, Some(ADA)),
     ("website", Some("User"), None, Some(GRACE)),
     ("webhook", Some("User"), None, Some(KATHERINE)),
@@ -42,6 +49,9 @@ const MONITORS: [(&str, Option<&str>, Option<&str>, Option<&str>); 9] = [
     // From before it was kept.
     ("legacy", None, None, None),
 ];
+
+/// What a list is asked for: its columns, its filter and its order.
+type Request<'a> = (Value, Value, &'a [(&'a str, Value)]);
 
 fn quoted(value: Option<&str>) -> String {
     value.map_or("NULL".to_string(), |value| format!("'{value}'"))
@@ -397,7 +407,7 @@ async fn a_reader_who_may_not_read_the_creator_learns_it_no_other_way() -> TestR
     ] });
     let by_name = [("createdByUser", json!({ "name": "ASC" }))];
     let by_kind = [("createdByActorType", json!("ASC"))];
-    let requests: [(Value, Value, &[(&str, Value)]); 7] = [
+    let requests: [Request<'_>; 7] = [
         (creator_columns(), json!({}), &[]),
         (name.clone(), json!({ "createdByUserId": by_ada }), &[]),
         (
