@@ -1418,7 +1418,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           {
             page: PageMap.UNRESOLVED_INCIDENT_EPISODES,
             title: "Active Episodes",
-            icon: IconProp.Alert,
+            icon: IconProp.BellAlert,
           },
         ],
       },
@@ -1686,7 +1686,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           {
             page: PageMap.UNRESOLVED_ALERT_EPISODES,
             title: "Active Episodes",
-            icon: IconProp.ExclaimationCircle,
+            icon: IconProp.BellAlert,
           },
         ],
       },

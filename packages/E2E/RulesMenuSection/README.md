@@ -55,6 +55,17 @@ packages/Common read the classes a folded section carries):
 - in German (`?lang=de`) the section is "Regeln" and still folds by its English
   title; in dark mode (`?theme=dark`) its heading reads against the menu.
 
+`SideMenuIconRail.spec.ts` measures the menu collapsed to its icons (#22018):
+the page beside it gains 200 of the menu's 256 pixels, and the entries that
+were in sight are there as icons, in the same order; the icons stand still
+while the menu narrows and opens; an entry's name and count show beside its
+icon, under the pointer and on the keyboard's focus, covering no other icon, in
+English and in Persian (`?lang=fa`, from right to left); a count that asks to
+be looked at marks its icon, and icons, mark and hairlines can be told from the
+card in the light and in the dark; in a window its icons are too tall for, the
+page's own is in sight and the button that opens the menu again stays in reach;
+under a finger every icon has 44 pixels; and a phone's menu keeps its names.
+
 `SideMenuWordBreaks.spec.ts` (Chromium, Firefox and WebKit) measures where the menus'
 words break: no word that fits a line of its own is broken, in French, German
 and English at 1280, 1024 and 768 pixels; only a word of 14 letters or more

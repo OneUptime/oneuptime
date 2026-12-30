@@ -127,7 +127,7 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
               RouteMap[PageMap.UNRESOLVED_INCIDENT_EPISODES] as Route,
             ),
           },
-          icon: IconProp.Alert,
+          icon: IconProp.BellAlert,
           badgeType: BadgeType.DANGER,
           modelType: IncidentEpisode,
           countQuery: {
