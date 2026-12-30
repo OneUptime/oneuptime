@@ -1241,11 +1241,7 @@ En [Meraki-forbindelse](/docs/monitor/network-traffic#cisco-meraki-uden-netflow)
 
 Enhedens oversigt har et kort **Forbundet til**, der nævner switchen, porten og VLAN'et. En switch, router eller firewall, der rapporterer sine naboer over LLDP eller CDP, viser dem der i stedet: sin egen port, naboen (et link, når den er en enhed her) og porten i den anden ende, med **Åbn kortet** ved siden af. På kortet viser enhedens skuffe det samme under **Forbundet til**, og forbindelsens skuffe siger, at den blev lært fra switchens forwardingtabel. Parent-Child-visningen tegner enheden under dens switch. En forbindelse, du har tegnet i hånden under **Enhedslinks** for det samme par, smelter sammen med den lærte i stedet for at fordoble den: den lærte port erstatter en fejlskrevet, og en forælder, du har sat på den håndtegnede forbindelse, bevares.
 
-![Parent-Child-topologivisning, der tegner en kasse kun med ping under dens switch via en lært forbindelse](/docs/static/images/NetworkTopologyLearnedLink.png)
-
-![Forbindelsens skuffe forklarer, at switchen lærte enhedens MAC-adresse på port Gi0/4](/docs/static/images/NetworkTopologyLearnedLinkDrawer.png)
-
-![Kortet Connected to på en enheds oversigtsside nævner switchen, porten og VLAN'et](/docs/static/images/NetworkDeviceConnectedToCard.png)
+![Parent-Child-visningen: to kasser og et kamera, der kun svarer på ping, under deres switch via stiplede lærte forbindelser](screen:network-learned-link)
 
 ## Bedste praksis
 

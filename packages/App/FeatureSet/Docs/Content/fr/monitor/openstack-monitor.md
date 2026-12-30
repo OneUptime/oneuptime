@@ -214,13 +214,9 @@ La **Gravité** est le libellé qu'affiche le sélecteur. L'incident et l'alerte
 
 ### Quand l'un se déclenche
 
-Quand `nova-compute` est arrêté, sa ligne dans la page **Services** du cloud passe à l'état arrêté en quelques minutes :
+Quand `nova-compute` est arrêté, sa ligne dans la page **Services** du cloud passe à l'état arrêté en quelques minutes.
 
-![La page Services avec nova-compute arrêté sur son hôte depuis 10 minutes, et tous les autres services et API actifs](/docs/static/images/OpenStackServicesComputeDown.png)
-
-Une fois cela tenu pendant toute la fenêtre du modèle, **Compute Service Down** ouvre un incident, qui nomme l'hôte et se résout de lui-même dès que le service est de retour :
-
-![Un incident du modèle Compute Service Down, nommant l'hôte, le service et la région, expliquant ce qui s'est passé, avec le moniteur et le cloud sous Ressources affectées](/docs/static/images/OpenStackIncidentComputeDown.png)
+Une fois cela tenu pendant toute la fenêtre du modèle, **Compute Service Down** ouvre un incident, qui nomme l'hôte et se résout de lui-même dès que le service est de retour.
 
 ### Ce que disent les services
 

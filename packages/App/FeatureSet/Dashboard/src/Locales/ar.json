@@ -25681,6 +25681,7 @@
   "Live inventory of serverless function instances (faas.instance), as last reported via OpenTelemetry. Populated by the ingest pipeline; not user-editable.": "جرد مباشر لمثيلات الدوال بلا خادم (faas.instance)، كما أُبلغ عنها آخر مرة عبر OpenTelemetry. يملؤه مسار معالجة الاستيعاب؛ ولا يمكن للمستخدم تعديله.",
   "Live inventory of this function's instances (faas.instance), as last reported via OpenTelemetry.": "جرد مباشر لمثيلات هذه الدالة (faas.instance)، حسب آخر ما أُبلغ عنه عبر OpenTelemetry.",
   "Live investigation": "التحقيق المباشر",
+  "Live memory": "الذاكرة الحية",
   "Live memory (bytes)": "الذاكرة الحية (بايت)",
   "Live memory (objects)": "الذاكرة الحية (الكائنات)",
   "Live paused while inspecting": "تم إيقاف البث المباشر مؤقتًا أثناء الفحص",

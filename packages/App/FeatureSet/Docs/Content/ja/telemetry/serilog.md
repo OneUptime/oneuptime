@@ -43,7 +43,7 @@ flowchart TB
 
 新しいキーは専用のページで開きます。その **シークレットキー** をコピーしてください。これが下の例の `YOUR_TELEMETRY_INGESTION_TOKEN` です。
 
-![シークレットキーが表示されたテレメトリ取り込みキーのページ](/docs/static/images/TelemetryIngestionKeyView.png)
+![新しいキーのページ。「シークレットキー」の下の「クリックして表示」を枠で囲んでいます](screen:ingestion-key-server)
 :::
 
 ## OneUptime から必要なもの

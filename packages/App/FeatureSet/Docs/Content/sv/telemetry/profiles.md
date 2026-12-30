@@ -45,7 +45,7 @@ Klicka på **Skapa intagningsnyckel**. Dialogrutan har redan nyckelns namn ifyll
 
 Den nya nyckeln öppnas på en egen sida. Kopiera dess **Hemlig nyckel**: det är intagstoken som exemplen nedan kallar `YOUR_ONEUPTIME_INGESTION_TOKEN`.
 
-![Sidan för en intagningsnyckel för telemetri med dess hemliga nyckel](/docs/static/images/TelemetryIngestionKeyView.png)
+![Den nya nyckelns sida, med ”Klicka för att visa” markerad under ”Hemlig nyckel”](screen:ingestion-key-server)
 :::
 
 ## Intagsslutpunkt

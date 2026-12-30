@@ -9,7 +9,7 @@ import {
 } from "@jest/globals";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import * as React from "react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route as PageRoute, Routes } from "react-router-dom";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 
 /*
@@ -111,13 +111,18 @@ jest.mock(
 );
 
 import ProfileViewPage from "../../../../App/FeatureSet/Dashboard/src/Pages/Profiles/View/Index";
+import ProfilesViewLayout from "../../../../App/FeatureSet/Dashboard/src/Pages/Profiles/View/Layout";
 import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/PageComponentProps";
 import Profile from "../../../Models/AnalyticsModels/Profile";
 import Host from "../../../Models/DatabaseModels/Host";
 import RumApplication from "../../../Models/DatabaseModels/RumApplication";
 import Includes from "../../../Types/BaseDatabase/Includes";
+import OneUptimeDate from "../../../Types/Date";
 import ObjectID from "../../../Types/ObjectID";
 import ServiceType from "../../../Types/Telemetry/ServiceType";
+import Timezone from "../../../Types/Timezone";
+import { ClockFormat } from "../../../Types/UserClock";
+import Navigation from "../../../UI/Utils/Navigation";
 import ProjectUtil from "../../../UI/Utils/Project";
 import TelemetryEntityNameResolver from "../../../UI/Utils/Telemetry/TelemetryEntityNames";
 
@@ -246,5 +251,97 @@ describe("Profile view — summary card source", () => {
     expect(view.container.textContent).not.toContain(PROJECT_ID.toString());
     // No table holds the projectId, so nothing is queried for it.
     expect(getListMock).not.toHaveBeenCalled();
+  });
+});
+
+/*
+ * The trail and the browser's tab said "Profile" for every one. They say
+ * what the card says: the type, the source, and when it was captured.
+ */
+describe("Profile view — its layout says which profile it is (#22183)", () => {
+  const PAGE: string = `/dashboard/${PROJECT_ID.toString()}/profiles/view/profile-1`;
+
+  beforeEach(() => {
+    TelemetryEntityNameResolver.clearCache();
+    analyticsGetListMock.mockReset();
+    getListMock.mockReset();
+    jest.spyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(PROJECT_ID);
+    OneUptimeDate.setUserTimezone(Timezone.UTC);
+    OneUptimeDate.setUserClock(ClockFormat.TwentyFourHour);
+    window.history.pushState({}, "", PAGE);
+    Navigation.setLocation({
+      pathname: PAGE,
+      search: "",
+      hash: "",
+      state: null,
+      key: "profile",
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    jest.restoreAllMocks();
+    OneUptimeDate.setUserTimezone(null);
+    OneUptimeDate.setUserClock(null);
+    (Navigation as unknown as { location: unknown }).location = undefined;
+    window.history.pushState({}, "", "/");
+  });
+
+  const openPage: () => Promise<void> = async (): Promise<void> => {
+    await act(async (): Promise<void> => {
+      render(
+        <MemoryRouter initialEntries={[PAGE]}>
+          <Routes>
+            <PageRoute
+              path="/dashboard/:projectId/profiles/view/:id"
+              element={<ProfilesViewLayout {...({} as PageComponentProps)} />}
+            >
+              <PageRoute
+                index
+                element={<ProfileViewPage {...({} as PageComponentProps)} />}
+              />
+            </PageRoute>
+          </Routes>
+        </MemoryRouter>,
+      );
+    });
+  };
+
+  const captured: (profile: Profile) => Profile = (
+    profile: Profile,
+  ): Profile => {
+    profile.startTime = new Date("2026-12-30T14:31:07Z");
+    return profile;
+  };
+
+  test("by its type, the name of its source, and when", async () => {
+    analyticsGetListMock.mockResolvedValue({
+      data: [captured(makeProfile(RUM_APP_ID, ServiceType.RealUserMonitor))],
+    });
+    getListMock.mockResolvedValue({
+      data: [{ id: new ObjectID(RUM_APP_ID), name: "checkout-web" }],
+      count: 1,
+    });
+    await openPage();
+
+    await waitFor(() => {
+      expect(document.title).toBe(
+        "OneUptime | Project - Profiles - CPU time · checkout-web · Dec 30, 14:31:07",
+      );
+    });
+  });
+
+  test("without a source that nothing names, and never by its id", async () => {
+    analyticsGetListMock.mockResolvedValue({
+      data: [captured(makeProfile(PROJECT_ID.toString(), ServiceType.Unknown))],
+    });
+    getListMock.mockResolvedValue({ data: [], count: 0 });
+    await openPage();
+
+    await waitFor(() => {
+      expect(document.title).toBe(
+        "OneUptime | Project - Profiles - CPU time · Dec 30, 14:31:07",
+      );
+    });
   });
 });

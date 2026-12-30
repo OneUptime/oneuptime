@@ -45,7 +45,7 @@ Klicken Sie auf **Ingestion-Schlüssel erstellen**. Im Dialog ist der Name des S
 
 Der neue Schlüssel öffnet sich auf seiner eigenen Seite. Kopieren Sie seinen **Geheimer Schlüssel**: Das ist das Ingestion-Token, das die Beispiele unten `YOUR_ONEUPTIME_INGESTION_TOKEN` nennen.
 
-![Die Seite eines Telemetrie-Ingestion-Schlüssels mit seinem geheimen Schlüssel](/docs/static/images/TelemetryIngestionKeyView.png)
+![Die Seite des neuen Schlüssels, „Zum Anzeigen klicken“ unter „Geheimer Schlüssel“ ist markiert](screen:ingestion-key-server)
 :::
 
 ## Ingest-Endpunkt

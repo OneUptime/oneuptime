@@ -214,13 +214,9 @@ OneUptime 提供 120 个针对常见 OpenStack 问题的模板，**警报内容*
 
 ### 触发时的样子
 
-`nova-compute` 停止后，云的**服务**页面上它所在的那一行会在几分钟内变为 down：
+`nova-compute` 停止后，云的**服务**页面上它所在的那一行会在几分钟内变为 down。
 
-![服务页面上，nova-compute 在其主机上已宕机 10 分钟，其他所有服务和 API 均正常](/docs/static/images/OpenStackServicesComputeDown.png)
-
-一旦这种状态持续了模板的整个窗口，**Compute Service Down** 就会打开一个事件，其中写明主机，并在服务恢复后自动解决：
-
-![Compute Service Down 模板产生的事件，写明了主机、服务和区域，说明发生了什么，并在“受影响的资源”下列出监视器和云](/docs/static/images/OpenStackIncidentComputeDown.png)
+一旦这种状态持续了模板的整个窗口，**Compute Service Down** 就会打开一个事件，其中写明主机，并在服务恢复后自动解决。
 
 ### 服务日志反映的内容
 

@@ -25681,6 +25681,7 @@
   "Live inventory of serverless function instances (faas.instance), as last reported via OpenTelemetry. Populated by the ingest pipeline; not user-editable.": "Live inventory of serverless function instances (faas.instance), as last reported via OpenTelemetry. Populated by the ingest pipeline; not user-editable.",
   "Live inventory of this function's instances (faas.instance), as last reported via OpenTelemetry.": "OpenTelemetry를 통해 마지막으로 보고된 이 함수 인스턴스(faas.instance)의 실시간 인벤토리입니다.",
   "Live investigation": "Live investigation",
+  "Live memory": "활성 메모리",
   "Live memory (bytes)": "활성 메모리 (바이트)",
   "Live memory (objects)": "활성 메모리 (객체)",
   "Live paused while inspecting": "확인하는 동안 실시간 업데이트 일시 중지됨",

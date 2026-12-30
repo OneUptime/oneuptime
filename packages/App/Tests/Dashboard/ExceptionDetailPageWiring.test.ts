@@ -376,6 +376,7 @@ describe("exception detail page wiring", () => {
     );
   });
 
+  // The Overview is the exception's own page: its trail ends at the exception.
   test.each(DETAIL_PAGES)(
     "$title has a breadcrumb trail under the exception",
     (page: DetailPage) => {
@@ -383,9 +384,11 @@ describe("exception detail page wiring", () => {
         readSource("Utils", "Breadcrumbs", "ExceptionsBreadcrumbs.ts"),
       );
       const denseTitle: string = page.title.replace(/\s+/g, "");
+      const ownCrumb: string =
+        page.key === "EXCEPTIONS_VIEW" ? "" : `"${denseTitle}",`;
 
       expect(breadcrumbs).toContain(
-        `BuildBreadcrumbLinksByTitles(PageMap.${page.key},["Project","Exceptions","Exception","${denseTitle}",])`,
+        `BuildBreadcrumbLinksByTitles(PageMap.${page.key},["Project","Exceptions","Exception",${ownCrumb}])`,
       );
     },
   );

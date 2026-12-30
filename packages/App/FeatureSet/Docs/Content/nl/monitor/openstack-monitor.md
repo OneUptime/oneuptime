@@ -214,13 +214,9 @@ Elk sjabloon leest minstens drie verzamelingen van wat het bewaakt en gaat allee
 
 ### Wanneer er een afgaat
 
-Als `nova-compute` is gestopt, gaat zijn rij op de pagina **Services** van de cloud binnen enkele minuten naar uitgevallen:
+Als `nova-compute` is gestopt, gaat zijn rij op de pagina **Services** van de cloud binnen enkele minuten naar uitgevallen.
 
-![De pagina Services met nova-compute 10 minuten uitgevallen op zijn host, en elke andere service en API actief](/docs/static/images/OpenStackServicesComputeDown.png)
-
-Zodra dat het hele venster van het sjabloon heeft geduurd, opent **Compute Service Down** één incident, dat de host noemt en vanzelf wordt opgelost zodra de service terug is:
-
-![Een incident van het sjabloon Compute Service Down, met de host, service en regio, een beschrijving van wat er gebeurde, en de monitor en de cloud onder Affected Resources](/docs/static/images/OpenStackIncidentComputeDown.png)
+Zodra dat het hele venster van het sjabloon heeft geduurd, opent **Compute Service Down** één incident, dat de host noemt en vanzelf wordt opgelost zodra de service terug is.
 
 ### Wat de services zeggen
 

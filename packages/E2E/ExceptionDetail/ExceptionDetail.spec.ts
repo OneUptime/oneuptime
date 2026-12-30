@@ -26,6 +26,9 @@ const FINGERPRINT: string =
   "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
 const TRACE_ID: string = "4bf92f3577b34da6a3ce929d0e0e4736";
 const EXCEPTION_TYPE: string = "InventoryReservationError";
+// What the trail and the browser's tab call it, cut to a line (#22183).
+const EXCEPTION_NAME: RegExp =
+  /InventoryReservationError: Could not reserve 3 units of SKU-4821 for order ord_9f2c: warehouse eu-west-2 .+…/;
 const BASE: string = `/dashboard/${PROJECT_ID}/exceptions/${EXCEPTION_ID}`;
 
 const SCREENSHOTS: string = path.resolve(
@@ -181,6 +184,10 @@ async function openSideMenuSection(page: Page, section: string): Promise<void> {
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
 }
 
+function trail(page: Page): Locator {
+  return page.getByRole("navigation", { name: "Breadcrumb" });
+}
+
 function card(page: Page, heading: string): Locator {
   return page
     .getByTestId("card")
@@ -195,6 +202,16 @@ test.describe("header", () => {
   }) => {
     await open(page, "");
     const summary: Locator = page.getByTestId("exception-summary");
+
+    // The page says which one it is wherever it names itself (#22183).
+    await expect(trail(page)).toHaveText(
+      new RegExp(`^Project\\s*Exceptions\\s*${EXCEPTION_NAME.source}$`),
+    );
+    await expect(page).toHaveTitle(
+      new RegExp(
+        `^OneUptime \\| Project - Exceptions - ${EXCEPTION_NAME.source}$`,
+      ),
+    );
 
     await expect(page.getByTestId("exception-summary-status")).toHaveText(
       "Unresolved",
@@ -328,6 +345,10 @@ test.describe("header", () => {
 
     const message: Locator = page.getByTestId("exception-summary-message");
     await expect(message).toHaveClass(/line-clamp-3/);
+    // And cut to a line where the page names itself.
+    await expect(page).toHaveTitle(
+      new RegExp(`Exceptions - ${EXCEPTION_NAME.source}$`),
+    );
     await page
       .getByRole("button", { name: "Expand exception message" })
       .click();
@@ -349,6 +370,9 @@ test.describe("header", () => {
     );
     await expect(page.getByTestId("exception-summary")).not.toContainText(
       /undefined|Invalid date|NaN/,
+    );
+    await expect(page).toHaveTitle(
+      "OneUptime | Project - Exceptions - Exception",
     );
     await expect(
       card(page, "Occurrence Trend").getByText(
@@ -492,11 +516,11 @@ test.describe("navigation", () => {
       await link.click();
       await expect(page).toHaveURL(new RegExp(`${BASE}${detailPage.suffix}$`));
       await expect(link).toHaveClass(/bg-indigo-50/);
+      // Which exception, and which of its pages: the Overview is its own.
+      await expect(trail(page)).toContainText(EXCEPTION_NAME);
       await expect(
-        page
-          .getByRole("navigation", { name: "Breadcrumb" })
-          .getByText(detailPage.title, { exact: true }),
-      ).toBeVisible();
+        trail(page).getByText(detailPage.title, { exact: true }),
+      ).toHaveCount(detailPage.title === "Overview" ? 0 : 1);
       await expect(page.getByTestId("exception-summary")).toContainText(
         EXCEPTION_TYPE,
       );

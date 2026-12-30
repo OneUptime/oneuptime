@@ -25681,6 +25681,7 @@
   "Live inventory of serverless function instances (faas.instance), as last reported via OpenTelemetry. Populated by the ingest pipeline; not user-editable.": "サーバーレス関数のインスタンス（faas.instance）のリアルタイムのインベントリ（OpenTelemetry で最後に報告された内容）。取り込みパイプラインによって作成され、ユーザーは編集できません。",
   "Live inventory of this function's instances (faas.instance), as last reported via OpenTelemetry.": "OpenTelemetry 経由で最後に報告された、この関数のインスタンス（faas.instance）のリアルタイムのインベントリ。",
   "Live investigation": "リアルタイムの調査",
+  "Live memory": "ライブメモリ",
   "Live memory (bytes)": "ライブメモリ (バイト)",
   "Live memory (objects)": "ライブメモリ (オブジェクト)",
   "Live paused while inspecting": "確認中のためライブ更新を一時停止しています",

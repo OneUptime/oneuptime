@@ -25681,6 +25681,7 @@
   "Live inventory of serverless function instances (faas.instance), as last reported via OpenTelemetry. Populated by the ingest pipeline; not user-editable.": "فهرست زنده نمونه‌های توابع بدون سرور (faas.instance)، آن‌طور که آخرین بار از طریق OpenTelemetry گزارش شد. خط لوله دریافت آن را پر می‌کند؛ کاربر نمی‌تواند آن را ویرایش کند.",
   "Live inventory of this function's instances (faas.instance), as last reported via OpenTelemetry.": "موجودی زنده نمونه‌های این تابع (faas.instance)، طبق آخرین گزارش از طریق OpenTelemetry.",
   "Live investigation": "بررسی زنده",
+  "Live memory": "حافظه زنده",
   "Live memory (bytes)": "حافظه زنده (بایت)",
   "Live memory (objects)": "حافظه زنده (اشیا)",
   "Live paused while inspecting": "به‌روزرسانی زنده هنگام بررسی متوقف شد",

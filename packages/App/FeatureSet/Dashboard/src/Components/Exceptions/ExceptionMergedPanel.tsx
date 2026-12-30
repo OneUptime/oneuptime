@@ -15,6 +15,7 @@ import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement, useState } from "react";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
+import { nameException } from "../../Utils/TelemetryRecordName";
 import {
   getListedMergedExceptions,
   unmergeException,
@@ -48,22 +49,6 @@ function exceptionRoute(id: string): Route {
   return RouteUtil.populateRouteParams(
     RouteMap[PageMap.EXCEPTIONS_VIEW] as Route,
     { modelId: id },
-  );
-}
-
-function exceptionName(
-  exception: TelemetryException | null | undefined,
-  translator: Translator,
-): string {
-  const type: string = exception?.exceptionType || "";
-  const message: string = (exception?.message || "").split("\n")[0] || "";
-
-  if (type && message) {
-    return `${type}: ${message}`;
-  }
-
-  return (
-    type || message || (translator.translateText("another exception") as string)
   );
 }
 
@@ -135,7 +120,10 @@ const ExceptionMergedPanel: FunctionComponent<ComponentProps> = (
                       to={exceptionRoute(survivorId)}
                       dataTestId="exception-merged-into-link"
                     >
-                      {exceptionName(props.mergedInto, translator)}
+                      {nameException(props.mergedInto) ||
+                        (translator.translateText(
+                          "another exception",
+                        ) as string)}
                     </AppLink>
                   ),
                 }}
@@ -197,7 +185,8 @@ const ExceptionMergedPanel: FunctionComponent<ComponentProps> = (
                   className="min-w-0 flex-1 truncate text-sm text-gray-800 hover:underline"
                   to={exceptionRoute(id)}
                 >
-                  {exceptionName(member, translator)}
+                  {nameException(member) ||
+                    (translator.translateText("another exception") as string)}
                 </AppLink>
                 <span className="flex-shrink-0 text-xs tabular-nums text-gray-500">
                   {translator.translatePlural(
