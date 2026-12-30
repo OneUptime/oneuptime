@@ -70888,5 +70888,10 @@
   "This server cannot send email yet, so they get no email about it. They are still added: ask your server's admin to set up email.": "このサーバーはまだメールを送信できないため、お知らせのメールは届きません。それでも追加されます。サーバー管理者にメールの設定を依頼してください。",
   "{{count}} users could not be added.": "{{count}} 人のユーザーを追加できませんでした。",
   "{{count}} users could not be added._one": "{{count}} 人のユーザーを追加できませんでした。",
-  "{{email}} joined the project and is added here.": "{{email}} はプロジェクトに参加し、ここに追加されました。"
+  "{{email}} joined the project and is added here.": "{{email}} はプロジェクトに参加し、ここに追加されました。",
+  "Choose a single SLO in the toolbar to see it here.": "ツールバーで SLO を 1 つだけ選択すると、ここに表示されます。",
+  "Choose an SLO in the toolbar to see it here.": "ツールバーで SLO を選択すると、ここに表示されます。",
+  "More than one SLO is named “{{name}}”. Rename one, or pin this widget to an SLO.": "「{{name}}」という名前の SLO が複数あります。いずれかの名前を変更するか、このウィジェットを 1 つの SLO に固定してください。",
+  "No active SLO is named “{{name}}”.": "「{{name}}」という名前のアクティブな SLO はありません。",
+  "The dashboard variable this widget follows was removed. Edit the widget to choose an SLO.": "このウィジェットが従うダッシュボード変数は削除されました。ウィジェットを編集して SLO を選択してください。"
 }

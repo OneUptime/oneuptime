@@ -70888,5 +70888,10 @@
   "This server cannot send email yet, so they get no email about it. They are still added: ask your server's admin to set up email.": "لا يستطيع هذا الخادم إرسال البريد الإلكتروني بعد، لذا لن تصلهم رسالة بذلك. يُضافون مع ذلك: اطلب من مسؤول الخادم إعداد البريد الإلكتروني.",
   "{{count}} users could not be added.": "المستخدمون الذين تعذّرت إضافتهم: {{count}}.",
   "{{count}} users could not be added._one": "تعذّرت إضافة مستخدم واحد ({{count}}).",
-  "{{email}} joined the project and is added here.": "انضم {{email}} إلى المشروع وأُضيف هنا."
+  "{{email}} joined the project and is added here.": "انضم {{email}} إلى المشروع وأُضيف هنا.",
+  "Choose a single SLO in the toolbar to see it here.": "اختر هدف SLO واحدًا فقط في شريط الأدوات لعرضه هنا.",
+  "Choose an SLO in the toolbar to see it here.": "اختر هدف SLO في شريط الأدوات لعرضه هنا.",
+  "More than one SLO is named “{{name}}”. Rename one, or pin this widget to an SLO.": "يوجد أكثر من هدف SLO باسم «{{name}}». غيّر اسم أحدها، أو ثبّت هذه الأداة على هدف SLO واحد.",
+  "No active SLO is named “{{name}}”.": "لا يوجد هدف SLO نشط باسم «{{name}}».",
+  "The dashboard variable this widget follows was removed. Edit the widget to choose an SLO.": "أُزيل متغير لوحة المعلومات الذي تتبعه هذه الأداة. عدّل الأداة لاختيار هدف SLO."
 }

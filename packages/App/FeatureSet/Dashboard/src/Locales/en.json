@@ -70888,5 +70888,10 @@
   "This server cannot send email yet, so they get no email about it. They are still added: ask your server's admin to set up email.": "This server cannot send email yet, so they get no email about it. They are still added: ask your server's admin to set up email.",
   "{{count}} users could not be added.": "{{count}} users could not be added.",
   "{{count}} users could not be added._one": "{{count}} user could not be added.",
-  "{{email}} joined the project and is added here.": "{{email}} joined the project and is added here."
+  "{{email}} joined the project and is added here.": "{{email}} joined the project and is added here.",
+  "Choose a single SLO in the toolbar to see it here.": "Choose a single SLO in the toolbar to see it here.",
+  "Choose an SLO in the toolbar to see it here.": "Choose an SLO in the toolbar to see it here.",
+  "More than one SLO is named “{{name}}”. Rename one, or pin this widget to an SLO.": "More than one SLO is named “{{name}}”. Rename one, or pin this widget to an SLO.",
+  "No active SLO is named “{{name}}”.": "No active SLO is named “{{name}}”.",
+  "The dashboard variable this widget follows was removed. Edit the widget to choose an SLO.": "The dashboard variable this widget follows was removed. Edit the widget to choose an SLO."
 }

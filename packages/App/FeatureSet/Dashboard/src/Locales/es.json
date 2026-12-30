@@ -15963,7 +15963,7 @@
   "Error budget policy tier": "Nivel de la política de presupuesto de errores",
   "Error budget policy tiers": "Niveles de la política de presupuesto de errores",
   "Error budget remaining": "Presupuesto de errores restante",
-  "Error budget remaining for {{name}}": "Error budget remaining for {{name}}",
+  "Error budget remaining for {{name}}": "Presupuesto de errores restante de {{name}}",
   "Error budget running low": "El presupuesto de errores se está agotando",
   "Error click": "Clic con error",
   "Error clicks": "Clics con error",
@@ -56600,7 +56600,7 @@
   "Unnamed Project": "Proyecto sin nombre",
   "Unnamed Role": "Rol sin nombre",
   "Unnamed Rule": "Regla sin nombre",
-  "Unnamed SLO": "Unnamed SLO",
+  "Unnamed SLO": "SLO sin nombre",
   "Unnamed criteria": "Criterio sin nombre",
   "Unnamed dependency": "Dependencia sin nombre",
   "Unnamed entity": "Entidad sin nombre",
@@ -62255,7 +62255,7 @@
   "Zoom, Google Meet, Microsoft Teams or a standing meeting link. Slack huddles need nothing.": "Zoom, Google Meet, Microsoft Teams o un enlace de reunión fijo. Las huddles de Slack no necesitan nada.",
   "Zoomed into {{name}}": "Ampliado en {{name}}",
   "Zoomed into: {{name}}": "Ampliado en: {{name}}",
-  "Zoomed: {{window}}": "Zoomed: {{window}}",
+  "Zoomed: {{window}}": "Ampliado: {{window}}",
   "Zstandard": "Zstandard",
   "[\".customer-name\", \"#invoice-total\"]": "[\".customer-name\", \"#invoice-total\"]",
   "[\"/admin*\", \"/account*\"]": "[\"/admin*\", \"/account*\"]",
@@ -70888,5 +70888,10 @@
   "This server cannot send email yet, so they get no email about it. They are still added: ask your server's admin to set up email.": "Este servidor aún no puede enviar correos electrónicos, así que no recibirá ningún correo al respecto. Se añade igualmente: pide al administrador del servidor que configure el correo.",
   "{{count}} users could not be added.": "No se pudo añadir a {{count}} usuarios.",
   "{{count}} users could not be added._one": "No se pudo añadir a {{count}} usuario.",
-  "{{email}} joined the project and is added here.": "{{email}} se ha unido al proyecto; esta persona se ha añadido aquí."
+  "{{email}} joined the project and is added here.": "{{email}} se ha unido al proyecto; esta persona se ha añadido aquí.",
+  "Choose a single SLO in the toolbar to see it here.": "Elige un solo SLO en la barra de herramientas para verlo aquí.",
+  "Choose an SLO in the toolbar to see it here.": "Elige un SLO en la barra de herramientas para verlo aquí.",
+  "More than one SLO is named “{{name}}”. Rename one, or pin this widget to an SLO.": "Más de un SLO se llama «{{name}}». Cambia el nombre de uno o fija este widget a un SLO.",
+  "No active SLO is named “{{name}}”.": "Ningún SLO activo se llama «{{name}}».",
+  "The dashboard variable this widget follows was removed. Edit the widget to choose an SLO.": "Se eliminó la variable del panel que sigue este widget. Edita el widget para elegir un SLO."
 }
