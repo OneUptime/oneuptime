@@ -647,6 +647,7 @@ describe("SyntheticMonitorWorker lifecycle", () => {
           screenSizeType: ScreenSizeType.Desktop,
           args: config.args,
           timeoutInMs: config.timeoutInMs,
+          onTotpCodesIssued: expect.any(Function),
           egress: fakeEgress,
         });
         expect(launcherMock).not.toHaveBeenCalled();
