@@ -18,8 +18,8 @@ use std::collections::BTreeMap;
 /// - `NetworkAlertPolicyHooks` (template, scope and caller checks, a job that syncs a saved policy, cleanup on delete)
 /// - `NetworkDiscoveryScanHooks` (target, probe, credentials and schedule checks, a changed sweep queued again)
 ///
-/// Wire into `ou-domain-core/src/hooks.rs::register_model_hooks_with_billing`:
-/// `crate::network_sites::register_network_hooks(registry)?;`
+/// Without a check of the plans, for tests. `register_model_hooks_with_deps` leaves these hooks out:
+/// the server registers them beside it, with [`register_network_hooks_with_plans`].
 #[cfg(any(test, feature = "testkit"))]
 pub fn register_network_hooks(registry: &mut PgHookRegistry) -> Result<(), HookRegistryError> {
     register_network_hooks_with_plans(registry, Arc::new(MonitorPlanCheck::off()))
