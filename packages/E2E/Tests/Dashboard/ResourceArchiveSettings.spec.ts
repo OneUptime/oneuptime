@@ -131,7 +131,7 @@ test.describe("Resource archive actions live in Settings", () => {
          */
         const settingsSectionToggle: Locator = page
           .locator(
-            "aside[role='navigation'][aria-label='Pages in this section']",
+            "[data-testid='side-menu'][aria-label='Pages in this section']",
           )
           .locator(
             "xpath=.//h6[normalize-space(.)='Advanced']/ancestor::button[1]",

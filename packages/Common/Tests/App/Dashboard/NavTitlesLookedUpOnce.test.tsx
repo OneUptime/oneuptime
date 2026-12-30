@@ -327,8 +327,10 @@ describe("the nav bar names a product as the Dashboard words it", () => {
       );
 
       expect(pinned.textContent?.trim()).toBe(name.once);
-      expect(pinned).toHaveAttribute("title", name.once);
-      expect(pinned).toHaveAttribute("aria-label", name.once);
+      expect(pinned).toHaveAccessibleName(name.once);
+
+      fireEvent.mouseEnter(pinned.parentElement as HTMLElement);
+      expect(await screen.findByRole("tooltip")).toHaveTextContent(name.once);
       expect(drawnTexts(document.body)).not.toContain(name.twice);
     },
   );

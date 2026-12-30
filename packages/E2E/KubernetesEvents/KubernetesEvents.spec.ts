@@ -1985,7 +1985,7 @@ test.describe("being told when Kubernetes warns", () => {
  */
 test.describe("a cluster's own pages in its side menu", () => {
   function clusterMenu(page: Page): Locator {
-    return page.locator("aside[role='navigation']");
+    return page.locator("[data-testid='side-menu']");
   }
 
   test("on a node's page, Nodes is lit and holds the page; the trail ends on the node", async ({

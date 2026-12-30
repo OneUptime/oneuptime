@@ -149,7 +149,9 @@ import Navbar, {
 import NavBarMenuModal from "../../../UI/Components/Navbar/NavBarMenuModal";
 import Page from "../../../UI/Components/Page/Page";
 import Pagination from "../../../UI/Components/Pagination/Pagination";
-import SideMenu from "../../../UI/Components/SideMenu/SideMenu";
+import SideMenu, {
+  SIDE_MENU_TEST_ID,
+} from "../../../UI/Components/SideMenu/SideMenu";
 import FieldType from "../../../UI/Components/Types/FieldType";
 import Navigation from "../../../UI/Utils/Navigation";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
@@ -530,7 +532,7 @@ describe("Shared components under a foreign .hidden rule", () => {
       );
     }
 
-    function desktopAside(): HTMLElement {
+    function desktopMenu(): HTMLElement {
       return screen.getByRole("navigation", { name: "Pages in this section" });
     }
 
@@ -538,8 +540,8 @@ describe("Shared components under a foreign .hidden rule", () => {
       setViewportWidth(LAPTOP_WIDTH_IN_PX);
       renderSideMenu();
 
-      expect(desktopAside().tagName).toBe("ASIDE");
-      expectOnScreenAt(desktopAside(), WIDTHS_FROM_MD);
+      expect(desktopMenu()).toHaveAttribute("data-testid", SIDE_MENU_TEST_ID);
+      expectOnScreenAt(desktopMenu(), WIDTHS_FROM_MD);
       expectOnScreenAt(screen.getByText("Monitors"), WIDTHS_FROM_MD);
       expect(elementsLostToForeignRule(document.body)).toEqual([]);
     });
@@ -548,7 +550,7 @@ describe("Shared components under a foreign .hidden rule", () => {
       setViewportWidth(LAPTOP_WIDTH_IN_PX);
       renderSideMenu();
 
-      expectOffScreenAt(desktopAside(), WIDTHS_BELOW_MD);
+      expectOffScreenAt(desktopMenu(), WIDTHS_BELOW_MD);
     });
 
     test("the phone branch still shows its toggle with the rule", () => {
@@ -566,7 +568,7 @@ describe("Shared components under a foreign .hidden rule", () => {
       renderSideMenu();
 
       expectPreFixMarkupLostToForeignRule(
-        desktopAside(),
+        desktopMenu(),
         ASIDE_CHANGE,
         WIDTHS_FROM_MD,
       );

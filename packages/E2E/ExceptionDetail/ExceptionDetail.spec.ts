@@ -158,7 +158,7 @@ async function screenshot(page: Page, name: string): Promise<void> {
 
 function sideMenu(page: Page): Locator {
   return page.locator(
-    "aside[role='navigation'][aria-label='Pages in this section']",
+    "[data-testid='side-menu'][aria-label='Pages in this section']",
   );
 }
 
