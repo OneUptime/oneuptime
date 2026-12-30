@@ -5,6 +5,7 @@ import { isPingOnlyDiscoveredHost } from "./DiscoveredHostFilter";
 import ScanModeUtil from "Common/Utils/NetworkDiscovery/ScanModeUtil";
 import ScanTargetUtil from "Common/Utils/NetworkDiscovery/ScanTargetUtil";
 import { isDiscoveryScanInProgress } from "Common/Utils/NetworkDiscovery/DiscoveryScanStatus";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 import { translateTemplate } from "Common/UI/Utils/TranslateTemplate";
 
 /*
@@ -164,10 +165,21 @@ function buildProgressSummary(
   return translateTemplate(
     "Scanning - {{swept}} of {{total}} addresses swept so far",
     {
-      swept: sweptHostCount.toLocaleString("en-US"),
-      total: totalHostCount.toLocaleString("en-US"),
+      swept: formatReaderNumber(sweptHostCount),
+      total: formatReaderNumber(totalHostCount),
     },
   );
+}
+
+// How many addresses the scan covered, in the reader's digits; "?" when it does not say.
+function formatScannedCount(
+  scan: NetworkDeviceDiscoveryScan | null | undefined,
+): string {
+  const scannedHostCount: number | undefined | null = scan?.scannedHostCount;
+
+  return typeof scannedHostCount === "number"
+    ? formatReaderNumber(scannedHostCount)
+    : "?";
 }
 
 /**
@@ -207,13 +219,13 @@ export function summarizeDiscoveryScan(
         ? translateTemplate(
             "{{responded}} of {{scanned}} hosts answered ping",
             {
-              responded: respondedHostCount ?? 0,
-              scanned: scan?.scannedHostCount ?? "?",
+              responded: formatReaderNumber(respondedHostCount ?? 0),
+              scanned: formatScannedCount(scan),
             },
           )
         : translateTemplate("{{responded}} of {{scanned}} hosts", {
-            responded: respondedHostCount ?? 0,
-            scanned: scan?.scannedHostCount ?? "?",
+            responded: formatReaderNumber(respondedHostCount ?? 0),
+            scanned: formatScannedCount(scan),
           })
       : null,
     progressSummary: buildProgressSummary(scan, hasReported, isInProgress),

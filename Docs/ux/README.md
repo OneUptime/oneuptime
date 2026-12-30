@@ -1484,7 +1484,11 @@ what was further down.
   change's cause the same way (`StatusChangeCauseWording`, #9752), and so every note OneUptime
   writes there itself - "Changed when its episode changed state.", "Resolved because every
   incident in it is resolved." - each defined once with its older wordings, so last year's rows
-  read worded too (`StatusChangeNotes`, #9959). Enforced by
+  read worded too (`StatusChangeNotes`, #9959). So does the line under a network scan, which the
+  probe or the server writes sentence by sentence (`Common/Utils/NetworkDiscovery/DiscoveryScanMessage`,
+  #22199): one table has each sentence they write and what the page says for it, and
+  [DiscoveryScanLineOfTheProbe](../../packages/App/Tests/Dashboard/DiscoveryScanLineOfTheProbe.test.ts)
+  fails until it has a new one. Enforced by
   [ProbeMessagesInReadersLanguageGuard](../../packages/Common/Tests/UI/Monitor/ProbeMessagesInReadersLanguageGuard.test.ts)
   and
   [DatabaseCollectionIssuesInReadersLanguage](../../packages/Common/Tests/App/Dashboard/DatabaseCollectionIssuesInReadersLanguage.test.tsx).
