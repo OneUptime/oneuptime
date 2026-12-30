@@ -168,5 +168,6 @@
   "No options available": "Keine Optionen verfügbar",
   "Search values": "Werte durchsuchen",
   "{{count}} selected": "{{count}} ausgewählt",
-  "{{count}} selected_one": "{{count}} ausgewählt"
+  "{{count}} selected_one": "{{count}} ausgewählt",
+  "Powered by {{product}}": "Bereitgestellt von {{product}}"
 }

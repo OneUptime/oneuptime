@@ -1,7 +1,6 @@
 import { getIsolatedLine } from "Common/UI/Components/IsolatedText/IsolatedLine";
 import { isNoValue } from "Common/UI/Components/Detail/EmptyValue";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
-import { DEFAULT_PAGE_LANGUAGE } from "Common/UI/Utils/PageLanguage";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { ReadingDirection } from "Common/Types/ReadingDirection";
 import React, {
@@ -10,7 +9,6 @@ import React, {
   ReactElement,
   ReactNode,
 } from "react";
-import { isPublicDashboard } from "../Utils/PublicDashboardContext";
 
 /*
  * A WIDGET'S LINE OF WORDS SOMEONE WROTE, READ THE WAY THEY ARE WRITTEN.
@@ -32,27 +30,11 @@ import { isPublicDashboard } from "../Utils/PublicDashboardContext";
  * they were: no dir, no class of their own. A cell that holds a figure or a
  * state (a count, a time, a status) is not drawn here: it is written for
  * its reader already.
- */
-
-/*
- * THE LANGUAGE A WIDGET'S LINES ARE LAID OUT IN.
  *
- * In the Dashboard, the reader's: <html dir> follows it (PageLanguage). A
- * public dashboard's page stays as the server drew it - English, read from
- * the left - whatever its visitor's browser speaks (VisitorLanguage), and
- * its widgets draw their words in English. A line there is read against
- * English: an English name needs no dir of its own on that page, where the
- * visitor's Arabic would have set it apart and moved it to the cell's end.
+ * The board's way is its reader's language's, on a public dashboard too:
+ * its page follows its visitor's language, and so do its widgets' words
+ * (#22102).
  */
-export const getWidgetPageLanguage: (
-  readerLanguage: string | null | undefined,
-) => string = (readerLanguage: string | null | undefined): string => {
-  if (isPublicDashboard()) {
-    return DEFAULT_PAGE_LANGUAGE;
-  }
-
-  return readerLanguage || DEFAULT_PAGE_LANGUAGE;
-};
 
 // The elements a widget draws such a line as.
 export type DashboardWidgetLineTag = "div" | "span" | "p" | "h3" | "td";
@@ -86,7 +68,7 @@ export interface ComponentProps {
 const DashboardWidgetLine: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
-  const language: string = getWidgetPageLanguage(useTranslator().language);
+  const language: string = useTranslator().language;
   const isEmpty: boolean =
     props.children === undefined && isNoValue(props.text);
   const line: { dir: ReadingDirection | undefined; className: string } =

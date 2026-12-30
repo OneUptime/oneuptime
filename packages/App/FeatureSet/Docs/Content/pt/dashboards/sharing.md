@@ -55,6 +55,7 @@ Um painel público:
 - Permite que os visitantes [ordenem as listas e tabelas dele](/docs/dashboards/widgets#ordenar-listas-e-tabelas) clicando no cabeçalho de uma coluna, como a sua equipe faz. O navegador de cada visitante lembra a própria ordenação, e o OneUptime ordena a lista inteira por conta própria, sempre por uma das colunas do próprio widget.
 - Usa a marca que você define na página **Marca** do painel: título da página, descrição, logotipo, tema, favicon.
 - Permite que cada visitante alterne entre o painel claro e o escuro com um botão de sol ou de lua na barra de ferramentas; [Tema](#tema) explica como.
+- Fala o idioma de cada visitante: o do navegador dele, ou o que ele escolhe com o botão de globo na barra de ferramentas e que o navegador lembra. A partir da 19.1.0, os widgets também falam esse idioma, com as suas datas e números. O que você mesmo digitou, como títulos, textos e unidades próprias, fica como você escreveu.
 
 Trate compartilhar um painel como publicar uma página na web. Todo widget nele passa a ser legível por qualquer pessoa com o link. Veja o que está na tela antes de compartilhá-lo.
 

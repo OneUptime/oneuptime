@@ -18,6 +18,7 @@ const http = require("http");
 const path = require("path");
 const { createConfig } = require("../../../Common/UI/esbuild-config.js");
 const {
+  buildPublicDashboard,
   dashboardLocalesPlugin,
 } = require("../../SuiteHelpers/FixtureLocalesBuild.js");
 const esbuild = require("../../../Common/node_modules/esbuild");
@@ -169,7 +170,10 @@ async function main() {
     path.join(common, "Types/Dashboard/DashboardTheme.ts"),
     "theme-module",
   );
-  await Promise.all([esbuild.build(appConfig), esbuild.build(publicConfig)]);
+  await Promise.all([
+    esbuild.build(appConfig),
+    buildPublicDashboard(publicConfig),
+  ]);
 
   if (process.argv.includes("--build-only")) {
     return;

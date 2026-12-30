@@ -14,6 +14,7 @@ import {
   render,
   RenderResult,
   screen,
+  waitFor,
 } from "@testing-library/react";
 import i18next from "i18next";
 import { initReactI18next } from "react-i18next";
@@ -165,6 +166,9 @@ import DashboardSloComponent, {
   SloWidgetMetric,
 } from "../../../Types/Dashboard/DashboardComponents/DashboardSloComponent";
 import DashboardSloListComponent from "../../../Types/Dashboard/DashboardComponents/DashboardSloListComponent";
+import DashboardVariable, {
+  DashboardVariableType,
+} from "../../../Types/Dashboard/DashboardVariable";
 import DashboardViewConfig from "../../../Types/Dashboard/DashboardViewConfig";
 import { getNumberLocale } from "../../../Types/DateLanguage";
 import { withNoBreakSpaces } from "../../../Types/NoBreakSpaces";
@@ -394,6 +398,65 @@ async function renderUnpicked(widgetTitle?: string): Promise<RenderResult> {
   return result;
 }
 
+/*
+ * A widget that follows the SLO picked in the toolbar, on a board whose
+ * toolbar has the variable given - none when it was removed.
+ */
+async function renderFollowing(data: {
+  variable: Partial<DashboardVariable> | null;
+  slos?: Array<ServiceLevelObjective>;
+  widgetTitle?: string;
+}): Promise<string> {
+  getListMock.mockResolvedValue({
+    data: data.slos || [],
+    count: (data.slos || []).length,
+  });
+
+  const component: DashboardSloComponent = {
+    _type: ObjectType.DashboardComponent,
+    componentId: COMPONENT_ID,
+    componentType: DashboardComponentType.Slo,
+    topInDashboardUnits: 0,
+    leftInDashboardUnits: 0,
+    widthInDashboardUnits: 3,
+    heightInDashboardUnits: 3,
+    minWidthInDashboardUnits: 2,
+    minHeightInDashboardUnits: 2,
+    arguments: {
+      serviceLevelObjectiveVariableId: "slo-variable",
+      sloMetric: SloWidgetMetric.Sli,
+      displayType: SloWidgetDisplayType.Tile,
+      widgetTitle: data.widgetTitle,
+    },
+  } as unknown as DashboardSloComponent;
+
+  const { container } = render(
+    <DashboardSloComponentElement
+      {...baseProps(320)}
+      variables={
+        data.variable
+          ? [
+              {
+                id: "slo-variable",
+                name: "slo",
+                type: DashboardVariableType.TelemetryAttribute,
+                attributeKey: "sloName",
+                ...data.variable,
+              },
+            ]
+          : []
+      }
+      component={component}
+    />,
+  );
+
+  await waitFor((): void => {
+    expect(container.querySelector("p")).toBeInTheDocument();
+  });
+
+  return drawnTexts(container).join("\n");
+}
+
 // The title an unpicked widget draws over its notice.
 const UNPICKED_TITLE: string = "Checkout availability (EU West)";
 
@@ -609,6 +672,106 @@ describe("the SLO widget's tile in German", () => {
     );
   });
 });
+
+/*
+ * What a title says is its writer's (#22102): the widget looked its own title
+ * up over a notice, so "Error Budget History" - a title of the SLO template's
+ * boards, and a word of the Dashboard - was German on a German board, and
+ * English again as soon as an SLO was picked.
+ */
+describe("a title over a notice", () => {
+  test("stays as it was written, though the locale has words for it", async () => {
+    expect(DE["Error Budget History"]).not.toBe("Error Budget History");
+
+    await renderUnpicked("Error Budget History");
+
+    expect(screen.getByText("Error Budget History")).toBeInTheDocument();
+    expect(
+      screen.queryByText(worded(DE, "Error Budget History")),
+    ).not.toBeInTheDocument();
+  });
+
+  test("a widget nobody titled says its kind's name, in the reader's language", async () => {
+    await renderUnpicked();
+
+    expect(screen.getByText(worded(DE, "SLO Widget"))).toBeInTheDocument();
+  });
+});
+
+/*
+ * The notices of a widget that follows the toolbar's SLO were English in
+ * every language: no locale file had them (#22102). A public dashboard's
+ * visitor meets them first, before they pick an SLO.
+ */
+describe.each<[string, Record<string, string>]>([
+  ["de", DE],
+  ["fa", FA],
+])(
+  "a widget that follows the toolbar's SLO, in %s",
+  (language: string, locale: Record<string, string>) => {
+    beforeEach(async () => {
+      await inLanguage(language);
+    });
+
+    test("nothing picked yet: where to pick one", async () => {
+      expect(await renderFollowing({ variable: {} })).toContain(
+        worded(locale, "Choose an SLO in the toolbar to see it here."),
+      );
+    });
+
+    test("several picked: to pick one of them", async () => {
+      expect(
+        await renderFollowing({
+          variable: {
+            isMultiSelect: true,
+            selectedValues: ["Checkout API", "Search API"],
+          },
+        }),
+      ).toContain(
+        worded(locale, "Choose a single SLO in the toolbar to see it here."),
+      );
+    });
+
+    test("the variable was removed", async () => {
+      expect(await renderFollowing({ variable: null })).toContain(
+        worded(
+          locale,
+          "The dashboard variable this widget follows was removed. Edit the widget to choose an SLO.",
+        ),
+      );
+    });
+
+    test("no SLO of that name: the name as it was picked, in the language's own quotation marks", async () => {
+      const texts: string = withoutIsolateMarks(
+        await renderFollowing({ variable: { selectedValue: "Checkout API" } }),
+      );
+
+      expect(texts).toContain(
+        worded(locale, "No active SLO is named “{{name}}”.", {
+          name: "Checkout API",
+        }),
+      );
+      expect(texts).not.toContain("“Checkout API”.");
+    });
+
+    test("two SLOs of that name", async () => {
+      expect(
+        withoutIsolateMarks(
+          await renderFollowing({
+            variable: { selectedValue: SLO_NAME },
+            slos: [buildSlo(), buildSlo()],
+          }),
+        ),
+      ).toContain(
+        worded(
+          locale,
+          "More than one SLO is named “{{name}}”. Rename one, or pin this widget to an SLO.",
+          { name: SLO_NAME },
+        ),
+      );
+    });
+  },
+);
 
 describe("the SLO widget's tile in Arabic", () => {
   beforeEach(async () => {

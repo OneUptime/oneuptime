@@ -3,9 +3,7 @@ import DashboardClockComponentType, {
   ClockWidgetFace,
 } from "Common/Types/Dashboard/DashboardComponents/DashboardClockComponent";
 import { DashboardBaseComponentProps } from "./DashboardBaseComponent";
-import DashboardWidgetLine, {
-  getWidgetPageLanguage,
-} from "./DashboardWidgetLine";
+import DashboardWidgetLine from "./DashboardWidgetLine";
 import { getNumberSpacingClassName } from "./DashboardWidgetDigits";
 import JSONFunctions from "Common/Types/JSONFunctions";
 import {
@@ -248,12 +246,8 @@ const DashboardClockComponentElement: FunctionComponent<ComponentProps> = (
    */
   const now: Date = useClockTick(showSeconds);
 
-  /*
-   * The date and the AM/PM in the reader's language, its digits too
-   * (#7093). A public dashboard's page is English whatever its visitor's
-   * browser speaks, and so is its clock (getWidgetPageLanguage).
-   */
-  const language: string = getWidgetPageLanguage(translator.language);
+  // The date and the AM/PM in the reader's language, its digits too (#7093).
+  const language: string = translator.language;
 
   const display: ClockWidgetDisplay = useMemo(() => {
     return getClockWidgetDisplay({

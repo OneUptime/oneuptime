@@ -22,6 +22,7 @@ import {
   buildReadinessTile,
   READINESS_LEGEND,
 } from "./DashboardKubernetesTileHelpers";
+import { translateText } from "Common/UI/Utils/TranslateTemplate";
 import { getUnnamedText } from "./DashboardWidgetFallbackWords";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
@@ -106,7 +107,9 @@ function renderNodeRow(r: KubernetesResource): ReactElement {
             className="inline-block w-2 h-2 rounded-full"
             style={{ backgroundColor: readyDot }}
           ></span>
-          <span style={{ color: readyTextColor }}>{readyText}</span>
+          <span style={{ color: readyTextColor }}>
+            {translateText(readyText)}
+          </span>
         </span>
       </td>
       <td className="px-3 py-2 text-xs">

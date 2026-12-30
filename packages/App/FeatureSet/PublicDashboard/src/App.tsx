@@ -14,6 +14,7 @@ import PublicDashboardUtil, {
 import DashboardThemeUtil from "./Utils/DashboardTheme";
 import { PUBLIC_DASHBOARD_API_URL } from "./Utils/Config";
 import { getDashboardImageUrl } from "./Utils/DashboardImages";
+import { loadWidgetWords } from "./Utils/WidgetWords";
 import API from "./Utils/API";
 import {
   PUBLIC_DASHBOARD_IMAGES_BY_ROUTE,
@@ -24,6 +25,7 @@ import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Navigation from "Common/UI/Utils/Navigation";
+import { getCurrentVisitorLanguage } from "Common/UI/Utils/VisitorLanguage";
 import React, { lazy, Suspense, useState } from "react";
 import {
   Route as PageRoute,
@@ -45,10 +47,18 @@ import useAsyncEffect from "use-async-effect";
 // Lazy load page components
 type AllPagesModule = typeof import("./Pages/AllPages");
 
+/*
+ * The dashboard, once its code and its widgets' words in the visitor's
+ * language are both in (WidgetWords.ts): asked for together, so neither
+ * waits for the other.
+ */
 const DashboardViewPage: React.LazyExoticComponent<
   AllPagesModule["DashboardViewPage"]
 > = lazy(() => {
-  return import("./Pages/AllPages").then((m: AllPagesModule) => {
+  return Promise.all([
+    import("./Pages/AllPages"),
+    loadWidgetWords(getCurrentVisitorLanguage()),
+  ]).then(([m]: [AllPagesModule, void]) => {
     return { default: m.DashboardViewPage };
   });
 });

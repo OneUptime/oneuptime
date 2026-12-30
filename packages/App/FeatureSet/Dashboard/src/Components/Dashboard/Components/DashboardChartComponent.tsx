@@ -786,6 +786,7 @@ const DashboardChartComponentElement: FunctionComponent<ComponentProps> = (
           widgetHeightInPx={props.dashboardComponentHeightInPx}
           widgetWidthInPx={props.dashboardComponentWidthInPx}
           isTitledByWidget={Boolean(props.component.arguments.chartTitle)}
+          areUnitsTyped={true}
           topNOverrideScope={topNOverrideScope}
           enableSeriesActions={enableSeriesActions}
           enableExemplarActions={!isPreview}

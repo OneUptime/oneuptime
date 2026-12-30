@@ -18,7 +18,8 @@ a language, and the rules the guard test enforces.
   have small locale files of their own, and so does PublicDashboard, in its
   visitor's browser language (Common/UI/Utils/VisitorLanguage). They
   render the same shared components, so a shared component's sentence reads
-  English there unless that app's file has the key.
+  English there unless that app's file has the key. The widgets on a public
+  dashboard are the Dashboard's, and read the files here.
 - **A sentence is translated whole, or not at all.** A sentence with a value in
   it is one key with a `{{placeholder}}` (`"Delete {{itemName}}"`). A locale
   moves the placeholder wherever its grammar puts it (`"{{itemName}} löschen"`).
@@ -163,6 +164,15 @@ OneUptimeDate.fromNow(date) })`), or draw a time component in a
   language switch loads the new language's core and the words of every area
   opened so far before it switches. A development build ships each language
   whole.
+- **On a public dashboard.** Its build ships each language but English as one
+  small file (#22102): the sentences that its own code spells, read from a
+  first build of the bundle, about 3,700 of the 67,000 and 50 KB on the wire
+  (`onlySpelled` in `Common/UI/esbuild-locales.js`,
+  `PublicDashboard/widget-locales.js`). The page loads its visitor's language
+  with the board (`PublicDashboard/src/Utils/WidgetWords.ts`), so a new
+  sentence of a widget is there with nothing to add, once it is translated
+  here. Spell it whole where the widget looks it up: a key put together while
+  the page runs is not in that file, and reads English there.
 
 Everything above lives in `Common/UI/Utils/TranslateTemplate.ts`, which has a
 `Translator` with `translateText`, `translateTemplate`, `translatePlural`,

@@ -168,5 +168,6 @@
   "No options available": "گزینه‌ای در دسترس نیست",
   "Search values": "جستجوی مقدارها",
   "{{count}} selected": "{{count}} مورد انتخاب شد",
-  "{{count}} selected_one": "{{count}} مورد انتخاب شد"
+  "{{count}} selected_one": "{{count}} مورد انتخاب شد",
+  "Powered by {{product}}": "قدرت گرفته از {{product}}"
 }

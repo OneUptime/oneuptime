@@ -55,6 +55,7 @@ Ein öffentliches Dashboard:
 - Lässt Besucher [seine Listen und Tabellen sortieren](/docs/dashboards/widgets#listen-und-tabellen-sortieren), indem sie auf einen Spaltenkopf klicken, wie Ihr Team es tut. Der Browser jedes Besuchers merkt sich seine eigene Sortierung, und OneUptime sortiert die ganze Liste selbst, immer nur nach einer der Spalten des Widgets.
 - Verwendet das Branding, das Sie auf der Seite **Branding** des Dashboards festlegen: Seitentitel, Beschreibung, Logo, Design, Favicon.
 - Lässt jeden Besucher mit einer Schaltfläche mit Sonne oder Mond in seiner Werkzeugleiste zwischen dem hellen und dem dunklen Dashboard wechseln; [Design](#design) erklärt, wie.
+- Spricht die Sprache jedes Besuchers: die seines Browsers oder die, die er mit der Weltkugel-Schaltfläche in seiner Werkzeugleiste wählt und die sein Browser sich merkt. Ab 19.1.0 sprechen auch die Widgets sie, mit ihren Datumsangaben und Zahlen. Was Sie selbst eingegeben haben, etwa Titel, Texte und eigene Einheiten, bleibt so, wie Sie es geschrieben haben.
 
 Behandeln Sie das Teilen eines Dashboards wie das Veröffentlichen einer Webseite. Jedes Widget darauf wird für alle mit dem Link lesbar. Sehen Sie sich an, was auf der Arbeitsfläche ist, bevor Sie es teilen.
 

@@ -5,6 +5,7 @@ import ValueFormatter from "../../../../Utils/ValueFormatter";
 import {
   getUnitNameInLanguage,
   getValueFormatterOptionsForReader,
+  isTypedUnit,
   RATE_PERIOD_NAMES,
   UNIT_NAMES,
   UNIT_PER_TEMPLATE,
@@ -238,6 +239,59 @@ describe("getUnitNameInLanguage", () => {
     }, "fr");
 
     expect(getUnitNameInLanguage("1/s", bare)).toBe("per Second");
+  });
+});
+
+/*
+ * A unit someone typed on a dashboard's widget (#22102). "Open" on a gauge
+ * of tickets was looked up like any label: German has "Öffnen" for it, what
+ * a button says, and the gauge counted "12 Öffnen".
+ */
+describe("a unit a person typed", () => {
+  const german: Translator = translatorFor("de");
+  const typedName: (unit: string) => string = (unit: string): string => {
+    return getUnitNameInLanguage(unit, german, { isTyped: true });
+  };
+
+  test("is not the metric's own, which picking the metric fills in", () => {
+    expect(isTypedUnit("Open", "1")).toBe(true);
+    expect(isTypedUnit("Open", undefined)).toBe(true);
+    expect(isTypedUnit("requests", "requests")).toBe(false);
+    expect(isTypedUnit("", "requests")).toBe(false);
+    expect(isTypedUnit(undefined, "requests")).toBe(false);
+  });
+
+  test("reads as typed, though the locale has words for it", () => {
+    for (const word of ["Open", "Users", "Requests", "errors"]) {
+      expect(locale("de")[word]).not.toBe(word);
+      expect(getUnitNameInLanguage(word, german)).toBe(locale("de")[word]);
+      expect(typedName(word)).toBe(word);
+    }
+
+    expect(typedName("{Open}")).toBe("Open");
+  });
+
+  test("a unit of measure is said in the reader's words, typed or not", () => {
+    for (const unit of ["ms", "hours", "By", "%", "By/s", "1/s", "Hz"]) {
+      expect(typedName(unit)).toBe(getUnitNameInLanguage(unit, german));
+    }
+
+    expect(typedName("hours")).toBe("Stunden");
+  });
+
+  test("a rate keeps the word that was typed and says its period in the reader's words", () => {
+    expect(typedName("Requests/s")).toBe("Requests pro Sekunde");
+    expect(typedName("Requests/shift")).toBe("Requests pro shift");
+  });
+
+  test("is what a value is written with", () => {
+    expect(
+      ValueFormatter.formatValue(
+        12,
+        "Open",
+        getValueFormatterOptionsForReader(german, "", true),
+      ),
+    ).toBe("12\u00A0Open");
   });
 });
 
