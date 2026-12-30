@@ -77,6 +77,8 @@ grype sbom:app-14.0.102-linux-amd64.cdx.json
 
 セキュリティ修正は新しいリリースで提供されます。OneUptime はアドバイザリを [GitHub](https://github.com/OneUptime/oneuptime/security/advisories) で公開しており、動かしているバージョンに影響するものがあると、[アップデートの確認](/docs/self-hosted/update-checks) がマスター管理者に知らせます。
 
+`oneuptime/browser-runner` イメージをスキャンすると、新しい Firefox や Chromium で修正される脆弱性も表示されることがあります。[合成モニター](/docs/monitor/synthetic-monitor) はこれらのブラウザーで動き、ブラウザーは Playwright に付属しています。OneUptime が新しいブラウザーを出荷できるのは Playwright がそれを備えてからで、Mozilla や Google の公開から数週間後になることがよくあり、その後の次のリリースで出荷します。ブラウザーが開くのは、あなた自身の合成モニターがアクセスするものだけです。Kubernetes では、合成モニターのないプローブはこのイメージなしで動かせます。Helm の values で `probes.<name>.browserRunner.enabled` を `false` に設定します。
+
 ## 持ち込んだ後にバンドルを確認する
 
 `air-gap.sh push` は、何かをプッシュする前にバンドルのすべてのファイルを `SHA256SUMS` と照合するため、持ち込む途中で変わったファイルは検出されます。手動で確認するには:

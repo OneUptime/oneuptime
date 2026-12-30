@@ -786,6 +786,44 @@ describe("the issue", () => {
     expect(body).not.toContain("IronBank");
   });
 
+  test("for the browsers that Playwright brings, says to take the newest Playwright", () => {
+    const [browsers] = V.groupsOf(
+      V.actionableFindings([
+        report("browser-runner-19.1.0-linux-amd64.grype.json", [
+          match({
+            name: "firefox",
+            version: "162.0.1",
+            versions: ["163.0"],
+            type: "binary",
+            location: "/ms-playwright-browsers/firefox-1589/firefox/firefox",
+          }),
+          match({
+            name: "chromium",
+            version: "150.0.7700.1",
+            versions: ["150.0.7700.9"],
+            type: "binary",
+            location:
+              "/ms-playwright-browsers/chromium-1255/chrome-linux/chrome",
+          }),
+        ]),
+      ]),
+    );
+    const { title, body } = V.renderIssue(browsers, {
+      release: "19.1.0",
+      today: TODAY,
+    });
+
+    expect(browsers.key).toBe("bundled:playwright");
+    expect(title).toBe(
+      "Security: upgrade Playwright, for the browsers in the browser-runner image",
+    );
+    expect(body).toContain("blob/main/packages/BrowserRunner/package.json#L");
+    expect(body).toContain(
+      "1. Take the newest Playwright (`npm view playwright version`)",
+    );
+    expect(body).not.toContain("IronBank");
+  });
+
   test("for a Rust crate in product images, points at Cargo.lock and links RUSTSEC advisories", () => {
     const [crateGroup] = V.groupsOf(
       V.actionableFindings([
@@ -1102,6 +1140,350 @@ describe("the gate's summary", () => {
         /^No report for app, app-enterprise, browser-runner, runner/,
       ),
     ]);
+  });
+});
+
+// ─── The browsers that Playwright brings ───────────────────────────────────
+
+describe("the browsers that Playwright brings (#22176)", () => {
+  const ISSUE = "https://github.com/OneUptime/oneuptime/issues/7";
+  // As Syft and Grype write them.
+  const firefox = (overrides = {}) => {
+    return match({
+      id: "CVE-2027-1001",
+      name: "firefox",
+      version: "162.0.1",
+      versions: ["163.0"],
+      type: "binary",
+      location: "/ms-playwright-browsers/firefox-1589/firefox/firefox",
+      ...overrides,
+    });
+  };
+  const browsers = report("browser-runner.grype.json", [
+    firefox(),
+    firefox({ id: "CVE-2027-1002", severity: "High" }),
+  ]);
+  const libssl = match({
+    id: "CVE-2027-2001",
+    name: "libssl3t64",
+    upstream: "openssl",
+    version: "3.5.10-1~deb13u1",
+    versions: ["3.5.10-1~deb13u2"],
+    type: "deb",
+  });
+
+  /*
+   * The gate, with Playwright 1.66.1 in the image, which is the newest unless
+   * told otherwise, with the browsers it brings.
+   */
+  function gated(
+    reports,
+    { newest = "1.66.1", brings = null, exceptions = [] } = {},
+  ) {
+    const result = V.gate({
+      reports,
+      exceptions,
+      today: TODAY,
+      playwright: () => {
+        return { installed: "1.66.1", newest, browsers: brings };
+      },
+    });
+    return {
+      result,
+      summary: V.renderGate(result, { today: TODAY, runId: "123" }),
+    };
+  }
+
+  test("do not fail the gate while the image has the newest Playwright, which lists them and says why", () => {
+    const { result, summary } = gated([browsers]);
+
+    expect(result.passed).toBe(true);
+    expect(summary).toContain(
+      "does not accept, but for those that wait for a newer Playwright, below.",
+    );
+    expect(summary).toContain(
+      "### ⚠️ 2 vulnerabilities in the browsers that Playwright brings, which do not stop this release",
+    );
+    expect(summary).toContain(
+      "A newer Firefox or Chromium fixes these (1 critical and 1 high), but there is nothing to upgrade yet. The browsers in browser-runner are Playwright's own builds: only a newer Playwright brings newer ones, and the image has the newest there is, 1.66.1. Once there is one that does, the gate fails on these like on everything else.",
+    );
+    expect(summary).toContain("CVE-2027-1001");
+    expect(summary).toContain("CVE-2027-1002");
+  });
+
+  test("fail it once a newer Playwright brings a newer browser, which it names, with an entry that accepts them", () => {
+    const { result, summary } = gated([browsers], {
+      newest: "1.67.0",
+      brings: ["chromium-1271", "firefox-1601"],
+    });
+
+    expect(result.passed).toBe(false);
+    expect(summary).toContain("❌ 1 thing to upgrade");
+    expect(summary).toContain(
+      "### the browsers that Playwright brings, in browser-runner",
+    );
+    expect(summary).toContain(
+      "The image has Playwright 1.66.1, and 1.67.0 brings a newer browser: raise `playwright` in `packages/BrowserRunner`",
+    );
+    expect(summary).toContain('"package": "firefox"');
+    expect(summary).not.toContain("do not stop this release");
+  });
+
+  test("do not fail it for a browser that the newer Playwright brings as it is", () => {
+    const chromium = firefox({
+      id: "CVE-2027-1003",
+      name: "chromium",
+      version: "161.0.8219.4",
+      versions: ["161.0.8219.9"],
+      location: "/ms-playwright-browsers/chromium-1260/chrome-linux/chrome",
+    });
+    const both = report("browser-runner.grype.json", [
+      ...browsers.report.matches,
+      chromium,
+    ]);
+
+    const same = gated([both], {
+      newest: "1.66.2",
+      brings: ["chromium-1260", "firefox-1589"],
+    });
+    expect(same.result.passed).toBe(true);
+    expect(same.summary).toContain(
+      "only a newer Playwright brings newer ones, and the newest there is, 1.66.2, brings the same as the 1.66.1 of the image.",
+    );
+
+    // As 1.65.1 did: another Chromium, and the Firefox of 1.65.0.
+    const newerChromium = gated([both], {
+      newest: "1.66.2",
+      brings: ["chromium-1261", "firefox-1589"],
+    });
+    expect(newerChromium.result.passed).toBe(false);
+    expect(
+      newerChromium.result.failing.map(({ id }) => {
+        return id;
+      }),
+    ).toEqual(["CVE-2027-1003"]);
+    expect(newerChromium.result.waiting).toHaveLength(2);
+  });
+
+  test("fail it while npm does not say which Playwright is the newest", () => {
+    const { result, summary } = gated([browsers], { newest: null, brings: [] });
+
+    expect(result.passed).toBe(false);
+    expect(summary).toContain(
+      "npm did not say which Playwright is the newest, so these count like everything else.",
+    );
+    expect(summary).toContain("`gh run rerun 123 --failed`");
+  });
+
+  test("do not hide what else the image has", () => {
+    const { result, summary } = gated([
+      browsers,
+      report("browser-runner-19.1.0-linux-arm64.grype.json", [
+        libssl,
+        // Another Firefox than Playwright's.
+        firefox({ location: "/usr/lib/firefox/firefox" }),
+      ]),
+    ]);
+
+    expect(result.passed).toBe(false);
+    expect(
+      V.groupsOf(result.failing).map((group) => {
+        return group.key;
+      }),
+    ).toEqual(["binary:/usr/lib/firefox/firefox", "deb:openssl"]);
+    expect(summary).toContain("❌ 2 things to upgrade");
+    expect(summary).toContain("which do not stop this release");
+  });
+
+  test("are listed with what the exceptions file accepts, when it does", () => {
+    const { exceptions } = exceptionsOf([
+      entry({
+        ids: ["CVE-2027-1001", "CVE-2027-1002"],
+        package: "firefox",
+        images: ["browser-runner"],
+        issue: ISSUE,
+      }),
+    ]);
+    const { result, summary } = gated([browsers], {
+      newest: "1.67.0",
+      brings: ["firefox-1601"],
+      exceptions,
+    });
+
+    expect(result.passed).toBe(true);
+    expect(summary).toContain("2 findings accepted until a date");
+  });
+
+  /*
+   * An npm that says which Playwright is the newest, and packs a
+   * playwright-core with these browsers.
+   */
+  function fakeNpm(newest, { brings = {}, asked = [] } = {}) {
+    return (args) => {
+      asked.push(args.slice(0, 2).join(" "));
+      if (args[0] === "view") {
+        return `${newest}\n`;
+      }
+      const folder = args.at(-1);
+      fs.mkdirSync(path.join(folder, "package"));
+      fs.writeFileSync(
+        path.join(folder, "package/browsers.json"),
+        JSON.stringify({
+          browsers: Object.entries(brings).map(([name, revision]) => {
+            return { name, revision };
+          }),
+        }),
+      );
+      childProcess.execFileSync("tar", [
+        "-czf",
+        path.join(folder, `playwright-core-${newest}.tgz`),
+        "-C",
+        folder,
+        "package",
+      ]);
+      return "";
+    };
+  }
+
+  test("are where the image has them, brought by the Playwright its lock file names", () => {
+    expect(read("packages/BrowserRunner/Dockerfile.tpl")).toMatch(
+      /^ENV PLAYWRIGHT_BROWSERS_PATH=\/ms-playwright-browsers$/m,
+    );
+    const { dependencies } = JSON.parse(
+      read("packages/BrowserRunner/package.json"),
+    );
+    expect(V.playwrightVersions(fakeNpm("")).installed).toBe(
+      dependencies.playwright,
+    );
+  });
+
+  test("npm is asked for the newest Playwright, and what that brings when it is newer", () => {
+    const { installed } = V.playwrightVersions(fakeNpm(""));
+    const asked = [];
+
+    expect(V.playwrightVersions(fakeNpm(installed, { asked }))).toEqual({
+      installed,
+      newest: installed,
+      browsers: null,
+    });
+    expect(V.playwrightVersions(fakeNpm("1.9.0")).browsers).toBeNull();
+    expect(asked).toEqual(["view playwright@latest"]);
+
+    expect(
+      V.playwrightVersions(
+        fakeNpm("99.0.0", {
+          brings: { firefox: "1601", "chromium-headless-shell": "1271" },
+        }),
+      ),
+    ).toEqual({
+      installed,
+      newest: "99.0.0",
+      browsers: ["firefox-1601", "chromium_headless_shell-1271"],
+    });
+  });
+
+  test.each([
+    ["says nothing", fakeNpm("")],
+    ["says something else", fakeNpm("npm error code E404")],
+    [
+      "cannot be reached",
+      () => {
+        throw new Error("npm: ETIMEDOUT");
+      },
+    ],
+    [
+      "does not hand out the newest",
+      (args) => {
+        if (args[0] === "pack") {
+          throw new Error("npm: ETIMEDOUT");
+        }
+        return "99.0.0\n";
+      },
+    ],
+  ])("no browser is the newest when npm %s", (_name, npm) => {
+    expect(V.playwrightVersions(npm)).toEqual({
+      installed: expect.any(String),
+      newest: null,
+      browsers: [],
+    });
+  });
+
+  describe("on the command line, with npm's answer", () => {
+    const { installed } = V.playwrightVersions(fakeNpm(""));
+    const newer = fakeNpm("99.0.0", { brings: { firefox: "1601" } });
+    let directory;
+
+    beforeEach(() => {
+      directory = fs.mkdtempSync(path.join(os.tmpdir(), "playwright-gate-"));
+      fs.writeFileSync(
+        path.join(directory, "browser-runner-19.1.0-linux-amd64.grype.json"),
+        JSON.stringify(browsers.report),
+      );
+    });
+
+    afterEach(() => {
+      fs.rmSync(directory, { recursive: true, force: true });
+    });
+
+    function run(args, { npm = fakeNpm(installed), issues = [] } = {}) {
+      const written = [];
+      const calls = [];
+      const status = V.main([...args, "--reports", directory], {
+        env: {},
+        gh: (call) => {
+          calls.push(call);
+          return call[1] === "list" ? JSON.stringify(issues) : "";
+        },
+        npm,
+        out: {
+          write: (text) => {
+            written.push(text);
+          },
+        },
+      });
+      return { status, calls, said: written.join("") };
+    }
+
+    test("gate exits 0 with the newest Playwright, and 1 once there is a newer one", () => {
+      expect(run(["gate"]).status).toBe(0);
+      expect(run(["gate"], { npm: newer }).status).toBe(1);
+    });
+
+    test("the nightly run opens an issue only once `main` can take a newer Playwright, and closes it when it has", () => {
+      const nightly = ["issues", "--release", "19.1.0"];
+      const open = {
+        number: 7,
+        state: "OPEN",
+        body: `<!-- ${V.MARKER}: bundled:playwright -->\ntext`,
+        url: ISSUE,
+      };
+      const writes = ({ calls }) => {
+        return calls
+          .filter((call) => {
+            return call[1] !== "list" && call[0] === "issue";
+          })
+          .map((call) => {
+            return call.slice(0, 2).join(" ");
+          });
+      };
+
+      const waiting = run(nightly);
+      expect(writes(waiting)).toEqual([]);
+      expect(waiting.said).toContain(
+        `have 2 vulnerabilities (1 critical and 1 high) that a newer Firefox or Chromium fixes. They get no issue yet: only a newer Playwright brings newer ones, and \`main\` has the newest there is, ${installed}.`,
+      );
+      expect(waiting.said).toContain("No other fixable critical, high");
+
+      const upgradable = run(nightly, { npm: newer });
+      expect(writes(upgradable)).toContain("issue create");
+      expect(upgradable.said).not.toContain("They get no issue");
+
+      const upgraded = run(nightly, { issues: [open] });
+      expect(writes(upgraded)).toEqual(["issue close"]);
+      expect(upgraded.calls.at(-1).at(-1)).toBe(
+        "`main` has the newest browsers that Playwright brings, or OneUptime 19.1.0 ships none with a critical or high vulnerability that a newer one fixes.",
+      );
+    });
   });
 });
 
