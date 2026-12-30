@@ -166,7 +166,7 @@ Una alerta está reconocida desde el momento en que pasa a tu estado reconocido 
 
 - **La guardia deja de avisar por ella.** Sus políticas de guardia no avisan al siguiente nivel.
 - **Reconocer ya no se ofrece**, ni en la cabecera ni en Slack y Microsoft Teams, donde un botón pulsado demasiado tarde dice quién llegó primero y cuándo, como "Alert ALT-7 was already acknowledged by Simon Lee at 6:07 PM." Quien responda a su aviso después de eso ve su aviso reconocido, y la alerta se queda donde está.
-- **Se fija el tiempo hasta el reconocimiento**, a partir del primero de esos cambios: el primer recuadro de la **Vista general** y una medición que termina cuando **Se reconoce la alerta**.
+- **Se fija el tiempo hasta el reconocimiento**, a partir del primero de esos cambios: lo que la cabecera dice bajo ese estado y una medición que termina cuando **Se reconoce la alerta**.
 - **La lista de alertas dice quién la reconoció**, en su columna **Reconocido por** o, donde la lista no tiene sitio para ella, bajo el estado de la alerta: quien hizo ese primer cambio, desde el panel, la aplicación móvil, un aviso, Slack o Microsoft Teams. Una clave de API, un flujo de trabajo o el propio OneUptime aparecen como tales. Una alerta resuelta antes de que nadie la reconociera nombra a la persona que la resolvió, o a nadie si no fue una persona, y una que vuelve a estar abierta no nombra a nadie. El filtro **Reconocido por**, encima de la lista, encuentra las alertas que reconoció una persona.
 
 ## Qué hace resolver
