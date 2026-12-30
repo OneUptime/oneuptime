@@ -260,12 +260,17 @@ fn a_namespace_the_agent_cannot_read_is_never_taken_for_the_hosts() -> TestResul
         Host::new(&own_unread)?.process.open(),
         Err("this agent could not read its own mount namespace (/proc/self/ns/mnt), so it cannot tell whether pid 1 is the host's init.".to_string())
     );
-    // By the kernel's own numbers: EPERM, EACCES, ENOTDIR and EIO.
+    // By the kernel's own numbers: EPERM, EACCES, ENOTDIR and EIO. The last has no name here, so
+    // it is told in the C library's words: glibc's "Input/output error", or musl's "I/O error".
+    let unreadable = format!(
+        "this agent could not read /proc/1/ns/mnt ({}), so it cannot tell whether pid 1 is the host's init: run its container with privileged: true and pid: host.",
+        io::Error::from_raw_os_error(5)
+    );
     for (number, said) in [
         (1, "this agent may not open pid 1's namespaces (/proc/1/ns/mnt: EPERM): run its container with privileged: true, as root, on a rootful Docker or Podman engine."),
         (13, "this agent may not open pid 1's namespaces (/proc/1/ns/mnt: EACCES): run its container with privileged: true, as root, on a rootful Docker or Podman engine."),
         (20, "this agent cannot see /proc/1/ns/mnt (ENOTDIR): the Host AI agent only works on Linux, in a container started with pid: host and privileged: true."),
-        (5, "this agent could not read /proc/1/ns/mnt (Input/output error (os error 5)), so it cannot tell whether pid 1 is the host's init: run its container with privileged: true and pid: host."),
+        (5, unreadable.as_str()),
     ] {
         let problem = describe_unread_namespace(&io::Error::from_raw_os_error(number));
         assert_eq!(problem, said);
