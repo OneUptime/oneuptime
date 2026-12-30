@@ -1323,12 +1323,16 @@ jobs:
       # The Linux packages and the images hold this program, and in it musl,
       # which looks names up, starts programs and words errors in its own way.
       # Rust Tests runs these tests with glibc, so what only musl does was
-      # tested nowhere (#22180). Those that need a database are skipped here.
+      # tested nowhere (#22180): here are the agent's, and those of its crates
+      # that open connections, look names up or run programs. The ones that
+      # need a database are skipped. Built outside rust/target, for the cache
+      # above would be three times as large with it and save two minutes.
       - name: Test the agent as its Linux packages and images have it
         if: endsWith(matrix.target, '-linux-musl')
         working-directory: rust
         env:
           TARGET: ${{ matrix.target }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/agent-tests
         run: |
           cargo test --locked --no-fail-fast --target "$TARGET" \
             -p oneuptime-agent -p ou-agent -p ou-connect -p ou-http-kit \
