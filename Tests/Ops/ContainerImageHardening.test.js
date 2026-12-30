@@ -1649,7 +1649,7 @@ describe("Nginx", () => {
     test("the rust-build stage compiles oneuptime-ingress in release mode, and .dockerignore keeps rust/target out of the context", () => {
       expect(rustBuild.instructions).toContain("COPY ./rust /src/rust");
       expect(rustBuild.instructions).toContain(
-        "RUN cargo build --release --bin oneuptime-ingress",
+        "RUN cargo build --release --locked --bin oneuptime-ingress",
       );
       expect(dockerignored("rust/Cargo.toml")).toBe(false);
       expect(dockerignored("rust/bins/oneuptime-ingress/src/main.rs")).toBe(
@@ -1814,7 +1814,7 @@ describe("Home", () => {
     test("the rust-build stage compiles oneuptime-home in release mode and .dockerignore keeps rust/target out of the context", () => {
       expect(rustBuild.instructions).toContain("COPY ./rust /src/rust");
       expect(rustBuild.instructions).toContain(
-        "RUN cargo build --release --bin oneuptime-home",
+        "RUN cargo build --release --locked --bin oneuptime-home",
       );
       expect(dockerignored("rust/Cargo.toml")).toBe(false);
       expect(dockerignored("rust/bins/oneuptime-home/src/main.rs")).toBe(false);

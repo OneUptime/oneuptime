@@ -202,7 +202,7 @@ ARG CARGO_BUILD_JOBS=8
 ENV CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS}
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/rust/target \
-    cargo build --release --bin oneuptime --bin oneuptime-healthcheck \
+    cargo build --release --locked --bin oneuptime --bin oneuptime-healthcheck \
     && cp target/release/oneuptime target/release/oneuptime-healthcheck /usr/local/bin/
 
 # ---------------------------------------------------------------------------
@@ -289,7 +289,7 @@ WORKDIR /src/ee/Rust
 ARG ENTERPRISE_BIN=oneuptime-enterprise
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/rust/target \
-    CARGO_TARGET_DIR=/src/rust/target cargo build --release --bin "${ENTERPRISE_BIN}" \
+    CARGO_TARGET_DIR=/src/rust/target cargo build --release --locked --bin "${ENTERPRISE_BIN}" \
     && cp "/src/rust/target/release/${ENTERPRISE_BIN}" /usr/local/bin/oneuptime
 
 # ---------------------------------------------------------------------------

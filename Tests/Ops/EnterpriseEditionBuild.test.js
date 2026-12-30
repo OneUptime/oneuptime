@@ -601,7 +601,7 @@ describe("rust/Dockerfile.app: the production build", () => {
       expect(binaryLines).toContain("COPY ee/Rust/ /src/ee/Rust/");
       expect(
         binaryLines.some((line) => {
-          return /cargo build --release --bin "\$\{ENTERPRISE_BIN\}"/.test(
+          return /cargo build --release --locked --bin "\$\{ENTERPRISE_BIN\}"/.test(
             line,
           );
         }),
