@@ -6,7 +6,7 @@
  * installs (#11464): the Go and GoReleaser every release build of the
  * Terraform provider uses, and the syft that writes the infrastructure
  * agent's SBOMs. And what scans the images, for the Vulnerability gate, the
- * release and the nightly re-scan (#22176): a syft of their own, and Grype.
+ * release and the nightly re-scan (#22176): that syft, and Grype.
  *
  *   node Scripts/Release/ReleaseToolchain.js describe
  *       What builds the Terraform provider, as its release's notes name it:
@@ -79,17 +79,6 @@ const PINS = [
     variable: "SYFT_VERSION",
     shape: /^v\d+\.\d+\.\d+$/,
     repository: "anchore/syft",
-  },
-  /*
-   * The images' own syft. No repository, so nothing says that it is behind: it
-   * is, on purpose, until #22176 decides what the gate does about the browser
-   * runner's Firefox (versions.env).
-   */
-  {
-    key: "imageSyft",
-    name: "syft for the images",
-    variable: "IMAGE_SYFT_VERSION",
-    shape: /^v\d+\.\d+\.\d+$/,
   },
   {
     key: "grype",
@@ -248,11 +237,11 @@ function renderIssue(stale, runUrl) {
     "",
     "Go and GoReleaser build every release of the Terraform provider, and syft writes the infrastructure agent's SBOMs (`.github/actions/setup-release-toolchain` installs them), so a security fix in one reaches a release only once its pin moves.",
     "",
-    "Grype finds the vulnerabilities in the images. What an older one misses passes the Vulnerability gate, and a customer's scanner reports it. The syft that lists what is in an image (`IMAGE_SYFT_VERSION`) is older on purpose, and not in this table: #22176 says what it waits for.",
+    "syft also lists what is in the images, and Grype finds the vulnerabilities in that. What an older one misses passes the Vulnerability gate, and a customer's scanner reports it.",
     "",
-    "**To move a pin:** change it in `versions.env`, in a pull request of its own. The Terraform Provider Generation workflow installs the new Go or GoReleaser and builds a provider twice, which must give the same bytes; the provider's next release names them in its notes. No workflow runs syft before a release does, so try a new one by hand: `Scripts/PackageManagers/GenerateAgentSbom.sh`.",
+    "**To move a pin:** change it in `versions.env`, in a pull request of its own. The Terraform Provider Generation workflow installs the new Go or GoReleaser and builds a provider twice, which must give the same bytes; the provider's next release names them in its notes. No workflow writes the agent's SBOMs before a release does, so try a new syft on them by hand: `Scripts/PackageManagers/GenerateAgentSbom.sh`.",
     "",
-    "The steps that install Grype name its version as well, and `Tests/Ops/ReleaseToolchain.test.js` lists those to change with it. A new Grype can find what the old one did not, and the next release stops on it. The Vulnerability Re-scan workflow says beforehand what it finds in the latest release: `gh workflow run vulnerability-rescan.yml --ref <the pull request's branch> -f dry_run=true`.",
+    "The steps that scan the images with syft and Grype name their versions as well, and `Tests/Ops/ReleaseToolchain.test.js` lists those to change. A new one can find what the old one did not, and the next release stops on it. The Build workflow says beforehand what they find, on a pull request with the label `vulnerability-gate`.",
     "",
     runUrl
       ? `This issue is kept by the [Release Toolchain Pins](${runUrl}) workflow, which closes it once no pin is behind.`

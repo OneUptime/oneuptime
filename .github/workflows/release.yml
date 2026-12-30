@@ -3682,7 +3682,7 @@ jobs:
       - name: Install syft
         uses: anchore/sbom-action/download-syft@v0
         with:
-          syft-version: v1.42.3
+          syft-version: v1.58.0
 
       # Headroom for the docker-pull fallback in generate_sboms.sh. The fast
       # path streams blobs and needs almost no disk, but falling back means
