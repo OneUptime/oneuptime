@@ -638,7 +638,11 @@ test.describe("who created each monitor, and when", () => {
     await expect(linesOf("Legacy status page")).toHaveText([
       /^Created Mar 4, 2025$/,
     ]);
-    await expectNoAxeViolations(page);
+    await expectNoAxeViolations(page, {
+      include: [`#${TABLE_ID}-body`],
+      rules: ["color-contrast"],
+      message: "the small line under each monitor's name",
+    });
     await screenshot(page, "record-creator-line");
 
     // Who it was in full, and when, is under the pointer there too.

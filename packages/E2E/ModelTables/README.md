@@ -208,12 +208,12 @@ Incidents, Alerts and Status Pages lists beside the side menu (938 to
 German and Japanese: without the room for a column they are one small line
 under the record's name, "Created Oct 14 by Ada Lovelace", no word of it cut
 off in the narrowest column; in Japanese, which has no spaces to break at,
-every column's name keeps to two lines there; the order puts the people
-first by name, then the rest a kind at a time; the filter opens from the
-dialog's last row, offers the kinds over the project's people, finds
-someone who has left, and is a chip that a reload keeps and its x takes
-away; a phone's card, both themes at WCAG AA, German and Persian. Its
-screenshots are `record-creator-*.png`.
+the Monitors list's column names keep to two lines with both on; the order
+puts the people first by name, then the rest a kind at a time; the filter
+opens from the dialog's last row, offers the kinds over the project's
+people, finds someone who has left, and is a chip that a reload keeps and
+its x takes away; a phone's card, both themes at WCAG AA, German and
+Persian. Its screenshots are `record-creator-*.png`.
 
 `StatesForLabels.spec.ts` walks through alert states that are for some
 labels alone (`?states=certificates`, #13775): the Alert State settings page
