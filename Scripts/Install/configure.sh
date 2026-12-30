@@ -226,8 +226,10 @@ main() {
     
     clone_oneuptime
     
-    # Configure environment
-    touch config.env
+    # Configure environment with owner-only permissions (0600) so generated
+    # secrets are never world-readable on multi-user hosts.
+    (umask 077 && touch config.env)
+    chmod 600 config.env
     
     print_info "Merging environment templates..."
     node ./Scripts/Install/MergeEnvTemplate.js
@@ -236,16 +238,15 @@ main() {
     # random value (OneUptime refuses the placeholder from any caller).
     node ./Scripts/Install/ReplacePlaceholderSecrets.js
     
-    # Load environment variables
-    # shellcheck disable=SC2046
-    set -a
-source config.env
-set +a
-    
     print_info "Generating Dockerfile configurations..."
-    while IFS= read -r dockerfile_template; do
-        cat "$dockerfile_template" | gomplate > "${dockerfile_template%.tpl}"
-    done < <(find . -type f -name "Dockerfile.tpl" -not -path "*/node_modules/*")
+    # Load config.env through WithConfig.sh (parses key/value pairs without
+    # shell evaluation) instead of `source config.env`.
+    sh ./Scripts/Install/WithConfig.sh bash -c '
+        set -euo pipefail
+        while IFS= read -r dockerfile_template; do
+            gomplate < "$dockerfile_template" > "${dockerfile_template%.tpl}"
+        done < <(find . -type f -name "Dockerfile.tpl" -not -path "*/node_modules/*")
+    '
     
     print_success "OneUptime installation completed successfully! 🚀"
 }

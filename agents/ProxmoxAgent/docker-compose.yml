@@ -236,6 +236,13 @@ services:
     container_name: ${PROXMOX_PVE_EXPORTER_CONTAINER_NAME:-oneuptime-pve-exporter}
     profiles: ["pve-exporter"]
     init: true
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     # prometheus-pve-exporter wants the API token split into a user part
     # (PVE_USER) and a token-name part (PVE_TOKEN_NAME). PVE_API_TOKEN_ID
     # is the full id exactly as shown in the Proxmox UI

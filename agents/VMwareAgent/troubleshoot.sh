@@ -48,7 +48,7 @@ set -uo pipefail
 # ----------------------------------------------------------------------------
 DIR="/opt/oneuptime-vmware-agent"
 SKIP_EGRESS=0
-CURL_IMAGE="curlimages/curl:latest"
+CURL_IMAGE="curlimages/curl:8.22.0@sha256:58adaa4e8dca9c988bae2aba4ab3434a0bb2da16bbe3f92dec39ec7785166777"
 USE_COLOR=1
 AGENT_CONTAINER="oneuptime-vmware-agent"
 
@@ -175,7 +175,7 @@ agent_env() {
 declare -a DOCKER_RUN_EXTRA=()
 agent_netns_curl() {
   if [ "${AGENT_RUNNING:-0}" = 1 ]; then
-    docker run --rm --network "container:$AGENT_CONTAINER" ${DOCKER_RUN_EXTRA[@]+"${DOCKER_RUN_EXTRA[@]}"} "$CURL_IMAGE" "$@" 2>&1
+    docker run --rm ${DOCKER_RUN_EXTRA[@]+"${DOCKER_RUN_EXTRA[@]}"} --network "container:$AGENT_CONTAINER" "$CURL_IMAGE" "$@" 2>&1
   else
     docker run --rm ${DOCKER_RUN_EXTRA[@]+"${DOCKER_RUN_EXTRA[@]}"} "$CURL_IMAGE" "$@" 2>&1
   fi
@@ -189,13 +189,20 @@ RESP_CODE=""; RESP_EXIT=""; RESP_BODY=""
 agent_netns_req() {
   local method="$1" url="$2" token="$3"
   RESP_CODE=""; RESP_EXIT=""; RESP_BODY=""
-  local -a args=(-sS -m 15 -w $'\nOUSTATUS:%{http_code}' -X "$method" "$url")
-  [ -n "$token" ] && args+=(-H "x-oneuptime-token: $token")
+  local -a args=(-sS -m 15 -w $'\nOUSTATUS:%{http_code}' -X "$method")
+  [ -n "$token" ] && args+=(-H @-)
   [ "$method" = "POST" ] && args+=(-H "Content-Type: application/json" --data '{}')
+  args+=("$url")
   local raw=""
-  DOCKER_RUN_EXTRA=()
-  raw=$(agent_netns_curl "${args[@]}")
+  if [ -n "$token" ]; then
+    DOCKER_RUN_EXTRA=(-i)
+    raw=$(set +o pipefail; printf 'x-oneuptime-token: %s\n' "$token" | agent_netns_curl "${args[@]}")
+  else
+    DOCKER_RUN_EXTRA=()
+    raw=$(agent_netns_curl "${args[@]}")
+  fi
   RESP_EXIT=$?
+  DOCKER_RUN_EXTRA=()
   RESP_CODE=$(printf '%s\n' "$raw" | sed -n 's/^OUSTATUS:\([0-9]\{3\}\).*/\1/p' | head -1)
   RESP_BODY=$(printf '%s\n' "$raw" | sed '/^OUSTATUS:/,$d' | head -c 1000)
   [ -z "$RESP_CODE" ] && RESP_CODE="000"
@@ -362,10 +369,12 @@ else
   # 401 when it is not. Standalone ESXi hosts and vSphere 6.x have no REST
   # session endpoint (404) — then only the collector log can tell.
   if [ "$VCENTER_OK" = 1 ] && [ -n "$VCENTER_USERNAME" ] && [ -n "$VCENTER_PASSWORD" ]; then
-    # The password never appears on a command line: it reaches curl through
-    # the sibling container's environment and curl's own -u expansion.
-    DOCKER_RUN_EXTRA=(-e "OU_USERPWD=${VCENTER_USERNAME}:${VCENTER_PASSWORD}" -e "OU_URL=${VCENTER_ENDPOINT}/api/session" --entrypoint sh)
-    AUTH_CODE=$(agent_netns_curl -c 'exec curl "$@" -u "$OU_USERPWD" "$OU_URL"' sh ${CURL_TLS[@]+"${CURL_TLS[@]}"} -sS -m 20 -o /dev/null -w '%{http_code}' -X POST | tail -c 3)
+    # Deliver Basic auth over stdin via `curl --config -` so the password never
+    # appears in host `docker run` argv, container env, or container `curl` argv.
+    ESC_VC_USER=$(printf '%s' "$VCENTER_USERNAME" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')
+    ESC_VC_PASS=$(printf '%s' "$VCENTER_PASSWORD" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')
+    DOCKER_RUN_EXTRA=(-i)
+    AUTH_CODE=$(set +o pipefail; printf 'user = "%s:%s"\n' "$ESC_VC_USER" "$ESC_VC_PASS" | agent_netns_curl ${CURL_TLS[@]+"${CURL_TLS[@]}"} -sS -m 20 -o /dev/null -w '%{http_code}' -X POST --config - "${VCENTER_ENDPOINT}/api/session" | tail -c 3)
     DOCKER_RUN_EXTRA=()
     case "$AUTH_CODE" in
       201|200)

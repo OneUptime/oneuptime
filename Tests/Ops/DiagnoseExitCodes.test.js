@@ -263,6 +263,25 @@ describe("diagnose.sh's exit code", () => {
     );
   });
 
+  test("never places PostgreSQL, ClickHouse, or Valkey passwords on kubectl exec argv even with shell metacharacters", () => {
+    const cluster = healthyCluster();
+    const pgPw = "pg'$(id);`whoami`!secret";
+    const chPw = "ch-secret-value-98765";
+    const vkPw = "vk-secret-value-54321";
+
+    cluster.secrets["oneuptime/oneuptime-postgresql"]["postgres-password"] = pgPw;
+    cluster.secrets["oneuptime/oneuptime-clickhouse"]["admin-password"] = chPw;
+    cluster.secrets["oneuptime/oneuptime-valkey"]["valkey-password"] = vkPw;
+
+    const result = runDiagnose(cluster, []);
+
+    expect(result.status).toBe(0);
+    expect(result.calls).not.toContain(pgPw);
+    expect(result.calls).not.toContain(chPw);
+    expect(result.calls).not.toContain(vkPw);
+    expect(result.calls).not.toMatch(/PGPASSWORD=|--password\s|-a\s/);
+  });
+
   test("is 1 when a finding is critical and a check could not run too: something needs fixing comes first", () => {
     const cluster = withEvictions(healthyCluster());
 

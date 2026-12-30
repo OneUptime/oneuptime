@@ -9,6 +9,13 @@ services:
     image: otel/opentelemetry-collector-contrib:0.167.0
     container_name: oneuptime-docker-swarm-agent
     user: "0:0"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
@@ -108,6 +115,11 @@ services:
     image: otel/opentelemetry-collector-contrib:0.167.0
     container_name: oneuptime-docker-swarm-agent-config-check
     command: ["validate", "--config=/etc/otelcol-contrib/config.yaml"]
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     volumes:
       - ./otel-collector-config.yaml:/etc/otelcol-contrib/config.yaml:ro
     environment: *collector-environment
@@ -120,6 +132,10 @@ services:
     image: alpine:3.20
     container_name: oneuptime-docker-swarm-inventory
     user: "0:0"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     entrypoint:
       - /bin/sh
       - -c
@@ -171,6 +187,10 @@ services:
     read_only: true
     tmpfs:
       - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     environment:

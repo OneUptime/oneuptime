@@ -51,7 +51,7 @@ set -uo pipefail
 # ----------------------------------------------------------------------------
 DIR="/opt/oneuptime-storage-array-agent"
 SKIP_EGRESS=0
-CURL_IMAGE="curlimages/curl:latest"
+CURL_IMAGE="curlimages/curl:8.22.0@sha256:58adaa4e8dca9c988bae2aba4ab3434a0bb2da16bbe3f92dec39ec7785166777"
 USE_COLOR=1
 AGENT_CONTAINER="oneuptime-storage-array-agent"
 
@@ -164,7 +164,7 @@ agent_env() {
 declare -a DOCKER_RUN_EXTRA=()
 agent_netns_curl() {
   if [ "${AGENT_RUNNING:-0}" = 1 ]; then
-    docker run --rm --network "container:$AGENT_CONTAINER" ${DOCKER_RUN_EXTRA[@]+"${DOCKER_RUN_EXTRA[@]}"} "$CURL_IMAGE" "$@" 2>&1
+    docker run --rm ${DOCKER_RUN_EXTRA[@]+"${DOCKER_RUN_EXTRA[@]}"} --network "container:$AGENT_CONTAINER" "$CURL_IMAGE" "$@" 2>&1
   else
     docker run --rm ${DOCKER_RUN_EXTRA[@]+"${DOCKER_RUN_EXTRA[@]}"} "$CURL_IMAGE" "$@" 2>&1
   fi
@@ -178,13 +178,20 @@ RESP_CODE=""; RESP_EXIT=""; RESP_BODY=""
 agent_netns_req() {
   local method="$1" url="$2" token="$3"
   RESP_CODE=""; RESP_EXIT=""; RESP_BODY=""
-  local -a args=(-sS -m 15 -w $'\nOUSTATUS:%{http_code}' -X "$method" "$url")
-  [ -n "$token" ] && args+=(-H "x-oneuptime-token: $token")
+  local -a args=(-sS -m 15 -w $'\nOUSTATUS:%{http_code}' -X "$method")
+  [ -n "$token" ] && args+=(-H @-)
   [ "$method" = "POST" ] && args+=(-H "Content-Type: application/json" --data '{}')
+  args+=("$url")
   local raw=""
-  DOCKER_RUN_EXTRA=()
-  raw=$(agent_netns_curl "${args[@]}")
+  if [ -n "$token" ]; then
+    DOCKER_RUN_EXTRA=(-i)
+    raw=$(set +o pipefail; printf 'x-oneuptime-token: %s\n' "$token" | agent_netns_curl "${args[@]}")
+  else
+    DOCKER_RUN_EXTRA=()
+    raw=$(agent_netns_curl "${args[@]}")
+  fi
   RESP_EXIT=$?
+  DOCKER_RUN_EXTRA=()
   RESP_CODE=$(printf '%s\n' "$raw" | sed -n 's/^OUSTATUS:\([0-9]\{3\}\).*/\1/p' | head -1)
   RESP_BODY=$(printf '%s\n' "$raw" | sed '/^OUSTATUS:/,$d' | head -c 1000)
   [ -z "$RESP_CODE" ] && RESP_CODE="000"

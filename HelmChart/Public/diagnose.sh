@@ -403,6 +403,19 @@ kc_exec() {
   fi
 }
 
+# Run a command inside a pod, delivering a single secret line on stdin so
+# passwords never appear in kubectl argv, /proc/<pid>/cmdline, or Kubernetes
+# API server pods/exec audit logs.
+kc_exec_stdin() {
+  local stdin_data="$1"; shift
+  local pod="$1"; shift
+  if [ -n "${EXEC_CONTAINER:-}" ]; then
+    printf '%s\n' "$stdin_data" | kube -n "$NAMESPACE" exec -i "$pod" -c "$EXEC_CONTAINER" -- "$@" 2>"$KUBE_ERR_FILE"
+  else
+    printf '%s\n' "$stdin_data" | kube -n "$NAMESPACE" exec -i "$pod" -- "$@" 2>"$KUBE_ERR_FILE"
+  fi
+}
+
 # What Kubernetes lets this kubeconfig do in the namespace, as check_access
 # asked it: yes, no, or unknown when it would not say (and the check tries).
 # A check that meets a refusal it was not warned of sets its own to no.
@@ -2243,12 +2256,17 @@ check_postgres() {
     return
   fi
 
-  local psql_cmd="PGPASSWORD=$pw psql -U $user -d $db -tA"
+  # Pass PGPASSWORD via stdin and SQL via positional parameters so special
+  # characters in the password cannot inject shell commands and the password
+  # never appears in kubectl argv or Kubernetes pods/exec audit logs.
+  pg_query() {
+    kc_exec_stdin "$pw" "$pod" sh -c 'IFS= read -r PGPASSWORD; export PGPASSWORD; exec psql -U "$1" -d "$2" -tA -c "$3"' _ "$user" "$db" "$1"
+  }
 
   # Connection count vs max.
   local conn_used conn_max
-  conn_used=$(kc_exec "$pod" sh -c "$psql_cmd -c 'SELECT count(*) FROM pg_stat_activity;'" | tr -d ' \r')
-  conn_max=$(kc_exec "$pod" sh -c "$psql_cmd -c 'SHOW max_connections;'" | tr -d ' \r')
+  conn_used=$(pg_query "SELECT count(*) FROM pg_stat_activity;" | tr -d ' \r')
+  conn_max=$(pg_query "SHOW max_connections;" | tr -d ' \r')
   if [ -n "$conn_used" ] && [ -n "$conn_max" ]; then
     local pct=$(( conn_used * 100 / conn_max ))
     step "connections: ${conn_used}/${conn_max} (${pct}%)"
@@ -2267,7 +2285,7 @@ check_postgres() {
 
   # Long-running queries.
   local long_queries
-  long_queries=$(kc_exec "$pod" sh -c "$psql_cmd -c \"SELECT pid, EXTRACT(EPOCH FROM (now()-query_start))::int AS secs, state, $PG_QUERY_TEXT FROM pg_stat_activity WHERE state != 'idle' AND query_start IS NOT NULL ORDER BY secs DESC LIMIT 5;\"")
+  long_queries=$(pg_query "SELECT pid, EXTRACT(EPOCH FROM (now()-query_start))::int AS secs, state, $PG_QUERY_TEXT FROM pg_stat_activity WHERE state != 'idle' AND query_start IS NOT NULL ORDER BY secs DESC LIMIT 5;")
   if [ -n "$long_queries" ]; then
     info "Top in-flight queries (pid | seconds | state | $QUERY_WORDS):"
     echo "$long_queries" | sed 's/^/      /'
@@ -2283,7 +2301,7 @@ check_postgres() {
 
   # Dead tuples (autovacuum keeping up?).
   local bloat
-  bloat=$(kc_exec "$pod" sh -c "$psql_cmd -c \"SELECT relname, n_live_tup, n_dead_tup, last_autovacuum FROM pg_stat_user_tables WHERE n_dead_tup > 50000 ORDER BY n_dead_tup DESC LIMIT 5;\"")
+  bloat=$(pg_query "SELECT relname, n_live_tup, n_dead_tup, last_autovacuum FROM pg_stat_user_tables WHERE n_dead_tup > 50000 ORDER BY n_dead_tup DESC LIMIT 5;")
   if [ -n "$bloat" ]; then
     warn "Tables with high dead-tuple counts (autovacuum may be falling behind):"
     echo "$bloat" | sed 's/^/      /'
@@ -2294,12 +2312,12 @@ check_postgres() {
 
   # Database size.
   local dbsize
-  dbsize=$(kc_exec "$pod" sh -c "$psql_cmd -c \"SELECT pg_size_pretty(pg_database_size('$db'));\"" | tr -d ' \r')
+  dbsize=$(pg_query "SELECT pg_size_pretty(pg_database_size('$db'));" | tr -d ' \r')
   step "database size: $dbsize"
 
   # Cache hit ratio.
   local cache_hit
-  cache_hit=$(kc_exec "$pod" sh -c "$psql_cmd -c \"SELECT round(100.0 * sum(blks_hit) / nullif(sum(blks_hit) + sum(blks_read), 0), 2) FROM pg_stat_database;\"" | tr -d ' \r')
+  cache_hit=$(pg_query "SELECT round(100.0 * sum(blks_hit) / nullif(sum(blks_hit) + sum(blks_read), 0), 2) FROM pg_stat_database;" | tr -d ' \r')
   if [ -n "$cache_hit" ]; then
     step "cache hit ratio: ${cache_hit}%"
     # Compare as integer percentage.
@@ -2356,15 +2374,19 @@ check_clickhouse() {
   fi
   user="oneuptime"
   db="default"
-  local ch_args=(--user "$user" --database "$db")
-  if [ -n "$pw" ]; then
-    ch_args+=(--password "$pw")
-  fi
+  # Pass CLICKHOUSE_PASSWORD via stdin -> env instead of --password on argv so
+  # the credential stays out of kubectl argv, pod /proc/cmdline, and K8s audit logs.
+  ch_query() {
+    if [ -n "$pw" ]; then
+      kc_exec_stdin "$pw" "$pod" sh -c 'IFS= read -r CLICKHOUSE_PASSWORD; export CLICKHOUSE_PASSWORD; exec clickhouse-client --user "$1" --database "$2" --query "$3"' _ "$user" "$db" "$1"
+    else
+      kc_exec "$pod" clickhouse-client --user "$user" --database "$db" --query "$1"
+    fi
+  }
 
   # In-flight queries.
   local procs
-  procs=$(kc_exec "$pod" clickhouse-client ${ch_args[@]+"${ch_args[@]}"} \
-    --query "SELECT round(elapsed,1) AS secs, formatReadableSize(memory_usage) AS mem, $CH_QUERY_TEXT FROM system.processes ORDER BY elapsed DESC LIMIT 5 FORMAT TabSeparated")
+  procs=$(ch_query "SELECT round(elapsed,1) AS secs, formatReadableSize(memory_usage) AS mem, $CH_QUERY_TEXT FROM system.processes ORDER BY elapsed DESC LIMIT 5 FORMAT TabSeparated")
   if [ -n "$procs" ]; then
     info "Top in-flight Clickhouse queries (secs | memory | $QUERY_WORDS):"
     echo "$procs" | sed 's/^/      /'
@@ -2400,8 +2422,7 @@ check_clickhouse() {
 
   # Top tables by size.
   local tables
-  tables=$(kc_exec "$pod" clickhouse-client ${ch_args[@]+"${ch_args[@]}"} \
-    --query "SELECT table, formatReadableSize(sum(bytes_on_disk)) AS size, sum(rows) AS rows FROM system.parts WHERE active GROUP BY table ORDER BY sum(bytes_on_disk) DESC LIMIT 10 FORMAT PrettyCompactNoEscapes")
+  tables=$(ch_query "SELECT table, formatReadableSize(sum(bytes_on_disk)) AS size, sum(rows) AS rows FROM system.parts WHERE active GROUP BY table ORDER BY sum(bytes_on_disk) DESC LIMIT 10 FORMAT PrettyCompactNoEscapes")
   if [ -n "$tables" ]; then
     info "Top Clickhouse tables by size:"
     echo "$tables" | sed 's/^/      /'
@@ -2409,8 +2430,7 @@ check_clickhouse() {
 
   # Slow queries from query_log.
   local slow
-  slow=$(kc_exec "$pod" clickhouse-client ${ch_args[@]+"${ch_args[@]}"} \
-    --query "SELECT round(query_duration_ms/1000,1) AS secs, formatReadableSize(memory_usage) AS mem, read_rows, $CH_QUERY_TEXT FROM system.query_log WHERE event_time > now()-3600 AND type='QueryFinish' AND query_duration_ms > 5000 ORDER BY query_duration_ms DESC LIMIT 5 FORMAT TabSeparated")
+  slow=$(ch_query "SELECT round(query_duration_ms/1000,1) AS secs, formatReadableSize(memory_usage) AS mem, read_rows, $CH_QUERY_TEXT FROM system.query_log WHERE event_time > now()-3600 AND type='QueryFinish' AND query_duration_ms > 5000 ORDER BY query_duration_ms DESC LIMIT 5 FORMAT TabSeparated")
   if [ -n "$slow" ]; then
     warn "Slow Clickhouse queries in the last hour (>5s; secs | memory | rows read | $QUERY_WORDS):"
     echo "$slow" | sed 's/^/      /'
@@ -2421,8 +2441,7 @@ check_clickhouse() {
 
   # Merge backlog.
   local merges
-  merges=$(kc_exec "$pod" clickhouse-client ${ch_args[@]+"${ch_args[@]}"} \
-    --query "SELECT count() FROM system.merges" | tr -d ' \r')
+  merges=$(ch_query "SELECT count() FROM system.merges" | tr -d ' \r')
   if [ -n "$merges" ] && [ "$merges" -ge 10 ] 2>/dev/null; then
     warn "Clickhouse merge backlog: $merges in-flight merges"
     add_finding "WARN" "clickhouse-merges-backlog" "clickhouse" \
@@ -2560,14 +2579,20 @@ check_valkey() {
       "Run this with a kubeconfig that can read Secrets in $NAMESPACE (kubectl auth can-i get secrets -n $NAMESPACE)."
     return
   fi
-  local auth_arg=()
-  if [ -n "$pw" ]; then
-    auth_arg=(-a "$pw" --no-auth-warning)
-  fi
+  # Pass REDISCLI_AUTH via stdin -> env instead of `-a "$pw"` on argv so the
+  # password stays out of kubectl argv, pod /proc/cmdline, and K8s audit logs.
+  valkey_exec() {
+    local vpod="$1" vpw="$2"; shift 2
+    if [ -n "$vpw" ]; then
+      kc_exec_stdin "$vpw" "$vpod" sh -c 'IFS= read -r REDISCLI_AUTH; export REDISCLI_AUTH; exec "$@"' _ "$cli" "$@"
+    else
+      kc_exec "$vpod" "$cli" "$@"
+    fi
+  }
 
   local info_mem info_stats
-  info_mem=$(kc_exec "$pod" "$cli" ${auth_arg[@]+"${auth_arg[@]}"} INFO memory 2>/dev/null)
-  info_stats=$(kc_exec "$pod" "$cli" ${auth_arg[@]+"${auth_arg[@]}"} INFO stats 2>/dev/null)
+  info_mem=$(valkey_exec "$pod" "$pw" INFO memory 2>/dev/null)
+  info_stats=$(valkey_exec "$pod" "$pw" INFO stats 2>/dev/null)
 
   if [ -z "$info_mem" ]; then
     warn "Could not query the cache (auth failed or pod not ready)"
@@ -2610,7 +2635,7 @@ check_valkey() {
     # cannot tell when; OneUptime's own valkey-evictions finding, above
     # when it answered, says how many in the last 30 minutes.
     local valkey_uptime since=""
-    valkey_uptime=$(kc_exec "$pod" "$cli" ${auth_arg[@]+"${auth_arg[@]}"} INFO server 2>/dev/null | grep -E "^uptime_in_seconds:" | tr -d '\r' | cut -d: -f2)
+    valkey_uptime=$(valkey_exec "$pod" "$pw" INFO server 2>/dev/null | grep -E "^uptime_in_seconds:" | tr -d '\r' | cut -d: -f2)
     if [ -n "$valkey_uptime" ] && [ "$valkey_uptime" -ge 3600 ] 2>/dev/null; then
       if [ "$SERVER_FINDINGS_ANSWERED" = "true" ]; then
         info "Valkey has evicted ${evicted} keys since it started $(span_words "$valkey_uptime") ago; OneUptime's own checks above say whether any in the last 30 minutes."
@@ -2642,17 +2667,16 @@ check_valkey() {
     qpod=$(first_ready_pod "app=${RELEASE}-valkey-queue")
     if [ -n "$qpod" ]; then
       step "queue valkey pod: $qpod"
-      local qpw qauth_arg=()
+      local qpw
       qpw=$(secret_value "${RELEASE}-valkey-queue" "valkey-password")
-      [ -n "$qpw" ] && qauth_arg=(-a "$qpw" --no-auth-warning)
       local q_keys
-      q_keys=$(kc_exec "$qpod" "$cli" ${qauth_arg[@]+"${qauth_arg[@]}"} --scan --pattern "bull:*:wait" 2>/dev/null | head -n 10)
+      q_keys=$(valkey_exec "$qpod" "$qpw" --scan --pattern "bull:*:wait" 2>/dev/null | head -n 10)
       if [ -n "$q_keys" ]; then
         info "BullMQ wait queues on dedicated Queue Valkey ($qpod):"
         while IFS= read -r k; do
           [ -z "$k" ] && continue
           local depth
-          depth=$(kc_exec "$qpod" "$cli" ${qauth_arg[@]+"${qauth_arg[@]}"} LLEN "$k" 2>/dev/null | tr -d ' \r')
+          depth=$(valkey_exec "$qpod" "$qpw" LLEN "$k" 2>/dev/null | tr -d ' \r')
           echo "      $k -> $depth"
           report_queue_depth "$k" "$depth" "$queue_env_pod"
         done <<< "$q_keys"
@@ -2665,13 +2689,13 @@ check_valkey() {
   fi
 
   local queue_keys
-  queue_keys=$(kc_exec "$pod" "$cli" ${auth_arg[@]+"${auth_arg[@]}"} --scan --pattern "bull:*:wait" 2>/dev/null | head -n 10)
+  queue_keys=$(valkey_exec "$pod" "$pw" --scan --pattern "bull:*:wait" 2>/dev/null | head -n 10)
   if [ -n "$queue_keys" ]; then
     info "BullMQ wait queues found (showing depth):"
     while IFS= read -r k; do
       [ -z "$k" ] && continue
       local depth
-      depth=$(kc_exec "$pod" "$cli" ${auth_arg[@]+"${auth_arg[@]}"} LLEN "$k" 2>/dev/null | tr -d ' \r')
+      depth=$(valkey_exec "$pod" "$pw" LLEN "$k" 2>/dev/null | tr -d ' \r')
       echo "      $k -> $depth"
       report_queue_depth "$k" "$depth" "$queue_env_pod"
     done <<< "$queue_keys"

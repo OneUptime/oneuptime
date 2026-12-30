@@ -262,9 +262,13 @@ pub struct ResourceAiExecArgs {
 /// Arguments for `oneuptime-agent configure`.
 #[derive(Debug, Args)]
 pub struct ConfigureArgs {
-    /// Server monitor secret key.
+    /// Server monitor secret key (prefer `ONEUPTIME_SECRET_KEY` or `--secret-key-stdin`
+    /// to avoid exposing credentials in process arguments and shell history).
     #[arg(long)]
-    pub secret_key: String,
+    pub secret_key: Option<String>,
+    /// Read the server monitor secret key from standard input.
+    #[arg(long, conflicts_with = "secret_key")]
+    pub secret_key_stdin: bool,
     /// Root OneUptime URL (`http://` or `https://`).
     #[arg(long)]
     pub oneuptime_url: String,
@@ -277,9 +281,16 @@ pub struct ConfigureArgs {
     /// Optional proxy username.
     #[arg(long, default_value = "")]
     pub proxy_username: String,
-    /// Optional proxy password.
-    #[arg(long, default_value = "")]
-    pub proxy_password: String,
+    /// Optional proxy password (prefer `ONEUPTIME_PROXY_PASSWORD` or `--proxy-password-stdin`).
+    #[arg(long)]
+    pub proxy_password: Option<String>,
+    /// Read the proxy password from standard input.
+    #[arg(
+        long,
+        conflicts_with = "proxy_password",
+        conflicts_with = "secret_key_stdin"
+    )]
+    pub proxy_password_stdin: bool,
     /// Output machine-readable JSON instead of the human status line.
     #[arg(long)]
     pub json: bool,
@@ -426,6 +437,14 @@ pub(crate) fn validate_oneuptime_url(raw: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
+fn read_secret_from_stdin(field_name: &str) -> Result<String, String> {
+    let mut buf = String::new();
+    std::io::stdin()
+        .read_to_string(&mut buf)
+        .map_err(|e| format!("failed to read {field_name} from stdin: {e}"))?;
+    Ok(buf.trim_end_matches(['\r', '\n']).trim().to_string())
+}
+
 pub(crate) fn handle_configure(
     args: &ConfigureArgs,
     controller: &dyn ServiceController,
@@ -434,18 +453,50 @@ pub(crate) fn handle_configure(
     // Before anything is saved: on a system without systemd, `configure`
     // used to save config.json and write a systemd unit, then fail (#14712).
     controller.check_supported()?;
-    if args.secret_key.trim().is_empty() {
+
+    let secret_key = if args.secret_key_stdin {
+        read_secret_from_stdin("secret_key")?
+    } else if let Some(cli_key) = &args.secret_key {
+        eprintln!(
+            "Warning: passing --secret-key on the command line exposes it in process listings and shell history. Prefer ONEUPTIME_SECRET_KEY or --secret-key-stdin."
+        );
+        cli_key.trim().to_string()
+    } else if let Some(env_key) = env.get_non_empty("ONEUPTIME_SECRET_KEY") {
+        env_key.trim().to_string()
+    } else {
+        return Err(
+            "secret_key is required (set ONEUPTIME_SECRET_KEY, pass --secret-key-stdin, or pass --secret-key)"
+                .to_string(),
+        );
+    };
+    if secret_key.is_empty() {
         return Err("secret_key cannot be empty".to_string());
     }
+
+    let proxy_password = if args.proxy_password_stdin {
+        read_secret_from_stdin("proxy_password")?
+    } else if let Some(cli_pw) = &args.proxy_password {
+        if !cli_pw.trim().is_empty() {
+            eprintln!(
+                "Warning: passing --proxy-password on the command line exposes it in process listings and shell history. Prefer ONEUPTIME_PROXY_PASSWORD or --proxy-password-stdin."
+            );
+        }
+        cli_pw.trim().to_string()
+    } else {
+        env.get_non_empty("ONEUPTIME_PROXY_PASSWORD")
+            .map(|v| v.trim().to_string())
+            .unwrap_or_default()
+    };
+
     let url = validate_oneuptime_url(&args.oneuptime_url)?;
     // The two checks above are exactly what `HostConfigFile::validate` requires.
     let cfg = HostConfigFile {
-        secret_key: args.secret_key.trim().to_string(),
+        secret_key,
         oneuptime_url: url.clone(),
         proxy_url: args.proxy_url.trim().to_string(),
         proxy_port: args.proxy_port.trim().to_string(),
         proxy_username: args.proxy_username.trim().to_string(),
-        proxy_password: args.proxy_password.trim().to_string(),
+        proxy_password,
     };
     // Before anything is saved, too: the service could only fail on a wrong port later.
     cfg.effective_proxy_url().map_err(|e| e.to_string())?;

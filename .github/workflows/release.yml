@@ -17,9 +17,7 @@ on:
         type: boolean
         default: false
 
-permissions:
-  contents: write
-  packages: write
+permissions: {}
 
 # Every job checks out the commit that triggered the run (actions/checkout's
 # default), never the branch. `ref: ${{ github.ref }}` fetches the tip of
@@ -41,6 +39,7 @@ jobs:
   # skipped. The tag only holds the number, so it points at the default
   # branch's head, where the token may make a ref.
   generate-build-number:
+    permissions: {}
     runs-on: ubuntu-latest
     outputs:
       build_number: ${{ steps.buildnumber.outputs.build_number }}
@@ -274,6 +273,8 @@ jobs:
   # helm-chart-deploy used to be that gate itself, but it now runs after
   # push-release-tags (see there), and it cannot be both.
   helm-chart-check:
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     needs: [read-version]
     steps:
@@ -355,6 +356,8 @@ jobs:
   # Such a run packages only the charts the repository lacks, and with both
   # there, pushes nothing (Tests/Ops/HelmChartPublishOnce).
   helm-chart-deploy:
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     needs: [generate-build-number, read-version, push-release-tags]
     if: github.ref == 'refs/heads/release'
@@ -526,6 +529,9 @@ jobs:
   # publishes: nothing that moves a release tag starts any earlier.
 
   nginx-docker-image-build:
+    permissions:
+      contents: read
+      packages: write
     needs: [read-version]
     strategy:
       matrix:
@@ -576,6 +582,9 @@ jobs:
             --git-sha "${{ github.sha }}"
 
   e2e-docker-image-build:
+    permissions:
+      contents: read
+      packages: write
     needs: [read-version]
     strategy:
       matrix:
@@ -626,6 +635,9 @@ jobs:
             --git-sha "${{ github.sha }}"
 
   home-docker-image-build:
+    permissions:
+      contents: read
+      packages: write
     needs: [read-version]
     strategy:
       matrix:
@@ -703,6 +715,9 @@ jobs:
             "${EXTRA_ARGS[@]}"
 
   home-docker-image-merge:
+    permissions:
+      contents: read
+      packages: write
     needs: [home-docker-image-build, read-version]
     runs-on: ubuntu-latest
     steps:
@@ -737,6 +752,9 @@ jobs:
             --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
 
   test-server-docker-image-build:
+    permissions:
+      contents: read
+      packages: write
     needs: [read-version]
     strategy:
       matrix:
@@ -787,6 +805,9 @@ jobs:
             --git-sha "${{ github.sha }}"
 
   test-docker-image-build:
+    permissions:
+      contents: read
+      packages: write
     needs: [read-version]
     strategy:
       matrix:
@@ -837,6 +858,9 @@ jobs:
             --git-sha "${{ github.sha }}"
 
   probe-docker-image-build:
+    permissions:
+      contents: read
+      packages: write
     needs: [read-version]
     strategy:
       matrix:
@@ -893,6 +917,9 @@ jobs:
   # The browser runner (packages/BrowserRunner/Dockerfile.tpl), where the
   # probe's synthetic monitors run their scripts: built wherever the probe is.
   browser-runner-docker-image-build:
+    permissions:
+      contents: read
+      packages: write
     needs: [read-version]
     strategy:
       matrix:
@@ -943,6 +970,9 @@ jobs:
             --git-sha "${{ github.sha }}"
 
   runner-docker-image-build:
+    permissions:
+      contents: read
+      packages: write
     needs: [read-version]
     strategy:
       matrix:
@@ -997,6 +1027,9 @@ jobs:
   # they do not flood the 20-runner org limit at minute 0 and delay the
   # critical-path app and home builds.
   docker-agent-docker-image-build:
+    permissions:
+      contents: read
+      packages: write
     needs: [generate-build-number, read-version, test-docker-image-build]
     # It moves the agent's own `release` tags, so it runs only for `release`,
     # as every job that publishes does (Tests/Ops/ReleaseCriticalPath).
@@ -1052,6 +1085,9 @@ jobs:
             --extra-enterprise-tags enterprise-release
 
   podman-agent-docker-image-build:
+    permissions:
+      contents: read
+      packages: write
     needs: [generate-build-number, read-version, test-docker-image-build]
     # It moves the agent's own `release` tags, so it runs only for `release`,
     # as every job that publishes does (Tests/Ops/ReleaseCriticalPath).
@@ -1112,6 +1148,9 @@ jobs:
   # build and merge publish <version> and enterprise-<version>, and `release` /
   # `enterprise-release` move in push-release-tags after the e2e jobs pass.
   agent-docker-image-build:
+    permissions:
+      contents: read
+      packages: write
     needs: [read-version]
     strategy:
       matrix:
@@ -1153,6 +1192,9 @@ jobs:
   # resource agent's docker-compose.yml and install.sh keeps pulling a matching
   # release image (#14470).
   resource-ai-agent-docker-image-build:
+    permissions:
+      contents: read
+      packages: write
     needs: [read-version]
     strategy:
       matrix:
@@ -1204,6 +1246,9 @@ jobs:
   # them, it needs no generate-build-number and runs for any branch, as the
   # other builds push-release-tags moves `release` from do.
   sip-voice-gateway-docker-image-build:
+    permissions:
+      contents: read
+      packages: write
     needs: [read-version, test-docker-image-build]
     strategy:
       matrix:
@@ -1254,6 +1299,9 @@ jobs:
             --git-sha "${{ github.sha }}"
 
   app-docker-image-build:
+    permissions:
+      contents: read
+      packages: write
     needs: [read-version]
     strategy:
       matrix:
@@ -1312,6 +1360,9 @@ jobs:
   # 9 full repo checkouts. home-docker-image-merge stays separate so
   # generate-sboms does not wait on the slower home build.
   merge-core-docker-images:
+    permissions:
+      contents: read
+      packages: write
     name: Merge core multi-arch manifests
     needs:
       - read-version
@@ -1398,6 +1449,9 @@ jobs:
   # Consolidates the 4 standalone release-tagged agent merges into one job.
   # Runs only on `release` because these merges move their `release` tags.
   merge-agent-docker-images:
+    permissions:
+      contents: read
+      packages: write
     name: Merge standalone agent multi-arch manifests
     needs:
       - read-version
@@ -1732,6 +1786,8 @@ jobs:
   # Gate: the provider must pass the full Terraform e2e suite before anything
   # is published to the public provider repo / Terraform Registry.
   terraform-provider-e2e:
+    permissions:
+      contents: read
     needs: [generate-terraform-provider]
     uses: ./.github/workflows/terraform-provider-e2e.yml
     # A concurrency group of this run's own, so no other release run cancels
@@ -1880,6 +1936,8 @@ jobs:
   # build cache is warm and uploads both .xpkg packages for
   # publish-crossplane-provider.
   crossplane-provider-e2e:
+    permissions:
+      contents: read
     needs: [generate-terraform-provider]
     uses: ./.github/workflows/crossplane-provider.yml
     # A concurrency group of this run's own, so no other release run cancels
@@ -2128,6 +2186,9 @@ jobs:
   # publish, or the GitHub release goes out. Unfixable image/Gradle findings
   # never fail the gate.
   push-release-tags:
+    permissions:
+      contents: read
+      packages: write
     name: Push release tags before GitHub release
     needs:
       - read-version
@@ -2344,6 +2405,9 @@ jobs:
   # pushes: until the merge runs, it still names the previous release's image
   # (Tests/Ops/ReleaseE2eImages.test.js).
   test-e2e-release-saas:
+    permissions:
+      contents: read
+      packages: read
     runs-on: ubuntu-latest
     needs: [app-docker-image-build, home-docker-image-build, probe-docker-image-build, browser-runner-docker-image-build, e2e-docker-image-build, helm-chart-check, read-version, nginx-docker-image-build]
     # Above the suite's own 90-minute globalTimeout, so a hang still reports.
@@ -2603,6 +2667,9 @@ jobs:
 
 
   test-e2e-release-self-hosted:
+    permissions:
+      contents: read
+      packages: read
     runs-on: ubuntu-latest
     # Only the images docker-compose.yml + docker-compose.e2e.yml actually boot
     # (no home, test, or test-server), so self-hosted starts ~20m earlier once
@@ -3135,6 +3202,9 @@ jobs:
   # serves (or no longer refuses) its enterprise features cannot be promoted to
   # release / enterprise-release.
   test-e2e-release-enterprise:
+    permissions:
+      contents: read
+      packages: read
     runs-on: ubuntu-latest
     # Only the images docker-compose.yml + docker-compose.e2e.yml actually boot
     # (no home, test, or test-server), matching test-e2e-release-self-hosted.
@@ -5336,6 +5406,8 @@ jobs:
   #   - ANDROID_KEY_ALIAS: Signing key alias
   #   - ANDROID_KEY_PASSWORD: Signing key password
   publish-android-to-play-store:
+    permissions:
+      contents: read
     needs: [generate-build-number, read-version]
     # Asked for by a workflow_dispatch of `release` only: a dispatch from
     # another branch would put that branch's app in the store.
@@ -5416,6 +5488,8 @@ jobs:
   #   - APP_STORE_CONNECT_API_ISSUER_ID: App Store Connect API issuer ID
   #   - APP_STORE_CONNECT_API_KEY_BASE64: Base64-encoded App Store Connect API private key (.p8)
   publish-ios-to-app-store:
+    permissions:
+      contents: read
     needs: [generate-build-number, read-version]
     # Asked for by a workflow_dispatch of `release` only: a dispatch from
     # another branch would put that branch's app in the store.

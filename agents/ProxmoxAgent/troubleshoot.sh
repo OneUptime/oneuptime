@@ -43,7 +43,7 @@ set -uo pipefail
 # ----------------------------------------------------------------------------
 DIR="/opt/oneuptime-proxmox-agent"
 SKIP_EGRESS=0
-CURL_IMAGE="curlimages/curl:latest"
+CURL_IMAGE="curlimages/curl:8.22.0@sha256:58adaa4e8dca9c988bae2aba4ab3434a0bb2da16bbe3f92dec39ec7785166777"
 USE_COLOR=1
 AGENT_CONTAINER="oneuptime-proxmox-agent"
 EXPORTER_CONTAINER="oneuptime-pve-exporter"
@@ -174,16 +174,23 @@ RESP_CODE=""; RESP_EXIT=""; RESP_BODY=""
 agent_netns_req() {
   local method="$1" url="$2" token="$3"
   RESP_CODE=""; RESP_EXIT=""; RESP_BODY=""
-  local -a args=(-sS -m 15 -w $'\nOUSTATUS:%{http_code}' -X "$method" "$url")
-  [ -n "$token" ] && args+=(-H "x-oneuptime-token: $token")
+  local -a args=(-sS -m 15 -w $'\nOUSTATUS:%{http_code}' -X "$method")
+  [ -n "$token" ] && args+=(-H @-)
   [ "$method" = "POST" ] && args+=(-H "Content-Type: application/json" --data '{}')
+  args+=("$url")
   local raw=""
-  if [ "${AGENT_RUNNING:-0}" = 1 ]; then
-    raw=$(docker run --rm --network "container:$AGENT_CONTAINER" "$CURL_IMAGE" "${args[@]}" 2>&1)
+  if [ -n "$token" ]; then
+    if [ "${AGENT_RUNNING:-0}" = 1 ]; then
+      raw=$(set +o pipefail; printf 'x-oneuptime-token: %s\n' "$token" | docker run --rm -i --network "container:$AGENT_CONTAINER" "$CURL_IMAGE" "${args[@]}" 2>&1)
+    else
+      raw=$(set +o pipefail; printf 'x-oneuptime-token: %s\n' "$token" | docker run --rm -i "$CURL_IMAGE" "${args[@]}" 2>&1)
+    fi
   else
-    # Agent container down — probe from the default bridge instead (close
-    # enough for an egress verdict; the runtime section already failed).
-    raw=$(docker run --rm "$CURL_IMAGE" "${args[@]}" 2>&1)
+    if [ "${AGENT_RUNNING:-0}" = 1 ]; then
+      raw=$(docker run --rm --network "container:$AGENT_CONTAINER" "$CURL_IMAGE" "${args[@]}" 2>&1)
+    else
+      raw=$(docker run --rm "$CURL_IMAGE" "${args[@]}" 2>&1)
+    fi
   fi
   RESP_EXIT=$?
   RESP_CODE=$(printf '%s\n' "$raw" | sed -n 's/^OUSTATUS:\([0-9]\{3\}\).*/\1/p' | head -1)
