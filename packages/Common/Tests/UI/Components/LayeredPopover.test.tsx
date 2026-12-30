@@ -1392,8 +1392,7 @@ describe("LayeredPopover - the keyboard goes through it as if it sat after its c
       },
     );
 
-    test("the menu's own keys still hear that Tab, and the next key is heard by the page as ever", () => {
-      const heardInTheMenu: Array<string> = [];
+    describe("and the page", () => {
       const heardOnThePage: Array<string> = [];
       const listener: (event: KeyboardEvent) => void = (
         event: KeyboardEvent,
@@ -1401,9 +1400,18 @@ describe("LayeredPopover - the keyboard goes through it as if it sat after its c
         heardOnThePage.push(event.key);
       };
 
-      document.addEventListener("keydown", listener);
+      beforeEach(() => {
+        heardOnThePage.length = 0;
+        document.addEventListener("keydown", listener);
+      });
 
-      try {
+      afterEach(() => {
+        document.removeEventListener("keydown", listener);
+      });
+
+      test("does not hear that Tab, which the menu's own keys do, and hears the next key as ever", () => {
+        const heardInTheMenu: Array<string> = [];
+
         openMenu({
           content: (
             <div
@@ -1425,9 +1433,26 @@ describe("LayeredPopover - the keyboard goes through it as if it sat after its c
 
         expect(heardInTheMenu).toEqual(["Tab", "F4"]);
         expect(heardOnThePage).toEqual(["F4"]);
-      } finally {
-        document.removeEventListener("keydown", listener);
-      }
+      });
+
+      test("hears the next key when the field kept that Tab to itself, too", () => {
+        openMenu({ content: DATES });
+
+        const from: HTMLElement = screen.getByLabelText("From");
+
+        from.addEventListener("keydown", (event: KeyboardEvent): void => {
+          if (event.key === "Tab") {
+            event.stopPropagation();
+          }
+        });
+        act(() => {
+          from.focus();
+        });
+        pressTab();
+        fireEvent.keyDown(from, { key: "F4" });
+
+        expect(heardOnThePage).toEqual(["F4"]);
+      });
     });
 
     test("as the last thing in it, Tab goes on from the control, as from anything else", () => {

@@ -582,14 +582,15 @@ describe("a popup is drawn on the tooltip layer", () => {
   });
 
   /*
-   * Moved onto the layer for #9909, #9910 and #9911: none may come back, and
-   * none may join the list.
+   * Moved onto the layer for #9909, #9910, #9911 and #22133: none may come
+   * back, and none may join the list.
    */
   test("the popups this rule was written for stay on the layer", () => {
     for (const file of [
       "packages/App/FeatureSet/Dashboard/src/Components/AIChat/PermissionModePicker.tsx",
       "packages/App/FeatureSet/Dashboard/src/Components/AIChat/ProviderPicker.tsx",
       "packages/App/FeatureSet/Dashboard/src/Components/Code/CodePicker.tsx",
+      "packages/App/FeatureSet/Dashboard/src/Components/ResourceOwners/FilterChipPopover.tsx",
       "packages/App/FeatureSet/Dashboard/src/Components/SessionReplay/ReplayUserSessionsMenu.tsx",
       "packages/App/FeatureSet/Dashboard/src/Components/SessionReplay/ReplayControls.tsx",
       "packages/App/FeatureSet/Dashboard/src/Components/SessionReplay/SessionReplaySearchBar.tsx",
