@@ -1,6 +1,14 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import {
+  DASHBOARD_LANGUAGES,
+  readDashboardLocale,
+} from "Common/Tests/Helpers/DashboardLocales";
+import {
+  LOCALE_FOLDERS,
+  RUNNER_OLD_NAMES,
+} from "Common/Tests/Helpers/OneWordPerThingRules";
 
 /*
  * Runners are set up under Runbooks → Runners, not under Project Settings.
@@ -676,6 +684,93 @@ describe("the side menu labels are translated in every locale", () => {
 
       // The menu's AI Access entry went with the page.
       expect(locale["AI Access"]).toBeUndefined();
+    },
+  );
+});
+
+/*
+ * A Runner was a Runbook Agent before release 12. Twelve languages kept that
+ * name in the menu, on the page it opens and in the messages above, beside
+ * the "Runner" every newer sentence says (#22161): a German reader was sent
+ * to "Runbooks → Runbook-Agents" to add a Runner. OneWordInSentencesPerThing
+ * holds the texts whose English names a Runner; this reads every text of
+ * every app, whatever its English says, and the paths that lead to the page.
+ */
+describe("a Runner has one name in every language", () => {
+  type LocaleTree = { [key: string]: string | LocaleTree };
+
+  // Every text of a locale file, flat or nested, by its place in the file.
+  function textsOf(
+    tree: LocaleTree,
+    place: string = "",
+  ): Array<[string, string]> {
+    return Object.entries(tree).flatMap(
+      ([key, value]: [string, string | LocaleTree]): Array<
+        [string, string]
+      > => {
+        return typeof value === "string"
+          ? [[`${place}${key}`, value]]
+          : textsOf(value, `${place}${key} > `);
+      },
+    );
+  }
+
+  const LOCALE_DIRECTORIES: ReadonlyArray<string> = [
+    path.join(DASHBOARD_SRC, "Locales"),
+    ...Object.values(LOCALE_FOLDERS).map((folder: string): string => {
+      return path.join(PACKAGES, folder);
+    }),
+  ];
+
+  test.each(Object.keys(RUNNER_OLD_NAMES))(
+    "no %s text of any app calls it a runbook agent",
+    (language: string) => {
+      const found: Array<string> = [];
+      let read: number = 0;
+
+      for (const directory of LOCALE_DIRECTORIES) {
+        const file: string = path.join(directory, `${language}.json`);
+
+        if (!fs.existsSync(file)) {
+          continue;
+        }
+
+        read++;
+
+        for (const [place, text] of textsOf(
+          JSON.parse(fs.readFileSync(file, "utf8")) as LocaleTree,
+        )) {
+          if (RUNNER_OLD_NAMES[language]!.test(text)) {
+            found.push(`${path.relative(REPO_ROOT, file)}: ${place}`);
+          }
+        }
+      }
+
+      expect(found).toEqual([]);
+      // The Dashboard, the Admin Dashboard and the server at least.
+      expect(read).toBeGreaterThanOrEqual(3);
+    },
+  );
+
+  /*
+   * A path to the page is followed in the menu, so it says the menu's own
+   * two names. A right-to-left sentence points its arrow the way it reads
+   * (PathArrowsInRightToLeftSentences).
+   */
+  test.each([...DASHBOARD_LANGUAGES])(
+    "%s sends the reader to the Runners page by the menu's names",
+    (language: string) => {
+      const words: Record<string, string> = readDashboardLocale(language);
+      const arrow: string = ["ar", "fa"].includes(language) ? "←" : "→";
+
+      expect(words["Runbooks › Runners"]).toBe(
+        `${words["Runbooks"]} › ${words["Runners"]}`,
+      );
+      expect(
+        words[
+          "Confirm RUNNER_ID and RUNNER_KEY match the Runner under Runbooks → Runners."
+        ],
+      ).toContain(`${words["Runbooks"]} ${arrow} ${words["Runners"]}`);
     },
   );
 });

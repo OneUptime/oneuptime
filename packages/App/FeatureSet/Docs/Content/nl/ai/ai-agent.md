@@ -306,7 +306,7 @@ Elke repository kiest de Runner waarop AI erin werkt: open op zijn pagina **Inst
 | **Globale Runner** | Schrijft de wijziging en opent de pull request zonder die te bouwen of te testen: de eigen CI van je repository controleert de wijziging. |
 | Een van je Runners | Bouwt en test de wijziging ook zoals de `AGENTS.md` van de repository zegt, op een host die jij beheert. |
 
-Alleen de Runner waarop een repository werkt, krijgt zijn taken en een token ervoor. OneUptime opent de pull request van elke taak zelf, dus het token dat een Runner voor een GitHub-repository krijgt, bereikt alleen die ene repository en pusht ernaar, maar opent geen pull request, en het token dat hij voor een GitLab-repository krijgt, waar GitLab OneUptime het laat maken, is een projecttoegangstoken dat voor die taak is gemaakt: het bereikt alleen dat ene project, pusht en roept geen API aan, verloopt uiterlijk aan het eind van de volgende dag in UTC vanzelf en wordt ingetrokken wanneer de taak eindigt. Het token van een Forgejo-, Gitea- of Git-repository is dat van zijn verbinding. In een project dat **Globale Runners gebruiken** uitzet onder **Runbooks → Runbook-agenten**, heeft elke repository een van de eigen Runners van het project nodig: de Runner die hij kiest, of de standaard-Runner van het project. De pagina van een Runner toont de repositories die erop werken.
+Alleen de Runner waarop een repository werkt, krijgt zijn taken en een token ervoor. OneUptime opent de pull request van elke taak zelf, dus het token dat een Runner voor een GitHub-repository krijgt, bereikt alleen die ene repository en pusht ernaar, maar opent geen pull request, en het token dat hij voor een GitLab-repository krijgt, waar GitLab OneUptime het laat maken, is een projecttoegangstoken dat voor die taak is gemaakt: het bereikt alleen dat ene project, pusht en roept geen API aan, verloopt uiterlijk aan het eind van de volgende dag in UTC vanzelf en wordt ingetrokken wanneer de taak eindigt. Het token van een Forgejo-, Gitea- of Git-repository is dat van zijn verbinding. In een project dat **Globale Runners gebruiken** uitzet onder **Runbooks → Runners**, heeft elke repository een van de eigen Runners van het project nodig: de Runner die hij kiest, of de standaard-Runner van het project. De pagina van een Runner toont de repositories die erop werken.
 
 ### Een eigen Runner draaien
 
@@ -315,7 +315,7 @@ Om een Runner ergens anders te draaien, bijvoorbeeld op een machine dicht bij je
 :::steps
 ### Maak de Runner aan
 
-Maak een Runner aan onder **Runbooks → Runbook-agenten** en klik op **Installatie-instructies weergeven** in zijn rij. De opdracht bevat de geheime sleutel van de Runner, die alleen een Projecteigenaar, Projectbeheerder of Runbookbeheerder kan lezen. Hij ziet er zo uit:
+Maak een Runner aan onder **Runbooks → Runners** en klik op **Installatie-instructies weergeven** in zijn rij. De opdracht bevat de geheime sleutel van de Runner, die alleen een Projecteigenaar, Projectbeheerder of Runbookbeheerder kan lezen. Hij ziet er zo uit:
 
 ```bash
 docker run --name oneuptime-runner --restart unless-stopped \
@@ -331,7 +331,7 @@ Open op de pagina **Instellingen** van de repository in Code **Meer instellingen
 
 ### Controleer of hij verbinding maakt
 
-De Runner verschijnt binnen een minuut of twee als verbonden op de pagina **Runbooks → Runbook-agenten**. Zo niet, lees dan de log van de container (`docker logs oneuptime-runner`) op een fout met inloggegevens of het netwerk.
+De Runner verschijnt binnen een minuut of twee als verbonden op de pagina **Runbooks → Runners**. Zo niet, lees dan de log van de container (`docker logs oneuptime-runner`) op een fout met inloggegevens of het netwerk.
 :::
 
 Elke manier om de container te draaien werkt (Docker Compose, Kubernetes enzovoort), zolang hij deze variabelen heeft en je OneUptime-instantie via HTTPS kan bereiken:
@@ -393,5 +393,5 @@ Host OneUptime, de Runner en het model zelf (bijvoorbeeld met Ollama), en je cod
 :::cards
 - [GitHub App](/docs/ai/github-app): Vraag om een wijziging, een herziening of een review vanuit GitHub zelf.
 - [AI SRE](/docs/ai/ai-sre): De onderzoeken waarvan hersteltaken de analyses in pull requests kunnen omzetten.
-- [Runbook-agenten](/docs/runbooks/agents): De worker die elke herstelrun uitvoert.
+- [Runners](/docs/runbooks/agents): De worker die elke herstelrun uitvoert.
 :::

@@ -144,7 +144,7 @@ Runbook 的 **运行此 Runbook** 开关在其 **设置** 页面上被关闭了�
 :::
 
 :::details 步骤因没有 Runbook 代理领取而失败
-消息是“No runbook agent picked up this step before the wait window expired.”该步骤的 Runner 没有在其 claim timeout 内领取作业。在 **运行手册 → Runbook 代理** 中检查 Runner 是否为 **已连接** ，以及 **执行运行手册** 是否已开启。参见 [Runbook 代理](/docs/runbooks/agents#故障排除)。 全局 Runner 上的步骤则会提示“No global Runner picked up this step before the wait window expired.”：请再次运行 Runbook、调高该步骤的 claim timeout，或者选择你自己的某个 Runner。
+消息是“No runbook agent picked up this step before the wait window expired.”该步骤的 Runner 没有在其 claim timeout 内领取作业。在 **运行手册 → Runner** 中检查 Runner 是否为 **已连接** ，以及 **执行运行手册** 是否已开启。参见 [Runbook 代理](/docs/runbooks/agents#故障排除)。 全局 Runner 上的步骤则会提示“No global Runner picked up this step before the wait window expired.”：请再次运行 Runbook、调高该步骤的 claim timeout，或者选择你自己的某个 Runner。
 :::
 
 :::details 执行已经等待了好几个小时

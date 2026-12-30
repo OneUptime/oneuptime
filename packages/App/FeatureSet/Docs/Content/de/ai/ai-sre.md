@@ -143,7 +143,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 
 **Verbindung testen** im Menü **⋯** neben dem Status des Agenten auf der Seite des KI-Agenten führt `kubectl version` und `kubectl auth can-i --list` über den Agenten aus und zeigt die Ergebnisse: was er erreichen kann und was er tun darf. Sagt die Seite, dass der Agent nicht verbunden ist, lesen Sie sein Log mit `kubectl logs -n oneuptime-agent -l component=ai-agent --tail=100`. Ein Schlüssel, bei dem **Festgelegter Dienstname** gesetzt ist, kann den Agenten nicht registrieren – geben Sie dem Chart einen Schlüssel ohne. Lehnt der Server eine Registrierung ab, sagt das Log, ob sich die Ablehnung von selbst erledigt (ein früherer Agent-Pod, der sich noch meldet, oder der alte Runner im Cluster, der während eines Upgrades noch herunterfährt) oder was zu ändern ist. **Agent zurücksetzen** im selben Menü lässt den Server den Schlüssel des Agenten vergessen, sobald Sie bestätigen; der Pod verbindet sich innerhalb weniger Minuten von selbst neu.
 
-Der Kubernetes-KI-Agent ist kein Runner und erscheint nie unter Runbooks → Runbook-Agents. Er verwendet immer nur seinen eigenen ServiceAccount, daher übergibt OneUptime ihm nie Anmeldedaten, er wird nie als Bash/SSH-Host für Runbooks verwendet und nie als Befehls-Runner einer KI-Regel akzeptiert.
+Der Kubernetes-KI-Agent ist kein Runner und erscheint nie unter Runbooks → Runner. Er verwendet immer nur seinen eigenen ServiceAccount, daher übergibt OneUptime ihm nie Anmeldedaten, er wird nie als Bash/SSH-Host für Runbooks verwendet und nie als Befehls-Runner einer KI-Regel akzeptiert.
 
 ### Was die KI tun darf – vom Agenten festgelegt
 

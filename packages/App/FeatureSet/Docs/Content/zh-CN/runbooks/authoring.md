@@ -159,7 +159,7 @@ fi
 
 步骤以镜像的用户 `node`（UID 1000）运行，其主目录是 `/home/node`：请把步骤使用的密钥和 kubeconfig 挂载到 `/home/node/.ssh` 和 `/home/node/.kube`，并让该用户可以读取。镜像带有 Debian 的基本命令，以及 `bash`、`bzip2`、`curl`、`git`、`kubectl`、`node`、`npm`、`npx`、`openssl`、`pgrep`、`pkill`、`ps`、`scp`、`sftp`、`ssh`、`ssh-keygen`、`ssh-keyscan`、`top`、`unzip`、`wget` 和 `xz`。
 
-如果执行到达此步骤时所选 Runner 处于离线状态，步骤会等待至 **claim timeout** （默认 2 分钟），然后因超时而失败。在依赖 Bash 步骤之前，请在 **运行手册 → Runbook 代理** 下添加一个代理。
+如果执行到达此步骤时所选 Runner 处于离线状态，步骤会等待至 **claim timeout** （默认 2 分钟），然后因超时而失败。在依赖 Bash 步骤之前，请在 **运行手册 → Runner** 下添加一个代理。
 
 > [!TIP]
 > 不要把密码和令牌写进脚本。把它们存为机密 [Runbook 变量](/docs/runbooks/variables)，并在值应出现的位置写 `{{global.variables.NAME}}`：Runner 收到的脚本已填入值，而步骤输出中该位置显示为 `[REDACTED]`。

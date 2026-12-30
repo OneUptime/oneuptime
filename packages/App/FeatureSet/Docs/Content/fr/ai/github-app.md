@@ -179,7 +179,7 @@ Une exécution de ce type est déjà active sur cette issue ou cette pull reques
 :::
 
 :::details Elle a accusé réception, puis s'est tue longtemps
-Vérifiez que le Runner que le dépôt choisit est en ligne sous **Runbooks → Agents de runbook**. Un dépôt qui n'en choisit aucun travaille sur un Runner global, et ses paramètres dans Code indiquent si l'un d'eux est connecté. Sans Runner en ligne, l'exécution échoue au bout de 30 minutes et le fil en est informé.
+Vérifiez que le Runner que le dépôt choisit est en ligne sous **Runbooks → Runners**. Un dépôt qui n'en choisit aucun travaille sur un Runner global, et ses paramètres dans Code indiquent si l'un d'eux est connecté. Sans Runner en ligne, l'exécution échoue au bout de 30 minutes et le fil en est informé.
 :::
 
 :::details Elle dit que la pull request vient d'un fork
@@ -191,5 +191,5 @@ Une révision a besoin d'une branche dans ce dépôt. Demandez plutôt une relec
 :::cards
 - [Code](/docs/ai/ai-agent): Le même agent, sollicité dans un dépôt ou lancé depuis une exception, une trace ou une investigation.
 - [Intégration GitHub](/docs/self-hosted/github-integration): Créez et configurez la GitHub App sur une instance auto-hébergée.
-- [Agents de runbook](/docs/runbooks/agents): Le worker qui mène chaque exécution.
+- [Runners](/docs/runbooks/agents): Le worker qui mène chaque exécution.
 :::

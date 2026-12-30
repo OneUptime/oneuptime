@@ -53,7 +53,7 @@ Met Runners lopen die stappen op een host die u beheert, en bepaalt u wat die ho
 
 ## Globale Runners
 
-Globale Runners zijn de Runners die OneUptime voor elk project draait. Een JavaScript-stap die geen eigen Runner kiest, loopt op een daarvan, tenzij het project een [standaard-Runner](#de-standaard-runner-van-het-project) heeft, zodat u hem kunt schrijven voordat u iets installeert. **Runbooks → Runbook-agenten** toont ze onder **Globale Runners**, boven uw eigen Runners, en de vervolgkeuzelijst **Runner** van een JavaScript-stap biedt **Globale Runner** als eerste aan, of direct na de standaard-Runner van het project. De vervolgkeuzelijst van een Bash-, SSH- of kubectl-stap toont hem als laatste, grijs, met **Voert alleen JavaScript-stappen uit.** Die stappen lopen op een eigen Runner, binnen uw netwerk, nooit op een Runner die alle projecten delen.
+Globale Runners zijn de Runners die OneUptime voor elk project draait. Een JavaScript-stap die geen eigen Runner kiest, loopt op een daarvan, tenzij het project een [standaard-Runner](#de-standaard-runner-van-het-project) heeft, zodat u hem kunt schrijven voordat u iets installeert. **Runbooks → Runners** toont ze onder **Globale Runners**, boven uw eigen Runners, en de vervolgkeuzelijst **Runner** van een JavaScript-stap biedt **Globale Runner** als eerste aan, of direct na de standaard-Runner van het project. De vervolgkeuzelijst van een Bash-, SSH- of kubectl-stap toont hem als laatste, grijs, met **Voert alleen JavaScript-stappen uit.** Die stappen lopen op een eigen Runner, binnen uw netwerk, nooit op een Runner die alle projecten delen.
 
 | | Globale Runner | Uw eigen Runner |
 | --- | --- | --- |
@@ -77,7 +77,7 @@ Een globale Runner die ouder is dan 14.0.94, of die is gestart met `ONEUPTIME_RU
 
 Een hoofdbeheerder kan een globale Runner helemaal weghouden van codecorrecties: de schakelaar **Voert AI-codecorrecties uit**, onder **Meer velden** op de pagina **Globale Runners** in het beheerdashboard, staat standaard aan. Uit geeft OneUptime die Runner geen codecorrectie en geen token van een repository, zodat hij alleen JavaScript-stappen uitvoert. Op OneUptime Cloud werken globale Runners alleen in GitHub- en GitLab-repositories, met het token dat voor elke correctie wordt gemaakt: een Forgejo-, Gitea- of Git-repository wordt bereikt met het eigen token van zijn verbinding, dus zijn codecorrecties draaien op een van je eigen Runners, en die van een GitLab-repository ook wanneer GitLab OneUptime dat token niet laat maken. GitLab maakt er alleen een voor het token van iemand met de rol Maintainer en de scope `api`, op zelfbeheerd GitLab of GitLab.com Premium of Ultimate. Een zelf-gehoste installatie die meerdere tenants bedient wier code gescheiden moet blijven, kan dezelfde regel inschakelen met `GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY=true`; een installatie met één tenant blijft ongewijzigd.
 
-Kies een van uw eigen Runners voor een stap die uw netwerk moet bereiken, of om de stap op hosts te houden die u beheert. Om elke stap op uw eigen Runners te houden, zet u **Globale Runners gebruiken** uit onderaan **Runbooks → Runbook-agenten**. Een JavaScript-stap die geen Runner kiest, loopt dan op de standaard-Runner van het project of mislukt, als er geen is ingesteld, met een melding, totdat hij een van uw Runners kiest; een stap die een van uw Runners kiest, houdt die in elk geval. Een code-repository die in zijn instellingen in Code geen Runner kiest, werkt ook op de standaard-Runner van het project of, als er geen is ingesteld, op een globale Runner, en heeft een van uw Runners nodig zolang de schakelaar uit staat; zie [Code](/docs/ai/ai-agent#de-runner-van-de-repository-kiezen).
+Kies een van uw eigen Runners voor een stap die uw netwerk moet bereiken, of om de stap op hosts te houden die u beheert. Om elke stap op uw eigen Runners te houden, zet u **Globale Runners gebruiken** uit onderaan **Runbooks → Runners**. Een JavaScript-stap die geen Runner kiest, loopt dan op de standaard-Runner van het project of mislukt, als er geen is ingesteld, met een melding, totdat hij een van uw Runners kiest; een stap die een van uw Runners kiest, houdt die in elk geval. Een code-repository die in zijn instellingen in Code geen Runner kiest, werkt ook op de standaard-Runner van het project of, als er geen is ingesteld, op een globale Runner, en heeft een van uw Runners nodig zolang de schakelaar uit staat; zie [Code](/docs/ai/ai-agent#de-runner-van-de-repository-kiezen).
 
 ### Waar globale Runners vandaan komen
 
@@ -85,7 +85,7 @@ Op OneUptime Cloud draait OneUptime ze. Een zelf gehoste installatie draait stan
 
 Een hoofdbeheerder kan er meer toevoegen, om stappen en codecorrecties vanaf andere hosts uit te voeren: open in het beheerdashboard **Instellingen** en daarna **Globale Runners**, maak er een aan en voer de opdracht die zijn **ID en sleutel tonen** geeft uit op een host die het internet bereikt. Houd de standaardinstellingen van die container aan: een container die met `no-new-privileges` of zonder de capabilities `SETUID` en `SETGID` wordt gestart, kan niet elke stap als een eigen gebruiker uitvoeren, dus zijn stappen lopen als de eigen gebruiker van de Runner, nog steeds elk in een eigen proces, en zijn log zegt dat.
 
-Om de meegeleverde uit te zetten, stelt u `GLOBAL_RUNNER_REPLICAS=0` in de `config.env` van Docker Compose in, of `globalRunner.enabled` op `false` in de Helm-chart. Zonder enige globale Runner toont **Runbooks → Runbook-agenten** alleen uw eigen Runners, en kiezen elke JavaScript-stap en elke coderepository een daarvan.
+Om de meegeleverde uit te zetten, stelt u `GLOBAL_RUNNER_REPLICAS=0` in de `config.env` van Docker Compose in, of `globalRunner.enabled` op `false` in de Helm-chart. Zonder enige globale Runner toont **Runbooks → Runners** alleen uw eigen Runners, en kiezen elke JavaScript-stap en elke coderepository een daarvan.
 
 ### Wanneer een globale Runner geen heartbeats meer stuurt
 
@@ -110,7 +110,7 @@ De pagina **Globale Runners** toont onder de status van elke Runner ook zijn ver
 
 ### 1. Het agentrecord maken
 
-Ga naar **Runbooks → Runbook-agenten** en maak een nieuwe agent. Klik op **Runner aanmaken** en vul de velden in, allemaal op één pagina:
+Ga naar **Runbooks → Runners** en maak een nieuwe agent. Klik op **Runner aanmaken** en vul de velden in, allemaal op één pagina:
 
 | Veld | Waar | Opmerkingen |
 | --- | --- | --- |
@@ -123,9 +123,9 @@ Een Runner neemt een wijziging van zijn mogelijkheden over bij zijn volgende hea
 
 ### 2. De installatieopdracht kopiëren
 
-Klik in de rij van de Runner op **Installatie-instructies weergeven**. Het dialoogvenster **Configuratie van runbook-agent** toont een `docker run`-opdracht met het ID en de sleutel van deze Runner al ingevuld. Dezelfde opdracht staat op de eigen pagina van de Runner, onder **Installatie-instructies**.
+Klik in de rij van de Runner op **Installatie-instructies weergeven**. Het dialoogvenster **Configuratie van Runner** toont een `docker run`-opdracht met het ID en de sleutel van deze Runner al ingevuld. Dezelfde opdracht staat op de eigen pagina van de Runner, onder **Installatie-instructies**.
 
-Alleen een Projecteigenaar, Projectbeheerder of Runbookbeheerder kan de sleutel lezen. Anderen zien "U hebt geen toestemming om de sleutel van deze runbook-agent te bekijken" in plaats van de opdracht.
+Alleen een Projecteigenaar, Projectbeheerder of Runbookbeheerder kan de sleutel lezen. Anderen zien "U hebt geen toestemming om de sleutel van deze Runner te bekijken" in plaats van de opdracht.
 
 ### 3. Hem draaien op een host in uw infrastructuur
 
@@ -154,11 +154,11 @@ ONEUPTIME_URL=https://oneuptime.yourdomain.com \
 
 ### 4. Controleren dat de agent verbonden is
 
-Ga terug naar **Runbooks → Runbook-agenten**. Binnen een minuut na het starten van de container moet de **Status** van de Runner **Verbonden** tonen, met een recente **Laatst gezien**. Op de eigen pagina van de Runner toont de kaart **Status van runbook-agent** zijn **Versie van runbook-agent** en **Host**. Blijft hij op **Nooit verbonden** of **Verbinding verbroken** staan, zie dan [Problemen oplossen](#problemen-oplossen).
+Ga terug naar **Runbooks → Runners**. Binnen een minuut na het starten van de container moet de **Status** van de Runner **Verbonden** tonen, met een recente **Laatst gezien**. Op de eigen pagina van de Runner toont de kaart **Status van Runner** zijn **Versie van Runner** en **Host**. Blijft hij op **Nooit verbonden** of **Verbinding verbroken** staan, zie dan [Problemen oplossen](#problemen-oplossen).
 
 ### 5. De agent bijwerken
 
-Draait een agent een oudere versie dan uw OneUptime, dan verschijnt op zijn pagina een waarschuwingsteken naast zijn **Versie van runbook-agent**. Kies het om te zien hoe u bijwerkt: haal de nieuwe image op en verwijder de container, en voer dan de installatieopdracht uit stap 2 opnieuw uit. Een agent die de Kubernetes-agentchart installeerde, wordt in plaats daarvan met de chart bijgewerkt.
+Draait een agent een oudere versie dan uw OneUptime, dan verschijnt op zijn pagina een waarschuwingsteken naast zijn **Versie van Runner**. Kies het om te zien hoe u bijwerkt: haal de nieuwe image op en verwijder de container, en voer dan de installatieopdracht uit stap 2 opnieuw uit. Een agent die de Kubernetes-agentchart installeerde, wordt in plaats daarvan met de chart bijgewerkt.
 
 ```bash
 docker pull oneuptime/runner:{{RUNNER_IMAGE_TAG}}
@@ -189,7 +189,7 @@ Meer dan één Runner nodig? Maak ze en richt elke stap op de juiste. Voor redun
 
 Een project kan een van zijn eigen Runners zijn standaard maken, zoals het een Twilio-configuratie zijn standaard maakt. Elke runbookstap die geen Runner kiest, loopt dan daarop: Bash-, SSH- en kubectl-stappen, en JavaScript-stappen, die anders op een globale Runner zouden lopen. Hetzelfde geldt voor AI in elke code-repository die in zijn instellingen in Code geen Runner kiest.
 
-Om een Runner de standaard te maken, gaat u naar **Runbooks → Runbook-agenten**, opent u het menu **⋯** in de rij van de Runner, klikt u op **Instellen als projectstandaard** en bevestigt u met **Projectstandaard maken**. Of open de Runner en zet op zijn kaart **Projectstandaard** de schakelaar **Als projectstandaard gebruiken** aan. De lijst markeert de standaard met **Projectstandaard**, naast zijn naam, en de vervolgkeuzelijst **Runner** van een stap doet dat ook, bij de eerste keuze. Een project heeft één standaard-Runner: een andere Runner de standaard maken vervangt hem. **Niet meer als projectstandaard gebruiken**, in hetzelfde menu, of de schakelaar op de pagina van de Runner, stopt het gebruik ervan.
+Om een Runner de standaard te maken, gaat u naar **Runbooks → Runners**, opent u het menu **⋯** in de rij van de Runner, klikt u op **Instellen als projectstandaard** en bevestigt u met **Projectstandaard maken**. Of open de Runner en zet op zijn kaart **Projectstandaard** de schakelaar **Als projectstandaard gebruiken** aan. De lijst markeert de standaard met **Projectstandaard**, naast zijn naam, en de vervolgkeuzelijst **Runner** van een stap doet dat ook, bij de eerste keuze. Een project heeft één standaard-Runner: een andere Runner de standaard maken vervangt hem. **Niet meer als projectstandaard gebruiken**, in hetzelfde menu, of de schakelaar op de pagina van de Runner, stopt het gebruik ervan.
 
 Waar een stap loopt die geen Runner kiest:
 
@@ -256,7 +256,7 @@ Het enige wat dit u niet kan vertellen, is hoe ver een script kwam voordat de Wo
 
 ### Geen agent online
 
-Is de gekozen Runner offline wanneer de stap loopt, dan wacht de taak als `Pending` tot de claim timeout verstrijkt, en mislukt de stap vervolgens met "No runbook agent picked up this step before the wait window expired." Op de pagina **Runbook-agenten** controleert u de dekking voordat u een runbook in een echte situatie uitvoert. Een stap op een globale Runner mislukt in plaats daarvan met "No global Runner picked up this step before the wait window expired."
+Is de gekozen Runner offline wanneer de stap loopt, dan wacht de taak als `Pending` tot de claim timeout verstrijkt, en mislukt de stap vervolgens met "No runbook agent picked up this step before the wait window expired." Op de pagina **Runners** controleert u de dekking voordat u een runbook in een echte situatie uitvoert. Een stap op een globale Runner mislukt in plaats daarvan met "No global Runner picked up this step before the wait window expired."
 
 Zodat u ervan hoort voordat een runbook erop stuit, krijgen de eigenaren van een Runner, die op zijn pagina staan, één keer bericht wanneer hij offline gaat, na 5 minuten zonder heartbeat, en één keer wanneer hij terug is. Een Runner zonder eigenaren waarschuwt de Projecteigenaren. Ieder kiest hoe hij het hoort met **Status van Runner gewijzigd**, onder **Gebruikersinstellingen → Meldingsinstellingen**: het staat standaard aan per e-mail.
 
@@ -296,7 +296,7 @@ Lekt een sleutel uit, stel hem dan opnieuw in. De oude sleutel werkt meteen niet
 :::steps
 ### De sleutel opnieuw instellen
 
-Open de Runner via **Runbooks → Runbook-agenten**, klik op **Runbook-agentsleutel opnieuw instellen** en bevestig. De Runner maakt geen verbinding meer tot hij de nieuwe sleutel heeft.
+Open de Runner via **Runbooks → Runners**, klik op **Runner-sleutel opnieuw instellen** en bevestig. De Runner maakt geen verbinding meer tot hij de nieuwe sleutel heeft.
 
 ### De container met de nieuwe sleutel draaien
 
@@ -308,7 +308,7 @@ docker rm -f oneuptime-runner
 
 ### Controleren dat hij opnieuw verbindt
 
-Onder **Runbooks → Runbook-agenten** springt de **Status** van de Runner binnen een minuut terug naar **Verbonden**.
+Onder **Runbooks → Runners** springt de **Status** van de Runner binnen een minuut terug naar **Verbonden**.
 :::
 
 ## Machtigingen

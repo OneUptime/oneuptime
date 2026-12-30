@@ -306,7 +306,7 @@ GLOBAL_LLM_PROVIDER_MODEL_NAME=llama3.1
 | **全局 Runner** | 编写更改并打开拉取请求，但不构建也不测试它：由你的存储库自己的 CI 检查这次更改。 |
 | 你的某个 Runner | 还会在你掌控的主机上，按存储库的 `AGENTS.md` 所说的方式构建并测试这次更改。 |
 
-只有存储库工作所在的 Runner 才会收到它的任务和它的令牌。每个任务的拉取请求由 OneUptime 自己打开，因此 Runner 为 GitHub 存储库获得的令牌只能访问并推送到那一个存储库，不能打开拉取请求；在 GitLab 允许 OneUptime 创建的情况下，它为 GitLab 存储库获得的令牌是为该任务创建的项目访问令牌：只能访问那一个项目，只能推送而不能调用任何 API，最迟于 UTC 次日结束时自动过期，并在任务结束时被撤销。Forgejo、Gitea 或 Git 存储库的令牌是其连接自己的令牌。在 **运行手册 → Runbook 代理** 下关闭 **使用全局 Runner** 的项目中，每个存储库都需要项目自己的某个 Runner：存储库选择的 Runner，或项目的默认 Runner。Runner 的页面会列出在它上面工作的存储库。
+只有存储库工作所在的 Runner 才会收到它的任务和它的令牌。每个任务的拉取请求由 OneUptime 自己打开，因此 Runner 为 GitHub 存储库获得的令牌只能访问并推送到那一个存储库，不能打开拉取请求；在 GitLab 允许 OneUptime 创建的情况下，它为 GitLab 存储库获得的令牌是为该任务创建的项目访问令牌：只能访问那一个项目，只能推送而不能调用任何 API，最迟于 UTC 次日结束时自动过期，并在任务结束时被撤销。Forgejo、Gitea 或 Git 存储库的令牌是其连接自己的令牌。在 **运行手册 → Runner** 下关闭 **使用全局 Runner** 的项目中，每个存储库都需要项目自己的某个 Runner：存储库选择的 Runner，或项目的默认 Runner。Runner 的页面会列出在它上面工作的存储库。
 
 ### 运行你自己的 Runner
 
@@ -315,7 +315,7 @@ GLOBAL_LLM_PROVIDER_MODEL_NAME=llama3.1
 :::steps
 ### 创建 Runner
 
-在 **运行手册 → Runbook 代理** 下创建一个 Runner，然后点击它所在行的 **显示设置说明**。该命令中嵌有 Runner 的密钥，只有项目所有者、项目管理员或运行手册管理员可以读取。它看起来像这样：
+在 **运行手册 → Runner** 下创建一个 Runner，然后点击它所在行的 **显示设置说明**。该命令中嵌有 Runner 的密钥，只有项目所有者、项目管理员或运行手册管理员可以读取。它看起来像这样：
 
 ```bash
 docker run --name oneuptime-runner --restart unless-stopped \
@@ -331,7 +331,7 @@ docker run --name oneuptime-runner --restart unless-stopped \
 
 ### 检查它是否已连接
 
-一两分钟内，Runner 会在 **运行手册 → Runbook 代理** 页面上显示为已连接。如果没有，请查看容器的日志（`docker logs oneuptime-runner`），找出凭据或网络错误。
+一两分钟内，Runner 会在 **运行手册 → Runner** 页面上显示为已连接。如果没有，请查看容器的日志（`docker logs oneuptime-runner`），找出凭据或网络错误。
 :::
 
 任何运行容器的方式都可以（Docker Compose、Kubernetes 等），只要它有这些变量，并且能通过 HTTPS 访问你的 OneUptime 实例：
@@ -393,5 +393,5 @@ heartbeat 沉默超过 12 分钟的运行，如果什么都没有推送、任务
 :::cards
 - [GitHub App](/docs/ai/github-app): 直接在 GitHub 中请求更改、修订或审查。
 - [AI SRE](/docs/ai/ai-sre): 修复任务可以把其分析变成拉取请求的调查。
-- [Runbook 代理](/docs/runbooks/agents): 执行每次修复运行的 worker。
+- [Runner](/docs/runbooks/agents): 执行每次修复运行的 worker。
 :::

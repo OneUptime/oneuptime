@@ -204,7 +204,7 @@ OneUptime의 서비스들이 서로에게 제시하는 클러스터 키입니다
 
 ### 프로브 키와 Runner 키
 
-함께 제공되는 글로벌 프로브와 Runner는 `GLOBAL_PROBE_1_KEY`, `GLOBAL_PROBE_2_KEY`, `GLOBAL_RUNNER_KEY`를 제시하고, 시작할 때마다 이 키로 다시 등록합니다. `config.env`에 새 값을 설정하고 `npm start`를 실행하면 모니터링이 끊기지 않고 바뀝니다. 프로젝트에 추가한 프로브나 Runner에는 OneUptime이 만든 키가 있습니다. 프로브 페이지의 **프로브 키 재설정** 버튼이나 Runner 페이지의 **런북 에이전트 키 재설정** 버튼으로 새 키를 만든 다음, 그 키를 프로브나 Runner에 넘겨주세요. `ENCRYPTION_SECRET`을 교체해도 이 키들은 모두 계속 작동합니다.
+함께 제공되는 글로벌 프로브와 Runner는 `GLOBAL_PROBE_1_KEY`, `GLOBAL_PROBE_2_KEY`, `GLOBAL_RUNNER_KEY`를 제시하고, 시작할 때마다 이 키로 다시 등록합니다. `config.env`에 새 값을 설정하고 `npm start`를 실행하면 모니터링이 끊기지 않고 바뀝니다. 프로젝트에 추가한 프로브나 Runner에는 OneUptime이 만든 키가 있습니다. 프로브 페이지의 **프로브 키 재설정** 버튼이나 Runner 페이지의 **Runner 키 재설정** 버튼으로 새 키를 만든 다음, 그 키를 프로브나 Runner에 넘겨주세요. `ENCRYPTION_SECRET`을 교체해도 이 키들은 모두 계속 작동합니다.
 
 ### 데이터 저장소 비밀번호
 

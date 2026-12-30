@@ -393,5 +393,5 @@ OneUptime、Runner、モデル (たとえば Ollama) をすべて自分でホス
 :::cards
 - [GitHub App](/docs/ai/github-app): GitHub 上から直接、変更、修正、レビューを依頼します。
 - [AI SRE](/docs/ai/ai-sre): 修正タスクがその分析をプルリクエストに変えられる調査です。
-- [Runbook エージェント](/docs/runbooks/agents): すべての修正の実行を担うワーカーです。
+- [Runner](/docs/runbooks/agents): すべての修正の実行を担うワーカーです。
 :::

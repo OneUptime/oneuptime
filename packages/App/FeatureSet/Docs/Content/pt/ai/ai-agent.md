@@ -306,7 +306,7 @@ Cada repositório escolhe o Runner em que a IA trabalha nele: na página **Confi
 | **Runner global** | Escreve a mudança e abre o pull request sem compilá-la nem testá-la: a CI do seu repositório verifica a mudança. |
 | Um dos seus Runners | Também compila e testa a mudança como diz o `AGENTS.md` do repositório, em um host que você controla. |
 
-Só o Runner em que um repositório trabalha recebe as tarefas dele e um token para ele. O OneUptime abre ele mesmo o pull request de cada tarefa, por isso o token que um Runner recebe para um repositório do GitHub alcança só esse repositório e envia para ele, mas não abre nenhum pull request, e o que recebe para um repositório do GitLab, onde o GitLab deixa o OneUptime criá-lo, é um token de acesso de projeto criado para essa tarefa: alcança só esse projeto, envia e não chama nenhuma API, expira sozinho o mais tardar no fim do dia seguinte em UTC e é revogado quando a tarefa termina. O token de um repositório do Forgejo, Gitea ou Git é o da própria conexão. Em um projeto que desativa **Usar Runners globais** em **Runbooks → Agentes de runbook**, cada repositório precisa de um dos Runners do próprio projeto: o que ele escolhe, ou o Runner padrão do projeto. A página de um Runner lista os repositórios que trabalham nele.
+Só o Runner em que um repositório trabalha recebe as tarefas dele e um token para ele. O OneUptime abre ele mesmo o pull request de cada tarefa, por isso o token que um Runner recebe para um repositório do GitHub alcança só esse repositório e envia para ele, mas não abre nenhum pull request, e o que recebe para um repositório do GitLab, onde o GitLab deixa o OneUptime criá-lo, é um token de acesso de projeto criado para essa tarefa: alcança só esse projeto, envia e não chama nenhuma API, expira sozinho o mais tardar no fim do dia seguinte em UTC e é revogado quando a tarefa termina. O token de um repositório do Forgejo, Gitea ou Git é o da própria conexão. Em um projeto que desativa **Usar Runners globais** em **Runbooks → Runners**, cada repositório precisa de um dos Runners do próprio projeto: o que ele escolhe, ou o Runner padrão do projeto. A página de um Runner lista os repositórios que trabalham nele.
 
 ### Execute um Runner próprio
 
@@ -315,7 +315,7 @@ Para executar um Runner em outro lugar, por exemplo em uma máquina perto dos se
 :::steps
 ### Crie o Runner
 
-Crie um Runner em **Runbooks → Agentes de runbook** e clique em **Mostrar instruções de configuração** na linha dele. O comando inclui a chave secreta do Runner, que só um Proprietário do projeto, Administrador do projeto ou Administrador de runbooks pode ler. Ele se parece com isto:
+Crie um Runner em **Runbooks → Runners** e clique em **Mostrar instruções de configuração** na linha dele. O comando inclui a chave secreta do Runner, que só um Proprietário do projeto, Administrador do projeto ou Administrador de runbooks pode ler. Ele se parece com isto:
 
 ```bash
 docker run --name oneuptime-runner --restart unless-stopped \
@@ -331,7 +331,7 @@ Na página **Configurações** do repositório em Código, abra **Mais configura
 
 ### Verifique se ele se conecta
 
-O Runner aparece como conectado na página **Runbooks → Agentes de runbook** em um ou dois minutos. Se não aparecer, leia o log do contêiner (`docker logs oneuptime-runner`) em busca de um erro de credenciais ou de rede.
+O Runner aparece como conectado na página **Runbooks → Runners** em um ou dois minutos. Se não aparecer, leia o log do contêiner (`docker logs oneuptime-runner`) em busca de um erro de credenciais ou de rede.
 :::
 
 Qualquer forma de executar o contêiner funciona (Docker Compose, Kubernetes e assim por diante), desde que ele tenha estas variáveis e consiga alcançar a sua instância do OneUptime por HTTPS:
@@ -393,5 +393,5 @@ Hospede você mesmo o OneUptime, o Runner e o modelo (com o Ollama, por exemplo)
 :::cards
 - [GitHub App](/docs/ai/github-app): Peça uma alteração, uma revisão ou uma avaliação pelo próprio GitHub.
 - [AI SRE](/docs/ai/ai-sre): As investigações cujas análises as tarefas de correção podem transformar em pull requests.
-- [Agentes de runbook](/docs/runbooks/agents): O worker que realiza cada execução de correção.
+- [Runners](/docs/runbooks/agents): O worker que realiza cada execução de correção.
 :::

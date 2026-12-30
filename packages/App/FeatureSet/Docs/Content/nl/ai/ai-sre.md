@@ -143,7 +143,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 
 **Verbinding testen**, in het menu **⋯** naast de status van de agent op de pagina van de AI-agent, voert `kubectl version` en `kubectl auth can-i --list` via de agent uit en toont de resultaten: wat hij kan bereiken en wat hij mag doen. Zegt de pagina dat de agent niet verbonden is, lees dan zijn log met `kubectl logs -n oneuptime-agent -l component=ai-agent --tail=100`. Een sleutel met een **Vastgezette servicenaam** kan de agent niet registreren: geef de chart een sleutel zonder. Weigert de server een registratie, dan zegt het log of de weigering vanzelf verdwijnt (een eerdere agent-pod die zich nog meldt, of de oude Runner in het cluster die tijdens een upgrade nog aan het afsluiten is) of wat je moet wijzigen. **Agent resetten**, in hetzelfde menu, laat de server de sleutel van de agent vergeten zodra je bevestigt; de pod maakt binnen enkele minuten vanzelf weer verbinding.
 
-De Kubernetes-AI-agent is geen Runner en verschijnt nooit onder Runbooks → Runbook-agenten. Hij gebruikt alleen zijn eigen ServiceAccount, dus OneUptime geeft hem nooit inloggegevens, hij wordt nooit gebruikt als Bash/SSH-host voor runbooks en hij wordt nooit geaccepteerd als opdracht-Runner van een AI-regel.
+De Kubernetes-AI-agent is geen Runner en verschijnt nooit onder Runbooks → Runners. Hij gebruikt alleen zijn eigen ServiceAccount, dus OneUptime geeft hem nooit inloggegevens, hij wordt nooit gebruikt als Bash/SSH-host voor runbooks en hij wordt nooit geaccepteerd als opdracht-Runner van een AI-regel.
 
 ### Wat AI mag doen: ingesteld door de agent
 

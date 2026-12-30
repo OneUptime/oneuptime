@@ -144,7 +144,7 @@ El mensaje empieza por "This step names variables it cannot use, so it was not r
 :::
 
 :::details Un paso falló porque ningún agente de runbook lo tomó
-El mensaje dice "No runbook agent picked up this step before the wait window expired." El Runner del paso no reclamó el trabajo dentro de su tiempo de espera de reclamación. Comprueba en **Runbooks → Agentes de runbook** que el Runner está **Conectado** y que **Ejecuta runbooks** está activado. Consulta [Agentes de runbook](/docs/runbooks/agents#solución-de-problemas). Un paso en un Runner global dice en cambio "No global Runner picked up this step before the wait window expired.": vuelve a ejecutar el runbook, sube el tiempo de espera de reclamación del paso o elige uno de tus propios Runners.
+El mensaje dice "No runbook agent picked up this step before the wait window expired." El Runner del paso no reclamó el trabajo dentro de su tiempo de espera de reclamación. Comprueba en **Runbooks → Runners** que el Runner está **Conectado** y que **Ejecuta runbooks** está activado. Consulta [Agentes de runbook](/docs/runbooks/agents#solución-de-problemas). Un paso en un Runner global dice en cambio "No global Runner picked up this step before the wait window expired.": vuelve a ejecutar el runbook, sube el tiempo de espera de reclamación del paso o elige uno de tus propios Runners.
 :::
 
 :::details La ejecución lleva horas esperando

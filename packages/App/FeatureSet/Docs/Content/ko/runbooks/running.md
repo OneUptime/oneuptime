@@ -144,7 +144,7 @@ Runbook의 **설정** 페이지에서 **이 런북 실행** 스위치가 꺼져 
 :::
 
 :::details 어떤 Runbook 에이전트도 가져가지 않아서 단계가 실패함
-메시지는 "No runbook agent picked up this step before the wait window expired."입니다. 단계의 Runner가 claim timeout 안에 작업을 가져가지 않았습니다. **런북 → Runbook 에이전트**에서 Runner가 **연결됨**이고 **런북 실행**이 켜져 있는지 확인하세요. [Runbook 에이전트](/docs/runbooks/agents#문제-해결)를 참조하세요. 글로벌 Runner의 단계는 대신 "No global Runner picked up this step before the wait window expired."라고 알립니다. Runbook을 다시 실행하거나, 단계의 claim timeout을 늘리거나, 내 Runner 중 하나를 고르세요.
+메시지는 "No runbook agent picked up this step before the wait window expired."입니다. 단계의 Runner가 claim timeout 안에 작업을 가져가지 않았습니다. **런북 → Runner**에서 Runner가 **연결됨**이고 **런북 실행**이 켜져 있는지 확인하세요. [Runbook 에이전트](/docs/runbooks/agents#문제-해결)를 참조하세요. 글로벌 Runner의 단계는 대신 "No global Runner picked up this step before the wait window expired."라고 알립니다. Runbook을 다시 실행하거나, 단계의 claim timeout을 늘리거나, 내 Runner 중 하나를 고르세요.
 :::
 
 :::details 실행이 몇 시간째 기다리고 있음

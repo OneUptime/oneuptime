@@ -648,7 +648,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 - **原样再次保存机密不会改变任何内容。** 监视器机密、工作流变量、运行手册机密或凭据、LLM 提供商的 API 密钥、OIDC 客户端密钥，以及 OneUptime 加密存储的其他值，每次保存都会重新加密，因此原样回传其中之一的保存看起来像是一次更改：它会运行记录的 **On Update** 工作流，把记录发送到打开的仪表板，并在审计日志中添加一个条目。原样写回的值现在视为未更改；新值仍会做这三件事，并且仍以加密方式存储。
 - **在 OneUptime Cloud 上，API 密钥在低于其套餐时停止工作，SCIM 只会移除人员。** 项目的 API 密钥需要 **Growth**，其 SCIM 连接（项目及其状态页的连接）需要 **Scale**。到目前为止，试用期结束或项目转到较低套餐后它们仍会继续工作。现在，使用项目的某个 API 密钥发出的每个请求——REST API、Terraform、CLI、使用 API 密钥连接的 MCP 客户端——都会以 `402` 和一条说明所需套餐的消息被拒绝，而每个会添加或更改人员或组的 SCIM 请求都会以 SCIM 错误格式的 `402` 被拒绝。SCIM 在每个套餐上仍会停用、删除和移除人员，因此离开的人仍会失去访问权限。不会删除任何内容：一旦项目回到该套餐，它们会在一分钟内按原样完全恢复工作。套餐变更使它们停止时，项目的所有者会收到一封电子邮件，而已经低于这些套餐的项目的所有者会在此次升级后收到一封电子邮件，说明哪些功能停止了以及如何重新启用。**项目设置** > **账单和发票** > **账单** 会说明较低套餐会停止或限制多少个。登录的人员、通过登录连接的 MCP 客户端、遥测接收密钥、探测器密钥和代理密钥不受影响，自托管安装（没有套餐）不会看到任何变化。请参阅 [低于其套餐的 API 密钥和 SCIM](/docs/api-reference/api-reference#低于其套餐时的-api-密钥和-scim)。
 - **以文本形式写入的开关就是被存储的开关，不改变任何内容的保存不会触发任何东西。** API、Terraform 和工作流可以用文本或数字发送开/关字段：`"true"`、`"yes"`、`"on"`、`"1"` 或 `1` 表示开，`"false"`、`"no"`、`"off"`、`"0"` 或 `0` 表示关。数据库一直把它们存储为开或关，但 OneUptime 自身读取的是文本：以 `"isVisibleOnStatusPage": "true"` 发送的维护事件会出现在其状态页上，但其图片仍为私有，因此在那里无法加载；以 `"isArchived": "false"` 发送的监视器保持未归档，却被标记了是谁在何时归档了它。现在，在 OneUptime 读取它们的每个地方，这些值都是数据库所存储的开或关。数据库无法存储的值，例如 `"maybe"`、`""` 或 `2`，会以 `400` 和一条指明字段的消息（`isEnabled must be true or false.`）被拒绝，而不是服务器错误；这也包括 SLO 消耗速率规则的警报和事件选项的 `""`，过去它会被当作默认值读取。用记录已有的值写回记录——以关闭发送的关闭开关、以 0 发送的 0 计数、顺序不同的相同标签——不再运行其 **On Update** 工作流，不再发送实时更新，也不再在审计日志中添加条目；真实更改的条目只列出更改了的字段。工作流的 **Fields to watch** 现在只感知更新所更改的字段，并感知这些字段的每次更改：监听某个开关的工作流在该开关被关闭时也会运行，而过去它会错过这一点。请参阅 [开关](/docs/api-reference/api-reference#开关)。
-- **Runner 已从项目设置移到运行手册。** Runner 现在位于 **运行手册 → Runbook 代理**（`…/runbooks/runners`），Runner 凭据位于 **运行手册 → Runbook 代理 → 凭据**（`…/runbooks/runner-credentials`），就在它们为之运行步骤的运行手册旁边。旧的 URL `…/settings/runners` 和 `…/settings/runner-credentials` 会重定向，因此书签仍然有效。其他一切不变：Runner 保留其 ID、密钥、能力和权限，并且仍然运行 AI 代码修复和 AI 补救命令。早于此版本的 Runner 镜像仍会在其日志消息中写"Project Settings > Runners"；请将其理解为运行手册 → Runbook 代理。
+- **Runner 已从项目设置移到运行手册。** Runner 现在位于 **运行手册 → Runner**（`…/runbooks/runners`），Runner 凭据位于 **运行手册 → Runner → 凭据**（`…/runbooks/runner-credentials`），就在它们为之运行步骤的运行手册旁边。旧的 URL `…/settings/runners` 和 `…/settings/runner-credentials` 会重定向，因此书签仍然有效。其他一切不变：Runner 保留其 ID、密钥、能力和权限，并且仍然运行 AI 代码修复和 AI 补救命令。早于此版本的 Runner 镜像仍会在其日志消息中写"Project Settings > Runners"；请将其理解为运行手册 → Runner。
 - **实时更新随打开它们的登录一起结束，并要求与每个请求相同的条件。** 打开的页面的实时更新——页眉中的计数、实时日志、AI 聊天——现在会在其登录结束时停止：登出、更改密码、被阻止，或 15 分钟的访问令牌过期时。在令牌过期前一分钟，页面会续订其登录并自行重新连接，因此其实时更新会继续；无法续订的登录会把用户带到登录页面，和以前一样。要求 SSO 的项目或实例只向通过 SSO 登录的页面提供实时更新，并让没有 SSO 登录的页面去用 SSO 登录，正如其请求早已做到的那样——包括启用该要求时已经打开的页面。某人的权限更改、被阻止或失去主管理员角色，会立即到达其打开的页面，而且是在每个应用服务器上，而不只是做出更改的那个服务器：每个应用服务器都会额外保持一个到 Valkey 的连接，订阅频道 `oneuptime:realtime:access-changes`。当该频道无法访问时，服务器会在 30 秒内追上权限变化，在一分钟内追上阻止，在访问令牌的 15 分钟内追上会话或新要求的 SSO 登录。请参阅 [用户、团队和权限](/docs/permissions/index)。
 - **关闭或删除项目的 SSO 提供商，会结束它所授予的登录。** 在要求 SSO 的地方，通过被关闭或删除的 SAML 或 OIDC 提供商登录的人员，必须在下一个请求时重新用 SSO 登录，他们打开的页面不再接收实时更新，他们用该登录连接的 MCP 客户端需要重新连接。重新开启该提供商不会恢复这些登录，而在升级时已经关闭的提供商视为在升级时关闭。新的证书或客户端密钥会让所有人保持登录。只要项目要求 SSO，在关闭"Require SSO to Sign In"之前，其最后一个提供商以及它所要求的提供商都无法关闭或删除；当整个服务器都要求 SSO 时，在另一个提供商开启之前，项目的最后一个提供商无法关闭或删除。请参阅 [SSO](/docs/identity/sso#关闭或删除提供商)。
 - **全局 SSO 提供商和状态页 SSO 提供商以同样的方式结束其登录，而开启"Require SSO to Sign In"需要一个提供商。** 关闭或删除全局 SAML 或 OIDC 提供商，会像项目的提供商那样结束它所授予的登录，重新开启也不会恢复这些登录；在升级时已经关闭的全局提供商视为在升级时关闭。对全局提供商或其关联项目的更改，如果会让要求 SSO 的项目（自己要求，或因为整个服务器要求）没有可用于登录的提供商，就会被拒绝，并指出这些项目。为项目或整个服务器开启"Require SSO to Sign In"，只要没有任何提供商能让人员在那里登录，就会被拒绝；消息会说明需要先配置什么。关闭或删除状态页的 SSO 或 OIDC 提供商，会让它登录的私有用户登出，要求 SSO 的状态页也不再保持以密码开始的会话。只通过 SSO 登录过的私有用户在升级后需要再登录一次。请参阅 [全局 SSO](/docs/identity/global-sso#关闭或删除提供商) 和 [状态页](/docs/status-pages/index#sso-和-oidc)。
@@ -714,7 +714,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 - **全局 Runner 负责 OneUptime AI 的代码修复，共享 Runner 已移除。** 内置的全局 Runner，以及主管理员添加的每个全局 Runner，现在都会在每个在 **全局 Runner** 上工作的代码存储库中工作：即在使用全局 Runner 的项目中，Code 里的 Runner 设置选择了它的存储库，或在没有默认 Runner 的项目中没有选择 Runner 的存储库。关闭了全局 Runner 的项目，以及选择了自己 Runner 的存储库，不受影响。在全局 Runner 上，修复从不运行存储库自己的设置、构建和测试命令，代码代理也没有运行命令的工具：修复会被写好并打开供审查，验证显示为跳过，与之前在共享 Runner 上一样。你自己的 Runner 仍会构建并测试修复：请参阅[运行你自己的 Runner](/docs/ai/ai-agent#运行你自己的-runner)。全局 Runner 只通过 HTTPS 访问互联网上的 Git 服务器；但在自托管的 OneUptime 上，它可以访问服务器本身可以访问的私有 Git 服务器。它仍然从不运行 Bash、SSH 或 kubectl 步骤、OneUptime AI 的命令，或需要凭据的步骤。全局 Runner 只为它接手的那个修复工作：只有在处理该修复期间，它才会获得该修复的详细信息及其存储库的令牌。在每个 Runner 上，修复为 GitHub 存储库获得的令牌现在只能访问那一个存储库，而不是 GitHub App 能访问的每个存储库，并且修复结束时 Runner 会撤销它。上面的说明称为内置 Runner 的那个独立的共享 Runner 已移除。Docker Compose 不再有 `runner` 服务，也不再使用 `ONEUPTIME_RUNNER_KEY`、`ONEUPTIME_RUNNER_PORT` 或 `ONEUPTIME_RUNNER_ONEUPTIME_URL`：`npm run update` 会删除旧容器（如果你手动运行 Compose，则由 `docker compose up -d --remove-orphans` 删除），你可以从 `config.env` 中删除这三行。Helm chart 不再有 `runner` 部署，并会忽略 `runner.*` 值；它的 schema 仍然接受这些值，以便旧的 values 文件继续可用：请从你的 values 中删除 `runner:`，并把 `runner.keda` 移到字段相同的 `globalRunner.keda`。仍以共享 Runner 方式启动（`ONEUPTIME_RUNNER_SHARED` 设为 `true`）的 Runner，现在会在日志中说明共享 Runner 已移除，然后停止运行：请把它从你的部署中删除。如果你设置了 `GLOBAL_RUNNER_REPLICAS=0` 或 `globalRunner.enabled: false`，现在这也会停止在 **全局 Runner** 上工作的存储库中的 AI 代码修复：请重新开启全局 Runner，或在 Code 中为这些存储库选择你自己的 Runner。管理员仪表板中位于 **设置 → 人工智能** 下的全局 AI 代理页面已移除：要管理全局 Runner，请依次打开 **设置** 、 **全局 Runner** 。用该页面上某个全局 AI 代理的 ID 和密钥启动的 Runner 不再接收工作，并会说明这一点：请改用全局 Runner 的 ID 和密钥启动它。项目在 12.0 之前创建的 AI 代理会照常工作。请参阅[全局 Runner](/docs/runbooks/agents#全局-runner)。
 - **探测器和 Runner 的错误密钥会被计数。** 一个地址在一刻钟内，针对同一个探测器、Runner 或 AI 代理最多只能发送十个不同的错误密钥，针对 `REGISTER_PROBE_KEY` 最多只能发送十个不同的错误值。超过之后，在这一刻钟结束前，它对该探测器、Runner 或代理的请求以及它的注册都会收到 `429`，即使密钥正确也一样。仍在发送重置前旧密钥的探测器或 Runner，无论调用多少次，都只算一个错误密钥，因此永远不会因此被拒绝。从私有网络地址（也就是内置探测器和 Runner 发起调用的地方）发送的密钥完全不计数，因此在它们旁边发送的任何内容都无法让它们被拒绝。
 - **每个安装都运行自己的全局 Runner。** Docker Compose 中新的 `global-runner` 服务，以及 Helm chart 中的 `globalRunner` 部署，会运行所有未选择自己 Runner 的项目的 JavaScript 步骤，每个步骤都在只能访问互联网的沙箱中运行。它持有自己的密钥 `GLOBAL_RUNNER_KEY`（`npm start` 和 `npm run update` 会为它设置随机值，chart 也会生成它），不持有服务器的任何其他东西。选择了 Runner 的步骤会保留它，而现有的 Runbook 密钥只有在你打开其 **全局 Runner 可以使用** 开关后才会交给它。要关闭它，请在 `config.env` 中设置 `GLOBAL_RUNNER_REPLICAS=0`，或在 chart 中将 `globalRunner.enabled` 设为 `false`。参见 [全局 Runner](/docs/runbooks/agents#全局-runner)。
-- **Runbook 机密和 Runbook 步骤使用的凭据已成为 Runbook 变量。** Runbook 像工作流一样拥有变量：每个 Runbook 都能使用的全局变量位于 **运行手册 → 设置 → 全局变量** ，Runbook 自己的变量位于其 **设置 → 变量** 。变量是普通值或机密，机密会被加密、无法读回，并在步骤输出中被隐藏。每个 Runbook 机密现在都是同名的机密全局变量，保留其值、Runner 和全局 Runner 开关（现在称为 **全局 Runner 可以使用** ），`{{runbookSecrets.NAME}}` 仍会读取它。SSH 步骤现在运行 bash 脚本并用机密变量登录，Kubernetes 步骤现在是 kubectl 步骤，使用 kubeconfig 变量运行由 kubectl 命令组成的脚本。每个已保存的步骤都已迁移到这种形式，其凭据保存的内容已复制到机密全局变量中，并且行为保持不变。凭据曾保留在 **运行手册 → Runbook 代理** 下的 **AI Access** 页面，供 OneUptime AI 自己的命令使用，迁移后的 Kubernetes 步骤也曾保留其凭据和操作，因此早于此版本的 Runner 仍像以前一样运行它，直到 [Runbook 凭据被移除](#runbook-凭据已移除)。新的 kubectl 步骤，以及脚本或 kubeconfig 被更改后的迁移步骤，需要此版本的 Runner：较旧的 Runner 会让这样的步骤失败并说明原因，因此请更新你的 Runner。参见 [Runbook 变量](/docs/runbooks/variables)。
+- **Runbook 机密和 Runbook 步骤使用的凭据已成为 Runbook 变量。** Runbook 像工作流一样拥有变量：每个 Runbook 都能使用的全局变量位于 **运行手册 → 设置 → 全局变量** ，Runbook 自己的变量位于其 **设置 → 变量** 。变量是普通值或机密，机密会被加密、无法读回，并在步骤输出中被隐藏。每个 Runbook 机密现在都是同名的机密全局变量，保留其值、Runner 和全局 Runner 开关（现在称为 **全局 Runner 可以使用** ），`{{runbookSecrets.NAME}}` 仍会读取它。SSH 步骤现在运行 bash 脚本并用机密变量登录，Kubernetes 步骤现在是 kubectl 步骤，使用 kubeconfig 变量运行由 kubectl 命令组成的脚本。每个已保存的步骤都已迁移到这种形式，其凭据保存的内容已复制到机密全局变量中，并且行为保持不变。凭据曾保留在 **运行手册 → Runner** 下的 **AI Access** 页面，供 OneUptime AI 自己的命令使用，迁移后的 Kubernetes 步骤也曾保留其凭据和操作，因此早于此版本的 Runner 仍像以前一样运行它，直到 [Runbook 凭据被移除](#runbook-凭据已移除)。新的 kubectl 步骤，以及脚本或 kubeconfig 被更改后的迁移步骤，需要此版本的 Runner：较旧的 Runner 会让这样的步骤失败并说明原因，因此请更新你的 Runner。参见 [Runbook 变量](/docs/runbooks/variables)。
 - **在更多部署中，访问者保留自己的地址。** OneUptime 按访问者连接时所用的地址来计算访问者，用于登录限制、其他按地址的限制以及 IP 允许列表。它的 ingress 现在除 IPv4 外也监听 IPv6，并且可以在 `docker-compose.override.yml` 中为 Docker Compose 的网络开启 IPv6（需要 Docker Engine 27 或更高版本），这样通过 IPv6 来的访问者会保留自己的地址，而不是 Docker 转交时所用的地址。如果入口是同一台服务器上你自己的反向代理，请只在 `127.0.0.1` 上发布 ingress（`ONEUPTIME_HTTP_PORT=127.0.0.1:8080`），让访问者只能通过代理访问 OneUptime。只要 ingress 仍在所有地址上发布，`npm start` 就会提示。使用 Helm 时，`nginx.service.externalTrafficPolicy: Local` 会让每个访问者的地址穿过会传递地址的负载均衡器后仍然保留；在未设置之前，`helm install` 和 `helm upgrade` 会提示这一点。**管理员仪表板 → OneUptime 健康状况** 会在多人从同一个私有网络地址登录时给出提示。在你设置其中某一项之前，网络和 Service 保持不变。nginx 以前对任何取值都会拒绝的 `NGINX_LISTEN_OPTIONS` 现在可以使用了。参见[访问者地址](/docs/installation/docker-compose#访问者地址)。
 - **代码存储库会选择自己的 Runner，Runner 不再有 AI 代码修复开关。** 存储库在代码中的设置会选择 AI 在其中工作所用的 Runner，没有选择的存储库在其项目使用全局 Runner 时在全局 Runner 上工作。升级会沿用每个项目的选择：它的存储库会选择它曾开启 **Runs AI Code Fixes** 的那个 Runner（最近一次有响应的那个），该开关随即移除。现在 Runner 只领取选择了它的存储库的代码工作，也只有它会获得这些存储库的令牌；没有被任何存储库选择的 Runner 不领取任何工作。参见 [选择存储库的 Runner](/docs/ai/ai-agent#选择存储库的-runner)。
 - **OneUptime AI 可以用任意运行手册修复，或只用规则允许的运行手册修复，规则会选择自己的 Runner。** 自动补救规则不再询问 **修复方式**：OneUptime AI 通过受影响集群或主机上的 AI 代理修复它所匹配的内容，可以运行项目中合适的运行手册（任意运行手册，或只运行规则在 **更多字段** 中指定的 **运行手册**），并在规则在那里选择的 **Runner** 上运行自有命令。没有规则时，OneUptime AI 也会为每个新事件或警报提出合适的运行手册，供您批准。以 **修复方式** 为 **运行手册** 保存的规则会继续在每次匹配时启动其运行手册（**每次都运行**）。Runner 不再有 **执行 AI 补救命令** 开关：为规则或为 Kubernetes 集群的 AI 访问选择 Runner，才能让 OneUptime AI 的命令在其上运行，选择持有 SSH 凭据的 Runner 需要读取运行手册凭据的权限。升级会让每条规则继续做它原来做的事：由 AI 编写命令且未指定 Runner 的规则，会指定其项目中它运行过的 Runner；如果只有一个，就选择那个 Runner。任何 Runner 的开关都不会改变，因此绑定到开关关闭的 Runner 的集群，会在其 AI 代理页面上请您重新选择该 Runner。参见 [哪些事件会被调查和修复](/docs/ai/ai-sre#哪些事件会被调查和修复)。
@@ -814,7 +814,7 @@ Kubernetes 集群或基础设施资源上的调查和修复，现在是 AI 代�
 
 ### Runbook 凭据已移除
 
-**运行手册 → Runbook 代理** 下的 **AI Access** 页面已删除，它保存的 Runbook 凭据也随之删除。OneUptime AI 自己的命令曾通过这些凭据经 SSH 访问服务器，或从集群外的 Runner 访问 Kubernetes 集群。主机和 Kubernetes 集群现在都有自己的 AI 代理，它们用自己的访问权限运行 OneUptime AI 的命令，而 Runbook 步骤使用 [Runbook 变量](/docs/runbooks/variables) 登录。
+**运行手册 → Runner** 下的 **AI Access** 页面已删除，它保存的 Runbook 凭据也随之删除。OneUptime AI 自己的命令曾通过这些凭据经 SSH 访问服务器，或从集群外的 Runner 访问 Kubernetes 集群。主机和 Kubernetes 集群现在都有自己的 AI 代理，它们用自己的访问权限运行 OneUptime AI 的命令，而 Runbook 步骤使用 [Runbook 变量](/docs/runbooks/variables) 登录。
 
 升级后的变化：
 
@@ -824,7 +824,7 @@ Kubernetes 集群或基础设施资源上的调查和修复，现在是 AI 代�
 - **四项 Runbook Credential 权限会被移除。** 每个拥有它们的团队、API 密钥和自定义角色都会失去这些权限，它们拥有的其他内容不变。
 - **API 和 Terraform。** `RunbookCredential` 和 Terraform 资源 `oneuptime_runbook_credential` 已移除，Kubernetes 集群的 `aiAccessCredentialId`（`ai_access_credential_id`）也已移除。为 Runbook 步骤指定 `credentialId` 的保存会被拒绝：请将该步骤写成使用变量登录的脚本。
 
-**AI Access** 页面的旧地址会打开 **运行手册 → Runbook 代理** 。
+**AI Access** 页面的旧地址会打开 **运行手册 → Runner** 。
 
 ### 启用 AI 是唯一的 AI 开关
 
@@ -1082,7 +1082,7 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -d oneuptime/runner:{{RUNNER_IMAGE_TAG}}
 ```
 
-（或者在 **运行手册 → Runbook 代理** 中打开该 Runner，使用 **显示设置说明** 获取预先填好的命令。）
+（或者在 **运行手册 → Runner** 中打开该 Runner，使用 **显示设置说明** 获取预先填好的命令。）
 
 如果你用环境变量调整过代理，请重命名它们——新镜像会 **悄悄忽略** 旧名称：
 
@@ -1100,7 +1100,7 @@ docker run --name oneuptime-runner --restart unless-stopped \
 **设置 → 人工智能 → AI 代理** 页面已经移除，`oneuptime/ai-agent` 镜像也不再构建。如果你自己安装过 AI Agent 容器，请用 Runner 替换它：
 
 :::steps
-1. 在 **运行手册 → Runbook 代理** 下创建一个 Runner，并使用 **显示设置说明** 提供的命令安装它。
+1. 在 **运行手册 → Runner** 下创建一个 Runner，并使用 **显示设置说明** 提供的命令安装它。
 2. 在该 Runner 上开启 **Runs AI Code Fixes**。更改会在下一次心跳时生效。
 :::
 
@@ -1148,7 +1148,7 @@ compose 服务 `ai-agent` 现在是 `runner`。如果你使用标准的 `npm run
 
 运行手册机密仍在原处，位于运行手册 → 设置 → 机密下。
 
-这些就是 12 和 13 中页面所在的位置。在 14 中，两个 Runner 页面再次移动，移到了 **运行手册 → Runbook 代理**（`…/runbooks/runners`）和 **运行手册 → Runbook 代理 → 凭据**（`…/runbooks/runner-credentials`）；表中 12 和 13 的 URL 会重定向到那里。请参阅 [14 中的其他变更](#14-中的其他变更)。
+这些就是 12 和 13 中页面所在的位置。在 14 中，两个 Runner 页面再次移动，移到了 **运行手册 → Runner**（`…/runbooks/runners`）和 **运行手册 → Runner → 凭据**（`…/runbooks/runner-credentials`）；表中 12 和 13 的 URL 会重定向到那里。请参阅 [14 中的其他变更](#14-中的其他变更)。
 
 ### 12 中的新功能，不会意外开启
 

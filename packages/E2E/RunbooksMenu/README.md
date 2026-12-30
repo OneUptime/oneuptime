@@ -42,7 +42,7 @@ in packages/App read the menu and the routes in code):
   AI Access, and neither the page nor the open menu runs off the screen;
   Runners leads to its page and the menu's summary names it;
 - in German (`?lang=de`) the entry is the Runners' German name
-  (Runbook-Agents) and no AI Access is left in either language; in dark mode
+  (Runner) and no AI Access is left in either language; in dark mode
   (`?theme=dark`) the entry reads against the menu.
 
 The suite fails on an uncaught page error, or a request that leaves the

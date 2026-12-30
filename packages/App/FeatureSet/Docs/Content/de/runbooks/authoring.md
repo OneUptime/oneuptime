@@ -159,7 +159,7 @@ fi
 
 Ein Schritt läuft als Benutzer `node` (UID 1000) des Images, dessen Home-Verzeichnis `/home/node` ist: Binden Sie die Schlüssel und die Kubeconfig, die Ihre Schritte verwenden, unter `/home/node/.ssh` und `/home/node/.kube` ein, für diesen Benutzer lesbar. Das Image hat die grundlegenden Befehle von Debian sowie `bash`, `bzip2`, `curl`, `git`, `kubectl`, `node`, `npm`, `npx`, `openssl`, `pgrep`, `pkill`, `ps`, `scp`, `sftp`, `ssh`, `ssh-keygen`, `ssh-keyscan`, `top`, `unzip`, `wget` und `xz`.
 
-Ist der gewählte Runner offline, wenn der Lauf diesen Schritt erreicht, wartet der Schritt bis zum **Übernahme-Timeout** (standardmäßig 2 Minuten) und schlägt dann wegen Zeitüberschreitung fehl. Fügen Sie unter **Runbooks → Runbook-Agents** einen Agenten hinzu, bevor Sie sich auf einen Bash-Schritt verlassen.
+Ist der gewählte Runner offline, wenn der Lauf diesen Schritt erreicht, wartet der Schritt bis zum **Übernahme-Timeout** (standardmäßig 2 Minuten) und schlägt dann wegen Zeitüberschreitung fehl. Fügen Sie unter **Runbooks → Runner** einen Agenten hinzu, bevor Sie sich auf einen Bash-Schritt verlassen.
 
 > [!TIP]
 > Halten Sie Passwörter und Tokens aus dem Skript heraus. Speichern Sie sie als geheime [Runbook-Variablen](/docs/runbooks/variables) und schreiben Sie `{{global.variables.NAME}}` dorthin, wo der Wert hingehört: Der Runner erhält das Skript mit eingesetztem Wert, und die Ausgabe des Schritts zeigt an seiner Stelle `[REDACTED]`.

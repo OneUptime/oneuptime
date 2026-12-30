@@ -143,7 +143,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 
 **Probar conexión**, en el menú **⋯** junto al estado del agente en la página del agente de IA, ejecuta `kubectl version` y `kubectl auth can-i --list` a través del agente y muestra los resultados: a qué puede llegar y qué puede hacer. Si la página dice que el agente no está conectado, lee su registro con `kubectl logs -n oneuptime-agent -l component=ai-agent --tail=100`. Una clave con un **Nombre de servicio fijado** no puede registrar el agente: dale al chart una clave sin él. Cuando el servidor rechaza un registro, el registro del agente dice si el rechazo se resolverá solo (un pod anterior del agente que todavía se reporta, o el antiguo Runner del clúster que aún se está apagando durante una actualización) o qué hay que cambiar. **Restablecer agente**, en el mismo menú, hace que el servidor olvide la clave del agente en cuanto lo confirmas; el pod se vuelve a conectar solo en unos minutos.
 
-El agente de IA de Kubernetes no es un Runner y nunca aparece en Runbooks → Agentes de runbook. Solo usa su propio ServiceAccount, así que OneUptime nunca le entrega una credencial, nunca se usa como host Bash/SSH para los runbooks y nunca se acepta como Runner de comandos de una regla de IA.
+El agente de IA de Kubernetes no es un Runner y nunca aparece en Runbooks → Runners. Solo usa su propio ServiceAccount, así que OneUptime nunca le entrega una credencial, nunca se usa como host Bash/SSH para los runbooks y nunca se acepta como Runner de comandos de una regla de IA.
 
 ### Lo que puede hacer la IA: lo decide el agente
 
