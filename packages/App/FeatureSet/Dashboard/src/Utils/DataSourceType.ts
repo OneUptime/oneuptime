@@ -8,7 +8,7 @@ export default class DataSourceTypeUIUtil {
   public static getIcon(dataSourceType: DataSourceType): IconProp {
     switch (dataSourceType) {
       case DataSourceType.Prometheus:
-        return IconProp.Graph;
+        return IconProp.ChartBar;
       case DataSourceType.PostgreSQL:
       case DataSourceType.MySQL:
       case DataSourceType.MicrosoftSqlServer:

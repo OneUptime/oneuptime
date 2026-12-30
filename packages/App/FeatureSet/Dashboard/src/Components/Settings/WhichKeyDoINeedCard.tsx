@@ -37,7 +37,7 @@ const CREDENTIAL_ENTRIES: ReadonlyArray<CredentialEntry> = [
     description: translationKey(
       "Automate OneUptime through the REST API, CLI, or Terraform using the ApiKey header.",
     ),
-    icon: IconProp.Code,
+    icon: IconProp.Key,
     page: PageMap.SETTINGS_APIKEYS,
   },
   {
@@ -46,7 +46,7 @@ const CREDENTIAL_ENTRIES: ReadonlyArray<CredentialEntry> = [
     description: translationKey(
       "Send OpenTelemetry logs, traces, metrics, profiles, and browser RUM telemetry.",
     ),
-    icon: IconProp.Terminal,
+    icon: IconProp.CloudArrowUp,
     page: PageMap.SETTINGS_TELEMETRY_INGESTION_KEYS,
   },
   {
@@ -55,7 +55,7 @@ const CREDENTIAL_ENTRIES: ReadonlyArray<CredentialEntry> = [
     description: translationKey(
       "Connect AI assistants such as Claude or Cursor via OAuth or a project API key.",
     ),
-    icon: IconProp.Sparkles,
+    icon: IconProp.Terminal,
     page: PageMap.SETTINGS_MCP_SERVER,
   },
   {

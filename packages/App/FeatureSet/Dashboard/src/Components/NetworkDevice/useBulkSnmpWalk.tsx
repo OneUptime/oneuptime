@@ -43,7 +43,7 @@ function useBulkSnmpWalk(): BulkSnmpWalkResult {
   const walkAction: BulkActionButtonSchema<NetworkDevice> = {
     title: "SNMP Walk",
     buttonStyleType: ButtonStyleType.NORMAL,
-    icon: IconProp.Search,
+    icon: IconProp.DocumentMagnifyingGlass,
     opensItsOwnDialog: true,
     onClick: async (
       actionProps: BulkActionOnClickProps<NetworkDevice>,

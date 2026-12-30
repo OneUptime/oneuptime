@@ -123,7 +123,7 @@ const rulesAuditLogs: (page: PageMap, title: string) => PageSearchPage = (
   return {
     page,
     title,
-    icon: IconProp.List,
+    icon: IconProp.ClipboardDocumentList,
     keywords: ["history", "who changed", "rule changes"],
   };
 };
@@ -323,7 +323,7 @@ const telemetryAiSection: (pages: {
         page: pages.logs,
         title: pages.logsTitle || "Activity",
         formerTitles: ["Logs"],
-        icon: IconProp.QueueList,
+        icon: IconProp.Bolt,
         keywords: pages.keywords.logs,
       },
       {
@@ -373,7 +373,7 @@ const incidentAlertAiSection: (pages: {
         page: pages.logs,
         title: "Activity",
         formerTitles: ["Logs"],
-        icon: IconProp.QueueList,
+        icon: IconProp.Bolt,
         keywords: [
           "ai logs",
           "ai activity",
@@ -599,7 +599,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           {
             page: PageMap.SETTINGS_WORKSPACE_NOTIFICATION_RULES,
             title: "Notification Rules",
-            icon: IconProp.Bell,
+            icon: IconProp.Filter,
             keywords: [
               "workspace notification rules",
               "slack rules",
@@ -632,7 +632,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           {
             page: PageMap.SETTINGS_TELEMETRY_INGESTION_KEYS,
             title: "Ingestion Keys",
-            icon: IconProp.Key,
+            icon: IconProp.CloudArrowUp,
             keywords: [
               // Its name before it became Ingestion Keys (#6817).
               "telemetry ingestion keys",
@@ -906,7 +906,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           {
             page: PageMap.SETTINGS_AI_CREDITS,
             title: "AI Credits",
-            icon: IconProp.Billing,
+            icon: IconProp.Wallet,
             gate: PageSearchGate.Billing,
             keywords: ["buy ai credits", "ai usage"],
             settings: ["Current Balance", "Auto Recharge"],
@@ -953,7 +953,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
             page: PageMap.SETTINGS_AI_LOGS,
             title: "AI Activity",
             formerTitles: ["AI Logs"],
-            icon: IconProp.QueueList,
+            icon: IconProp.Bolt,
             keywords: ["ai logs", "llm logs", "ai usage"],
           },
         ],
@@ -1097,7 +1097,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           {
             page: PageMap.SETTINGS_AUDIT_LOGS,
             title: "Audit Logs",
-            icon: IconProp.List,
+            icon: IconProp.ClipboardDocumentList,
             keywords: ["activity log", "audit trail", "who changed"],
           },
           {
@@ -1550,7 +1550,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           {
             page: PageMap.INCIDENTS_SETTINGS_MEASUREMENTS,
             title: "Measurements",
-            icon: IconProp.Clock,
+            icon: IconProp.Gauge,
             keywords: ["mttr", "mtta", "time to resolve", "time to mitigate"],
           },
           {
@@ -1758,7 +1758,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           {
             page: PageMap.ALERTS_SETTINGS_RULES_AUDIT_LOGS,
             title: "Audit Logs",
-            icon: IconProp.List,
+            icon: IconProp.ClipboardDocumentList,
             keywords: ["history", "who changed", "rule changes"],
           },
         ],
@@ -1799,7 +1799,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           {
             page: PageMap.ALERTS_SETTINGS_MEASUREMENTS,
             title: "Measurements",
-            icon: IconProp.Clock,
+            icon: IconProp.Gauge,
             keywords: ["mtta", "time to resolve"],
           },
           {
@@ -1944,7 +1944,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           {
             page: PageMap.ON_CALL_DUTY_POLICY_USER_OVERRIDES,
             title: "User Overrides",
-            icon: IconProp.User,
+            icon: IconProp.Condition,
             keywords: ["vacation", "time off", "cover", "swap shift"],
           },
           {
@@ -2092,7 +2092,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           {
             page: PageMap.STATUS_PAGES_SETTINGS_ANNOUNCEMENT_TEMPLATES,
             title: "Announcement Templates",
-            icon: IconProp.Announcement,
+            icon: IconProp.Template,
           },
           {
             page: PageMap.STATUS_PAGES_SETTINGS_SUBSCRIBER_NOTIFICATION_TEMPLATES,
@@ -2207,7 +2207,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           {
             page: PageMap.SCHEDULED_MAINTENANCE_EVENTS_SETTINGS_MEASUREMENTS,
             title: "Measurements",
-            icon: IconProp.Clock,
+            icon: IconProp.Gauge,
           },
           {
             page: PageMap.SCHEDULED_MAINTENANCE_EVENTS_SETTINGS_PUBLIC_NOTE_APPROVAL,
@@ -2223,7 +2223,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           {
             page: PageMap.SCHEDULED_MAINTENANCE_EVENTS_SETTINGS_CALENDAR,
             title: "Calendar Settings",
-            icon: IconProp.Calendar,
+            icon: IconProp.AdjustmentHorizontal,
             keywords: [
               "external calendars",
               "add external calendar",
@@ -2545,7 +2545,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           {
             page: PageMap.PROFILES,
             title: "Overview",
-            icon: IconProp.Bolt,
+            icon: IconProp.ChartBar,
             keywords: [
               "flame graph",
               "cpu profiling",
@@ -3365,7 +3365,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           {
             page: PageMap.DATA_SECURITY_SETTINGS_AI,
             title: "OneUptime AI",
-            icon: IconProp.Sparkles,
+            icon: IconProp.Brain,
             keywords: [
               "what ai sees",
               "what is sent to ai",
@@ -3634,7 +3634,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           {
             page: PageMap.CODE,
             title: "Tasks",
-            icon: IconProp.Sparkles,
+            icon: IconProp.CheckCircle,
             keywords: [
               "ask ai",
               "what should ai do",
@@ -3647,7 +3647,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           {
             page: PageMap.CODE_REPOSITORIES,
             title: "Repositories",
-            icon: IconProp.Code,
+            icon: IconProp.Folder,
             keywords: [
               "code repositories",
               "repository",
@@ -3728,7 +3728,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           {
             page: PageMap.INVENTORY_ITEMS,
             title: "Discovered",
-            icon: IconProp.Sparkles,
+            icon: IconProp.Search,
             queryString: buildInventoryScopeQueryString({
               source: EntitySource.Discovered,
             }),
@@ -3911,7 +3911,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           {
             page: PageMap.HOST_COLLECTOR_CONFIGS,
             title: "Collector Configs",
-            icon: IconProp.Code,
+            icon: IconProp.DocumentText,
             keywords: [
               "config.yaml",
               "opentelemetry collector config",
@@ -4335,7 +4335,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           {
             page: PageMap.CLOUD_TAGS,
             title: "Tags",
-            icon: IconProp.Tag,
+            icon: IconProp.Hashtag,
             keywords: [
               "required tags",
               "tag coverage",
@@ -4368,7 +4368,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           {
             page: PageMap.CLOUD_SETTINGS_SAVINGS_AI_RULES,
             title: "Savings AI Rules",
-            icon: IconProp.Sparkles,
+            icon: IconProp.Brain,
             keywords: [
               "ai rules for savings",
               "automatic savings",
@@ -4753,7 +4753,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           {
             page: PageMap.NETWORK_DEVICE_SETTINGS_LINK_RULES,
             title: "Link Rules",
-            icon: IconProp.Link,
+            icon: IconProp.Switch,
           },
           rulesAuditLogs(
             PageMap.NETWORK_DEVICE_SETTINGS_RULES_AUDIT_LOGS,
@@ -4789,7 +4789,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           {
             page: PageMap.NETWORK_DEVICE_SETTINGS_ADDRESS_NAMES,
             title: "Address Names",
-            icon: IconProp.Label,
+            icon: IconProp.MapPin,
             keywords: [
               "ip names",
               "subnet names",
@@ -4811,7 +4811,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           {
             page: PageMap.NETWORK_SNMP_WALK,
             title: "SNMP Walk",
-            icon: IconProp.Search,
+            icon: IconProp.DocumentMagnifyingGlass,
             keywords: [
               "snmpwalk",
               "walk many devices",
@@ -4959,7 +4959,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           {
             page: PageMap.RUNBOOKS_RUNNERS,
             title: "Runners",
-            icon: IconProp.Terminal,
+            icon: IconProp.Server,
             keywords: ["runbook runners", "agents"],
           },
         ],

@@ -90,7 +90,7 @@ const deletePermissions: Array<Permission> = [
   tableName: "NetworkAddressName",
   singularName: "Address Name",
   pluralName: "Address Names",
-  icon: IconProp.Label,
+  icon: IconProp.MapPin,
   tableDescription:
     "Names for IP addresses and subnets that your inventory and DNS do not name. The Traffic pages show an address by its name, with the address beside it.",
 })

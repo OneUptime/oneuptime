@@ -309,13 +309,13 @@ describe("the menus of the pages that draw a timeline", () => {
       return menuCase.auditEntry !== null;
     }),
   )(
-    "$name: the timeline no longer looks like Audit Logs, which keeps its list icon",
+    "$name: the timeline does not look like Audit Logs, which has its clipboard",
     async (menuCase: TimelineMenuCase) => {
       await renderMenu(menuCase.menu());
 
       const audit: string = glyphOfEntry(menuCase.auditEntry as string);
 
-      expect(audit).toBe(getGlyphOfIcon(IconProp.List));
+      expect(audit).toBe(getGlyphOfIcon(IconProp.ClipboardDocumentList));
       expect(glyphOfEntry(menuCase.timelineEntry)).not.toBe(audit);
     },
   );
