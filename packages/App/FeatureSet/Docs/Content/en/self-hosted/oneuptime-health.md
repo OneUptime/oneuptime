@@ -1364,7 +1364,7 @@ OneUptime checks itself from inside, so it cannot see a container of its own tha
 
 ### Seen from the host or the cluster
 
-Each finding gives what the doctor found, and its fix. When the doctor could check nothing, that is the finding, with the reason and what it needs. Run the doctor to see each in full:
+Each finding gives what the doctor found, and its fix. A check that could not run is listed under them, with the reason and what to do. When the doctor could check nothing, that is the finding, with the reason and what it needs. Run the doctor to see each in full:
 
 :::tabs
 @tab Docker Compose

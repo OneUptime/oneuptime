@@ -649,7 +649,7 @@ Optional kann OneUptime AI für die Arten von Einblicken mit den stärksten Bele
 
 Ist **KI aktivieren** aus, werden Einblicke weiterhin gefunden (die Detektoren nutzen keine KI), aber keiner wird eingeordnet, archiviert oder behoben; die Einstellungsseite sagt das oben. Ohne einen LLM-Anbieter, den OneUptime AI nutzen kann, sagt sie, dass Einblicke nicht eingeordnet werden.
 
-Jeder Einblick hat die Schaltflächen **Bestätigen** und **Ausblenden** – nutzen Sie sie, auch wenn Sie nicht auf den Befund reagieren. Ihre Stimmen aus Bestätigen und Ausblenden sind die Grundlage, auf der die Präzision jedes Detektors gemessen wird, und diese gemessene Präzision entscheidet, welche Arten von Einblicken mit der Zeit mehr Automatisierung verdienen. Ausblenden hält denselben Befund außerdem für die nächsten 30 Tage aus Ihrem Posteingang, sofern sein Schweregrad nicht steigt.
+Jeder Einblick hat die Schaltflächen **Bestätigen** und **Verwerfen** – nutzen Sie sie, auch wenn Sie nicht auf den Befund reagieren. Ihre Stimmen aus Bestätigen und Verwerfen sind die Grundlage, auf der die Präzision jedes Detektors gemessen wird, und diese gemessene Präzision entscheidet, welche Arten von Einblicken mit der Zeit mehr Automatisierung verdienen. Verwerfen hält denselben Befund außerdem für die nächsten 30 Tage aus Ihrem Posteingang, sofern sein Schweregrad nicht steigt.
 
 ## Voraussetzungen und Grenzen
 

@@ -165,8 +165,9 @@ describe("the side menu", () => {
     expect(SIDE_MENU.slice(calendarSettings, numbering)).toContain(
       "PageMap.SCHEDULED_MAINTENANCE_EVENTS_SETTINGS_CALENDAR",
     );
+    // The calendar's own page has the calendar's icon (#22184).
     expect(SIDE_MENU.slice(calendarSettings, numbering)).toContain(
-      "icon: IconProp.Calendar",
+      "icon: IconProp.AdjustmentHorizontal",
     );
     /*
      * Numbering is next, and every product's last Settings entry

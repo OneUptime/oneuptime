@@ -56,8 +56,9 @@ The chart's doctor CronJob (`<release>-doctor`) looks every 15 minutes: it
 runs the diagnostic script below with `--scheduled`, and tells OneUptime what
 it found. **Admin > OneUptime Health** lists it under "Seen from the cluster",
 with when the last report came, and master admins are told of a new finding
-to fix once, not at every report. When no report has come for twice the
-schedule, OneUptime Health says so.
+to fix once, not at every report. Under it is each check the doctor could not
+make, with why and what to do. When no report has come for twice the schedule,
+OneUptime Health says so.
 
 Its Role reads the pods, events, Jobs, Deployments, ReplicaSets,
 PersistentVolumeClaims and HorizontalPodAutoscalers of the release's

@@ -160,7 +160,7 @@ export const SECURITY_CASE_MENU: Array<SecurityCaseMenuSection> = [
       {
         page: PageMap.SECURITY_CASE_VIEW_AUDIT_LOGS,
         title: "Audit Logs",
-        icon: IconProp.List,
+        icon: IconProp.ClipboardDocumentList,
       },
       {
         page: PageMap.SECURITY_CASE_VIEW_DELETE,

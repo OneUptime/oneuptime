@@ -32,7 +32,7 @@ runs:
       id: syft
       uses: anchore/sbom-action/download-syft@v0
       with:
-        syft-version: v1.42.3
+        syft-version: v1.58.0
 
     - name: Write the SBOM
       shell: bash

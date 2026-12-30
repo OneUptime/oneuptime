@@ -80,7 +80,7 @@ const CodeRepositorySideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Sparkles}
+          icon={IconProp.CheckCircle}
         />
         {hasProductionReviews ? (
           <SideMenuItem
@@ -125,7 +125,7 @@ const CodeRepositorySideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.List}
+          icon={IconProp.ClipboardDocumentList}
         />
         <SideMenuItem
           link={{

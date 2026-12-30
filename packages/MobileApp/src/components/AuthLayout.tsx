@@ -19,6 +19,7 @@ import {
 } from "react-native-safe-area-context";
 import { useTheme } from "../theme";
 import { radius, spacing, typography } from "../theme/tokens";
+import { useScreenTop } from "../layout/appTop";
 import { useScreenPadding } from "../hooks/useScreenPadding";
 import { withAlpha } from "../utils/color";
 import AppText from "./AppText";
@@ -77,6 +78,7 @@ export default function AuthLayout({
 }: AuthLayoutProps): React.JSX.Element {
   const { theme } = useTheme();
   const insets: EdgeInsets | null = useContext(SafeAreaInsetsContext);
+  const screenTop: number = useScreenTop();
   const paddingBottom: number = useScreenPadding({ tabBar: false });
   const tone: { text: string; background: string } = getToneColors(
     theme,
@@ -88,6 +90,7 @@ export default function AuthLayout({
       testID="auth-keyboard"
       style={{ flex: 1, backgroundColor: theme.colors.backgroundPrimary }}
       behavior={Platform.OS === "ios" ? "padding" : "height"}
+      keyboardVerticalOffset={screenTop}
     >
       <ScrollView
         testID="auth-scroll"

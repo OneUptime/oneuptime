@@ -440,7 +440,7 @@ const TelemetryAiLogsPage: FunctionComponent<ComponentProps> = (
         <div data-testid={TELEMETRY_AI_TEST_IDS.logsEmpty}>
           <EmptyState
             id="telemetry-ai-logs-empty-state"
-            icon={IconProp.QueueList}
+            icon={IconProp.Bolt}
             showSolidBackground={true}
             size={EmptyStateSize.Page}
             title={copy.logsEmptyTitle}

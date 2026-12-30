@@ -7,6 +7,7 @@ import {
   TotpSecrets,
 } from "../../src/Utils/TotpParameters";
 import { generateTotpCode } from "../../src/Utils/TotpSecret";
+import launchRunnerBrowser from "./Fixtures/RunnerBrowser";
 
 jest.setTimeout(120_000);
 
@@ -54,7 +55,7 @@ describe("one-time codes in a synthetic monitor's script", () => {
   let browser: Browser;
 
   beforeAll(async () => {
-    browser = await chromium.launch({ headless: true });
+    browser = await launchRunnerBrowser(chromium);
   });
 
   afterAll(async () => {

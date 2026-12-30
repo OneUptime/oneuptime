@@ -116,7 +116,8 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.User}
+          // Two arrows: one person takes the other's place.
+          icon={IconProp.Condition}
         />
         <SideMenuItem
           link={{
@@ -150,7 +151,7 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.List}
+          icon={IconProp.ClipboardDocumentList}
         />
         <SideMenuItem
           link={{

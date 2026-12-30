@@ -17,7 +17,10 @@
  * - no finding quotes what a container wrote, not even the message it left
  *   in its status: OneUptime Health is sent no log line;
  * - a run that can check nothing is something to fix, not a check that could
- *   not run, which OneUptime Health only names (#22198).
+ *   not run (#22198);
+ * - a check it could not make is said of the doctor, with what helps the
+ *   doctor: OneUptime Health lists each in these words, to people who are
+ *   refused nothing (#22232).
  *
  * Each case renders the chart's Role (helm on PATH; CI has it) and runs the
  * whole script under it against a fake cluster (Tests/Ops/Utils/FakeKubectl.js),
@@ -37,6 +40,7 @@ const {
   MINUTE,
   ago,
   component,
+  deployment,
   healthyCluster,
   podOf,
   runDiagnose,
@@ -379,6 +383,184 @@ describeWithHelm(
             fix: "Check that its address is right and reachable from here (a VPN, a bastion), and run this again.",
           },
         ]);
+      });
+    });
+
+    /*
+     * #22232: OneUptime Health lists each check the doctor left out, with why
+     * and the fix, in these words. They said "Kubernetes does not let you",
+     * of whoever reads the page, and sent them to their cluster's admin for
+     * rights the chart itself gives.
+     */
+    describe("a check it could not make", () => {
+      // What Kubernetes answers the doctor of a list its Role does not give.
+      const refusal = (resource, group) => {
+        return `Error from server (Forbidden): ${resource}${group ? `.${group}` : ""} is forbidden: User "jane@example.com" cannot list resource "${resource}" in API group "${group}" in the namespace "oneuptime"`;
+      };
+
+      // The report of a doctor whose Role lost these rights, as an upgrade
+      // rolls out: only then does it read the ReplicaSets.
+      const reportWithout = (...lost) => {
+        const cluster = fromItsPod(healthyCluster());
+
+        cluster.deployments = [
+          deployment({ name: "oneuptime-app", revision: 2, updated: 0 }),
+        ];
+        cluster.rules = rules
+          .map((rule) => {
+            return {
+              ...rule,
+              resources: rule.resources.filter((resource) => {
+                return !lost.includes(resource);
+              }),
+            };
+          })
+          .filter((rule) => {
+            return rule.resources.length > 0;
+          });
+
+        const result = runDiagnose(cluster, [
+          "--scheduled",
+          "--json",
+          ...AS_THE_CRONJOB,
+        ]);
+
+        // A check left out is never a run that went well (#12800).
+        expect(result.status).toBe(2);
+        return JSON.parse(result.stdout);
+      };
+
+      test.each([
+        {
+          resource: "events",
+          asked: "list events",
+          id: "access-events-refused",
+          title:
+            "Kubernetes does not let the doctor list events in namespace oneuptime, so these were not checked: the namespace's recent warning events",
+        },
+        {
+          resource: "persistentvolumeclaims",
+          asked: "list persistentvolumeclaims",
+          id: "access-volumes-refused",
+          // How full they are OneUptime reads itself: the doctor never does.
+          title:
+            "Kubernetes does not let the doctor list PersistentVolumeClaims in namespace oneuptime, so these were not checked: whether every PersistentVolumeClaim is bound",
+        },
+        {
+          resource: "jobs",
+          asked: "list jobs.batch",
+          id: "access-jobs-refused",
+          title: `Kubernetes does not let the doctor list Jobs in namespace oneuptime (${refusal("jobs", "batch")}), so these were not checked: whether the migrate Job of an upgrade failed or runs on`,
+        },
+        {
+          resource: "deployments",
+          asked: "list deployments.apps",
+          id: "access-deployments-refused",
+          title: `Kubernetes does not let the doctor list Deployments in namespace oneuptime (${refusal("deployments", "apps")}), so these were not checked: whether an upgrade's rollout has stalled`,
+        },
+        {
+          resource: "replicasets",
+          asked: "list replicasets.apps",
+          id: "access-replicasets-refused",
+          title: `Kubernetes does not let the doctor list ReplicaSets in namespace oneuptime (${refusal("replicasets", "apps")}), so these were not checked: whether an upgrade's rollout has stalled`,
+        },
+        {
+          resource: "horizontalpodautoscalers",
+          asked: "list horizontalpodautoscalers.autoscaling",
+          id: "access-autoscalers-refused",
+          title: `Kubernetes does not let the doctor list HorizontalPodAutoscalers in namespace oneuptime (${refusal("horizontalpodautoscalers", "autoscaling")}), so these were not checked: the HorizontalPodAutoscalers`,
+        },
+      ])(
+        "as Kubernetes refuses it $resource, is said of the doctor, and helm upgrade gives the right back",
+        ({ resource, asked, id, title }) => {
+          const report = reportWithout(resource);
+
+          expect(reportProblemsOf(report)).toEqual([]);
+          expect(report.findings).toEqual([]);
+          expect(report.skipped).toEqual([
+            {
+              id,
+              source: "host",
+              component: "access",
+              title,
+              fix: `Run helm upgrade: it puts back the Role and the RoleBinding the chart gives the doctor's ServiceAccount, oneuptime-doctor. To see what it may do: kubectl auth can-i ${asked} -n oneuptime --as=system:serviceaccount:oneuptime:oneuptime-doctor`,
+            },
+          ]);
+        },
+      );
+
+      test("as a call failed, is made again at its next run, which nobody has to start", () => {
+        const TIMED_OUT =
+          "Error from server (Timeout): the server was unable to return a response in the time allotted";
+        const cluster = fromItsPod(healthyCluster());
+
+        cluster.failures = [
+          { match: "^-n oneuptime get hpa", stderr: TIMED_OUT, exit: 1 },
+        ];
+
+        const report = JSON.parse(
+          runDiagnose(cluster, ["--scheduled", "--json", ...AS_THE_CRONJOB])
+            .stdout,
+        );
+
+        expect(report.skipped).toEqual([
+          {
+            id: "autoscaling-unchecked",
+            source: "host",
+            component: "autoscaling",
+            title: `Could not list the HorizontalPodAutoscalers (${TIMED_OUT})`,
+            fix: "The doctor checks again at its next run. If it fails the same way, kubectl's error says what stopped it.",
+          },
+        ]);
+      });
+
+      test("is not laid at the reader's door by what it found either: a pod that is not ready, whose events it may not list", () => {
+        const cluster = fromItsPod(healthyCluster());
+        const app = podOf(cluster, "oneuptime-app-");
+
+        app.status.containerStatuses[0].ready = false;
+        Object.assign(
+          app.status.conditions.find((condition) => {
+            return condition.type === "Ready";
+          }),
+          { status: "False", lastTransitionTime: ago(HOUR) },
+        );
+        cluster.rules = rules.map((rule) => {
+          return {
+            ...rule,
+            resources: rule.resources.filter((resource) => {
+              return resource !== "events";
+            }),
+          };
+        });
+
+        const report = JSON.parse(
+          runDiagnose(cluster, ["--scheduled", "--json", ...AS_THE_CRONJOB])
+            .stdout,
+        );
+
+        expect(
+          report.findings.map((finding) => {
+            return finding.title;
+          }),
+        ).toEqual([
+          "Running but not Ready for 60 minutes: its readiness probe's failures are in its events, which Kubernetes does not let the doctor list",
+        ]);
+      });
+
+      test("whatever its Role lost, no sentence of its report speaks to its reader as if they had run it", () => {
+        const report = reportWithout(
+          "events",
+          "persistentvolumeclaims",
+          "jobs",
+          "deployments",
+          "horizontalpodautoscalers",
+        );
+
+        expect(report.skipped).toHaveLength(5);
+        expect(JSON.stringify(report)).not.toMatch(
+          /let you|your cluster's admin|you may do|run (it|this) again/i,
+        );
       });
     });
 

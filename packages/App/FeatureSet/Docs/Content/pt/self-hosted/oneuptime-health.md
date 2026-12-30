@@ -1364,7 +1364,7 @@ O OneUptime verifica a si mesmo por dentro, então não consegue ver um contêin
 
 ### Visto do host ou do cluster
 
-Cada descoberta traz o que o doctor encontrou, e a correção dela. Quando o doctor não conseguiu verificar nada, essa é a descoberta, com o motivo e aquilo de que ele precisa. Execute o doctor para ver cada uma por completo:
+Cada descoberta traz o que o doctor encontrou, e a correção dela. Uma verificação que não pôde ser executada aparece abaixo delas, com o motivo e o que fazer. Quando o doctor não conseguiu verificar nada, essa é a descoberta, com o motivo e aquilo de que ele precisa. Execute o doctor para ver cada uma por completo:
 
 :::tabs
 @tab Docker Compose

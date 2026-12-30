@@ -54,7 +54,6 @@ const RumApplicationViewSideMenu: FunctionComponent<ComponentProps> = (
           }}
           resourceType={MonitorRecommendationResourceType.RumApplication}
           resourceId={props.modelId}
-          icon={IconProp.Sparkles}
         />
         <SideMenuItem
           link={{
@@ -198,7 +197,7 @@ const RumApplicationViewSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Settings}
+          icon={IconProp.AdjustmentHorizontal}
         />
       </SideMenuSection>
 
@@ -247,7 +246,7 @@ const RumApplicationViewSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Settings}
+          icon={IconProp.ShieldCheck}
         />
         <SideMenuItem
           link={{
@@ -283,7 +282,7 @@ const RumApplicationViewSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.BookOpen}
+          icon={IconProp.DocumentText}
         />
       </SideMenuSection>
 
@@ -317,7 +316,7 @@ const RumApplicationViewSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.List}
+          icon={IconProp.ClipboardDocumentList}
         />
         <SideMenuItem
           link={{

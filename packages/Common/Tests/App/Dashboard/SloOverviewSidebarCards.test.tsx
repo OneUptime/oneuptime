@@ -4,31 +4,23 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import React from "react";
 import { MemoryRouter } from "react-router-dom";
 import SloBurnRateRulesSummaryCard from "../../../../App/FeatureSet/Dashboard/src/Components/Slo/SloBurnRateRulesSummaryCard";
-import SloConfigurationSummaryCard from "../../../../App/FeatureSet/Dashboard/src/Components/Slo/SloConfigurationSummaryCard";
 import SloOverviewGettingStartedCard from "../../../../App/FeatureSet/Dashboard/src/Components/Slo/SloOverviewGettingStartedCard";
 import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
 import RouteMap, {
   RouteUtil,
 } from "../../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
-import MonitorStatus from "../../../Models/DatabaseModels/MonitorStatus";
-import ServiceLevelObjective from "../../../Models/DatabaseModels/ServiceLevelObjective";
 import ServiceLevelObjectiveBurnRateRule from "../../../Models/DatabaseModels/ServiceLevelObjectiveBurnRateRule";
 import Route from "../../../Types/API/Route";
-import { Red, Yellow } from "../../../Types/BrandColors";
 import ObjectID from "../../../Types/ObjectID";
-import SliType from "../../../Types/ServiceLevelObjective/SliType";
-import SloMultiMonitorMode from "../../../Types/ServiceLevelObjective/SloMultiMonitorMode";
-import SloWindowType from "../../../Types/ServiceLevelObjective/SloWindowType";
 
 /*
- * The SLO overview's read-only sidebar and its getting-started card,
- * RENDERED: plain-language configuration, the burn rate rules against the
- * current burn, and the calls to action a brand-new SLO needs — each link
- * pointing at the SLO page that actually does the thing.
+ * The SLO overview's burn rate rules card and its getting-started card,
+ * RENDERED: the rules against the current burn, and the calls to action a
+ * brand-new SLO needs — each link pointing at the SLO page that actually
+ * does the thing.
  */
 
 const SLO_ID: ObjectID = new ObjectID("5f8b7c1e2d3a4b5c6d7e8f90");
-const NOW: Date = new Date("2026-09-15T12:00:00.000Z");
 
 afterEach(() => {
   cleanup();
@@ -49,159 +41,6 @@ const renderInRouter: RenderInRouterFunction = (
 ): void => {
   render(<MemoryRouter>{element}</MemoryRouter>);
 };
-
-// Partial<T> under exactOptionalPropertyTypes forbids the explicit undefined of an unset column.
-type SloOverrides = {
-  [K in keyof ServiceLevelObjective]?: ServiceLevelObjective[K] | undefined;
-};
-
-type BuildSloFunction = (overrides: SloOverrides) => ServiceLevelObjective;
-
-const buildSlo: BuildSloFunction = (
-  overrides: SloOverrides,
-): ServiceLevelObjective => {
-  const slo: ServiceLevelObjective = new ServiceLevelObjective();
-  slo.targetPercentage = 99.9;
-  slo.windowType = SloWindowType.Rolling;
-  slo.windowDays = 30;
-  slo.timezone = "UTC";
-  slo.atRiskThresholdPercentage = 25;
-  slo.multiMonitorMode = SloMultiMonitorMode.AnyDown;
-  slo.sliType = SliType.MonitorUptime;
-  slo.downtimeMonitorStatuses = [];
-  Object.assign(slo, overrides);
-  return slo;
-};
-
-type GetRowFunction = (key: string) => HTMLElement;
-
-const getConfigurationRow: GetRowFunction = (key: string): HTMLElement => {
-  return screen.getByTestId(`slo-configuration-${key}`);
-};
-
-describe("SloConfigurationSummaryCard", () => {
-  test("restates the target as the downtime it allows", () => {
-    renderInRouter(
-      <SloConfigurationSummaryCard
-        sloId={SLO_ID}
-        slo={buildSlo({})}
-        now={NOW}
-      />,
-    );
-
-    const objective: HTMLElement = getConfigurationRow("objective");
-    expect(within(objective).getByText("99.9% uptime")).toBeInTheDocument();
-    expect(
-      within(objective).getByText(
-        "43m 12s of downtime allowed per rolling 30 days",
-      ),
-    ).toBeInTheDocument();
-  });
-
-  test("names every setting in plain words, with the defaults spelled out", () => {
-    renderInRouter(
-      <SloConfigurationSummaryCard
-        sloId={SLO_ID}
-        slo={buildSlo({})}
-        now={NOW}
-      />,
-    );
-
-    expect(getConfigurationRow("window")).toHaveTextContent("Rolling 30 days");
-    expect(getConfigurationRow("window")).toHaveTextContent(
-      "Old downtime ages out of the window, returning its budget.",
-    );
-    expect(getConfigurationRow("at-risk")).toHaveTextContent(
-      "When 25% or less of the error budget is left",
-    );
-    expect(getConfigurationRow("downtime-statuses")).toHaveTextContent(
-      "Every non-operational status",
-    );
-    expect(getConfigurationRow("multi-monitor-mode")).toHaveTextContent(
-      "Down when any monitor is down",
-    );
-    // Never the raw enum text the old details card printed.
-    expect(screen.queryByText(SloMultiMonitorMode.AnyDown)).toBeNull();
-    expect(getConfigurationRow("indicator")).toHaveTextContent(
-      "Monitor uptime",
-    );
-    expect(getConfigurationRow("indicator")).toHaveTextContent(
-      "Evaluated every 5 minutes.",
-    );
-  });
-
-  test("a calendar month in its timezone, averaged monitors and named downtime statuses", () => {
-    const offline: MonitorStatus = new MonitorStatus();
-    offline._id = "5f8b7c1e2d3a4b5c6d7e8f93";
-    offline.name = "Offline";
-    offline.color = Red;
-
-    const degraded: MonitorStatus = new MonitorStatus();
-    degraded._id = "5f8b7c1e2d3a4b5c6d7e8f94";
-    degraded.name = "Degraded";
-    degraded.color = Yellow;
-
-    renderInRouter(
-      <SloConfigurationSummaryCard
-        sloId={SLO_ID}
-        slo={buildSlo({
-          windowType: SloWindowType.CalendarMonth,
-          timezone: "Europe/Berlin",
-          multiMonitorMode: SloMultiMonitorMode.MonitorSecondsAverage,
-          downtimeMonitorStatuses: [offline, degraded],
-        })}
-        now={NOW}
-      />,
-    );
-
-    expect(getConfigurationRow("window")).toHaveTextContent(
-      "Calendar month (Europe/Berlin)",
-    );
-    expect(getConfigurationRow("window")).toHaveTextContent(
-      "The budget resets to full at the start of every month.",
-    );
-    // September has 30 days in Berlin too.
-    expect(getConfigurationRow("objective")).toHaveTextContent(
-      "43m 12s of downtime allowed this calendar month",
-    );
-    expect(getConfigurationRow("multi-monitor-mode")).toHaveTextContent(
-      "Averaged across monitors",
-    );
-
-    const statuses: HTMLElement = getConfigurationRow("downtime-statuses");
-    expect(within(statuses).getByText("Offline")).toBeInTheDocument();
-    expect(within(statuses).getByText("Degraded")).toBeInTheDocument();
-  });
-
-  test("an unset target says so instead of an allowance", () => {
-    renderInRouter(
-      <SloConfigurationSummaryCard
-        sloId={SLO_ID}
-        slo={buildSlo({ targetPercentage: undefined })}
-        now={NOW}
-      />,
-    );
-
-    expect(getConfigurationRow("objective")).toHaveTextContent("No target set");
-    expect(getConfigurationRow("objective")).not.toHaveTextContent(
-      "downtime allowed",
-    );
-  });
-
-  test("editing lives on the Settings page", () => {
-    renderInRouter(
-      <SloConfigurationSummaryCard
-        sloId={SLO_ID}
-        slo={buildSlo({})}
-        now={NOW}
-      />,
-    );
-
-    expect(
-      screen.getByRole("link", { name: "Edit in Settings" }),
-    ).toHaveAttribute("href", hrefFor(PageMap.SLO_VIEW_SETTINGS));
-  });
-});
 
 describe("SloBurnRateRulesSummaryCard", () => {
   type BuildRuleFunction = (

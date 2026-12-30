@@ -465,8 +465,8 @@ const SloMonitors: FunctionComponent<PageComponentProps> = (): ReactElement => {
          * both: the card's Add Monitors, which it repeats, and the way to a
          * monitor rule. Monitor Rules is folded away under the side menu's
          * Rules section, so it gets a button here, as on the Overview's
-         * monitors card. While a rule is enabled, the banner above links to
-         * the rules instead.
+         * getting-started card. While a rule is enabled, the banner above
+         * links to the rules instead.
          */
         emptyState={
           enabledMonitorRuleCount > 0

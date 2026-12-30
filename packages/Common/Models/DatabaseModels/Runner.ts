@@ -39,7 +39,7 @@ export enum RunnerConnectionStatus {
   tableName: "Runner",
   singularName: "Runner",
   pluralName: "Runners",
-  icon: IconProp.Terminal,
+  icon: IconProp.Server,
   tableDescription:
     "A self-hosted OneUptime Runner: it executes runbook steps in your own infrastructure, and AI works on it in the code repositories that pick it. Runbook steps and code repositories each pick the Runner that runs them.",
 })

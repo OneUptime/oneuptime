@@ -144,8 +144,8 @@ jest.mock(
  * under the resource's view, with "AI" trails. Where a resource already had
  * a metrics page called "Insights" (Docker Swarm, Proxmox, VMware, Ceph),
  * that page is "Resource Usage" now — same route — so each menu has exactly
- * one "Insights" and the LightBulb belongs to AI alone; AI → Logs has the
- * list icon.
+ * one "Insights" and the LightBulb belongs to AI alone, as the bolt does to
+ * its Activity and the brain to its agent (#22184).
  */
 
 const MODEL_ID: ObjectID = new ObjectID("44444444-0000-4000-8000-000000000004");
@@ -686,7 +686,7 @@ describe.each(CASES)("$type", (item: ResourceCase) => {
       });
     }
 
-    test("the LightBulb is used only by AI → Insights, the list only by AI → Logs, the robot only by AI → AI agent", () => {
+    test("the LightBulb is used only by AI → Insights, the bolt only by AI → Activity, the brain only by AI → AI agent", () => {
       const source: string = readSource(
         "Pages",
         item.directory,
@@ -705,17 +705,17 @@ describe.each(CASES)("$type", (item: ResourceCase) => {
         "SideMenuItem",
       );
 
-      expect(source.match(/IconProp\.QueueList/g)).toHaveLength(1);
-      const queueListAt: number = source.indexOf("IconProp.QueueList");
-      const logsAt: number = source.lastIndexOf(logsKey(item), queueListAt);
+      expect(source.match(/IconProp\.Bolt\b/g)).toHaveLength(1);
+      const boltAt: number = source.indexOf("IconProp.Bolt");
+      const logsAt: number = source.lastIndexOf(logsKey(item), boltAt);
       expect(logsAt).toBeGreaterThan(-1);
-      expect(source.slice(logsAt, queueListAt)).not.toContain("SideMenuItem");
+      expect(source.slice(logsAt, boltAt)).not.toContain("SideMenuItem");
 
-      expect(source.match(/IconProp\.Automation/g)).toHaveLength(1);
-      const automationAt: number = source.indexOf("IconProp.Automation");
-      const agentAt: number = source.lastIndexOf(agentKey(item), automationAt);
+      expect(source.match(/IconProp\.Brain/g)).toHaveLength(1);
+      const brainAt: number = source.indexOf("IconProp.Brain");
+      const agentAt: number = source.lastIndexOf(agentKey(item), brainAt);
       expect(agentAt).toBeGreaterThan(-1);
-      expect(source.slice(agentAt, automationAt)).not.toContain("SideMenuItem");
+      expect(source.slice(agentAt, brainAt)).not.toContain("SideMenuItem");
 
       if (item.metricsInsights) {
         // The charts page's icon is a chart, like a Kubernetes cluster's.
