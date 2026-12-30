@@ -150,7 +150,10 @@ afterEach(() => {
 describe("a step that paged the next person in a schedule's rotation", () => {
   test("its schedule says Next in rotation under the schedule's name", () => {
     expect(
-      cellText("Schedule", step({ isNextInRotation: true, hasUser: true })),
+      cellText(
+        "Schedule (on-call schedule)",
+        step({ isNextInRotation: true, hasUser: true }),
+      ),
     ).toBe("Payments primaryNext in rotation");
     expect(
       screen.getByTestId("on-call-timeline-next-in-rotation"),
@@ -168,9 +171,9 @@ describe("a step that paged the next person in a schedule's rotation", () => {
   });
 
   test("a step to the schedule's on-call person shows the schedule alone, as before", () => {
-    expect(cellText("Schedule", step({ hasUser: true }))).toBe(
-      "Payments primary",
-    );
+    expect(
+      cellText("Schedule (on-call schedule)", step({ hasUser: true })),
+    ).toBe("Payments primary");
     expect(
       screen.queryByTestId("on-call-timeline-next-in-rotation"),
     ).toBeNull();
@@ -179,7 +182,7 @@ describe("a step that paged the next person in a schedule's rotation", () => {
   test("a schedule's name is shown as written, never read as markup", () => {
     expect(
       cellText(
-        "Schedule",
+        "Schedule (on-call schedule)",
         step({
           isNextInRotation: true,
           hasUser: true,
@@ -220,7 +223,7 @@ describe("a step that found nobody next in the rotation", () => {
 test("a phone shows the Schedule column too: the backup's page says why it was sent", () => {
   const schedule: RecordedColumn | undefined = table().columns.find(
     (column: RecordedColumn): boolean => {
-      return column.title === "Schedule";
+      return column.title === "Schedule (on-call schedule)";
     },
   );
 
