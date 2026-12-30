@@ -452,6 +452,7 @@ const DashboardDataSourceChartComponent: FunctionComponent<ComponentProps> = (
             widgetHeightInPx={props.dashboardComponentHeightInPx}
             widgetWidthInPx={props.dashboardComponentWidthInPx}
             isTitledByWidget={Boolean(props.component.arguments.chartTitle)}
+            areUnitsTyped={true}
             topNOverrideScope={props.componentId.toString()}
             /*
              * These series come from an EXTERNAL data source through a
