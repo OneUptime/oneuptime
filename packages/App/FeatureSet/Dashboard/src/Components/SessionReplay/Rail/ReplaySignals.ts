@@ -22,7 +22,7 @@ import {
   translationKey,
 } from "Common/Types/Translator";
 import { ReplayTimelineEvent } from "../ReplayTimelineTypes";
-import { writeReplayFigureInLanguage } from "../ReplayTimeFormat";
+import { writeReplayMeasureInLanguage } from "../ReplayTimeFormat";
 import { formatReplayDurationInLanguage } from "../ReplayTimelineMath";
 import {
   alignTelemetryOffsetMs,
@@ -109,10 +109,11 @@ function translateRailText(text: string, translator: Translator): string {
 
 /*
  * A figure the rail wrote itself - "482ms", "1.2KB" - in the reader's
- * digits, so a Persian row's title reads as the offset beside it does.
+ * digits and with their decimal sign, so a Persian row's title reads as the
+ * offset beside it does.
  */
 function writeFigure(figure: string, translator: Translator): string {
-  return writeReplayFigureInLanguage(figure, translator.language);
+  return writeReplayMeasureInLanguage(figure, translator.language);
 }
 
 // A point on the page, whole and ungrouped ("1440"), in the reader's digits.
@@ -372,41 +373,53 @@ export type ReplaySpanSignalDetail = {
   isWaterfallTruncated: boolean;
 };
 
-/* ---- Small formatters, shared by titles and subtitles. ---- */
+/*
+ * ---- Small formatters, shared by titles, subtitles and the detail's facts,
+ * in the reader's language when its translator is handed in. ----
+ */
 
-export function formatSignalBytes(bytes: number): string {
+export function formatSignalBytes(
+  bytes: number,
+  translator: Translator = ENGLISH,
+): string {
   if (!Number.isFinite(bytes) || bytes < 0) {
     return "";
   }
 
   if (bytes < 1024) {
-    return `${Math.round(bytes)}B`;
+    return writeFigure(`${Math.round(bytes)}B`, translator);
   }
 
   if (bytes < 1024 * 1024) {
-    return `${Math.round((bytes / 1024) * 10) / 10}KB`;
+    return writeFigure(`${Math.round((bytes / 1024) * 10) / 10}KB`, translator);
   }
 
-  return `${Math.round((bytes / (1024 * 1024)) * 10) / 10}MB`;
+  return writeFigure(
+    `${Math.round((bytes / (1024 * 1024)) * 10) / 10}MB`,
+    translator,
+  );
 }
 
-export function formatSignalDuration(ms: number): string {
+export function formatSignalDuration(
+  ms: number,
+  translator: Translator = ENGLISH,
+): string {
   if (!Number.isFinite(ms) || ms < 0) {
     return "";
   }
 
   if (ms < 1000) {
-    return `${Math.round(ms)}ms`;
+    return writeFigure(`${Math.round(ms)}ms`, translator);
   }
 
   if (ms < 60 * 1000) {
-    return `${Math.round((ms / 1000) * 10) / 10}s`;
+    return writeFigure(`${Math.round((ms / 1000) * 10) / 10}s`, translator);
   }
 
   const minutes: number = Math.floor(ms / 60000);
   const seconds: number = Math.round((ms % 60000) / 1000);
 
-  return `${minutes}m ${seconds}s`;
+  return writeFigure(`${minutes}m ${seconds}s`, translator);
 }
 
 function firstLine(text: string): string {
@@ -669,11 +682,11 @@ function networkSignal(
   const meta: Array<string> = [];
 
   if (durationMs !== null) {
-    meta.push(writeFigure(formatSignalDuration(durationMs), words));
+    meta.push(formatSignalDuration(durationMs, words));
   }
 
   if (responseBytes !== null && responseBytes > 0) {
-    meta.push(writeFigure(formatSignalBytes(responseBytes), words));
+    meta.push(formatSignalBytes(responseBytes, words));
   }
 
   if (meta.length > 0) {
@@ -1200,13 +1213,13 @@ function performanceSignal(
     title = label;
 
     if (durationMs !== null) {
-      title = `${label} ${writeFigure(formatSignalDuration(durationMs), words)}`;
+      title = `${label} ${formatSignalDuration(durationMs, words)}`;
     }
 
     if (budgetMs !== null) {
       title = words.translateTemplate("{{measure}} (budget {{duration}})", {
         measure: title,
-        duration: writeFigure(formatSignalDuration(budgetMs), words),
+        duration: formatSignalDuration(budgetMs, words),
       });
     }
 
@@ -1992,7 +2005,7 @@ function traceSignal(
     meta.push(serviceName);
   }
 
-  meta.push(writeFigure(formatSignalDuration(durationMs), words));
+  meta.push(formatSignalDuration(durationMs, words));
   meta.push(
     words.translatePlural(
       {

@@ -13,7 +13,7 @@ import {
   RULE_CRITERIA_STEP_ID,
   scanFormFiles,
 } from "../../../Helpers/FormStepsScan";
-import { replaceRuleCriteriaHelpMarkdown } from "../../../../UI/Components/RuleCriteria/RuleCriteriaModelTable";
+import { replaceRuleCriteriaHelpMarkdown } from "../../../../UI/Components/RuleCriteria/RuleCriteriaTableHelp";
 
 /*
  * "Instead of saying 'incident title pattern,' we can just say 'incident
@@ -180,12 +180,13 @@ describe("rule conditions name their criteria plainly", () => {
    * The rule from the maintainer's screenshot, and its neighbours: every
    * incident rule lists the same criteria, in the same words. A label rule
    * asks for the monitor's type too (#13775): a state can be only for some
-   * labels, and the label it is for often says what kind of check failed.
+   * labels, and the label it is for often says what kind of check failed. So
+   * do owner and privacy rules (#22162), which run before the label rules.
    */
   test.each([
-    ["IncidentPrivacyRules.tsx", []],
+    ["IncidentPrivacyRules.tsx", ["Monitor Type"]],
     ["IncidentLabelRules.tsx", ["Monitor Type"]],
-    ["IncidentOwnerRules.tsx", []],
+    ["IncidentOwnerRules.tsx", ["Monitor Type"]],
     ["IncidentOnCallRules.tsx", []],
     ["IncidentGroupingRules.tsx", []],
   ] as Array<[string, Array<string>]>)(
@@ -221,6 +222,7 @@ describe("rule conditions name their criteria plainly", () => {
       "Alert Severities",
       "Alert Labels",
       "Monitor Labels",
+      "Monitor Type",
       "Alert Title",
       "Alert Description",
       "Monitor Name",
@@ -301,7 +303,7 @@ describe("rule conditions name their criteria plainly", () => {
 
 /*
  * The help panel of a rule table rewrites its "Match Criteria" section to
- * describe the builder (RuleCriteriaModelTable), so only what lies outside
+ * describe the builder (RuleCriteriaTableHelp), so only what lies outside
  * that section is read as written. That part must not name criteria the old
  * way either.
  */

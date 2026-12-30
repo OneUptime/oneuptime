@@ -6,6 +6,7 @@ use super::*;
 use crate::notices_on_their_way;
 use crate::user_notifications::what_became::TelegramLogEntry;
 use ou_db_pg::testing::Outage;
+use ou_notifications::voice_sms::SENDING_SMS;
 use sqlx::AssertSqlSafe;
 use tokio::time::timeout;
 
@@ -200,7 +201,7 @@ async fn a_message_is_paid_for_once_however_often_its_log_is_written() -> TestRe
         from_number: None,
         sms_text: "Disk full",
         status: "Sending",
-        status_message: "Sending SMS...",
+        status_message: SENDING_SMS,
         cost_cents: 0,
         callback_token: None,
         provider_type: Some("Twilio"),

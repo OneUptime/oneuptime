@@ -40,7 +40,7 @@ Abra a página **Regras de Rótulos** ou **Regras de proprietário** do produto 
 
 ### Escolher com o que a regra corresponde
 
-Na etapa **Corresponder**, **Aplica-se a** começa em qualquer recurso novo, por exemplo **Todos os hosts** numa regra de hosts. Para restringi-la, escolha **Somente os hosts que atendem às condições** e preencha a condição que se abre; clique em **Adicionar condição** para cada outra condição que o recurso precisa cumprir. Com duas ou mais, escolha **Corresponder a todas** ou **Corresponder a qualquer**. Uma regra de rótulos de incidentes ou alertas também pode corresponder por **Tipo de monitor**, para que tudo o que seus monitores de certificado informam receba o mesmo rótulo.
+Na etapa **Corresponder**, **Aplica-se a** começa em qualquer recurso novo, por exemplo **Todos os hosts** numa regra de hosts. Para restringi-la, escolha **Somente os hosts que atendem às condições** e preencha a condição que se abre; clique em **Adicionar condição** para cada outra condição que o recurso precisa cumprir. Com duas ou mais, escolha **Corresponder a todas** ou **Corresponder a qualquer**. Uma regra de incidentes ou alertas também pode corresponder por **Tipo de monitor**, para que tudo o que seus monitores de certificado informam receba o mesmo rótulo ou os mesmos proprietários.
 
 ### Escolher o que a regra adiciona
 

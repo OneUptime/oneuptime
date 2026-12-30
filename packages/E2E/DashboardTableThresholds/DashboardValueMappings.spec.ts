@@ -977,7 +977,7 @@ test.describe("a Value widget's settings", () => {
     await openSection(modal, "Monitor Status");
     await pick(
       page,
-      modal.getByRole("combobox", { name: "Select a monitor" }),
+      modal.getByRole("combobox", { name: "Monitor (Optional)" }),
       "Core uplink",
     );
     await expect(numberOf(modal)).toHaveText(/^Offline\s?42\.40%$/);

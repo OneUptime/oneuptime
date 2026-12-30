@@ -4,11 +4,11 @@ import { useNetworkStatus } from "./useNetworkStatus";
 import { describe, expect, test, beforeEach } from "@jest/globals";
 
 /*
- * This hook drives one thing: the offline banner pinned across the top of every
- * screen. OfflineBanner treats `!isConnected || isInternetReachable === false`
- * as offline, so the two fields are not interchangeable and neither is a
- * throwaway - `isInternetReachable: null` means NetInfo has not decided yet and
- * must NOT be shown as offline, while `false` means it has decided and must be.
+ * This hook drives one thing: the offline banner above every screen.
+ * OfflineBanner treats `!isConnected` as offline, and asks the server itself
+ * when `isInternetReachable === false`, so the two fields are not
+ * interchangeable and neither is a throwaway - `isInternetReachable: null`
+ * means NetInfo has not decided yet and must NOT be taken for offline.
  *
  * Two failure modes matter more than the happy path:
  *
@@ -37,6 +37,7 @@ jest.mock("@react-native-community/netinfo", () => {
   return {
     __esModule: true,
     default: {
+      configure: jest.fn(),
       addEventListener: jest.fn((listener: (state: unknown) => void) => {
         mockNetInfo.listeners.push(listener);
         return mockNetInfo.unsubscribe;

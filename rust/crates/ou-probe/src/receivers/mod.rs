@@ -965,9 +965,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_host_without_the_ipv6_port_still_listens_on_ipv4() -> io::Result<()> {
-        let v4 = std::net::UdpSocket::bind("127.0.0.1:0")?;
-        let port = v4.local_addr()?.port();
-        drop(v4);
+        let port = ou_runtime::testing::port_of_its_own()?;
         // Something else holds the IPv6 port (IPv6 only, as ours would): the IPv4 socket opens
         // all the same.
         let ipv6_port = SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), port);

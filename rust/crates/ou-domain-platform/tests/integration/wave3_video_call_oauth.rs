@@ -545,7 +545,8 @@ async fn video_call_oauth_full_roundtrips_and_zoom_webhooks_on_live_postgres() -
         !enc_str.contains("zoom-ref-1"),
         "secrets must be encrypted at rest"
     );
-    let dec = ou_crypto::decrypt(&enc_str, &enc_secret)?;
+    let dec =
+        ou_crypto::decrypt_strict(&enc_str, &enc_secret).ok_or("not encrypted with this secret")?;
     let dec_json: Value = serde_json::from_str(&dec)?;
     assert_eq!(dec_json["refreshToken"], "zoom-ref-1");
     assert_eq!(dec_json["externalUserId"], "zoom-user-42");
@@ -580,7 +581,10 @@ async fn video_call_oauth_full_roundtrips_and_zoom_webhooks_on_live_postgres() -
             .bind(Uuid::parse_str(&zoom_conn_id)?)
             .fetch_one(&pool)
             .await?;
-    let dec2: Value = serde_json::from_str(&ou_crypto::decrypt(&enc_str2, &enc_secret)?)?;
+    let dec2: Value = serde_json::from_str(
+        &ou_crypto::decrypt_strict(&enc_str2, &enc_secret)
+            .ok_or("not encrypted with this secret")?,
+    )?;
     assert_eq!(dec2["refreshToken"], "zoom-ref-2");
 
     // ---- 3. Google Meet connect + missing scope refusal ----
@@ -765,7 +769,11 @@ async fn video_call_oauth_full_roundtrips_and_zoom_webhooks_on_live_postgres() -
         Some(ZOOM_SIGN_IN_REMOVED_MESSAGE)
     );
     let cleared_enc: String = after_deauth.try_get("secrets")?;
-    assert_eq!(ou_crypto::decrypt(&cleared_enc, &enc_secret)?, "{}");
+    assert_eq!(
+        ou_crypto::decrypt_strict(&cleared_enc, &enc_secret)
+            .ok_or("not encrypted with this secret")?,
+        "{}"
+    );
 
     // ---- 6. assertMayFinish refuses when user lost permission after starting ----
     let z_perm_start = send(

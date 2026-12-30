@@ -468,7 +468,7 @@ async fn nothing_a_run_keeps_holds_a_chat_webhooks_url() -> TestResult {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let base = format!("http://wf-api.test:{}", listener.local_addr()?.port());
     tokio::spawn(axum::serve(listener, app).into_future());
-    let closed = TcpListener::bind("127.0.0.1:0").await?.local_addr()?.port();
+    let closed = ou_runtime::testing::port_of_its_own()?;
 
     let took = format!("{base}/hooks/{hook}");
     let failing = [

@@ -1,6 +1,6 @@
 # VMware-agent
 
-De OneUptime VMware-agent bewaakt VMware vSphere: vCenter Server, ESXi-hosts, virtuele machines, datastores, clusters, resourcepools en vSAN. Het is een standaard OpenTelemetry Collector waarvan de [receiver `vcenter`](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/receiver/vcenterreceiver) de vSphere-API leest met een alleen-lezen gebruiker, elke metric stempelt met de naam van je vCenter en die naar OneUptime stuurt: geen plugin op vCenter en niets binnen de VM's. [VMware-monitors](/docs/monitor/vmware-monitor) waarschuwen op wat er binnenkomt.
+De OneUptime VMware-agent bewaakt VMware vSphere: vCenter Server, ESXi-hosts, virtuele machines, datastores, clusters, resourcepools en vSAN. Het is een standaard OpenTelemetry Collector waarvan de [receiver `vcenter`](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/receiver/vcenterreceiver) de vSphere-API leest met een alleen-lezen gebruiker, elke metric stempelt met de naam van je vCenter en die naar OneUptime stuurt: geen plugin op vCenter en niets binnen de VM's. [VMware-monitoren](/docs/monitor/vmware-monitor) waarschuwen op wat er binnenkomt.
 
 :::cards
 - [De agent installeren](#de-agent-installeren): Een alleen-lezen gebruiker, daarna het installatiescript, Docker Compose of systemd.
@@ -249,7 +249,7 @@ De receiver stuurt geen metric voor de aan/uit-status van een VM. Hij stuurt `vc
 
 ## Het vCenter in OneUptime
 
-![Het vCenter-overzicht met de aantallen datacenters, clusters, ESXi-hosts, virtuele machines en datastores naast host-CPU, hostgeheugen, datastoregebruik en VM-CPU-ready](/docs/static/images/VMwareVCenterOverview.png)
+![De bovenkant van het overzicht van een vCenter: het is verbonden maar ongezond, met de aantallen en wat aandacht vraagt, het dringendste eerst](screen:vcenter-overview)
 
 De pagina **Overzicht** beantwoordt eerst de vraag "is dit vCenter gezond". De kop zegt of er gegevens binnenkomen en hoe het met het vCenter gaat: **Gezond**, **Verminderd** zolang iets een blik nodig heeft, **Ongezond** zolang iets nu iemand nodig heeft, of **Gezondheid onbekend** zolang het vCenter niet verbonden is, omdat zijn laatste melding dan niet meer de waarheid is. De chips tellen de datacenters, de clusters, de ESXi-hosts die vCenter bereikt van het totaal, de ingeschakelde VM's van het totaal, de sjablonen en de datastores, en alle behalve de datacenters openen hun lijst.
 
@@ -316,7 +316,7 @@ Elke drempel hierboven is een regel die je project kan wijzigen: open **Producte
 | **Ballooning en CPU Ready van VM's** | Door ballooning teruggenomen geheugen, CPU ready | Een waarschuwing boven 0 MiB (elke ballooning), boven 10 % |
 | **Swapping van resourcepools** | Nu uitswappen | Een waarschuwing boven 0 KiB/s: elk uitswappen |
 
-De standaardwaarden zijn de drempels waarbij de [waarschuwingstemplates](/docs/monitor/vmware-monitor#kant-en-klare-waarschuwingstemplates) afgaan: VM Memory Swapping gaat af zolang de host het geheugen van een VM uitswapt, en VM Swapped Memory High bij meer dan 1 GiB dat in het swapbestand is achtergebleven. Een regel wijzigen verandert wat de pagina's markeren, niet je monitors, die hun eigen criteria houden.
+De standaardwaarden zijn de drempels waarbij de [waarschuwingstemplates](/docs/monitor/vmware-monitor#kant-en-klare-waarschuwingstemplates) afgaan: VM Memory Swapping gaat af zolang de host het geheugen van een VM uitswapt, en VM Swapped Memory High bij meer dan 1 GiB dat in het swapbestand is achtergebleven. Een regel wijzigen verandert wat de pagina's markeren, niet je monitoren, die hun eigen criteria houden.
 
 **Minimale duur.** Elke kaart kan wachten voordat ze een object markeert: open **Meer velden** op de kaart en stel **Minimale duur (minuten)** in. Een object wordt dan pas gemarkeerd als elke melding over die tijd boven de drempel lag, zodat een host die één melding lang druk is, niet wordt aangemerkt als een host die de hele tijd druk is. Bij 0, de standaardwaarde, telt alleen de laatste melding; de langste wachttijd is 30 minuten. **Vraagt aandacht** zegt bij een regel met een minimale duur sinds wanneer de voorwaarde geldt.
 
@@ -327,8 +327,6 @@ Onder **Overschrijvingen**, onderaan dezelfde pagina, geeft **Overschrijving toe
 Regel voor regel wint de meest specifieke overschrijving: die van een VM boven die van zijn host, die van een host boven die van zijn cluster, die van een cluster boven die van zijn vCenter, en die van een vCenter boven de regels van het project. De regels van een cluster beoordelen ook zijn hosts, hun VM's en zijn resourcepools, en de regels van een host beoordelen zijn VM's; een datastore volgt die van zijn vCenter. Elke rij van **Overschrijvingen** zegt waarvoor ze geldt, in welk vCenter, en wat ze wijzigt. Verwijder er een om het object terug te geven aan de algemenere regels.
 
 ### ESXi-hosts
-
-![De pagina Hosts met elke ESXi-host en zijn cluster, datacenter en CPU- en geheugenbenutting](/docs/static/images/VMwareHosts.png)
 
 De lijst **Hosts** geeft de status van elke host, met daaronder waarom hij een blik nodig heeft, en zijn CPU en geheugen, oranje boven 90 %. Selecteer een host om zijn pagina te openen. Die beantwoordt wat de pagina van een host buiten VMware beantwoordt, met wat vCenter over een hypervisor weet:
 
@@ -343,17 +341,13 @@ De zes hostwaarschuwingen (een host die niet reageert, CPU- en geheugenverzadigi
 
 ### Virtuele machines
 
-![De pagina Virtuele machines met elke VM en haar host, aan/uit-status, cluster, resourcepool, CPU-ready, CPU en geheugen](/docs/static/images/VMwareVirtualMachines.png)
-
-Uitgeschakelde virtuele machines en sjablonen staan er ook bij. vCenter meldt CPU-counters alleen voor ingeschakelde VM's, dus hun CPU-kolommen tonen N/A in plaats van een misleidende nul.
+De lijst **Virtuele machines** geeft van elke VM de status, de host, het cluster en de resourcepool, en de CPU ready, de CPU, het geheugen en de opslag. Uitgeschakelde virtuele machines en sjablonen staan er ook bij. vCenter meldt CPU-counters alleen voor ingeschakelde VM's, dus hun CPU-kolommen tonen N/A in plaats van een misleidende nul.
 
 De pagina van een VM zegt wat die doet (**Actief**, **Uitgeschakeld**, **Sjabloon**, of **Verbinding verbroken** zolang vCenter zijn host niet bereikt) en waar die draait, met zijn host en cluster op één stap. Het **Overzicht** heeft **Vraagt aandacht** voor de VM, zijn CPU, CPU ready, geheugen en schijf, de open incidenten en waarschuwingen van de VM, welke van de acht VM-waarschuwingen aan staan, en zijn details, met hoeveel van zijn geheugen geswapt is en of de host het nu verplaatst (**Swapping nu**). **Metrieken** heeft zijn grafieken.
 
 ### Datastores
 
-![De pagina Datastores met elke datastore en zijn gebruikte en totale capaciteit en een benuttingsbalk](/docs/static/images/VMwareDatastores.png)
-
-De pagina van een datastore zegt hoe vol hij is, rood boven 90 % en oranje boven 80 %, hoeveel er vrij is en, zolang hij groeit, hoeveel dagen er over zijn tot hij vol is. Hij toont de open incidenten en waarschuwingen van de datastore, en welke van zijn twee capaciteitswaarschuwingen aan staan.
+De lijst **Datastores** geeft van elke datastore het datacenter, de capaciteit en hoeveel daarvan in gebruik is. De pagina van een datastore zegt hoe vol hij is, rood boven 90 % en oranje boven 80 %, hoeveel er vrij is en, zolang hij groeit, hoeveel dagen er over zijn tot hij vol is. Hij toont de open incidenten en waarschuwingen van de datastore, en welke van zijn twee capaciteitswaarschuwingen aan staan.
 
 ### Clusters
 

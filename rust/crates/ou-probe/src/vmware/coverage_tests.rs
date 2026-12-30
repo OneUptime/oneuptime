@@ -2216,9 +2216,7 @@ async fn tls_helpers_and_transport_error_paths() -> TestResult {
     ));
 
     // VSphereHttpTransport Debug + with_limits + ConnectionRefused on closed port
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let unused_port = listener.local_addr()?.port();
-    drop(listener);
+    let unused_port = ou_runtime::testing::port_of_its_own()?;
     let transport = VSphereHttpTransport::new(
         "127.0.0.1".to_string(),
         unused_port,

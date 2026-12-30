@@ -18,7 +18,7 @@ flowchart TB
     OU["OneUptime"] -->|"nu verzamelen,<br/>elke 2 minuten"| P["Uw sonde"]
     P -->|"HTTPS, alleen lezen:<br/>Keystone, Nova, Placement,<br/>Neutron, Cinder, Glance"| OS["Uw cloud"]
     P -->|"metrics, zoals de<br/>OpenStack-agent<br/>ze verstuurt"| OU
-    OU --> V["OpenStack-pagina's,<br/>monitors, alerts en AI"]
+    OU --> V["OpenStack-pagina's,<br/>monitoren, alerts en AI"]
 ```
 
 Elke twee minuten leest de sonde elke service van elke regio die u hebt gekozen en stuurt wat hij vond naar OneUptime. Het komt precies zo binnen als bij de OpenStack-agent, dus elke OpenStack-pagina, elke [OpenStack-monitor](/docs/monitor/openstack-monitor) en elk alertsjabloon leest het op dezelfde manier.
@@ -48,7 +48,7 @@ Een gestopte Octavia-API is voor een sonde `up 0`, wat de exporter van de agent 
 | Aanmeldingen bij Keystone | Eén per levensduur van een token, meestal een uur | Eén per scrape |
 | Een gewone `reader` op één project | De instanties, volumes en netwerken van dat project | De volumes en netwerken van dat project, en geen instanties |
 
-Beide sturen dezelfde reeksen, dus de pagina's en monitors werken met beide. Een sonde stuurt ook wat alleen een eigen client kan lezen: de adressen, taakstatus en foutmelding van een instantie, de image waarmee hij is opgestart, of een operator een Nova-service geforceerd heeft uitgezet, welke netwerken een DHCP-agent bedient, welke pool een volume bevat, wanneer een instantie, volume of image het laatst is veranderd, en de status van elke volume-snapshot en elke back-up. Cinder vertelt alleen aan een credential die het als admin behandelt, welke pool een volume bevat. Op een cloud die [Heat of Magnum](/docs/telemetry/openstack#heat-en-magnum) draait, stuurt hij ook waarom een stack of een cluster faalde, welke instanties en volumes bij een stack horen, het project, de sjabloon en de Kubernetes-versie van elk cluster, en of elke engine van Heat en elke conductor van Magnum actief is.
+Beide sturen dezelfde reeksen, dus de pagina's en monitoren werken met beide. Een sonde stuurt ook wat alleen een eigen client kan lezen: de adressen, taakstatus en foutmelding van een instantie, de image waarmee hij is opgestart, of een operator een Nova-service geforceerd heeft uitgezet, welke netwerken een DHCP-agent bedient, welke pool een volume bevat, wanneer een instantie, volume of image het laatst is veranderd, en de status van elke volume-snapshot en elke back-up. Cinder vertelt alleen aan een credential die het als admin behandelt, welke pool een volume bevat. Op een cloud die [Heat of Magnum](/docs/telemetry/openstack#heat-en-magnum) draait, stuurt hij ook waarom een stack of een cluster faalde, welke instanties en volumes bij een stack horen, het project, de sjabloon en de Kubernetes-versie van elk cluster, en of elke engine van Heat en elke conductor van Magnum actief is.
 
 Kies de agent voor servicelogboeken, voor de AI-agent, voor waar de cloud op draait en het echte gebruik van elke instantie, voor een cloud waarvan de API's alleen gewoon HTTP spreken, zoals DevStack en Kolla-Ansible standaard doen, of voor een cloud die zo groot is dat hij [uit zijn databases gelezen](/docs/telemetry/openstack-very-large-clouds#het-databasepad) moet worden. Kies een sonde voor al het andere: er is niets te installeren, en hij leest meer van wat Nova en Cinder vertellen. [Zeer grote OpenStack-clouds](/docs/telemetry/openstack-very-large-clouds) vertelt wat beide kosten, op elke omvang.
 
@@ -95,9 +95,7 @@ Het **Overzicht** van de cloud toont een kaart **Gegevensverzameling**. Die staa
 
 Als geen enkele sonde de cloud mag verzamelen, staat er op de kaart meteen **Wordt niet verzameld**, met de reden en wat je moet aanpassen: er zijn geen inloggegevens opgeslagen, het adres van Keystone ontbreekt, er is geen sonde ingesteld om hem te verzamelen, zijn sonde mag hem niet verzamelen (een gedeelde sonde op OneUptime Cloud, of die van een ander project), of zijn sonde is losgekoppeld. **Volgende verzameling** is het tijdstip waarop een sonde hem de volgende keer verzamelt, **Nu aan de beurt** terwijl hij op een sonde wacht, **Te laat** zodra er 15 minuten lang geen is gekomen, en **Niet gepland** zolang geen enkele sonde hem mag verzamelen. Een gearchiveerde cloud wordt nog steeds verzameld.
 
-De kaart **Gegevensverzameling** op de pagina **Instellingen** van de cloud bevat waarmee u hem hebt verbonden:
-
-![De kaart Gegevensverzameling op de pagina Instellingen van een cloud: het Keystone-adres, de sonde, de application credential waarmee hij zich aanmeldt, de regio's, het certificaat dat hij vertrouwt en hoe vaak hij verzamelt](/docs/static/images/OpenStackDataCollection.png)
+De kaart **Gegevensverzameling** op de pagina **Instellingen** van de cloud bevat waarmee u hem hebt verbonden: het Keystone-adres, de sonde, de application credential waarmee hij zich aanmeldt, de regio's, het certificaat dat hij vertrouwt en hoe vaak hij verzamelt.
 
 ## Een cloud verbinden via de API of Terraform
 

@@ -311,6 +311,12 @@ export interface ReaderFigureOptions {
   dropTrailingZeros?: boolean | undefined;
   // The value is a percent, 97.5 for 97.5%: written with the percent sign.
   isPercent?: boolean | undefined;
+  /*
+   * A change: with its plus where it does not fall, "+1.2" beside "-1.2".
+   * The language places the sign, as it places a minus: in Persian behind a
+   * left-to-right mark, so it is drawn before its number.
+   */
+  showsSign?: boolean | undefined;
   // The language to write it in: the page's (getDateDisplayLanguage) when left out.
   language?: string | undefined;
 }
@@ -332,6 +338,7 @@ const getFigureFormat: (
     options.decimals,
     options.dropTrailingZeros ? "drop" : "keep",
     options.isPercent ? "percent" : "decimal",
+    options.showsSign ? "signed" : "plain",
   ].join("|");
 
   if (!figureFormatCache.has(key)) {
@@ -342,6 +349,7 @@ const getFigureFormat: (
         style: options.isPercent ? "percent" : "decimal",
         minimumFractionDigits: options.dropTrailingZeros ? 0 : options.decimals,
         maximumFractionDigits: options.decimals,
+        signDisplay: options.showsSign ? "always" : "auto",
       });
     } catch {
       format = null;
@@ -362,7 +370,7 @@ export const formatReaderFigure: (
     Math.min(20, Math.floor(options.decimals)),
   );
   const fixed: string = value.toFixed(decimals);
-  const english: string = `${
+  const english: string = `${options.showsSign && value >= 0 ? "+" : ""}${
     options.dropTrailingZeros ? Number(fixed).toString() : fixed
   }${options.isPercent ? "%" : ""}`;
   const language: string = normalizeLanguage(
@@ -388,6 +396,78 @@ export const formatReaderFigure: (
   const rounded: number = Number(fixed);
 
   return format.format(options.isPercent ? rounded / 100 : rounded);
+};
+
+/*
+ * A COUNT ON ITS OWN, IN THE READER'S LANGUAGE: "1,204" in English, "1.204"
+ * in German, "۱٬۲۰۴" in Persian - for a page that wrote every count with
+ * toLocaleString("en-US"). English reads as that wrote it, whichever
+ * English the browser speaks.
+ */
+export const formatReaderCount: (
+  value: number,
+  language?: string | undefined,
+) => string = (value: number, language?: string | undefined): string => {
+  try {
+    return value.toLocaleString(
+      getNumberLocale(
+        language === undefined ? getDateDisplayLanguage() : language,
+      ),
+    );
+  } catch {
+    return value.toLocaleString("en-US");
+  }
+};
+
+/*
+ * AN AMOUNT IN DOLLARS, IN THE READER'S LANGUAGE.
+ *
+ * What a call cost ("$0.0042") and a day's budget ("$12.50") were a dollar
+ * sign and toFixed on every page, where German writes "12,50 $" and Persian
+ * "$۱۲٫۵۰" (#22160). The amount keeps the decimals it was written with, and
+ * the language puts its own digits, decimal sign and dollar sign where it
+ * writes them.
+ *
+ * English reads exactly as it always did: "$" and toFixed, no thousands
+ * separator. A page whose English groups its thousands ("$1,204.00"), or
+ * writes a round amount without cents, hands in its own `english`.
+ */
+export interface ReaderDollarsOptions {
+  // The decimals the amount is written with, as toFixed's argument.
+  decimals: number;
+  // How an English page writes it, where that is not "$" and toFixed.
+  english?: string | undefined;
+  // The language to write it in: the page's (getDateDisplayLanguage) when left out.
+  language?: string | undefined;
+}
+
+export const formatReaderDollars: (
+  amountInUSD: number,
+  options: ReaderDollarsOptions,
+) => string = (amountInUSD: number, options: ReaderDollarsOptions): string => {
+  const fixed: string = amountInUSD.toFixed(options.decimals);
+  const english: string = options.english ?? `$${fixed}`;
+  const language: string = normalizeLanguage(
+    options.language === undefined
+      ? getDateDisplayLanguage()
+      : options.language,
+  );
+
+  if (isEnglishDateLanguage(language) || !Number.isFinite(amountInUSD)) {
+    return english;
+  }
+
+  try {
+    // Rounded once, as toFixed rounds it, so every language says the same amount.
+    return new Intl.NumberFormat(getNumberLocale(language), {
+      style: "currency",
+      currency: "USD",
+      minimumFractionDigits: options.decimals,
+      maximumFractionDigits: options.decimals,
+    }).format(Number(fixed));
+  } catch {
+    return english;
+  }
 };
 
 /*

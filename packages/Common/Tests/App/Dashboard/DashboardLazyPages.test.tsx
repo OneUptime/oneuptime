@@ -36,6 +36,9 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
 const dashboardSource: string = "../../../../App/FeatureSet/Dashboard/src";
 const project: Project = { _id: "project-one", name: "Project One" } as Project;
 const homePath: string = "/dashboard/project-one/home/";
+// A project's address as a browser has it: its id is a UUID.
+const realProjectPath: string =
+  "/dashboard/5b0d4bfa-3c1e-4d7b-9a55-0c5a4c0d9e11";
 const loadedPages: Array<string> = [];
 // Each route bundle, as its code ran: when App.tsx fetched it.
 const loadedRouteBundles: Array<string> = [];
@@ -45,6 +48,11 @@ const loadedRouteBundles: Array<string> = [];
  */
 const settledCallbacks: Array<() => void> = [];
 const eagerPages: Array<string> = [];
+// Home, a file of its own (#22229): how often it was fetched, and whether it arrives.
+let homeFetches: number = 0;
+let isHomeFailing: boolean = false;
+// How often a page's skeleton was drawn, to see that none flashed by.
+let mockSkeletonDraws: number = 0;
 const pageProps: Map<
   string,
   PageComponentProps & { onProjectDeleted?: () => Promise<void> }
@@ -405,6 +413,7 @@ jest.mock("../../../UI/Components/Page/PageSkeleton", () => {
   return {
     __esModule: true,
     default: () => {
+      mockSkeletonDraws++;
       return <div data-testid="page-loader">Loading page</div>;
     },
   };
@@ -559,6 +568,9 @@ beforeEach(() => {
   loadedRouteBundles.length = 0;
   settledCallbacks.length = 0;
   eagerPages.length = 0;
+  homeFetches = 0;
+  isHomeFailing = false;
+  mockSkeletonDraws = 0;
   pageProps.clear();
   failingModule = undefined;
   suspendedModule = undefined;
@@ -614,8 +626,21 @@ beforeEach(() => {
     mockRouteBundle(module);
   }
 
+  jest.doMock(`${dashboardSource}/Pages/Home/Home`, () => {
+    homeFetches++;
+    if (isHomeFailing) {
+      throw new Error("Failed to fetch dynamically imported module");
+    }
+    return {
+      __esModule: true,
+      default: (props: PageComponentProps): React.ReactElement => {
+        pageProps.set("Home/Home", props);
+        return <div data-testid="home-page">Home/Home</div>;
+      },
+    };
+  });
+
   for (const module of [
-    "Home/Home",
     "Onboarding/Welcome",
     "Logout/Logout",
     "PageNotFound/PageNotFound",
@@ -686,6 +711,36 @@ afterEach(() => {
   sessionStorage.clear();
 });
 
+interface AppModule {
+  default: React.FunctionComponent;
+  fetchHomeIfFirst: (pathname: string) => void;
+}
+
+function loadApp(): AppModule {
+  return jest.requireActual(`${dashboardSource}/App`) as AppModule;
+}
+
+// What App.tsx waits for before it fetches what the first page did not need.
+async function letThePageSettle(): Promise<void> {
+  await waitFor(() => {
+    expect(settledCallbacks.length).toBeGreaterThan(0);
+  });
+  await act(async () => {
+    for (const callback of [...settledCallbacks]) {
+      callback();
+    }
+  });
+}
+
+// Lets a file asked for arrive, and what waits for it draw.
+async function letFilesArrive(): Promise<void> {
+  await act(async () => {
+    await new Promise<void>((resolve: () => void) => {
+      setTimeout(resolve, 0);
+    });
+  });
+}
+
 /*
  * Production explicitly opts out of router transitions so a pending lazy
  * product reveals the existing Suspense fallback instead of leaving the old
@@ -707,11 +762,7 @@ afterEach(() => {
  * branches became the same render.
  */
 function renderApp(path: string, useRouterTransition: boolean = false): void {
-  const App: React.FunctionComponent = (
-    jest.requireActual(`${dashboardSource}/App`) as {
-      default: React.FunctionComponent;
-    }
-  ).default;
+  const App: React.FunctionComponent = loadApp().default;
 
   render(
     <Router.MemoryRouter
@@ -754,18 +805,32 @@ describe("dashboard secondary page loading", () => {
     async () => {
       renderApp(homePath);
 
-      expect(screen.getByTestId("eager-page")).toHaveTextContent("Home/Home");
+      // Its own code is on its way: the skeleton, in Home's frame.
+      expect(screen.getByTestId("home-layout")).toContainElement(
+        screen.getByTestId("page-loader"),
+      );
+      expect(
+        await screen.findByTestId(
+          "home-page",
+          {},
+          { timeout: lazyLeafFindTimeout },
+        ),
+      ).toBeInTheDocument();
       expect(screen.queryByTestId("page-loader")).not.toBeInTheDocument();
       await waitFor(() => {
         expect(screen.getByTestId("project-count")).toHaveTextContent("1");
       });
       expect(loadedPages).toEqual([]);
+      /*
+       * What every page loads with the app: three small pages. Home was
+       * the fourth, and most of what every page waited for (#22229).
+       */
       expect(eagerPages).toEqual([
         "Onboarding/Welcome",
-        "Home/Home",
         "Logout/Logout",
         "PageNotFound/PageNotFound",
       ]);
+      expect(homeFetches).toBe(1);
       expect(pageProps.get("Home/Home")).toMatchObject({
         projects: [project],
         isLoadingProjects: false,
@@ -1087,10 +1152,12 @@ describe("dashboard secondary page loading", () => {
     async () => {
       renderApp("/dashboard/project-one/home");
 
-      expect(screen.getByTestId("eager-page")).toHaveTextContent("Home/Home");
-      expect(screen.getByTestId("home-layout")).toContainElement(
-        screen.getByTestId("eager-page"),
+      const home: HTMLElement = await screen.findByTestId(
+        "home-page",
+        {},
+        { timeout: lazyLeafFindTimeout },
       );
+      expect(screen.getByTestId("home-layout")).toContainElement(home);
       expect(currentPath).toBe("/dashboard/project-one/home");
     },
     coldAppTestTimeout,
@@ -1102,8 +1169,12 @@ describe("dashboard secondary page loading", () => {
       renderApp("/dashboard/project-one/home/not-a-page");
 
       expect(
-        await screen.findByTestId("eager-page", {}, { timeout: 30_000 }),
-      ).toHaveTextContent("Home/Home");
+        await screen.findByTestId(
+          "home-page",
+          {},
+          { timeout: lazyLeafFindTimeout },
+        ),
+      ).toBeInTheDocument();
       expect(currentPath).toBe(homePath);
       expect(screen.queryByText("Routes/AlertRoutes")).not.toBeInTheDocument();
     },
@@ -1201,10 +1272,223 @@ describe("dashboard secondary page loading", () => {
       navigateHook(homePath);
     });
 
-    expect(screen.getByTestId("eager-page")).toHaveTextContent("Home/Home");
+    expect(await screen.findByTestId("home-page")).toBeInTheDocument();
     expect(
       screen.queryByTestId("error-boundary-fallback"),
     ).not.toBeInTheDocument();
     expect(screen.getByText("Dashboard shell")).toBeInTheDocument();
+  });
+});
+
+/*
+ * HOME, A FILE OF ITS OWN (#22229).
+ *
+ * It was loaded with the app on purpose, so that it drew at once wherever
+ * somebody came from. That kept every other page waiting for Home's cards
+ * and the counting behind them, 140 to 180 KB as a browser is sent them.
+ * It still draws at once, without the other pages waiting: whoever starts
+ * there has it fetched before App draws, and everybody else once their
+ * first page has settled.
+ */
+describe("Home's own file", () => {
+  test(
+    "another page never waits for it: it is fetched once the page has settled, and Home then draws at once",
+    async () => {
+      renderApp(pathFor(PageMap.USER_PROFILE_OVERVIEW));
+
+      expect(
+        await screen.findByTestId(
+          "secondary-page",
+          {},
+          { timeout: lazyLeafFindTimeout },
+        ),
+      ).toHaveTextContent("Global/UserProfile/Index");
+      expect(homeFetches).toBe(0);
+
+      await letThePageSettle();
+      await waitFor(() => {
+        expect(homeFetches).toBe(1);
+      });
+      await letFilesArrive();
+      // The page stays as it was.
+      expect(screen.getByTestId("secondary-page")).toHaveTextContent(
+        "Global/UserProfile/Index",
+      );
+
+      mockSkeletonDraws = 0;
+      await act(async () => {
+        navigateHook(homePath);
+      });
+
+      expect(screen.getByTestId("home-page")).toBeInTheDocument();
+      expect(mockSkeletonDraws).toBe(0);
+      expect(homeFetches).toBe(1);
+    },
+    coldAppTestTimeout,
+  );
+
+  test(
+    "is not fetched while the list of projects is still on its way: that and the page go first",
+    async () => {
+      let answerProjects: () => void = (): void => {
+        return;
+      };
+      getListMock.mockReturnValue(
+        new Promise((resolve: (value: unknown) => void) => {
+          answerProjects = (): void => {
+            resolve({ data: [project], count: 1 });
+          };
+        }),
+      );
+      renderApp(pathFor(PageMap.USER_PROFILE_OVERVIEW));
+      await screen.findByTestId(
+        "secondary-page",
+        {},
+        { timeout: lazyLeafFindTimeout },
+      );
+      expect(settledCallbacks).toHaveLength(0);
+
+      await act(async () => {
+        answerProjects();
+      });
+
+      await letThePageSettle();
+      await waitFor(() => {
+        expect(homeFetches).toBe(1);
+      });
+    },
+    coldAppTestTimeout,
+  );
+
+  test("opened before the page has settled, it draws the skeleton in Home's frame until its file is there", async () => {
+    renderApp(pathFor(PageMap.USER_PROFILE_OVERVIEW));
+    await screen.findByTestId("secondary-page");
+
+    act(() => {
+      navigateHook(homePath);
+    });
+
+    expect(screen.getByTestId("home-layout")).toContainElement(
+      screen.getByTestId("page-loader"),
+    );
+    expect(await screen.findByTestId("home-page")).toBeInTheDocument();
+    expect(screen.queryByTestId("page-loader")).not.toBeInTheDocument();
+
+    // Settled now: it is there, and nothing fetches it again.
+    await letThePageSettle();
+    expect(homeFetches).toBe(1);
+  });
+
+  test.each([
+    ["/dashboard"],
+    ["/dashboard/"],
+    [realProjectPath],
+    [`${realProjectPath}/`],
+    [`${realProjectPath}/home`],
+    [`${realProjectPath}/home/`],
+  ])(
+    "for whoever starts at %s, it is fetched before App draws, and drawn with no skeleton",
+    async (address: string) => {
+      loadApp().fetchHomeIfFirst(address);
+      await letFilesArrive();
+      expect(homeFetches).toBe(1);
+
+      renderApp(`${realProjectPath}/home/`);
+
+      expect(screen.getByTestId("home-page")).toBeInTheDocument();
+      expect(mockSkeletonDraws).toBe(0);
+      await waitFor(() => {
+        expect(screen.getByTestId("project-count")).toHaveTextContent("1");
+      });
+      expect(homeFetches).toBe(1);
+    },
+    coldAppTestTimeout,
+  );
+
+  test.each([
+    ["/dashboard/welcome"],
+    ["/dashboard/logout"],
+    ["/dashboard/user-profile/overview"],
+    [`${realProjectPath}/monitors`],
+    [`${realProjectPath}/home/setup-health`],
+    [`${realProjectPath}/home/active-alerts`],
+  ])("is not fetched for whoever starts at %s", async (address: string) => {
+    loadApp().fetchHomeIfFirst(address);
+    await letFilesArrive();
+
+    expect(homeFetches).toBe(0);
+  });
+
+  test("Index.tsx asks for it before it waits for the reader's language", () => {
+    const indexSource: string = fs.readFileSync(
+      path.resolve(
+        __dirname,
+        "../../../../App/FeatureSet/Dashboard/src/Index.tsx",
+      ),
+      "utf8",
+    );
+    const asks: number = indexSource.indexOf(
+      "\nfetchHomeIfFirst(window.location.pathname);\n",
+    );
+
+    expect(asks).toBeGreaterThan(0);
+    expect(indexSource.indexOf("\ni18nReady\n")).toBeGreaterThan(asks);
+  });
+
+  test("fetched ahead and not there, it says nothing, and is fetched again when it is opened", async () => {
+    isHomeFailing = true;
+    renderApp(pathFor(PageMap.USER_PROFILE_OVERVIEW));
+    await screen.findByTestId("secondary-page");
+    await letThePageSettle();
+    await waitFor(() => {
+      expect(homeFetches).toBe(1);
+    });
+    await letFilesArrive();
+
+    expect(screen.getByTestId("secondary-page")).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("error-boundary-fallback"),
+    ).not.toBeInTheDocument();
+
+    isHomeFailing = false;
+    await act(async () => {
+      navigateHook(homePath);
+    });
+
+    expect(await screen.findByTestId("home-page")).toBeInTheDocument();
+    expect(homeFetches).toBe(2);
+  });
+
+  test("opened and not there, it says so where the page would be, and is fetched again the next time", async () => {
+    isHomeFailing = true;
+    // Past the one reload that follows a file that is gone.
+    sessionStorage.setItem(
+      CHUNK_LOAD_RELOAD_STORAGE_KEY,
+      Date.now().toString(),
+    );
+    jest.spyOn(console, "error").mockImplementation(() => {
+      return;
+    });
+    renderApp(homePath);
+
+    expect(
+      await screen.findByTestId("error-boundary-fallback"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Dashboard shell")).toBeInTheDocument();
+
+    await act(async () => {
+      navigateHook(pathFor(PageMap.USER_PROFILE_OVERVIEW));
+    });
+    expect(await screen.findByTestId("secondary-page")).toBeInTheDocument();
+
+    isHomeFailing = false;
+    await act(async () => {
+      navigateHook(homePath);
+    });
+
+    expect(await screen.findByTestId("home-page")).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("error-boundary-fallback"),
+    ).not.toBeInTheDocument();
   });
 });

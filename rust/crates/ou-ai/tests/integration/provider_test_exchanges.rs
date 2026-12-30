@@ -368,10 +368,8 @@ async fn claude_in_microsoft_foundry_is_tested_as_it_is_used() -> TestResult {
 #[tokio::test]
 async fn an_unreachable_provider_says_why_no_answer_came() -> TestResult {
     let fixture = Fixture::start().await?;
-    // Nothing listens on a port that was just let go.
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let closed = listener.local_addr()?.port();
-    drop(listener);
+    // Nothing listens on this port.
+    let closed = ou_runtime::testing::port_of_its_own()?;
     let id = Uuid::new_v4();
     fixture.providers.put_provider(LlmProviderRecord {
         id,

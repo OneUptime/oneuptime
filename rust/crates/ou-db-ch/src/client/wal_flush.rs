@@ -12,6 +12,7 @@ use crate::wal::{LocalDiskWal, WalRecord};
 use bytes::Bytes;
 use ou_runtime::app_metrics::telemetry_ingest;
 use ou_runtime::turns::out_of_the_way;
+use ou_wire::ndjson_rows;
 use parking_lot::Mutex;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::future::Future;
@@ -68,33 +69,22 @@ pub(super) struct MergedWalBatch {
     pub(super) isolated_by_partition: bool,
 }
 
-/// The rows of an NDJSON payload: its lines that hold anything.
-pub(super) fn ndjson_rows(payload: &[u8]) -> usize {
-    payload
-        .split(|byte| *byte == b'\n')
-        .filter(|line| !line.iter().all(u8::is_ascii_whitespace))
-        .count()
-}
-
 /// `payload` in pieces of at most `max_rows` rows each, in order: itself
 /// when it holds no more.
 pub(super) fn split_ndjson_rows(payload: Vec<u8>, max_rows: usize) -> Vec<(Vec<u8>, usize)> {
-    let rows = ndjson_rows(&payload);
+    let rows = ndjson_rows(&payload).count();
     if rows <= max_rows {
         return vec![(payload, rows)];
     }
     let mut pieces = Vec::with_capacity(rows.div_ceil(max_rows));
     let mut piece: Vec<u8> = Vec::new();
     let mut in_piece = 0usize;
-    for line in payload.split(|byte| *byte == b'\n') {
-        if line.iter().all(u8::is_ascii_whitespace) {
-            continue;
-        }
+    for row in ndjson_rows(&payload) {
         if in_piece == max_rows {
             pieces.push((std::mem::take(&mut piece), in_piece));
             in_piece = 0;
         }
-        piece.extend_from_slice(line);
+        piece.extend_from_slice(row);
         piece.push(b'\n');
         in_piece += 1;
     }
@@ -383,10 +373,7 @@ pub(super) fn is_table_level_clickhouse_error(err: &ClickHouseError) -> bool {
 
 /// `payload` in two halves of its rows, or `None` when it holds no more than one.
 pub(crate) fn split_ndjson_bytes(payload: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
-    let lines: Vec<&[u8]> = payload
-        .split(|&b| b == b'\n')
-        .filter(|line| !line.is_empty())
-        .collect();
+    let lines: Vec<&[u8]> = ndjson_rows(payload).collect();
     if lines.len() <= 1 {
         return None;
     }
@@ -409,10 +396,7 @@ pub(crate) fn split_ndjson_bytes(payload: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
 fn split_ndjson_by_project(payload: &[u8]) -> Option<Vec<Vec<u8>>> {
     let mut order: Vec<Option<String>> = Vec::new();
     let mut groups: HashMap<Option<String>, Vec<u8>> = HashMap::new();
-    for line in payload.split(|&b| b == b'\n') {
-        if line.iter().all(u8::is_ascii_whitespace) {
-            continue;
-        }
+    for line in ndjson_rows(payload) {
         let project_id = serde_json::from_slice::<serde_json::Value>(line)
             .ok()
             .and_then(|val| {
@@ -1177,14 +1161,6 @@ impl ClickHouseClient {
     pub async fn flush_wal(&self, wal: &LocalDiskWal) -> Result<usize, ClickHouseError> {
         Ok(self.flush_wal_detailed(wal).await?.flushed_records)
     }
-}
-
-/// The rows of a JSONEachRow body: its lines that hold anything.
-pub(crate) fn ndjson_row_count(ndjson: &[u8]) -> usize {
-    ndjson
-        .split(|byte| *byte == b'\n')
-        .filter(|line| !line.trim_ascii().is_empty())
-        .count()
 }
 
 /// A table as the metrics name it (`db.collection.name`): without its database.

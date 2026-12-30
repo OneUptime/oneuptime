@@ -756,7 +756,7 @@ level: high
 - **Waarden exporteren** downloadt de waarden van een lijst als een CSV-bestand met de kolommen `value`, `note` en `expires`, dat **Waarden importeren** weer inleest. Een bestand waarvan de eerste regel deze kolommen noemt, geeft elke waarde haar notitie en wanneer ze verloopt: een datum zoals `2026-12-31`, of een datum en tijd in UTC.
 - Een lijst kan in plaats daarvan worden gelezen uit een bestand op een https-adres, opnieuw **Elk uur**, **Elke 6 uur** of **Elke dag**: kies **Een bestand op een adres** onder **Meer velden** wanneer je haar aanmaakt. Elke leesactie maakt de lijst tot wat het bestand bevat, gelezen zoals een import het leest. Een mislukte leesactie verandert geen enkele waarde en de pagina van de lijst zegt waarom, en **Nu lezen** leest haar meteen.
 - In plaats van waarden bij te houden kan een lijst met IP-adressen, bestandshashes, domeinen of URL's een feed met dreigingsinformatie volgen: de waarden zijn dan de actieve indicatoren van de feed van de soort van de lijst, actueel gehouden terwijl de feed wordt gelezen.
-- `expand` gebruik je alleen, omdat de waarden van de lijst bepalen hoe ze overeenkomen. Een veld met meerdere waarden, zoals `observables`, komt overeen wanneer een ervan op de lijst staat. **Gelezen door** noemt de regels, Beveiligingsgebeurtenissen-monitors en hunts die elke lijst lezen, en onder de YAML van een regel noemt het formulier de lijsten die de regel leest.
+- `expand` gebruik je alleen, omdat de waarden van de lijst bepalen hoe ze overeenkomen. Een veld met meerdere waarden, zoals `observables`, komt overeen wanneer een ervan op de lijst staat. **Gelezen door** noemt de regels, Beveiligingsgebeurtenissen-monitoren en hunts die elke lijst lezen, en onder de YAML van een regel noemt het formulier de lijsten die de regel leest.
 - Een regel noemt een lijst ongeacht hoofdletters. Een regel, een monitor of een hunt die een lijst noemt die het project niet heeft, wordt bij het opslaan geweigerd, en een lijst die een van hen leest kan pas worden hernoemd of verwijderd als niets haar nog leest.
 - Een wijziging aan een lijst bereikt elke regel die haar leest bij de volgende run van die regel. Ook correlatieregels en **Uitvoeren op eerdere gebeurtenissen** lezen lijsten.
 - Een Beveiligingsgebeurtenissen-monitor leest lijsten in zijn **Filteren op volglijsten**, en een zoekopdracht op **Gebeurtenissen** of in een hunt leest er een als `user:%vip_users%`. Een minteken ervoor, zoals in `-ip:%admin_addresses%`, houdt de gebeurtenissen waarvan het veld niet op de lijst staat.
@@ -884,7 +884,7 @@ Open de lijst en controleer de waarden: een waarde zonder `*` moet gelijk zijn a
 :::
 
 :::details Een volglijst kan niet worden hernoemd of verwijderd
-Regels, monitors of hunts lezen haar nog via haar naam, en de melding noemt ze. Wijzig de naam daarin, of haal de lijst eruit, en hernoem of verwijder haar daarna.
+Regels, monitoren of hunts lezen haar nog via haar naam, en de melding noemt ze. Wijzig de naam daarin, of haal de lijst eruit, en hernoem of verwijder haar daarna.
 :::
 
 :::details Een lijst die van een adres wordt gelezen, toont een fout

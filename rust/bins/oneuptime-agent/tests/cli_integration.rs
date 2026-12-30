@@ -269,9 +269,7 @@ fn the_agent_answers_and_stops_while_nobody_reads_its_log() -> TestResult {
     let dir = tempfile::tempdir()?;
     let config = dir.path().join("config.json");
     configure(&config, &dir.path().join("systemd"))?;
-    let port = std::net::TcpListener::bind("127.0.0.1:0")?
-        .local_addr()?
-        .port();
+    let port = ou_runtime::testing::port_of_its_own()?;
     let mut agent = Command::new(BIN);
     agent
         .env("ONEUPTIME_AGENT_CONFIG_PATH", &config)

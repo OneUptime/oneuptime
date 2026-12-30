@@ -1180,6 +1180,7 @@ async fn overrides_are_listed_by_start_then_in_the_order_they_were_added() -> Te
             on_call_duty_policy_schedule_id: None,
             starts_at: t0 + Duration::hours(hours),
             ends_at: t0 + Duration::hours(hours + 1),
+            cover_is_no_member: false,
         },
     };
     for (id, hours) in [

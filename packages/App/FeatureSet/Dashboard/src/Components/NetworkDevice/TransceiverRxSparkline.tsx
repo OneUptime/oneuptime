@@ -2,6 +2,7 @@ import {
   SparklineGeometry,
   getSparklineGeometry,
 } from "./TransceiverViewModel";
+import { figureInSentence } from "../ResourcePart/SentenceDigits";
 import { TransceiverRxPowerTrendPoint } from "Common/Utils/NetworkDevice/TransceiverHealthUtil";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -58,9 +59,9 @@ const TransceiverRxSparkline: FunctionComponent<ComponentProps> = (
   const label: string = translator.translateTemplate(
     "Received power, daily average: {{first}} dBm on {{firstDay}}, {{last}} dBm on {{lastDay}}",
     {
-      first: first.averageDbm.toFixed(2),
+      first: figureInSentence(first.averageDbm, { decimals: 2 }),
       firstDay: first.day,
-      last: last.averageDbm.toFixed(2),
+      last: figureInSentence(last.averageDbm, { decimals: 2 }),
       lastDay: last.day,
     },
   );

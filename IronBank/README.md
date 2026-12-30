@@ -205,7 +205,7 @@ What differs from a stock install:
 | | Stock install | With these values |
 | --- | --- | --- |
 | PostgreSQL | `postgres:latest` | `opensource/postgres/postgresql:17.11`, as user 1001 |
-| ClickHouse | `clickhouse/clickhouse-server:26.8.80.15` | `opensource/clickhouse:26.3.20.7`, as user 998 |
+| ClickHouse | `clickhouse/clickhouse-server:26.8.80.15` | `opensource/clickhouse:26.3.20.7`, as user 998: older than OneUptime supports, see below |
 | Valkey | `valkey/valkey:9.1-alpine` | `opensource/valkey-io/valkey:9.1.3`, as user 1001 |
 | kubectl, for the chart's kubectl Jobs: the hook that grows a volume, the cleanup CronJobs (off by default) and others | the Runner image, `oneuptime/runner:<version>` | `opensource/kubernetes/kubectl:v1.36.6` |
 | `helm test` | runs `oneuptime/test` | off: that image is not on Iron Bank |
@@ -220,11 +220,22 @@ What differs from a stock install:
   the chart's. Before 18.5.0, OneUptime's processes exited when PostgreSQL did
   not answer as they started, so the chart gives the pods of an image that old
   an init container, `wait-for-postgres`, that waits for it first.
-- **ClickHouse is older than the chart's.** Iron Bank carries the 26.3 long-term
-  support line, and OneUptime's other tests run on 26.8. The install job above is
-  what shows OneUptime's schema, its background jobs and a metric's way to its
-  rollup work on 26.3. It does not send telemetry through OneUptime's ingest or
-  run its dashboards there.
+- **ClickHouse is older than OneUptime supports.** The newest one on Iron Bank is
+  26.3 (looked up on 30 December 2026). ClickHouse itself still fixes 26.3, a
+  version with long-term support, but the oldest version
+  [OneUptime supports](https://oneuptime.com/docs/installation/upgrading#supported-versions)
+  is 26.7. OneUptime Health lists it as something to fix, from OneUptime 18.5.0
+  on. The install job above shows OneUptime's schema, its background jobs and a
+  metric's way to its rollup work on 26.3. It does not send telemetry through
+  OneUptime's ingest or run its dashboards there, and OneUptime's other tests run
+  on 26.8. We do not know when Iron Bank will have a newer ClickHouse.
+- **A supported ClickHouse** takes an image from outside Iron Bank: check that you
+  may run one. Copy the stock install's image from the table above to your
+  registry, set `image.overrides.clickhouse` to that copy, and leave the rest of
+  the file as it is. Do it before the first install if you can: 26.8 also starts
+  on the data 26.3 wrote, but there is no way back. Or run ClickHouse 26.7 or
+  newer yourself, and connect it with
+  [`externalClickhouse`](../HelmChart/Public/oneuptime/docs/databases.md#clickhouse).
 - **What the chart leaves off by default is not moved.** Turning on `home`,
   `pgbouncer`, `vllm`, `sipVoiceGateway` or the ClickHouse Keeper pulls from
   Docker Hub unless you give `image.overrides` an image for it. The SIP Voice

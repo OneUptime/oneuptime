@@ -1,6 +1,6 @@
 # Back-ups
 
-Maak volgens een schema back-ups van een zelfgehoste OneUptime in opslag die van u is, en zet ze terug vanuit het Admin Dashboard. Een back-up bevat PostgreSQL, met uw projecten, monitors, incidenten, statuspagina's en gebruikers, en ClickHouse, met uw logs, traces en metrics. Back-ups worden zoveel dagen bewaard als u kiest, oudere worden voor u verwijderd, en elke back-up kan ter plekke worden teruggezet. Back-ups horen bij de Enterprise Edition.
+Maak volgens een schema back-ups van een zelfgehoste OneUptime in opslag die van u is, en zet ze terug vanuit het Admin Dashboard. Een back-up bevat PostgreSQL, met uw projecten, monitoren, incidenten, statuspagina's en gebruikers, en ClickHouse, met uw logs, traces en metrics. Back-ups worden zoveel dagen bewaard als u kiest, oudere worden voor u verwijderd, en elke back-up kan ter plekke worden teruggezet. Back-ups horen bij de Enterprise Edition.
 
 :::cards
 - [Back-ups instellen](#back-ups-instellen): Kies een bestemming, test die en stel een schema in.
@@ -186,7 +186,7 @@ Klik in de tabel **Back-ups** op **Terugzetten** bij de back-up waarnaar u terug
 
 ### Kiezen wat wordt teruggezet
 
-Vink **PostgreSQL: projecten, monitors, incidenten, gebruikers**, **ClickHouse: logboeken, traces en metrics** of beide aan. Het dialoogvenster toont hoeveel projecten, gebruikers en monitors de back-up bevat, en hoeveel er nu zijn.
+Vink **PostgreSQL: projecten, monitoren, incidenten, gebruikers**, **ClickHouse: logboeken, traces en metrics** of beide aan. Het dialoogvenster toont hoeveel projecten, gebruikers en monitoren de back-up bevat, en hoeveel er nu zijn.
 
 ### De huidige gegevens veilig houden
 
@@ -224,7 +224,7 @@ Een back-up die is geschreven, is nog geen back-up die terug te zetten is. Zet *
 | Stap | Wat er gebeurt |
 | --- | --- |
 | **De back-up controleren** | De nieuwste geslaagde back-up staat ongewijzigd op de bestemming, en deze installatie kan hem terugzetten. |
-| **PostgreSQL terugzetten** | De dump wordt teruggezet in een tijdelijke database, de SHA-256 ervan wordt gecontroleerd, en de projecten, gebruikers, monitors en statuspagina's ervan worden geteld en vergeleken met die van de back-up. |
+| **PostgreSQL terugzetten** | De dump wordt teruggezet in een tijdelijke database, de SHA-256 ervan wordt gecontroleerd, en de projecten, gebruikers, monitoren en statuspagina's ervan worden geteld en vergeleken met die van de back-up. |
 | **ClickHouse terugzetten** | De telemetrie wordt teruggezet in een tijdelijke database, en de tabellen en rijen ervan worden geteld. |
 | **Opruimen** | De tijdelijke databases worden verwijderd. |
 

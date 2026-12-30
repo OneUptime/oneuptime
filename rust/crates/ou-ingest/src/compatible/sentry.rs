@@ -140,7 +140,7 @@ async fn store_telemetry(
                 state,
                 policy,
                 headers,
-                telemetry.traces,
+                ready(Ok(Some(telemetry.traces))),
                 telemetry.trace_bytes,
                 OverBudget::Dropped,
             )
@@ -151,7 +151,7 @@ async fn store_telemetry(
                 state,
                 policy,
                 headers,
-                telemetry.logs,
+                ready(Ok(Some(telemetry.logs))),
                 telemetry.log_bytes,
                 OverBudget::Dropped,
             )
@@ -205,7 +205,7 @@ async fn store_telemetry(
                 state,
                 policy,
                 headers,
-                telemetry.traces,
+                ready(Ok(Some(telemetry.traces))),
                 telemetry.trace_bytes,
                 OverBudget::Dropped,
             )
@@ -286,7 +286,7 @@ async fn store_telemetry(
                 state,
                 policy,
                 headers,
-                telemetry.logs,
+                ready(Ok(Some(telemetry.logs))),
                 telemetry.log_bytes,
                 OverBudget::Dropped,
             )

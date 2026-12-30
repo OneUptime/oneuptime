@@ -69,7 +69,7 @@ Betingelsene i en regel avgjør hvilke varsler den virker på, og leses som setn
 | Betingelse                                                    | Sammenligner med                                                                                               |
 | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | **Monitorer**, **Alvorlighetsgrader for varsler**, **Varseletiketter**, **Monitoretiketter** | **Har en av**, **Har alle** eller **Har ingen av** verdiene du velger.                         |
-| **Monitortype**, i etikett- og grupperingsregler | **Er lik** eller **Er ikke lik** typen du velger. |
+| **Monitortype**, i etikett-, eier-, personvern- og grupperingsregler | **Er lik** eller **Er ikke lik** typen du velger. |
 | **Varseltittel**, **Varselbeskrivelse**, **Monitornavn**, **Monitorbeskrivelse** | **Inneholder**, **Inneholder ikke**, **Er lik**, **Er ikke lik**, **Starter med**, **Slutter med**, uten hensyn til store og små bokstaver, eller **Samsvarer med mønster** og **Samsvarer ikke med mønster** for et regulært uttrykk eller et `*`-jokertegn. |
 
 Med to eller flere betingelser velger du **Samsvar med alle**, der hver må stemme, eller **Samsvar med én**, der én er nok. Episoderegler samsvarer i stedet med en episodes alvorlighetsgrad, etiketter, tittel og beskrivelse.

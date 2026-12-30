@@ -729,7 +729,7 @@ Les hôtes Windows et Samba n'ont souvent pas d'agent SNMP ; sans cela, ils sera
 :::
 
 :::details Quand un hôte n'a pas de nom
-Un hôte listé par son adresse dans **Examiner les résultats** affiche **No name found** et un (i) à côté. Survolez le (i) ou donnez-lui le focus pour voir ce qu'a donné chaque façon de le nommer :
+Un hôte listé par son adresse dans **Examiner les résultats** affiche **Aucun nom trouvé** et un (i) à côté. Survolez le (i) ou donnez-lui le focus pour voir ce qu'a donné chaque façon de le nommer :
 
 - SNMP : l'analyse n'a pas vérifié SNMP, l'hôte n'y a pas répondu, ou il a répondu sans nom système, ou avec un nom inutilisable, comme `localhost` ou une adresse IP.
 - NetBIOS : l'option est désactivée pour l'analyse, l'analyse a tourné sur une sonde globale, l'adresse n'a pas été interrogée (une adresse publique, ou la limite d'hôtes ou de temps était atteinte), ou l'hôte n'a pas répondu sur UDP 137.
@@ -1241,11 +1241,7 @@ Une [connexion Meraki](/docs/monitor/network-traffic#cisco-meraki-sans-netflow) 
 
 L'aperçu de l'équipement a une carte **Connecté à** qui nomme le commutateur, le port et le VLAN. Un commutateur, un routeur ou un pare-feu qui signale ses voisins via LLDP ou CDP les y liste à la place : son propre port, le voisin (un lien quand c'est un équipement d'ici) et le port à l'autre bout, avec **Ouvrir la carte** à côté. Sur la carte, le panneau de l'équipement montre la même chose sous **Connecté à**, et le panneau du lien indique qu'il a été appris de la table de commutation du commutateur. La vue parent-enfant dessine l'équipement sous son commutateur. Un lien que vous avez dessiné à la main sous **Liens d'équipements** pour la même paire fusionne avec le lien appris au lieu de le doubler : le port appris remplace un port mal saisi, et un parent que vous avez défini sur le lien dessiné à la main est conservé.
 
-![Vue parent-enfant de la topologie dessinant une caisse seulement pinguée sous son commutateur via un lien appris](/docs/static/images/NetworkTopologyLearnedLink.png)
-
-![Le panneau du lien expliquant que le commutateur a appris l'adresse MAC de l'équipement sur le port Gi0/4](/docs/static/images/NetworkTopologyLearnedLinkDrawer.png)
-
-![La carte Connecté à de l'aperçu d'un équipement, qui nomme le commutateur, le port et le VLAN](/docs/static/images/NetworkDeviceConnectedToCard.png)
+![La vue parent-enfant : deux caisses et une caméra qui ne répondent qu'au ping, sous leur commutateur, reliées par des liens appris en pointillés](screen:network-learned-link)
 
 ## Bonnes pratiques
 

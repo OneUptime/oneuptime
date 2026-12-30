@@ -527,7 +527,7 @@
   "SNMP is failing on {{monitorName}}": "{{monitorName}} SNMP 실패 중",
   "Same name as another label": "다른 레이블과 같은 이름",
   "Same name as another policy": "다른 정책과 같은 이름",
-  "Same name as another schedule": "다른 일정과 같은 이름",
+  "Same name as another schedule": "다른 스케줄과 같은 이름",
   "Same name as another team": "다른 팀과 같은 이름",
   "Savings waiting": "대기 중인 절감",
   "Scheduled": "예정됨",

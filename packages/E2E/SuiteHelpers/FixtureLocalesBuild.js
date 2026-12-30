@@ -19,8 +19,8 @@
  *
  * Node only: the fixture's page imports FixtureLocales.js, never this file.
  */
+const fs = require("fs");
 const path = require("path");
-const esbuild = require("../../Common/node_modules/esbuild");
 const {
   RUNTIME_LOCALES_PLUGIN_NAME,
   createRuntimeLocalesPlugin,
@@ -64,6 +64,37 @@ function dashboardLocalesPlugin() {
   return createRuntimeLocalesPlugin({ ...DASHBOARD_LOCALES_OPTIONS });
 }
 
+// Where a page fetches a language from, and the language it names.
+const LOCALE_ADDRESS = /^\/locales\/([a-z]{2}(?:-[A-Z]{2})?)\.json$/;
+
+/*
+ * Answers a request for `/locales/<language>.json` with the Dashboard's
+ * locale file, or a 404 for a language it does not have, and says whether it
+ * did: for a page that fetches the languages its suite never draws
+ * (localeResources' `fetchFrom`, FixtureLocales.js).
+ */
+function serveDashboardLocale(pathname, response) {
+  const address = LOCALE_ADDRESS.exec(pathname);
+
+  if (!address) {
+    return false;
+  }
+
+  const file = path.join(
+    DASHBOARD_LOCALES_OPTIONS.localesDirectory,
+    `${address[1]}.json`,
+  );
+
+  if (!fs.existsSync(file)) {
+    response.writeHead(404).end();
+    return true;
+  }
+
+  response.setHeader("Content-Type", "application/json");
+  fs.createReadStream(file).pipe(response);
+  return true;
+}
+
 /*
  * Builds a fixture of the public dashboard's page, whose widgets' words are
  * the Dashboard's too, with the words the page's own build ships (#22102,
@@ -75,6 +106,8 @@ function dashboardLocalesPlugin() {
  * plugin it has gives way to the page's.
  */
 async function buildPublicDashboard(config) {
+  // Loaded here: Tests/Ops reads this file where Common's packages are not installed.
+  const esbuild = require("../../Common/node_modules/esbuild");
   const page = {
     ...config,
     plugins: [
@@ -96,5 +129,6 @@ async function buildPublicDashboard(config) {
 module.exports = {
   DASHBOARD_LOCALES_OPTIONS,
   dashboardLocalesPlugin,
+  serveDashboardLocale,
   buildPublicDashboard,
 };

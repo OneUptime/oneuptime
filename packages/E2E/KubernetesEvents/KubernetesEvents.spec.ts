@@ -1457,6 +1457,62 @@ test.describe("the Events table at every width", () => {
     await expectNoSidewaysScroll(page);
   });
 
+  /*
+   * The pickers' row asked for no width of its own, so it always "fitted" the
+   * buttons' line, and where a language's words were long it lay over the
+   * last button.
+   */
+  test("at 1280px the pickers are beside the type buttons, and under them where a language's words leave too little room", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openEventsPage(page);
+
+    const buttons: Locator = typeButtons(page);
+    const pickers: Locator = page
+      .getByTestId("kubernetes-events-filters")
+      .locator(".ou-select__control");
+    await expect(pickers).toHaveCount(3);
+
+    const [types, first, second, third] = await boxesInOneFrame([
+      buttons,
+      pickers.nth(0),
+      pickers.nth(1),
+      pickers.nth(2),
+    ]);
+
+    for (const picker of [first!, second!, third!]) {
+      expect(picker.x).toBeGreaterThan(types!.x + types!.width);
+      expect(picker.y).toBeLessThan(types!.y + types!.height);
+    }
+
+    // The buttons as wide as a longer language's words make them.
+    await page.addStyleTag({
+      content: '[role="radiogroup"] > button { padding-inline: 2.5rem; }',
+    });
+
+    const [widerTypes, ...under] = await boxesInOneFrame([
+      buttons,
+      pickers.nth(0),
+      pickers.nth(1),
+      pickers.nth(2),
+    ]);
+
+    expect(widerTypes!.width).toBeGreaterThan(types!.width + 60);
+
+    for (const picker of under) {
+      expect(picker!.y).toBeGreaterThanOrEqual(
+        widerTypes!.y + widerTypes!.height,
+      );
+    }
+
+    // From where the buttons start, on one line.
+    expect(Math.abs(under[0]!.x - widerTypes!.x)).toBeLessThan(2);
+    expect(under[2]!.y).toBe(under[0]!.y);
+    await expectNoSidewaysScroll(page);
+  });
+
   test("on a phone each event is one card: the reason and when, the message, the object, its namespace, how many times, who reported it", async ({
     page,
   }: {
@@ -1985,7 +2041,7 @@ test.describe("being told when Kubernetes warns", () => {
  */
 test.describe("a cluster's own pages in its side menu", () => {
   function clusterMenu(page: Page): Locator {
-    return page.locator("aside[role='navigation']");
+    return page.locator("[data-testid='side-menu']");
   }
 
   test("on a node's page, Nodes is lit and holds the page; the trail ends on the node", async ({

@@ -95,7 +95,7 @@ flowchart TB
 | Target Prefix | 없음 | 추출한 키의 네임스페이스입니다. `sophos` 를 지정하면 `con_name` 이 `sophos.con_name` 으로 저장됩니다. 접두사가 이미 `.`, `_`, `-`, `:` 로 끝나지 않으면 구분자가 추가됩니다. |
 | Pair Delimiter | 모든 공백 문자 | 쌍과 쌍을 구분하는 문자입니다. Sophos, Fortinet, logfmt에서는 비워 두고, 다른 형식에는 `,`, `;`, `\|` 를 지정합니다. |
 | Key-Value Delimiter | `=` | 키와 값을 구분하는 문자입니다. 예: `status:up` 에는 `:`. |
-| 충돌 시 재정의 | 꺼짐 | 로그에 이미 있는 속성을 키가 대체해도 되는지 여부입니다. 기본값은 꺼짐입니다. 키는 줄 자체에서 오므로, 켜면 줄이 장치 정보처럼 수집 시 설정된 속성을 덮어쓸 수 있습니다. |
+| 충돌 시 재정의 | 꺼짐 | 로그에 이미 있는 속성을 키가 대체해도 되는지 여부입니다. 기본값은 꺼짐입니다. 키는 줄 자체에서 오므로, 켜면 줄이 디바이스 정보처럼 수집 시 설정된 속성을 덮어쓸 수 있습니다. |
 
 두 구분자는 서로 달라야 하고, 서로를 포함해서는 안 되며, 따옴표나 백슬래시를 포함할 수 없습니다. 각각 최대 8자입니다. 프로세서 양식은 저장하기 전에 이를 확인하며, 테스터인 **Test With a Sample Line** 은 샘플 줄이 만들어 낼 속성을 정확히 보여 줍니다.
 
@@ -111,7 +111,7 @@ flowchart TB
 
 ### 예: Sophos XGS 방화벽
 
-OneUptime은 Sophos와 FortiGate의 syslog를 알아서 `sophos.*`와 `fortigate.*` 속성으로 읽습니다([네트워크 이벤트](/docs/monitor/network-events) 참고). 이 예시는 OneUptime이 모르는 형식에 대해 하듯이 같은 것을 직접 만들어 봅니다. Sophos XGS 방화벽이 [프로브](/docs/monitor/network-device-monitor) 로 syslog를 보내면, 각 메시지는 네트워크 장치의 로그로 저장되고 syslog 메시지가 본문이 됩니다. 이를 파싱하려면 다음과 같이 합니다.
+OneUptime은 Sophos와 FortiGate의 syslog를 알아서 `sophos.*`와 `fortigate.*` 속성으로 읽습니다([네트워크 이벤트](/docs/monitor/network-events) 참고). 이 예시는 OneUptime이 모르는 형식에 대해 하듯이 같은 것을 직접 만들어 봅니다. Sophos XGS 방화벽이 [프로브](/docs/monitor/network-device-monitor) 로 syslog를 보내면, 각 메시지는 네트워크 디바이스의 로그로 저장되고 syslog 메시지가 본문이 됩니다. 이를 파싱하려면 다음과 같이 합니다.
 
 :::steps
 #### 방화벽용 파이프라인 만들기
@@ -202,7 +202,7 @@ Grok 패턴은 어떻게 쓰든 읽는 줄의 길이에 비례해서만 늘어�
 
 ## 카테고리 프로세서
 
-규칙 목록을 순서대로 평가해, 필터가 처음 일치한 규칙의 이름을 대상 속성에 저장합니다. 그러면 "Payment Error" 로그를 한 번에 검색할 수 있습니다. **대상 속성** (기본값 `category`) 을 설정한 다음 **카테고리 규칙** 을 추가하세요. 각 규칙은 **카테고리 이름** 과 **When logs match** 의 조건으로 이루어집니다. 처음 일치한 규칙이 적용되며, 어느 규칙과도 일치하지 않는 로그는 그대로 남습니다. 네트워크 장치의 로그에서는 이벤트처럼 이름을 붙인 규칙(`ups.on_battery`)을 대상 속성 `event.name` 아래에 두면 로그가 [네트워크 이벤트](/docs/monitor/network-events#나만의-이벤트)가 됩니다.
+규칙 목록을 순서대로 평가해, 필터가 처음 일치한 규칙의 이름을 대상 속성에 저장합니다. 그러면 "Payment Error" 로그를 한 번에 검색할 수 있습니다. **대상 속성** (기본값 `category`) 을 설정한 다음 **카테고리 규칙** 을 추가하세요. 각 규칙은 **카테고리 이름** 과 **When logs match** 의 조건으로 이루어집니다. 처음 일치한 규칙이 적용되며, 어느 규칙과도 일치하지 않는 로그는 그대로 남습니다. 네트워크 디바이스의 로그에서는 이벤트처럼 이름을 붙인 규칙(`ups.on_battery`)을 대상 속성 `event.name` 아래에 두면 로그가 [네트워크 이벤트](/docs/monitor/network-events#나만의-이벤트)가 됩니다.
 
 ## 다음 단계
 

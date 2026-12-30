@@ -11,7 +11,7 @@ use crate::auth::{
     ingestion_disabled_ok_response, refused_key, shed_refusal_with_message, stamp_key_use,
     IngestSignal, TelemetryIngestSurface, TelemetryKeyPolicy, TelemetryState,
 };
-use crate::compatible_decoders::{is_prometheus_v2, PrometheusRequest};
+use crate::compatible_decoders::{is_prometheus_v2, DecodedPrometheusWrite, PrometheusRequest};
 use crate::otlp_bridge::{
     budget_gate, count_batch, datetime_to_unix_nano, ensure_service_resource, ingest_otlp_logs,
     ingest_otlp_metrics, ingest_otlp_profiles, ingest_otlp_traces, kv_str, pinned_by_header,
@@ -62,6 +62,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::BTreeMap;
+use std::future::ready;
 use uuid::Uuid;
 
 /// Builds the Axum router mounting all compatible observability protocols
@@ -510,52 +511,53 @@ async fn prometheus_remote_write(
         )
             .into_response()
     };
-    let read = || PrometheusRequest::read(&proto_bytes, is_v2);
-    let request = out_of_the_way(proto_bytes.len(), read)
-        .await
-        .map_err(unreadable)?;
-    let write = request
-        .into_metrics(&state.prometheus_types, &policy.project_id)
-        .await
-        .map_err(unreadable)?;
-
-    let refused = write.refusal_text();
-    if !write.request.resource_metrics.is_empty() {
-        if let Err(err_resp) = ingest_otlp_metrics(
+    let mut write = DecodedPrometheusWrite::default();
+    let read = async {
+        let read = || PrometheusRequest::read(&proto_bytes, is_v2);
+        let request = out_of_the_way(proto_bytes.len(), read)
+            .await
+            .map_err(unreadable)?;
+        write = request
+            .into_metrics(&state.prometheus_types, &policy.project_id)
+            .await
+            .map_err(unreadable)?;
+        let metrics = std::mem::take(&mut write.request);
+        Ok((!metrics.resource_metrics.is_empty()).then_some(metrics))
+    };
+    let stored = if PrometheusRequest::holds_series(&proto_bytes, is_v2) {
+        ingest_otlp_metrics(
             &state,
             &policy,
             &headers,
-            write.request,
+            read,
             proto_bytes.len() as u64,
             OverBudget::Refused(TelemetryIngestSurface::PrometheusRemoteWrite),
         )
         .await
-        {
-            // Over its budget, where a used-up day is final and a rate is tried again, or too
-            // large, which is final.
-            if matches!(
-                err_resp.status(),
-                StatusCode::TOO_MANY_REQUESTS
-                    | StatusCode::FORBIDDEN
-                    | StatusCode::PAYLOAD_TOO_LARGE
-            ) {
-                return Err(err_resp);
-            }
-            let mut resp = (
-                StatusCode::SERVICE_UNAVAILABLE,
-                [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-                "Prometheus remote write storage is temporarily unavailable.",
-            )
-                .into_response();
-            resp.headers_mut()
-                .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
-            return Ok(resp);
+    } else {
+        // The types of its metrics, which Prometheus sends on their own, count toward no budget.
+        read.await.map(|_| 0)
+    };
+    if let Err(err_resp) = stored {
+        // Unreadable, over its budget, where a used-up day is final and a rate is tried again, or
+        // too large, which is final.
+        if err_resp.status().is_client_error() {
+            return Err(err_resp);
         }
+        let mut resp = (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+            "Prometheus remote write storage is temporarily unavailable.",
+        )
+            .into_response();
+        resp.headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
+        return Ok(resp);
     }
 
     // A partial write: the rest is stored, and the 400's text, which
     // senders log, says what was refused; they do not send it again.
-    let mut resp = if let Some(refused) = refused {
+    let mut resp = if let Some(refused) = write.refusal_text() {
         (
             StatusCode::BAD_REQUEST,
             [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
@@ -635,21 +637,22 @@ async fn loki_push(
     } else {
         decode_loki_json_to_otlp
     };
-    let otlp_req = out_of_the_way(decoded.len(), || decode(&decoded, now)).await;
-    let otlp_req = otlp_req.map_err(|refusal| {
-        (
-            refusal.status(),
-            [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-            refusal.to_string(),
-        )
-            .into_response()
-    })?;
-
+    let read = || {
+        let logs = decode(&decoded, now).map_err(|refusal| {
+            (
+                refusal.status(),
+                [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+                refusal.to_string(),
+            )
+                .into_response()
+        })?;
+        Ok(Some(logs))
+    };
     ingest_otlp_logs(
         &state,
         &policy,
         &headers,
-        otlp_req,
+        out_of_the_way(decoded.len(), read),
         decoded.len() as u64,
         OverBudget::Refused(TelemetryIngestSurface::Loki),
     )

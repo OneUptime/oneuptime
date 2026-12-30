@@ -30,24 +30,24 @@ import {
 /*
  * The header page reads ?lang= its own way (HeaderFixture.js: en, de, fr, ar or
  * fa).
- * Every other page is English, or the Dashboard's German (?lang=de) or
- * Arabic (?lang=ar, read from right to left). Read once: links navigate
- * without the query.
+ * Every other page is English, or the Dashboard's German (?lang=de), French
+ * (?lang=fr) or Arabic (?lang=ar, read from right to left). Read once: links
+ * navigate without the query.
  */
 const requestedLanguage = new URLSearchParams(window.location.search).get(
   "lang",
 );
 const language = isHeaderMode
   ? headerLanguage
-  : ["de", "ar"].includes(requestedLanguage)
+  : ["de", "fr", "ar"].includes(requestedLanguage)
     ? requestedLanguage
     : "en";
 
 /*
- * English, the fallback, is in the bundle; German and Arabic are each a chunk
- * of their own, loaded only by a page drawn in that language, as the
- * Dashboard loads a locale (src/Utils/I18nLocaleLoader.ts). A page in English
- * (nearly every test) parses neither.
+ * English, the fallback, is in the bundle; each other language is a chunk of
+ * its own, loaded only by a page drawn in it, as the Dashboard loads a locale
+ * (src/Utils/I18nLocaleLoader.ts). A page in English (nearly every test)
+ * parses none of them.
  */
 const LOCALE_LOADERS = {
   de: () => {
@@ -101,6 +101,18 @@ const RecordPageFixture = React.lazy(() => {
   return import("./RecordPageFixture");
 });
 
+/*
+ * ?header=true&panels=true: the pages with a panel that stays in view as
+ * they scroll, under the header; a chunk of its own too
+ * (StickyPanelsFixture.js).
+ */
+const showsStickyPanels =
+  isHeaderMode &&
+  new URLSearchParams(window.location.search).get("panels") === "true";
+const StickyPanelsFixture = React.lazy(() => {
+  return import("./StickyPanelsFixture");
+});
+
 // The production catalog, filtering, keyboard handling and links run unchanged.
 // A synthetic project URL supplies route context without an account or database.
 function Fixture() {
@@ -131,6 +143,14 @@ function Fixture() {
     return (
       <Suspense fallback={null}>
         <RecordPageFixture />
+      </Suspense>
+    );
+  }
+
+  if (showsStickyPanels) {
+    return (
+      <Suspense fallback={null}>
+        <StickyPanelsFixture />
       </Suspense>
     );
   }

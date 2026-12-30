@@ -393,38 +393,38 @@ Alerts for payments:
 | `logMessages` | 스크립트가 `console.log` 로 기록한 내용. | `Array<string>` |
 | `failureCause` | 검사가 실패했을 때 그 이유. | `string` |
 
-### 네트워크 장치 모니터
+### 네트워크 디바이스 모니터
 
 | 변수 | 담긴 내용 | 유형 |
 | --- | --- | --- |
-| `isOnline` | ping **또는** SNMP로 장치에 닿을 수 있는지 여부. 폴링할 때마다 설정됩니다. | `boolean` |
+| `isOnline` | ping **또는** SNMP로 디바이스에 닿을 수 있는지 여부. 폴링할 때마다 설정됩니다. | `boolean` |
 | `responseTimeInMs` | SNMP **워크** 의 응답 시간(밀리초). ping 왕복 시간이 아닙니다. | `number` |
 | `failureCause` | SNMP 워크가 실패했을 때 그 이유. | `string` |
 | `isTimeout` | SNMP 워크가 시간 초과되었는지 여부. | `boolean` |
 | `oidResponses` | 조회한 OID. 각각 `{oid, name, value, type}` 형식입니다. | `Array<Object>` |
 | `{{OID_NAME}}` | 이름이 있는 OID의 값을 이름으로(`{{sysUpTime}}` 처럼). | `string` 또는 `number` |
-| `sysName` | SNMP 시스템 그룹에서 가져온 장치 이름. | `string` |
-| `sysDescr` | SNMP 시스템 그룹에서 가져온 장치 설명. | `string` |
-| `sysObjectId` | 공급업체가 등록한 엔터프라이즈 OID로, 장치의 지문입니다. | `string` |
-| `sysLocation` | SNMP 시스템 그룹에서 가져온 장치 위치. | `string` |
+| `sysName` | SNMP 시스템 그룹에서 가져온 디바이스 이름. | `string` |
+| `sysDescr` | SNMP 시스템 그룹에서 가져온 디바이스 설명. | `string` |
+| `sysObjectId` | 공급업체가 등록한 엔터프라이즈 OID로, 디바이스의 지문입니다. | `string` |
+| `sysLocation` | SNMP 시스템 그룹에서 가져온 디바이스 위치. | `string` |
 | `downInterfaces` | 관리상으로는 켜져 있지만 동작상으로는 꺼진 인터페이스. 각각 `{name, alias, interfaceIndex}` 형식이며, 인터페이스 모니터링이 필요합니다. | `Array<Object>` |
 | `interfacesTotal` | 워크한 인터페이스의 수. | `number` |
 | `interfacesUp` | 관리상으로도 동작상으로도 켜진 인터페이스. | `number` |
 | `interfacesDown` | 관리상으로는 켜져 있지만 동작상으로는 꺼진 인터페이스. | `number` |
 | `interfaceWalkFailure` | 인터페이스 워크가 실패했을 때의 오류. | `string` |
-| `tables` | 키별 장치의 SNMP 테이블. 각 테이블의 `rowCount`, `rows`, `unhealthyRowCount`, `unhealthyRows` 를 `{{tables.ipsec_tunnels.unhealthyRowCount}}` 처럼 읽습니다. | `Object` |
+| `tables` | 키별 디바이스의 SNMP 테이블. 각 테이블의 `rowCount`, `rows`, `unhealthyRowCount`, `unhealthyRows` 를 `{{tables.ipsec_tunnels.unhealthyRowCount}}` 처럼 읽습니다. | `Object` |
 | `snmpTable` | 행별 경고가 다루는 SNMP 테이블. | `string` |
 | `snmpTableRow` | 행별 경고가 다루는 행(터널, 무선, 이웃 등). | `string` |
 | `trapOid` | 트랩의 OID. SNMP 트랩이 검사를 트리거했을 때만. | `string` |
 | `trapSourceIp` | 트랩을 보낸 주소. SNMP 트랩이 검사를 트리거했을 때만. | `string` |
 | `trapVarbinds` | 트랩의 varbind. 각각 `{oid, value}` 형식입니다. SNMP 트랩이 검사를 트리거했을 때만. | `Array<Object>` |
-| `trapInterface` | 트랩이 다루는 인터페이스. 트랩이 담은 이름, 없으면 장치의 마지막 워크가 해당 인덱스에 기록한 이름. SNMP 트랩이 검사를 트리거했을 때만. | `string` |
+| `trapInterface` | 트랩이 다루는 인터페이스. 트랩이 담은 이름, 없으면 디바이스의 마지막 워크가 해당 인덱스에 기록한 이름. SNMP 트랩이 검사를 트리거했을 때만. | `string` |
 | `trapAlarmCounter` | RMON 경보 트랩(MDS 포트 모니터 경보)에서 임계값을 넘은 카운터. 다른 트랩에서는 비어 있음. | `string` |
 | `trapAlarmDirection` | RMON 경보 트랩에서 `rising` 또는 `falling`. 다른 트랩에서는 비어 있음. | `string` |
 | `trapAlarmValue` | RMON 경보 트랩에서 임계값을 넘었을 때의 카운터 값. 다른 트랩에서는 비어 있음. | `string` |
 | `trapAlarmThreshold` | RMON 경보 트랩에서 카운터가 넘은 임계값. 다른 트랩에서는 비어 있음. | `string` |
 
-네트워크 장치는 폴링할 때마다 ping을 받고, 자격 증명이 있을 때만 SNMP로 워크됩니다. 그래서 **ping만 되는 장치가 채우는 위 변수는 `isOnline` 뿐입니다**. 나머지는 모두 SNMP 워크에서 오므로, 워크가 없으면 작성한 그대로 남습니다. 자격 증명이 없는 장치에도 쓰일 수 있는 템플릿에서는 `{{isOnline}}` 과 장치 이름을 앞에 두세요. 폴링 종류마다 무엇을 수집하는지는 [네트워크 장치 모니터](/docs/monitor/network-device-monitor#폴링이-실제로-하는-일)를 참고하세요.
+네트워크 디바이스는 폴링할 때마다 ping을 받고, 자격 증명이 있을 때만 SNMP로 워크됩니다. 그래서 **ping만 되는 디바이스가 채우는 위 변수는 `isOnline` 뿐입니다**. 나머지는 모두 SNMP 워크에서 오므로, 워크가 없으면 작성한 그대로 남습니다. 자격 증명이 없는 디바이스에도 쓰일 수 있는 템플릿에서는 `{{isOnline}}` 과 디바이스 이름을 앞에 두세요. 폴링 종류마다 무엇을 수집하는지는 [네트워크 디바이스 모니터](/docs/monitor/network-device-monitor#폴링이-실제로-하는-일)를 참고하세요.
 
 ### 데이터베이스 상태 모니터
 
@@ -556,9 +556,9 @@ The script ran for {{executionTimeInMs}} ms and returned {{result}}.
 Last log line: {{logMessages[last]}}
 ```
 
-### 네트워크 장치
+### 네트워크 디바이스
 
-이 예시는 장치에 SNMP 자격 증명이 있다고 가정합니다. ping만 되는 장치에서는 `{{isOnline}}` 을 제외한 모든 것이 작성한 그대로 남습니다.
+이 예시는 디바이스에 SNMP 자격 증명이 있다고 가정합니다. ping만 되는 디바이스에서는 `{{isOnline}}` 을 제외한 모든 것이 작성한 그대로 남습니다.
 
 ```text title="제목"
 {{sysName}}: {{interfacesDown}} interfaces down

@@ -111,15 +111,17 @@ describe("a keystroke in such a note is saved quickly", () => {
       `| a |\n| --- |\n| ${times("y", LENGTH / 4)} |\n${times("| x |\n", LENGTH / 24)}`,
     ],
     /*
-     * 200,000 characters, not 400,000: each paragraph is a node the editor
-     * walks on every keystroke, so this note's linear walk is the heaviest
-     * here - 1.4 s on a developer machine at 400,000 characters, 0.7 s at
-     * 200,000 and 0.33 s at 100,000, and on a CI runner it reached 2,030 ms
-     * of the 2,000 at 400,000 (2026-10-21). Half the note leaves the linear
-     * walk room to spare; the walk whose time grew with the square took
-     * minutes at either length.
+     * 5,000 paragraphs of 400 characters, not 40,000 of one: each paragraph
+     * is a node the editor walks on every keystroke, and that takes a second
+     * for 40,000 on a developer machine, so on a busy one it went over the
+     * two seconds (#22185). The walk whose time grew with the square read
+     * all it had written again at each paragraph: 2.2 s for the 40,000, and
+     * 3.3 s for these, where the linear one takes 0.16 s.
      */
-    ["a list item of many paragraphs", `- a${times("\n\n  x", LENGTH / 10)}`],
+    [
+      "a list item of many paragraphs",
+      `- a${times(`\n\n  ${times("x", LENGTH / 1000)}`, LENGTH / 80)}`,
+    ],
     ["a code block of line feeds", `\`\`\`\n${times("\n", LENGTH)}x\n\`\`\``],
   ])("%s", (_label: string, note: string) => {
     const onChange: jest.Mock = jest.fn();

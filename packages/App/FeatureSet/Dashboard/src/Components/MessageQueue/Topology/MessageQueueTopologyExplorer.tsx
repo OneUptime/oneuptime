@@ -84,6 +84,7 @@ import useMessageQueueBrokerHeadlines, {
 import TableEmptyValue, {
   getValueOrQuietDash,
 } from "Common/UI/Components/Table/TableEmptyValue";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 /*
  * THE QUEUES TOPOLOGY: how messages flow between the project's services and
@@ -766,14 +767,14 @@ const MessageQueueTopologyExplorer: FunctionComponent<ComponentProps> = (
               {translator.translateTemplate(
                 "Showing {{from}}–{{to}} of {{total}}",
                 {
-                  from: String(currentPage * ROWS_PER_PAGE + 1),
-                  to: String(
+                  from: formatReaderNumber(currentPage * ROWS_PER_PAGE + 1),
+                  to: formatReaderNumber(
                     Math.min(
                       (currentPage + 1) * ROWS_PER_PAGE,
                       tableRows.length,
                     ),
                   ),
-                  total: String(tableRows.length),
+                  total: formatReaderNumber(tableRows.length),
                 },
               )}
             </p>
@@ -849,7 +850,7 @@ const MessageQueueTopologyExplorer: FunctionComponent<ComponentProps> = (
         <h4 className="text-xs font-semibold uppercase tracking-wide text-gray-500">
           {t("Without traced messages in this range")}{" "}
           <span className="font-normal normal-case text-gray-500">
-            ({unconnected.length})
+            ({formatReaderNumber(unconnected.length)})
           </span>
         </h4>
         <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
@@ -924,7 +925,7 @@ const MessageQueueTopologyExplorer: FunctionComponent<ComponentProps> = (
         <h4 className="text-xs font-semibold uppercase tracking-wide text-gray-500">
           {t("Your queues")}{" "}
           <span className="font-normal normal-case text-gray-500">
-            ({queues.length})
+            ({formatReaderNumber(queues.length)})
           </span>
         </h4>
         <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
@@ -1168,7 +1169,7 @@ const MessageQueueTopologyExplorer: FunctionComponent<ComponentProps> = (
                 />
                 {t("Needs attention")}
                 <span className="rounded bg-gray-100 px-1.5 text-xs text-gray-600">
-                  {baseModel.attentionCount}
+                  {formatReaderNumber(baseModel.attentionCount)}
                 </span>
               </button>
               {view === "map" &&
@@ -1209,8 +1210,8 @@ const MessageQueueTopologyExplorer: FunctionComponent<ComponentProps> = (
                 data-testid="message-queue-topology-result-count"
               >
                 {translator.translateTemplate("{{shown}} of {{total}}", {
-                  shown: String(visibility.matchedKeys.size),
-                  total: String(model.nodes.length),
+                  shown: formatReaderNumber(visibility.matchedKeys.size),
+                  total: formatReaderNumber(model.nodes.length),
                 })}
                 {visibility.contextKeys.size > 0
                   ? ` · ${translator.translateTemplate(

@@ -1,6 +1,7 @@
 import DataObservabilityApi from "./DataObservabilityApi";
 import { formatPriceInUSD } from "Common/Types/Billing/PayAsYouGoPricing";
 import { DataObservabilityWatchedTables } from "Common/Types/DataObservability/DataObservabilityApiTypes";
+import { formatReaderDollars } from "Common/Types/DateLanguage";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
@@ -50,9 +51,30 @@ const WatchedTablesCost: FunctionComponent<ComponentProps> = (
     return <></>;
   }
 
+  const inDollars: (amountInUSD: number, english: string) => string = (
+    amountInUSD: number,
+    english: string,
+  ): string => {
+    return formatReaderDollars(amountInUSD, {
+      decimals: Number.isInteger(amountInUSD) ? 0 : 2,
+      english: english,
+      language: translator.language,
+    });
+  };
+
+  // A price as the pricing page writes it, in the reader's language.
+  const priceOf: (amountInUSD: number) => string = (
+    amountInUSD: number,
+  ): string => {
+    return inDollars(amountInUSD, formatPriceInUSD(amountInUSD));
+  };
+
   const values: { count: string; cost: string } = {
     count: translator.formatNumber(watched.tableCount),
-    cost: `$${translator.formatNumber(watched.monthlyCostInUSD)}`,
+    cost: inDollars(
+      watched.monthlyCostInUSD,
+      `$${translator.formatNumber(watched.monthlyCostInUSD)}`,
+    ),
   };
 
   return (
@@ -73,10 +95,8 @@ const WatchedTablesCost: FunctionComponent<ComponentProps> = (
           "The first {{included}} tables are free, then {{price}} a table a month, and {{volumePrice}} above {{threshold}}. Views are free.",
           {
             included: translator.formatNumber(watched.pricing.includedTables),
-            price: formatPriceInUSD(watched.pricing.pricePerTableInUSD),
-            volumePrice: formatPriceInUSD(
-              watched.pricing.volumePricePerTableInUSD,
-            ),
+            price: priceOf(watched.pricing.pricePerTableInUSD),
+            volumePrice: priceOf(watched.pricing.volumePricePerTableInUSD),
             threshold: translator.formatNumber(
               watched.pricing.volumeThresholdInTables,
             ),

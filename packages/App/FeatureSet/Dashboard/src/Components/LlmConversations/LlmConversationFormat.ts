@@ -1,4 +1,9 @@
 import {
+  formatReaderCount,
+  formatReaderDollars,
+  formatReaderFigure,
+} from "Common/Types/DateLanguage";
+import {
   getGlobalTranslator,
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
@@ -16,8 +21,8 @@ import {
  * A latency is the Dashboard's duration, in the reader's language and
  * digits, in every unit ("850 ms", "۸۵۰ میلی‌ثانیه", "850 ملي ث"; "۲٫۳
  * ثانیه", "4 min 05 s"; issues #7418, #8348), its translator the page's
- * unless one is handed in. The cost's dollar sign is not routed through
- * translation yet.
+ * unless one is handed in. A cost, a token count and a share are in the
+ * page's language too ("0,0012 $", "12,3k", "3,1 %" in German; #22160).
  */
 
 /*
@@ -91,75 +96,85 @@ export function formatLlmDuration(
  */
 export function formatLlmCost(usd: number): string {
   if (!Number.isFinite(usd) || usd <= 0) {
-    return "$0";
+    return formatReaderDollars(0, { decimals: 0 });
   }
 
   if (usd < 0.0001) {
-    return "<$0.0001";
+    return `<${formatReaderDollars(0.0001, { decimals: 4 })}`;
   }
 
   if (usd < 0.00995) {
-    return `$${usd.toFixed(4)}`;
+    return formatReaderDollars(usd, { decimals: 4 });
   }
 
   if (usd < 0.9995) {
-    return `$${usd.toFixed(3)}`;
+    return formatReaderDollars(usd, { decimals: 3 });
   }
 
-  return `$${usd.toLocaleString("en-US", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
+  return formatReaderDollars(usd, {
+    decimals: 2,
+    english: `$${usd.toLocaleString("en-US", {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })}`,
+  });
+}
+
+// "12.3k": the figure as the page's language writes it, the scale as written.
+function formatThousandsOrMillions(figure: number, scale: "k" | "M"): string {
+  return `${formatReaderFigure(figure, {
+    decimals: 1,
+    dropTrailingZeros: true,
+  })}${scale}`;
 }
 
 // "850", "12.3k", "124k", "4.5M", "150M".
 export function formatLlmTokens(count: number): string {
   if (!Number.isFinite(count) || count <= 0) {
-    return "0";
+    return formatReaderCount(0);
   }
 
   if (Math.round(count) < 1000) {
-    return String(Math.round(count));
+    return formatReaderCount(Math.round(count));
   }
 
   // One decimal below 100k ("12.3k"), whole thousands above ("124k").
   if (count < 99_950) {
-    return `${Math.round(count / 100) / 10}k`;
+    return formatThousandsOrMillions(Math.round(count / 100) / 10, "k");
   }
 
   if (Math.round(count / 1000) < 1000) {
-    return `${Math.round(count / 1000)}k`;
+    return formatThousandsOrMillions(Math.round(count / 1000), "k");
   }
 
   if (count < 99_950_000) {
-    return `${Math.round(count / 100_000) / 10}M`;
+    return formatThousandsOrMillions(Math.round(count / 100_000) / 10, "M");
   }
 
-  return `${Math.round(count / 1_000_000)}M`;
+  return formatThousandsOrMillions(Math.round(count / 1_000_000), "M");
 }
 
 // "1,204".
 export function formatLlmCount(count: number): string {
-  if (!Number.isFinite(count)) {
-    return "0";
-  }
-
-  return Math.round(count).toLocaleString("en-US");
+  return formatReaderCount(Number.isFinite(count) ? Math.round(count) : 0);
 }
 
 // "3.1%" of a whole; "0%" when there is no whole.
 export function formatLlmShare(part: number, whole: number): string {
   if (!Number.isFinite(part) || !Number.isFinite(whole) || whole <= 0) {
-    return "0%";
+    return formatReaderFigure(0, { decimals: 0, isPercent: true });
   }
 
   const percent: number = (part / whole) * 100;
 
   if (percent > 0 && percent < 0.1) {
-    return "<0.1%";
+    return `<${formatReaderFigure(0.1, { decimals: 1, isPercent: true })}`;
   }
 
-  return `${percent >= 10 ? Math.round(percent) : Math.round(percent * 10) / 10}%`;
+  return formatReaderFigure(
+    percent >= 10 ? Math.round(percent) : Math.round(percent * 10) / 10,
+    { decimals: 1, dropTrailingZeros: true, isPercent: true },
+  );
 }
 
 // The replay clock: "0:07", "1:05", "1:02:09".

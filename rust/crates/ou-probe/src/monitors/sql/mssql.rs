@@ -1080,7 +1080,7 @@ mod tests {
         );
 
         // Where an instance does not answer, the text says which one it was.
-        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let closed = ou_runtime::testing::address_of_its_own()?;
         let browser = fakes::sql_server_browser(5, "CLOSED", closed.port()).await?;
         config.host = "sql01.example.com\\CLOSED".to_string();
         config.pinned_ips = Some(vec![browser, closed.ip()]);

@@ -769,7 +769,7 @@ mod tests {
     #[tokio::test]
     async fn connecting_to_the_sites_is_asked_and_kept_apart_from_fetching_them(
     ) -> std::io::Result<()> {
-        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let closed = ou_runtime::testing::address_of_its_own()?;
         let open = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let (down, _) = unreachable_site().await?;
         let check = OnlineCheck::asking(vec![down]).connecting(vec![

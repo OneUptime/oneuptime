@@ -1847,7 +1847,7 @@ mod tests {
 
     #[tokio::test]
     async fn steps_the_ts_probe_would_not_run_never_connect() -> TestResult {
-        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let closed = ou_runtime::testing::address_of_its_own()?;
         for (config, cause) in [
             (
                 step("Oracle", closed, json!({})),
@@ -1888,7 +1888,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_database_that_cannot_be_reached_is_tried_again_a_second_later() -> TestResult {
-        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let closed = ou_runtime::testing::address_of_its_own()?;
         let config = step("PostgreSQL", closed, json!({}));
         let (logs, _guard) = capture_logs();
         let started = Instant::now();
@@ -1937,7 +1937,7 @@ mod tests {
     #[tokio::test]
     async fn a_probe_that_is_offline_reports_nothing() -> TestResult {
         // Neither the database nor the one reference site can be reached.
-        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let closed = ou_runtime::testing::address_of_its_own()?;
         let (logs, _guard) = capture_logs();
         let res = bounded(execute_database_monitor(
             &step("PostgreSQL", closed, json!({})),

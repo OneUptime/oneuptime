@@ -496,8 +496,8 @@ mod tests {
     #[tokio::test]
     async fn live_ports_checks_real_local_listener_and_closed_port(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let port = listener.local_addr()?.port();
+        let port = ou_runtime::testing::port_of_its_own()?;
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
         assert!(LivePorts.can_connect("127.0.0.1", port).await);
         drop(listener);
         assert!(!LivePorts.can_connect("127.0.0.1", port).await);

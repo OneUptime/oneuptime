@@ -245,7 +245,7 @@ const NetworkSideMenu: FunctionComponent = (): ReactElement => {
               RouteMap[PageMap.NETWORK_DEVICE_SETTINGS_LINK_RULES] as Route,
             ),
           },
-          icon: IconProp.Link,
+          icon: IconProp.Switch,
         },
         /*
          * Who changed the rules above, what and when (#10462): most of them
@@ -260,7 +260,7 @@ const NetworkSideMenu: FunctionComponent = (): ReactElement => {
               ] as Route,
             ),
           },
-          icon: IconProp.List,
+          icon: IconProp.ClipboardDocumentList,
         },
       ],
     },
@@ -332,7 +332,7 @@ const NetworkSideMenu: FunctionComponent = (): ReactElement => {
               RouteMap[PageMap.NETWORK_DEVICE_SETTINGS_ADDRESS_NAMES] as Route,
             ),
           },
-          icon: IconProp.Label,
+          icon: IconProp.MapPin,
         },
         {
           link: {
@@ -363,7 +363,7 @@ const NetworkSideMenu: FunctionComponent = (): ReactElement => {
               RouteMap[PageMap.NETWORK_SNMP_WALK] as Route,
             ),
           },
-          icon: IconProp.Search,
+          icon: IconProp.DocumentMagnifyingGlass,
         },
         {
           link: {

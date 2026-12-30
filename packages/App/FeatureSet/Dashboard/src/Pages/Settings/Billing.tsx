@@ -38,6 +38,7 @@ import CancelPlanCard, {
 } from "../../Components/Billing/CancelPlanCard";
 import { getChangePlanError } from "../../Components/Billing/ChangePlanBilling";
 import { Green } from "Common/Types/BrandColors";
+import { formatReaderDollars } from "Common/Types/DateLanguage";
 import { PromiseVoidFunction, VoidFunction } from "Common/Types/FunctionTypes";
 import IconProp from "Common/Types/Icon/IconProp";
 import { JSONObject } from "Common/Types/JSON";
@@ -1472,7 +1473,10 @@ const Settings: FunctionComponent<ComponentProps> = (
                 ? [
                     foldedSectionItem("Customer Balance", {
                       isSet: true,
-                      value: `$${balance * -1}`,
+                      value: formatReaderDollars(-balance, {
+                        decimals: Number.isInteger(balance) ? 0 : 2,
+                        english: `$${balance * -1}`,
+                      }),
                     }),
                   ]
                 : []),

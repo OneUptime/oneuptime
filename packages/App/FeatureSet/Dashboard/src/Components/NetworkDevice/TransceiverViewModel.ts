@@ -1,3 +1,4 @@
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 import {
   NetworkDeviceTransceiver,
   TransceiverHealth,
@@ -229,20 +230,23 @@ export function getCrossingLabel(
     : TRANSCEIVER_THRESHOLD_LABELS.highWarning;
 }
 
-// A reading as it is printed: "-4.70 dBm", "34.6 °C".
+/*
+ * A reading as it is printed, in the reader's digits and decimal sign:
+ * "-4.70 dBm", "34.6 °C", "34,6 °C" (#22160).
+ */
 export function formatReadingValue(
   kind: TransceiverReadingKind,
   value: number,
 ): string {
   switch (kind) {
     case TransceiverReadingKind.Temperature:
-      return `${value.toFixed(1)}\u00A0°C`;
+      return `${formatReaderFigure(value, { decimals: 1 })}\u00A0°C`;
     case TransceiverReadingKind.Voltage:
-      return `${value.toFixed(2)}\u00A0V`;
+      return `${formatReaderFigure(value, { decimals: 2 })}\u00A0V`;
     case TransceiverReadingKind.BiasCurrent:
-      return `${value.toFixed(2)}\u00A0mA`;
+      return `${formatReaderFigure(value, { decimals: 2 })}\u00A0mA`;
     default:
-      return `${value.toFixed(2)}\u00A0dBm`;
+      return `${formatReaderFigure(value, { decimals: 2 })}\u00A0dBm`;
   }
 }
 

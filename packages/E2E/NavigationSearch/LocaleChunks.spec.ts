@@ -149,7 +149,7 @@ test.describe("the fixture's locales, loaded as the Dashboard loads them", () =>
   }) => {
     const requested: Array<string> = watchLocaleChunks(page);
 
-    await page.goto(`${projectPath}/home?navbar=true&lang=fr`);
+    await page.goto(`${projectPath}/home?navbar=true&lang=ja`);
     await expect(productsButton(page, "Products")).toBeVisible();
     await expect(page.locator("html")).toHaveAttribute("lang", "en");
     expect(requested).toEqual([]);

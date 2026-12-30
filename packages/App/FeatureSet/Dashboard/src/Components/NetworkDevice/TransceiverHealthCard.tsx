@@ -24,6 +24,7 @@ import {
   isNoLight,
   pickDisplayVerdict,
 } from "./TransceiverViewModel";
+import { figureInSentence } from "../ResourcePart/SentenceDigits";
 import OneUptimeDate from "Common/Types/Date";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import {
@@ -636,7 +637,7 @@ const TransceiverListItem: FunctionComponent<RowProps> = (
       {rxTrend.isDropping && rxTrend.trend.dropDb !== undefined ? (
         <div className="mt-1 text-xs text-amber-700">
           {translator.translateTemplate("{{drop}} dB below its best day", {
-            drop: rxTrend.trend.dropDb.toFixed(1),
+            drop: figureInSentence(rxTrend.trend.dropDb, { decimals: 1 }),
           })}
         </div>
       ) : (
@@ -718,7 +719,7 @@ const ReadingCell: FunctionComponent<ReadingCellProps> = (
               data-testid="transceiver-rx-drop"
             >
               {translator.translateTemplate("{{drop}} dB below its best day", {
-                drop: rxTrend.trend.dropDb.toFixed(1),
+                drop: figureInSentence(rxTrend.trend.dropDb, { decimals: 1 }),
               })}
             </div>
           ) : (
@@ -920,7 +921,7 @@ const TransceiverDetails: FunctionComponent<DetailsProps> = (
             {transceiver.isPresent
               ? translator.translateTemplate(
                   "Received power, last {{days}} days",
-                  { days: TRANSCEIVER_RX_BASELINE_DAYS.toString() },
+                  { days: TRANSCEIVER_RX_BASELINE_DAYS },
                 )
               : translator.translateText(
                   "Received power until it was last seen",
@@ -944,18 +945,28 @@ const TransceiverDetails: FunctionComponent<DetailsProps> = (
                 ? translator.translateTemplate(
                     "Best day {{best}} dBm on {{day}}. Now {{now}} dBm, {{drop}} dB below it.",
                     {
-                      best: rxTrend.trend.baselineDbm.toFixed(2),
+                      best: figureInSentence(rxTrend.trend.baselineDbm, {
+                        decimals: 2,
+                      }),
                       day: formatDay(rxTrend.trend.baselineDay),
-                      now: rxTrend.trend.currentDbm.toFixed(2),
-                      drop: rxTrend.trend.dropDb.toFixed(2),
+                      now: figureInSentence(rxTrend.trend.currentDbm, {
+                        decimals: 2,
+                      }),
+                      drop: figureInSentence(rxTrend.trend.dropDb, {
+                        decimals: 2,
+                      }),
                     },
                   )
                 : translator.translateTemplate(
                     "Best day {{best}} dBm on {{day}}. Now {{now}} dBm, as good as its best day.",
                     {
-                      best: rxTrend.trend.baselineDbm.toFixed(2),
+                      best: figureInSentence(rxTrend.trend.baselineDbm, {
+                        decimals: 2,
+                      }),
                       day: formatDay(rxTrend.trend.baselineDay),
-                      now: rxTrend.trend.currentDbm.toFixed(2),
+                      now: figureInSentence(rxTrend.trend.currentDbm, {
+                        decimals: 2,
+                      }),
                     },
                   )}
             </p>

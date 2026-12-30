@@ -1,4 +1,5 @@
 import { DiscoveredNetworkDevice } from "Common/Models/DatabaseModels/NetworkDeviceDiscoveryScan";
+import { formatReaderCount } from "Common/Types/DateLanguage";
 import {
   isImportableDiscoveredHost,
   isPingOnlyDiscoveredHost as isPingOnlyDiscoveredHostForImport,
@@ -568,7 +569,7 @@ export function getDiscoveredHostNameFilterOptions(
     return {
       label: `${translator.translateTerm(
         getDiscoveredHostNameFilterLabel(filter),
-      )} (${count.toLocaleString("en-US")})`,
+      )} (${formatReaderCount(count)})`,
       value: filter,
       count: count,
     };
@@ -717,7 +718,7 @@ export function getDiscoveredHostFilterOptions(
     return {
       label: `${translator.translateTerm(
         getDiscoveredHostFilterLabel(filter),
-      )} (${count.toLocaleString("en-US")})`,
+      )} (${formatReaderCount(count)})`,
       value: filter,
       count: count,
     };

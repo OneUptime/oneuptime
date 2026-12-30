@@ -116,6 +116,10 @@ Grafana에서 **Connections → Data sources → Add data source**를 열고 **P
 
 **HTTP headers**에서 `Authorization` 헤더를 추가하고, 값으로 `Bearer`와 공백 하나, API 키를 차례로 넣습니다. 기본 인증도 쓸 수 있습니다. 사용자 이름은 아무것이나 쓰고 비밀번호로 API 키를 넣으면 됩니다.
 
+### 스크레이프 간격 설정하기
+
+**Interval behavior**에서 **Scrape interval**을 메트릭이 전송되는 간격으로 설정합니다. OpenTelemetry SDK는 따로 지정하지 않았다면 `60s`입니다. Grafana는 15초로 가정하므로 그곳에서는 `$__rate_interval`이 1분이 되고, 1분에 한 번 전송되는 메트릭에서 `rate()`가 찾는 포인트가 너무 적습니다.
+
 ### 저장하고 테스트하기
 
 **Save & test**를 클릭합니다. Grafana가 쿼리를 실행하고 데이터 소스가 작동한다고 알려 줍니다.

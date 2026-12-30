@@ -68,6 +68,7 @@ import {
   SpanStatusPresentation,
   getSpanStatusPresentation,
 } from "../../Utils/SpanStatusPresentation";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 export interface SpanDetailsPanelProps {
   span: Span;
@@ -758,7 +759,7 @@ const SpanDetailsPanel: FunctionComponent<SpanDetailsPanelProps> = (
                   <span>{translator.translateText(tab.label)}</span>
                   {tab.count !== null && (
                     <span className="rounded bg-gray-100 px-1 text-xs font-semibold text-gray-500">
-                      {tab.count}
+                      {formatReaderNumber(tab.count)}
                     </span>
                   )}
                 </button>
@@ -1103,7 +1104,7 @@ const SpanDetailsPanel: FunctionComponent<SpanDetailsPanelProps> = (
                   {translator.translateText("Attributes")}
                   {attributeEntries.length > 0 && (
                     <span className="rounded-full bg-gray-100 px-1.5 py-px text-xs font-medium normal-case tracking-normal tabular-nums text-gray-500">
-                      {attributeEntries.length}
+                      {formatReaderNumber(attributeEntries.length)}
                     </span>
                   )}
                 </span>

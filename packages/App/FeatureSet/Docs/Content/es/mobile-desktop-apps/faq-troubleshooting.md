@@ -50,7 +50,7 @@ La aplicación habla con su OneUptime solo por HTTPS. Su inicio de sesión se gu
 :::
 
 :::details ¿La aplicación funciona sin conexión?
-No. Sin conexión muestra **No internet connection** en la parte superior de la pantalla, y continúa en cuanto vuelve la conexión.
+Solo en parte. Sin conexión muestra **No internet connection** en la parte superior de la pantalla y no puede cargar nada nuevo. Lo que haga mientras tanto con **Acknowledge**, **Resolve** o **Add Note** se guarda en el teléfono y se envía en cuanto vuelve la conexión.
 :::
 
 ## Preguntas sobre la aplicación de escritorio

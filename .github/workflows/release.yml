@@ -3752,7 +3752,7 @@ jobs:
       - name: Install syft
         uses: anchore/sbom-action/download-syft@v0
         with:
-          syft-version: v1.42.3
+          syft-version: v1.58.0
 
       # Headroom for the docker-pull fallback in generate_sboms.sh. The fast
       # path streams blobs and needs almost no disk, but falling back means
@@ -3791,7 +3791,8 @@ jobs:
   # the gate fails. The gate fails only on fixable critical, high or known
   # exploited vulnerabilities in shipped product images that
   # Scripts/Security/image-vulnerability-exceptions.json does not accept
-  # (never on unfixable vulnerabilities); push-release-tags and
+  # (never on unfixable vulnerabilities, nor on those in Playwright's browsers
+  # until a newer Playwright brings newer ones); push-release-tags and
   # finalize-github-release wait for this job so a failure stops the release
   # before tags move, Helm charts publish, or the GitHub release goes out.
   scan-sbom-vulnerabilities:

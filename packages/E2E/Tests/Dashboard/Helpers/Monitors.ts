@@ -642,7 +642,14 @@ export const createInfraMonitor: CreateInfraMonitorFunction = async (data: {
   await selectMonitorLabels({ page });
   await clickNext({ page });
 
-  // Criteria step: pick the seeded entity from the first dropdown.
+  /*
+   * Criteria step: pick the seeded entity from the first dropdown. The part
+   * that asks for it, with the alert template, is loaded on its own; until it
+   * is there, the first dropdown is a rule's "Measured as" below it.
+   */
+  await page
+    .getByTestId("alert-template-change")
+    .waitFor({ state: "visible", timeout: 60000 });
   await page.waitForTimeout(1500);
   const entityDropdown: Locator = page
     .locator(monitorCreateFormSelector)

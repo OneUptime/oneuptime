@@ -2,6 +2,7 @@ import EnabledPill from "Common/UI/Components/Pill/EnabledPill";
 import RuleSettingsPageProps from "../../RuleSettingsPageProps";
 import PageMap from "../../../Utils/PageMap";
 import RuleViewPageUtil from "../../../Utils/RuleViewPage";
+import getMonitorTypeConditionField from "../../../Utils/Form/MonitorTypeConditionField";
 import Route from "Common/Types/API/Route";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import ObjectID from "Common/Types/ObjectID";
@@ -175,6 +176,7 @@ const AlertRulesTable: FunctionComponent<RulesTableProps> = (
           required: false,
           placeholder: "Select Monitor Labels",
         },
+        getMonitorTypeConditionField<AlertPrivacyRule>(),
         {
           field: { alertTitlePattern: true },
           title: "Alert Title",

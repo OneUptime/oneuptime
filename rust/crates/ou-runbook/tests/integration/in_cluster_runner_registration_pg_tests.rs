@@ -1002,9 +1002,7 @@ async fn an_in_cluster_runner_stays_its_clusters_and_comes_back_when_it_is_delet
     let project = server.project().await?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let home = tempfile::TempDir::new()?;
-    let port = std::net::TcpListener::bind("0.0.0.0:0")?
-        .local_addr()?
-        .port();
+    let port = ou_runtime::testing::port_of_its_own()?;
     let mut env = EnvSource::new();
     env.set(
         "ONEUPTIME_URL",

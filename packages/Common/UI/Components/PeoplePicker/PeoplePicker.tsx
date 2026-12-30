@@ -56,7 +56,9 @@ import { ErrorInSentence } from "../ErrorMessage/ErrorSentence";
  * list hanging from it - stays where it is while picks are added: the next
  * row to click never moves out from under the pointer. The list is narrow,
  * so the button of a small dialog can be pressed beside it, and as wide as
- * the field when a name needs that (#14304).
+ * the field when a name needs that (#14304). In a phone's dialog, whose
+ * buttons are as wide as the dialog, it opens above its button instead and
+ * goes up with it, so the picks and the dialog's buttons stay free (#22203).
  *
  * Controlled: the value is the picks as ids per kind, and every change is
  * the whole new value. Used as a form field (FormFieldSchemaType.PeoplePicker,
@@ -181,6 +183,7 @@ const PeoplePicker: FunctionComponent<ComponentProps> = (
       ? PEOPLE_SEARCH_POPUP_MAX_WIDTH_PX
       : PEOPLE_SEARCH_POPUP_IN_FORM_WIDTH_PX,
     fieldRef: fieldRef,
+    opensAboveInPhoneDialog: true,
   });
 
   const lookup: PeopleOptionsLookup = usePeopleOptions({

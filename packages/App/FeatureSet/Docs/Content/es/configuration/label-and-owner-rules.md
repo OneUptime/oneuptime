@@ -25,7 +25,7 @@ Las etiquetas y los propietarios sirven para filtrar y agrupar recursos, deciden
 
 ## Dónde encontrar las reglas
 
-Cada producto con etiquetas y propietarios tiene ambas en sus **Ajustes** (en monitores, páginas de estado, incidentes, alertas, mantenimiento programado y Seguridad de datos, en **Reglas**): monitores, incidentes y episodios de incidentes, alertas y episodios de alertas, eventos de mantenimiento, páginas de estado, servicios, hosts, clústeres de Kubernetes, hosts de Docker, clústeres de Docker Swarm, hosts de Podman, clústeres de Proxmox, nubes de OpenStack, vCenters de VMware, clústeres de Ceph, cabinas de almacenamiento, bases de datos, almacenes de datos, tablas, colas, flotas de IoT, funciones serverless, recursos en la nube, aplicaciones RUM, paneles, políticas de guardia, horarios de guardia, políticas de llamadas entrantes, workflows, runbooks, dispositivos de red y SLO.
+Cada producto con etiquetas y propietarios tiene ambas en sus **Ajustes** (en monitores, páginas de estado, incidentes, alertas, mantenimiento programado y Seguridad de datos, en **Reglas**): monitores, incidentes y episodios de incidentes, alertas y episodios de alertas, eventos de mantenimiento, páginas de estado, servicios, hosts, clústeres de Kubernetes, hosts de Docker, clústeres de Docker Swarm, hosts de Podman, clústeres de Proxmox, nubes de OpenStack, vCenters de VMware, clústeres de Ceph, cabinas de almacenamiento, bases de datos, almacenes de datos, tablas, colas, flotas de IoT, funciones serverless, recursos en la nube, aplicaciones RUM, paneles, políticas de guardia, programaciones de guardia, políticas de llamadas entrantes, workflows, runbooks, dispositivos de red y SLO.
 
 Por ejemplo, las reglas de etiquetas de monitores están en **Monitores → Reglas → Reglas de etiquetas**, y las de SLO en **SLO → Ajustes → Reglas de etiquetas**. **Ajustes** y **Reglas** empiezan plegados en el menú lateral: haz clic en el título de la sección para abrirla. Las páginas de incidentes y alertas tienen una pestaña **Reglas de incidentes** (o **Reglas de alerta**) y una pestaña **Reglas de episodios**.
 
@@ -40,7 +40,7 @@ Abre la página **Reglas de etiquetas** o **Reglas del propietario** del product
 
 ### Elegir con qué coincide la regla
 
-En el paso **Coincidencia**, **Se aplica a** empieza en cualquier recurso nuevo, por ejemplo **Todos los hosts** en una regla de hosts. Para acotarla, elige **Solo los hosts que cumplen las condiciones** y rellena la condición que se abre; haz clic en **Añadir condición** por cada otra condición que deba cumplir el recurso. Con dos o más, elige **Coincidir con todas** o **Coincidir con cualquiera**. Una regla de etiquetas de incidentes o de alertas también puede coincidir por **Tipo de monitor**, para que todo lo que informan tus monitores de certificados reciba la misma etiqueta.
+En el paso **Coincidencia**, **Se aplica a** empieza en cualquier recurso nuevo, por ejemplo **Todos los hosts** en una regla de hosts. Para acotarla, elige **Solo los hosts que cumplen las condiciones** y rellena la condición que se abre; haz clic en **Añadir condición** por cada otra condición que deba cumplir el recurso. Con dos o más, elige **Coincidir con todas** o **Coincidir con cualquiera**. Una regla de incidentes o de alertas también puede coincidir por **Tipo de monitor**, para que todo lo que informan tus monitores de certificados reciba la misma etiqueta o los mismos propietarios.
 
 ### Elegir qué añade la regla
 

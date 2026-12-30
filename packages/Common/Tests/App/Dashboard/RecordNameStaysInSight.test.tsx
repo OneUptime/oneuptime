@@ -38,6 +38,7 @@ refuseRequestsTo(["/project-products"]);
 
 const PROJECT_ID: string = "65f00000-0000-4000-8000-00000000aaaa";
 const RECORD_ID: string = "65f00000-0000-4000-8000-00000000bbbb";
+const OTHER_ID: string = "65f00000-0000-4000-8000-00000000cccc";
 
 const getItemMock: MockFunction = getJestMockFunction();
 const getListMock: MockFunction = getJestMockFunction();
@@ -124,13 +125,23 @@ jest.mock(
     return sideMenuStub();
   },
 );
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Pages/Exceptions/View/SideMenu",
+  () => {
+    return sideMenuStub();
+  },
+);
 
 import DashboardNavbar from "../../../../App/FeatureSet/Dashboard/src/Components/NavBar/NavBar";
+import ExceptionLayout from "../../../../App/FeatureSet/Dashboard/src/Pages/Exceptions/View/Layout";
 import IncidentLayout from "../../../../App/FeatureSet/Dashboard/src/Pages/Incidents/View/Layout";
 import PolicyLayout from "../../../../App/FeatureSet/Dashboard/src/Pages/OnCallDuty/OnCallDutyPolicy/Layout";
 import ScheduleLayout from "../../../../App/FeatureSet/Dashboard/src/Pages/OnCallDuty/OnCallDutySchedule/Layout";
+import ProfileLayout from "../../../../App/FeatureSet/Dashboard/src/Pages/Profiles/View/Layout";
+import TraceLayout from "../../../../App/FeatureSet/Dashboard/src/Pages/Traces/View/Layout";
 import UserLayout from "../../../../App/FeatureSet/Dashboard/src/Pages/Users/View/Layout";
 import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
+import { useNameRecordInLayout } from "../../../../App/FeatureSet/Dashboard/src/Utils/RecordNamedByItsPage";
 import RouteMap from "../../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Incident from "../../../Models/DatabaseModels/Incident";
@@ -198,6 +209,7 @@ function answerPerson(person: { name?: string; email: string }): void {
 async function openPage(
   page: PageMap,
   Layout: React.FunctionComponent<any>,
+  held: ReactElement = <p>What the page holds</p>,
 ): Promise<void> {
   const pattern: string = (RouteMap[page] as Route).toString();
   const address: string = pattern
@@ -223,7 +235,7 @@ async function openPage(
         >
           <Routes>
             <PageRoute path={pattern} element={<Layout />}>
-              <PageRoute index element={<p>What the page holds</p>} />
+              <PageRoute index element={held} />
             </PageRoute>
           </Routes>
         </MasterPage>
@@ -231,6 +243,13 @@ async function openPage(
     );
   });
   scrollTo(0);
+}
+
+// A page that read a record, and says what it is called.
+function PageOf(props: { recordId: string; name: string }): ReactElement {
+  useNameRecordInLayout({ recordId: props.recordId, recordName: props.name });
+
+  return <p>What the page holds</p>;
 }
 
 function scrollTo(offsetInPx: number): void {
@@ -295,7 +314,7 @@ describe("scrolled down, the top bar says whose page it is", () => {
         "Priya Raman",
       ),
     ).toBeInTheDocument();
-    expect(document.title).toContain("Priya Raman");
+    expect(document.title).toBe("Priya Raman | Users | OneUptime");
   });
 
   test("a person's by their email, before they gave a name", async () => {
@@ -304,6 +323,65 @@ describe("scrolled down, the top bar says whose page it is", () => {
 
     expectNamedOnceScrolled("priya@acme.example");
   });
+
+  /*
+   * An exception, a trace and a profile have no name of their own: their
+   * page says what they are called once it has read them, and the layout
+   * names them (#22183). What each is called: TelemetryRecordName.test.
+   */
+  test.each([
+    [
+      "an exception's",
+      PageMap.EXCEPTIONS_VIEW,
+      ExceptionLayout,
+      "Exception",
+      "TypeError: Cannot read properties of undefined (reading 'id')",
+    ],
+    [
+      "a trace's",
+      PageMap.TRACE_VIEW,
+      TraceLayout,
+      "Trace Details",
+      "GET /orders · checkout-api · Dec 30, 2:31:07 PM",
+    ],
+    [
+      "a profile's",
+      PageMap.PROFILE_VIEW,
+      ProfileLayout,
+      "Profile",
+      "CPU time · checkout-api · Dec 30, 2:31:07 PM",
+    ],
+  ])(
+    "%s, by what its page calls it, in its trail and its tab too",
+    async (
+      _whose: string,
+      page: PageMap,
+      Layout: React.FunctionComponent<any>,
+      word: string,
+      name: string,
+    ) => {
+      // Until it is read, and when what was read is another record.
+      await openPage(page, Layout, <PageOf recordId={OTHER_ID} name={name} />);
+      scrollTo(700);
+      expect(nameInBar()).toBeNull();
+      expect(document.title.startsWith(`${word} | `)).toBe(true);
+      cleanup();
+
+      await openPage(page, Layout, <PageOf recordId={RECORD_ID} name={name} />);
+
+      expectNamedOnceScrolled(name);
+      expect(
+        within(
+          screen.getByRole("navigation", { name: "Breadcrumb" }),
+        ).getByText(name),
+      ).toBeInTheDocument();
+      expect(document.title.startsWith(`${name} | `)).toBe(true);
+      // The heading is the page's own word: what is under it says the rest.
+      expect(
+        screen.getByRole("heading", { level: 1, name: word }),
+      ).toBeInTheDocument();
+    },
+  );
 });
 
 const PACKAGES_ROOT: string = path.resolve(__dirname, "../../../..");
@@ -328,14 +406,8 @@ const NAMES_ITS_RECORD_PATTERN: RegExp =
 
 // Pages with no name of one record to say, each with why.
 const NO_NAME_TO_SAY: Record<string, string> = {
-  "App/FeatureSet/Dashboard/src/Pages/Exceptions/View/Layout.tsx":
-    "An exception has a message, of any length, in its own header.",
   "App/FeatureSet/Dashboard/src/Pages/Metrics/View/Layout.tsx":
     "The explorer draws whichever metrics are asked for.",
-  "App/FeatureSet/Dashboard/src/Pages/Profiles/View/Layout.tsx":
-    "A profile has no name.",
-  "App/FeatureSet/Dashboard/src/Pages/Traces/View/Layout.tsx":
-    "A trace has an id, and no name.",
 };
 
 function filesUnder(folder: string): Array<string> {

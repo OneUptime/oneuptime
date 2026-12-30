@@ -44,7 +44,9 @@ In Grafana, copy the JSON model from the dashboard's settings. In Datadog, expor
 Check what each panel and variable becomes, give the dashboard a name, and choose **Create Dashboard**. The new dashboard opens.
 :::
 
-Grafana's PromQL is kept as written: OneUptime fills in `$__interval`, `$__rate_interval` and `$__range` as Grafana does, and a variable on All matches every value. A Datadog query becomes PromQL over the metrics the Datadog Agent sent: `avg:system.cpu.user{host:web-1}` reads `system_cpu_user{resource_host_name="web-1"}`, and `.as_count()` turns a count the Agent sent as a rate back into the number counted in each interval. A Datadog widget that lists logs becomes a **Log Stream**, and a timeseries that counts them a **Log Chart**, both over the logs the Datadog Agent sent and filtered by Datadog's search.
+Grafana's PromQL is kept as written: OneUptime fills in `$__interval`, `$__rate_interval` and `$__range` as Grafana does, and a variable on All matches every value. From 19.1.0, `$__rate_interval` goes by how often a metric is sent, which Grafana has to be told: it looks back at least one minute for a metric sent every 15 seconds, and at least four minutes for one sent once a minute.
+
+A Datadog query becomes PromQL over the metrics the Datadog Agent sent: `avg:system.cpu.user{host:web-1}` reads `system_cpu_user{resource_host_name="web-1"}`, and `.as_count()` turns a count the Agent sent as a rate back into the number counted in each interval. A Datadog widget that lists logs becomes a **Log Stream**, and a timeseries that counts them a **Log Chart**, both over the logs the Datadog Agent sent and filtered by Datadog's search.
 
 ## Import alert rules
 
@@ -62,7 +64,7 @@ Paste a Prometheus rule file or PrometheusRule resource, Grafana's export of its
 Untick any rule you do not want, pick what a firing rule opens under **When a rule fires**, and choose **Create Monitors**.
 :::
 
-Each rule becomes a Metrics monitor with one PromQL query, the rule's condition and its window. It opens an alert, or an incident, for each series that breaches, and resolves it when the series recovers. Its title and description come from the rule's summary or message, with the series' labels filled in.
+Each rule becomes a Metrics monitor with one PromQL query, the rule's condition and its window. It opens an alert, or an incident, for each series that breaches, and resolves it when the series recovers. Its title and description come from the rule's summary or message, with the series' labels filled in. In a Grafana rule, `$__rate_interval` becomes `240s`, long enough for a metric sent once a minute.
 
 A Datadog anomaly or forecast monitor becomes a Metrics monitor with OneUptime's anomaly or forecast condition, and a Datadog log monitor a Logs monitor that counts the logs its search matches.
 

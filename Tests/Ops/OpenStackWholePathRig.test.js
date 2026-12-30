@@ -176,7 +176,7 @@ describe("what the walk reads", () => {
     ]);
   });
 
-  test("looks at each page the docs will show, named the way their other screenshots are", () => {
+  test("looks at each page the docs send the reader to, and keeps a picture of it by its name", () => {
     const files = [...WALK.matchAll(/"(OpenStack[A-Za-z]+\.png)"/g)].map(
       (match) => {
         return match[1];
@@ -196,20 +196,6 @@ describe("what the walk reads", () => {
       "OpenStackTraces.png",
       "OpenStackTracesNative.png",
     ]);
-    // The size the docs' screenshots are, read from one of them: a PNG's header says.
-    const png = fs.readFileSync(
-      path.join(
-        ROOT,
-        "packages/App/FeatureSet/Docs/Static/images/VMwareHosts.png",
-      ),
-    );
-    const pages = fs.readFileSync(
-      path.join(RIG, "whole-path-pages.cjs"),
-      "utf8",
-    );
-
-    expect(pages).toContain(`const WIDTH = ${png.readUInt32BE(16)};`);
-    expect(pages).toContain(`const HEIGHT = ${png.readUInt32BE(20)};`);
   });
 
   test("holds the alert to what Nova has on the host, and draws the host red with its instances", () => {

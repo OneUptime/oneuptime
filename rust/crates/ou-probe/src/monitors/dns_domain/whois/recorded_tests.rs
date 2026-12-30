@@ -283,7 +283,7 @@ async fn a_registrar_adds_to_what_the_registry_says() -> TestResult {
 /// Many registrars have shut their WHOIS servers down. The registration stands without them.
 #[tokio::test]
 async fn a_registrar_whose_server_is_gone_takes_nothing_away() -> TestResult {
-    let gone = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+    let gone = ou_runtime::testing::address_of_its_own()?;
     // Accepts the question and never answers: the lookup goes on without it when its time ends.
     let silent = TcpListener::bind("127.0.0.1:0").await?;
     let (without_record, _) = serve("No match for domain\n").await?;
@@ -357,7 +357,7 @@ async fn a_silent_iana_leaves_time_for_the_registry() -> TestResult {
 /// again at the next attempt.
 #[tokio::test]
 async fn a_registry_that_moved_is_found_again() -> TestResult {
-    let gone = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+    let gone = ou_runtime::testing::address_of_its_own()?;
     let (closed_down, _) = serve("% This service has moved.\n").await?;
     let (registry, _) = serve(RECORD).await?;
     for old in [gone, closed_down] {

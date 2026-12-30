@@ -43,7 +43,7 @@ const ProjectPickerFilterBox: FunctionComponent<ComponentProps> = (
       <div className="relative">
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute inset-y-0 start-3 flex items-center text-gray-400"
+          className="pointer-events-none absolute inset-y-0 start-3 z-10 flex items-center text-gray-400"
         >
           <Icon icon={IconProp.Search} className="h-4 w-4" />
         </span>

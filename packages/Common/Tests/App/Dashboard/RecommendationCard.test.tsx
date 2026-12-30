@@ -999,7 +999,7 @@ describe("RecommendationCard", () => {
       expect(queryDescriptionToggle()).not.toBeInTheDocument();
     });
 
-    test("a dismissed card's summary is greyed with the rest of it", () => {
+    test("a dismissed card's summary reads as well as any other", () => {
       renderCard({
         viewModel: buildViewModel({
           status: RecommendationStatus.Dismissed,
@@ -1009,9 +1009,8 @@ describe("RecommendationCard", () => {
         }),
       });
 
-      expect((querySummary() as HTMLElement).className).toContain(
-        "text-gray-400",
-      );
+      // Its title, its border and its badge say that it is dismissed.
+      expect(querySummary()).toHaveClass("text-gray-500");
     });
 
     test("without a summary the card reads as it always has", () => {

@@ -441,7 +441,7 @@ describe("validateLocaleDirectory", () => {
     });
   });
 
-  test("enforces Dashboard Progress baseline ratchet against lost translations", () => {
+  test("enforces Dashboard Progress baseline ratchet against lost translations and new sentences left in English", () => {
     withTempDir((tmp) => {
       const localesDir = path.join(
         tmp,
@@ -463,7 +463,7 @@ describe("validateLocaleDirectory", () => {
       });
       writeJson(path.join(trackingDir, "SameAsEnglish.json"), []);
       writeJson(path.join(trackingDir, "Progress/de.json"), {
-        baseline: { keys: 3, untranslated: 1 },
+        baseline: { untranslated: 1 },
         sameAsEnglish: [],
       });
 
@@ -493,9 +493,40 @@ describe("validateLocaleDirectory", () => {
       });
       assert.ok(
         regressed.errors.some((e) => {
-          return e.includes("baseline-regression") && e.includes("lost 1");
+          return (
+            e.includes("baseline-regression") &&
+            e.includes("1 more untranslated than its baseline allows")
+          );
         }),
       );
+
+      // A new sentence: refused in English, and fine in German.
+      writeJson(path.join(localesDir, "en.json"), {
+        Monitors: "Monitors",
+        Incidents: "Incidents",
+        Alerts: "Alerts",
+        Teams: "Teams",
+      });
+      for (const [teams, isRefused] of [
+        ["Teams", true],
+        ["Gruppen", false],
+      ]) {
+        writeJson(path.join(localesDir, "de.json"), {
+          Monitors: "Monitore",
+          Incidents: "Vorfälle",
+          Alerts: "Alerts",
+          Teams: teams,
+        });
+        const added = validateLocaleDirectory({
+          name: "Dashboard",
+          dirPath: localesDir,
+          locales: ["de"],
+          repoRoot: tmp,
+          checkDashboardRatchet: true,
+          checkUntranslatedProse: false,
+        });
+        assert.equal(added.errors.length > 0, isRefused, teams);
+      }
     });
   });
 });

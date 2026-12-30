@@ -632,10 +632,8 @@ async fn a_400_naming_a_parameter_is_adapted_to_and_sent_again() -> TestResult {
 
 #[tokio::test]
 async fn an_endpoint_that_cannot_be_reached_or_used_is_refused() -> TestResult {
-    // Nothing listens on a port that was just let go.
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let port = listener.local_addr()?.port();
-    drop(listener);
+    // Nothing listens on this port.
+    let port = ou_runtime::testing::port_of_its_own()?;
     let fake = Fake::start().await?;
     let mut provider = config(LlmType::OpenAICompatible);
     provider.base_url = Some(format!("http://{FAKE_HOST}:{port}/v1"));

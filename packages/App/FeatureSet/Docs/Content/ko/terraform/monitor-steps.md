@@ -399,7 +399,7 @@ criteria = [
 | 데이터베이스 상태 | `Database Is Online`, `Database Metric`(계열을 지정하는 JSON을 `database_monitor_options`에 씁니다. 예: `jsonencode({ metricType = "oneuptime.monitor.database.connections.used.percent" })`), `Database Collection Error` |
 | 외부 상태 페이지 | `External Status Page Is Online`, `External Status Page Active Incidents`, `External Status Page Component Status` |
 | NTP | `NTP Is Online`, `NTP Is Synchronized`, `NTP Stratum`, `NTP Clock Offset (in ms)`, `NTP Response Time (in ms)`, `NTP Root Dispersion (in ms)`(`NTP Is Online`과 `NTP Is Synchronized`는 `value`를 받지 않습니다) |
-| 네트워크 장치(SNMP) | `SNMP Device Is Online`(ping 또는 SNMP에 응답함), `SNMP Walk Is Succeeding`(응답하지만 워크할 수 없으면 false), `SNMP OID Value`(SNMP 필터는 `snmp_monitor_options`에 JSON을 받을 수 있습니다) |
+| 네트워크 디바이스(SNMP) | `SNMP Device Is Online`(ping 또는 SNMP에 응답함), `SNMP Walk Is Succeeding`(응답하지만 워크할 수 없으면 false), `SNMP OID Value`(SNMP 필터는 `snmp_monitor_options`에 JSON을 받을 수 있습니다) |
 
 ### 필터가 비교하는 방식
 

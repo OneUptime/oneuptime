@@ -6,6 +6,8 @@
  *   - "Edit Escalation Rule", the dialog an on-call policy's rule is edited
  *     in, with its production Notify field: on-call schedules, the next in
  *     rotation of each, teams and people in one list, as wide as the field;
+ *   - "Create New On-Call Schedule", its production fields: on a phone the
+ *     people who take turns are asked for near the foot of the screen (#22203);
  *   - the same list opened from a small button, with no field around it;
  *   - a record's dropdown (EntityDropdown), a plain one (Dropdown) and a
  *     list's filter (FilterChipDropdown).
@@ -24,6 +26,8 @@ import Card from "Common/UI/Components/Card/Card";
 import Dropdown from "Common/UI/Components/Dropdown/Dropdown";
 import EntityDropdown from "Common/UI/Components/EntityDropdown/EntityDropdown";
 import BasicFormModal from "Common/UI/Components/FormModal/BasicFormModal";
+import { FormType } from "Common/UI/Components/Forms/ModelForm";
+import ModelFormModal from "Common/UI/Components/ModelFormModal/ModelFormModal";
 import PeopleSearchPopup, {
   PEOPLE_SEARCH_POPUP_MAX_HEIGHT_PX,
   PEOPLE_SEARCH_POPUP_WIDTH_PX,
@@ -45,6 +49,7 @@ import IconProp from "Common/Types/Icon/IconProp";
 import Name from "Common/Types/Name";
 import ObjectID from "Common/Types/ObjectID";
 import { getEscalationRuleNotifyFormField } from "../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/EscalationRule/EscalationRuleForm";
+import { getOnCallScheduleCreateFormFields } from "../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleCreateForm";
 import FilterChipDropdown from "../../../App/FeatureSet/Dashboard/src/Components/ResourceOwners/FilterChipDropdown";
 
 const PROJECT_ID = "10000000-0000-4000-8000-000000000001";
@@ -134,6 +139,8 @@ const RECORDS = {
   OnCallDutyPolicy: POLICY_NAMES.map((name, index) => {
     return record(OnCallDutyPolicy, "54000000", index, { name });
   }),
+  // The new schedule's form reads the labels it may be given: none here.
+  Label: [],
 };
 
 function holds(value, text) {
@@ -225,6 +232,32 @@ function EscalationRuleDialog(props) {
   );
 }
 
+const SCHEDULE_FIELDS = getOnCallScheduleCreateFormFields({
+  canAddLayers: () => {
+    return true;
+  },
+});
+
+// As the list of schedules opens it.
+function ScheduleDialog(props) {
+  return (
+    <ModelFormModal
+      title="Create New On-Call Schedule"
+      modelType={OnCallDutyPolicySchedule}
+      submitButtonText="Create On-Call Schedule"
+      onClose={props.onClose}
+      onSuccess={props.onClose}
+      formProps={{
+        id: "create-on-call-schedule",
+        name: "Create New On-Call Schedule",
+        modelType: OnCallDutyPolicySchedule,
+        formType: FormType.Create,
+        fields: SCHEDULE_FIELDS,
+      }}
+    />
+  );
+}
+
 const SEVERITIES = [
   { value: "critical", label: "Critical", group: "Severity" },
   {
@@ -282,6 +315,9 @@ export function Pickers() {
   const nobody = useMemo(() => {
     return new Set();
   }, []);
+  const closeDialog = () => {
+    setDialog("");
+  };
 
   return (
     <div className="space-y-5" data-testid="section-pickers">
@@ -302,6 +338,13 @@ export function Pickers() {
             dataTestId="open-new-escalation-rule"
             onClick={() => {
               setDialog("new");
+            }}
+          />
+          <Button
+            title="Create On-Call Schedule"
+            dataTestId="open-new-schedule"
+            onClick={() => {
+              setDialog("schedule");
             }}
           />
           <div ref={smallPopup.anchorRef} className="inline-flex">
@@ -379,12 +422,11 @@ export function Pickers() {
         </div>
       </Card>
 
-      {dialog ? (
+      {dialog === "schedule" ? <ScheduleDialog onClose={closeDialog} /> : null}
+      {dialog === "new" || dialog === "edit" ? (
         <EscalationRuleDialog
           isEmpty={dialog === "new"}
-          onClose={() => {
-            setDialog("");
-          }}
+          onClose={closeDialog}
         />
       ) : null}
     </div>

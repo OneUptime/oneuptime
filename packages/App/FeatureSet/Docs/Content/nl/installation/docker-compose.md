@@ -11,7 +11,7 @@ Draai een volledige, gratis OneUptime-instantie op één Linux-server met Docker
 
 ## Hoe het werkt
 
-Docker Compose draait elk onderdeel van OneUptime als container op uw server. Al het verkeer komt binnen via de container `ingress`, die het naar de `app` doorstuurt. De app bewaart zijn gegevens in PostgreSQL en ClickHouse. Een meegeleverde sonde voert de controles van uw monitors uit en meldt de resultaten terug via de ingress.
+Docker Compose draait elk onderdeel van OneUptime als container op uw server. Al het verkeer komt binnen via de container `ingress`, die het naar de `app` doorstuurt. De app bewaart zijn gegevens in PostgreSQL en ClickHouse. Een meegeleverde sonde voert de controles van uw monitoren uit en meldt de resultaten terug via de ingress.
 
 ```mermaid title="De Docker Compose-installatie"
 flowchart TB
@@ -46,10 +46,10 @@ flowchart TB
 | --- | --- | --- |
 | `ingress` | `oneuptime/nginx` | Ontvangt al het verkeer op poort 80 en 443 en stuurt het door naar de app. Levert HTTPS als OneUptime het certificaat beheert. |
 | `app` | `oneuptime/app` | Het dashboard, de API, statuspagina's, de opname van telemetrie en de achtergrondworkers. |
-| `probe-1` | `oneuptime/probe` | Een globale sonde die de controles van uw monitors uitvoert. Hij gebruikt het netwerk van de host. |
-| `browser-runner` | `oneuptime/browser-runner` | De browsers waarin `probe-1` synthetische monitors uitvoert: Chromium en Firefox. Alleen `probe-1` kan erbij. Een sonde die u zelf draait, heeft een eigen exemplaar nodig: zie [Synthetische monitors uitvoeren](/docs/probe/custom-probe#synthetische-monitors-uitvoeren). |
+| `probe-1` | `oneuptime/probe` | Een globale sonde die de controles van uw monitoren uitvoert. Hij gebruikt het netwerk van de host. |
+| `browser-runner` | `oneuptime/browser-runner` | De browsers waarin `probe-1` synthetische monitoren uitvoert: Chromium en Firefox. Alleen `probe-1` kan erbij. Een sonde die u zelf draait, heeft een eigen exemplaar nodig: zie [Synthetische monitoren uitvoeren](/docs/probe/custom-probe#synthetische-monitoren-uitvoeren). |
 | `global-runner` | `oneuptime/runner` | De meegeleverde globale Runner, die de JavaScript-stappen van runbooks en de codecorrecties van OneUptime AI voor elk project uitvoert. |
-| `postgres` | `postgres:17` | Configuratie en status: monitors, incidenten, gebruikers. Opgeslagen in het volume `postgres`. |
+| `postgres` | `postgres:17` | Configuratie en status: monitoren, incidenten, gebruikers. Opgeslagen in het volume `postgres`. |
 | `clickhouse` | `clickhouse/clickhouse-server:26.8.80.15` | Telemetrie: logs, metrics, traces en exceptions. Opgeslagen in het volume `clickhouse`. |
 | `valkey` | `valkey/valkey:9.1-alpine` | Een cache die meerdere OneUptime-servers delen. Eén `app` bewaart zijn cache in zijn eigen proces, dus deze service start niet vanzelf: het profiel `ha` in `COMPOSE_PROFILES` start hem, en elk profiel van de schaal-overlay ook. |
 
@@ -150,7 +150,7 @@ curl -fsSLO https://oneuptime.com/compose.quickstart.yml -O https://oneuptime.co
 docker compose -f compose.quickstart.yml up -d
 ```
 
-Bij de eerste start genereert `init-secrets` willekeurige 256-bits geheimen in blijvende Docker-volumes zodat herstarts ze automatisch hergebruiken, en de ClickHouse-configuratie is rechtstreeks in het Compose-bestand opgenomen. De service `browser-runner` draait de browsers van uw synthetische monitors afgeschermd zoals in de volledige installatie, met het seccomp-profiel in `compose.quickstart.seccomp.json`: houd het in dezelfde map, anders stopt de start voordat er iets verandert.
+Bij de eerste start genereert `init-secrets` willekeurige 256-bits geheimen in blijvende Docker-volumes zodat herstarts ze automatisch hergebruiken, en de ClickHouse-configuratie is rechtstreeks in het Compose-bestand opgenomen. De service `browser-runner` draait de browsers van uw synthetische monitoren afgeschermd zoals in de volledige installatie, met het seccomp-profiel in `compose.quickstart.seccomp.json`: houd het in dezelfde map, anders stopt de start voordat er iets verandert.
 
 Plaats om een eigen `HOST`, HTTPS, poorten, e-mail of eigen geheimen in te stellen een standaard `.env`-bestand naast `compose.quickstart.yml` en voer opnieuw `docker compose -f compose.quickstart.yml up -d` uit. Elke instelling die [`config.example.env`](https://github.com/OneUptime/oneuptime/blob/release/config.example.env) heeft voor de app, de ingress, de sonde en de runner werkt daar, met dezelfde standaardwaarde als in de volledige installatie. Zet een waarde met een `$` of een `#` erin tussen enkele aanhalingstekens, zoals `GLOBAL_EMAIL_SMTP_PASSWORD='p@ss$word #1'`: zonder die leest Compose de `$` als het begin van een variabele en de `#` als het begin van een opmerking.
 
@@ -1100,7 +1100,7 @@ npm start
 `npm start` controleert eerst het bestand. Het stopt wanneer het bestand ontbreekt of geen certificaat bevat, en zegt hoeveel certificeringsinstanties OneUptime vertrouwt.
 :::
 
-Docker Compose koppelt het bestand alleen-lezen aan de app, de ingress, de sondes en de globale Runner, en aan de worker, de kritieke worker en de telemetry writer van de schaal-overlay. Elk daarvan vertrouwt het naast de openbare certificeringsinstanties: voor e-mail, single sign-on, webhooks, LLM-providers, Let's Encrypt of [uw eigen ACME-server](#certificaten-bestellen-bij-een-andere-acme-server-of-via-dns), en elke monitor. Bij het starten geven de sondes het ook aan de browsers van synthetische monitors. De [zelfstandige snelstart](#zelfstandige-snelstart-geen-clone-geen-nodejs) koppelt het op dezelfde manier aan zijn app, ingress, sonde, globale Runner en doctor: noem het in zijn `.env`, vanuit de map waarin `compose.quickstart.yml` staat, zoals `TRUSTED_CA_CERTIFICATES_FILE=./certs/ca-certificates.pem`, en voer daarna `docker compose -f compose.quickstart.yml up -d` uit. Hij heeft geen `npm start` dat het bestand controleert: als het bestand er niet is, stopt de start voordat er een container wordt vervangen.
+Docker Compose koppelt het bestand alleen-lezen aan de app, de ingress, de sondes en de globale Runner, en aan de worker, de kritieke worker en de telemetry writer van de schaal-overlay. Elk daarvan vertrouwt het naast de openbare certificeringsinstanties: voor e-mail, single sign-on, webhooks, LLM-providers, Let's Encrypt of [uw eigen ACME-server](#certificaten-bestellen-bij-een-andere-acme-server-of-via-dns), en elke monitor. Bij het starten geven de sondes het ook aan de browsers van synthetische monitoren. De [zelfstandige snelstart](#zelfstandige-snelstart-geen-clone-geen-nodejs) koppelt het op dezelfde manier aan zijn app, ingress, sonde, globale Runner en doctor: noem het in zijn `.env`, vanuit de map waarin `compose.quickstart.yml` staat, zoals `TRUSTED_CA_CERTIFICATES_FILE=./certs/ca-certificates.pem`, en voer daarna `docker compose -f compose.quickstart.yml up -d` uit. Hij heeft geen `npm start` dat het bestand controleert: als het bestand er niet is, stopt de start voordat er een container wordt vervangen.
 
 Elke container leest het bestand wanneer hij start. Herstart OneUptime nadat u de inhoud van het bestand hebt gewijzigd:
 
@@ -1151,7 +1151,7 @@ Hebt u `DATABASE_BACKUP_PASSWORD` en `DATABASE_RESTORE_PASSWORD` ingesteld, geef
 
 ## Back-up en herstel
 
-PostgreSQL bevat alles wat u configureert: monitors, incidenten, statuspagina's, gebruikers. `npm run backup` dumpt het naar een bestand in de map `Backups`, en `npm start` plant dat elke nacht in. De Enterprise Edition kan PostgreSQL en ClickHouse ook volgens een schema back-uppen naar uw eigen opslag, vanuit het Admin Dashboard: zie [Back-ups](/docs/installation/backups). [Noodherstel](/docs/installation/disaster-recovery) zegt hoeveel elke manier van back-uppen kan verliezen, en hoe u het terugzetten oefent.
+PostgreSQL bevat alles wat u configureert: monitoren, incidenten, statuspagina's, gebruikers. `npm run backup` dumpt het naar een bestand in de map `Backups`, en `npm start` plant dat elke nacht in. De Enterprise Edition kan PostgreSQL en ClickHouse ook volgens een schema back-uppen naar uw eigen opslag, vanuit het Admin Dashboard: zie [Back-ups](/docs/installation/backups). [Noodherstel](/docs/installation/disaster-recovery) zegt hoeveel elke manier van back-uppen kan verliezen, en hoe u het terugzetten oefent.
 
 :::steps
 ### Geef het back-upscript het databasewachtwoord
@@ -1272,9 +1272,9 @@ Veel servers draaien OneUptime voor één taak, zoals websites bewaken en een st
 
 - **Voorinstellingen** zetten elke schakelaar met één klik: **Monitoring en statuspagina's** houdt Monitoren, Incidenten, Bereikbaarheid, Statuspagina's en Gepland onderhoud; **Incidentrespons** voegt Waarschuwingen, SLOs, Workflows en Runbooks toe; **Alles** houdt elk product. **Producten een voor een kiezen** zet één product om. Gebruikers, Teams en Projectinstellingen staan altijd aan.
 - Een product dat uit staat, verdwijnt uit het menu **Producten** van elk project, van Start en uit Zoeken, en **Projectinstellingen > Producten** toont het als uitgeschakeld. Een link naar een van zijn pagina's zegt dat het product op deze server is uitgeschakeld en wie het kan inschakelen.
-- De API, workflows en de apps voor Slack, Microsoft Teams, Mattermost en Matrix weigeren records van het product aan te maken, te wijzigen of te verwijderen, en AI vragen laat het weg. Lezen werkt nog steeds, omdat producten die aan blijven records van andere tonen: een incident noemt zijn monitors.
+- De API, workflows en de apps voor Slack, Microsoft Teams, Mattermost en Matrix weigeren records van het product aan te maken, te wijzigen of te verwijderen, en AI vragen laat het weg. Lezen werkt nog steeds, omdat producten die aan blijven records van andere tonen: een incident noemt zijn monitoren.
 - OneUptime AI begint geen werk aan het product: geen onderzoek, geen postmortemconcept, geen herstel, geen codefix en geen inzicht. Zolang Runbooks uit staat, draait een runbook nog steeds via zijn eigen schema, webhook en regels, en niets anders start er een: geen persoon, geen automatisch herstel, geen OneUptime AI, geen beveiligingsplaybook en geen workflow.
-- Er wordt niets verwijderd, en wat al draait, blijft draaien: monitors blijven controleren, gepubliceerde statuspagina's blijven online en telemetrie blijft binnenkomen, tenzij u ook de opname stopt. Een product dat weer wordt ingeschakeld, komt terug zoals het was.
+- Er wordt niets verwijderd, en wat al draait, blijft draaien: monitoren blijven controleren, gepubliceerde statuspagina's blijven online en telemetrie blijft binnenkomen, tenzij u ook de opname stopt. Een product dat weer wordt ingeschakeld, komt terug zoals het was.
 
 Om de producten als code in te stellen, zet u `SERVER_PRODUCTS` in `config.env` (Helm: `products.onThisServer`) op `everything`, `monitoring-and-status-pages`, `incident-response`, of op de producten die aan moeten blijven, op sleutel, zoals `monitors,incidents,on-call,status-pages`. Het is een beginwaarde: zodra een beheerder **Instellingen > Producten** opslaat, geldt wat die heeft opgeslagen.
 
@@ -1292,15 +1292,15 @@ MQTT_INGEST_ENABLED=false
 | Instelling | Wat ze doet |
 | --- | --- |
 | `SERVER_PRODUCTS=monitoring-and-status-pages` | Elk project biedt Monitoren, Incidenten, Bereikbaarheid, Statuspagina's en Gepland onderhoud. |
-| `DISABLE_TELEMETRY_INGESTION=true` | OneUptime bewaart niets van de logs, metrics, traces of profielen die het krijgt. Ook de SNMP-traps die sondes doorsturen worden niet als logs bewaard, maar ze openen nog steeds incidenten en waarschuwingen via de monitors die erop letten. Logboeken, Metrieken, Traces, Prestatieprofielen en Uitzonderingen staan als uitgeschakeld. |
+| `DISABLE_TELEMETRY_INGESTION=true` | OneUptime bewaart niets van de logs, metrics, traces of profielen die het krijgt. Ook de SNMP-traps die sondes doorsturen worden niet als logs bewaard, maar ze openen nog steeds incidenten en waarschuwingen via de monitoren die erop letten. Logboeken, Metrieken, Traces, Prestatieprofielen en Uitzonderingen staan als uitgeschakeld. |
 | `GLOBAL_RUNNER_REPLICAS=0` | De service `global-runner` start niet. Alleen runbooks en de codecorrecties van OneUptime AI gebruiken hem. |
 | `MQTT_INGEST_ENABLED=false` | De MQTT-listeners waar IoT-apparaten naar sturen, staan uit. |
 
-Zes services draaien nog: `ingress`, `app`, `probe-1`, `browser-runner`, `postgres` en `clickhouse`. ClickHouse blijft, omdat monitors hun resultaten en logs erin bewaren. Stel op Kubernetes `products.onThisServer: monitoring-and-status-pages`, `telemetry.disableIngestion: true` en `globalRunner.enabled: false` in uw Helm-values in.
+Zes services draaien nog: `ingress`, `app`, `probe-1`, `browser-runner`, `postgres` en `clickhouse`. ClickHouse blijft, omdat monitoren hun resultaten en logs erin bewaren. Stel op Kubernetes `products.onThisServer: monitoring-and-status-pages`, `telemetry.disableIngestion: true` en `globalRunner.enabled: false` in uw Helm-values in.
 
 **Wat het nodig heeft.** Gemeten op release 18.3.0 met Docker Compose, elke service beperkt tot dezelfde 4 CPU-cores, zoals op een server met 4 cores. Geheugen is wat `docker stats` meldt, het gemiddelde van vijf metingen met 30 seconden ertussen:
 
-| Service | In rust | Met 100 monitors |
+| Service | In rust | Met 100 monitoren |
 | --- | --- | --- |
 | `ingress` | 397 MiB | 389 MiB |
 | `app` | 623 MiB | 659 MiB |
@@ -1310,13 +1310,13 @@ Zes services draaien nog: `ingress`, `app`, `probe-1`, `browser-runner`, `postgr
 | `valkey` | 12 MiB | 13 MiB |
 | Totaal | 1.964 MiB | 2.006 MiB |
 
-In rust is 10 minuten nadat OneUptime klaar is, zonder monitors. Met 100 monitors is 30 minuten na het toevoegen van 100 Website-monitors die elke minuut controleren en een openbare statuspagina die ze toont. Terwijl OneUptime start, gebruiken de services een minuut of twee meer: samen tot 3.639 MiB. In rust gebruikte geen enkele meer dan een tiende van een CPU-core.
+In rust is 10 minuten nadat OneUptime klaar is, zonder monitoren. Met 100 monitoren is 30 minuten na het toevoegen van 100 Website-monitoren die elke minuut controleren en een openbare statuspagina die ze toont. Terwijl OneUptime start, gebruiken de services een minuut of twee meer: samen tot 3.639 MiB. In rust gebruikte geen enkele meer dan een tiende van een CPU-core.
 
-Na die 30 minuten namen de gegevens van PostgreSQL 189 MiB in beslag en die van ClickHouse 322 MiB, bijna alles de eigen logs van ClickHouse: de controles van de monitors namen minder dan 2 MiB in beslag.
+Na die 30 minuten namen de gegevens van PostgreSQL 189 MiB in beslag en die van ClickHouse 322 MiB, bijna alles de eigen logs van ClickHouse: de controles van de monitoren namen minder dan 2 MiB in beslag.
 
 Dit profiel draait dus op een server met 4 CPU-cores en 6 GB geheugen, met ruimte voor het systeem, Docker en een update. nginx in `ingress` start één worker per core, dus op een server met meer cores gebruikt het meer: ongeveer 655 MiB bij 32 cores.
 
-Eén sonde controleert met de standaardinstellingen tot 50 monitors tegelijk: 5 workers (`GLOBAL_PROBE_1_MONITORING_WORKERS`) van elk 10 monitors (`GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT`). Ze vraagt om meer zodra er ruimte is, en is zo niet beperkt tot 50 monitors per minuut: gemeten met 252 website-, API- en poortmonitors die elke minuut controleren, controleerde ze elk daarvan elke minuut. De meting hierboven hield deze standaardinstellingen aan: de sonde controleerde elk van de 100 monitors elke minuut. Een sonde die achterloopt, meldt dat in OneUptime-gezondheid in het Admin-dashboard: verhoog een van beide instellingen in `config.env` zodat ze meer tegelijk controleert.
+Eén sonde controleert met de standaardinstellingen tot 50 monitoren tegelijk: 5 workers (`GLOBAL_PROBE_1_MONITORING_WORKERS`) van elk 10 monitoren (`GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT`). Ze vraagt om meer zodra er ruimte is, en is zo niet beperkt tot 50 monitoren per minuut: gemeten met 252 website-, API- en poortmonitoren die elke minuut controleren, controleerde ze elk daarvan elke minuut. De meting hierboven hield deze standaardinstellingen aan: de sonde controleerde elk van de 100 monitoren elke minuut. Een sonde die achterloopt, meldt dat in OneUptime-gezondheid in het Admin-dashboard: verhoog een van beide instellingen in `config.env` zodat ze meer tegelijk controleert.
 
 ## Geheugenlimieten
 
@@ -1387,7 +1387,7 @@ Zet deze in `config.env`, met alleen de profielen die u gebruikt en hun instelli
 | Profiel | Wat het toevoegt | Bijbehorende instellingen in `config.env` |
 | --- | --- | --- |
 | `worker` | Workers die de achtergrondtaken uitvoeren in plaats van `app` (`WORKER_REPLICAS`, standaard `2`). | Stel `DISABLE_QUEUE_WORKERS=true` in zodat `app` alleen API/UI/inname afhandelt. |
-| `critical-worker` | Workers die alleen de oproepen en escalaties van de bereikbaarheid, de resultaten van de sondes, de evaluaties van de telemetriemonitors en de vervolgstappen van nieuwe incidenten afhandelen, zodat een stroom telemetrie ze niet kan vertragen (`CRITICAL_WORKER_REPLICAS`, standaard `2`). | Stel `WORKER_QUEUES=-critical` in zodat `app` en `worker` die wachtrijen aan hen overlaten. |
+| `critical-worker` | Workers die alleen de oproepen en escalaties van de bereikbaarheid, de resultaten van de sondes, de evaluaties van de telemetriemonitoren en de vervolgstappen van nieuwe incidenten afhandelen, zodat een stroom telemetrie ze niet kan vertragen (`CRITICAL_WORKER_REPLICAS`, standaard `2`). | Stel `WORKER_QUEUES=-critical` in zodat `app` en `worker` die wachtrijen aan hen overlaten. |
 | `telemetry-writer` | ClickHouse fan-in-schrijflaag met vaste grootte (`TELEMETRY_WRITER_REPLICAS`, standaard `2`). | Stel `TELEMETRY_WRITER_URL=http://telemetry-writer:3002` in. |
 | `pgbouncer` | PgBouncer-transactieconnectionpooler op interne poort `6432`. | Stel `DATABASE_HOST=pgbouncer` en `DATABASE_PORT=6432` in. |
 
@@ -1459,7 +1459,7 @@ Het tweede commando geeft `/data/docker`. Start Docker of OneUptime niet, zet da
 
 ### Verwijder de oude kopie
 
-Zodra OneUptime uw monitors, incidenten en telemetrie weer toont zoals voorheen:
+Zodra OneUptime uw monitoren, incidenten en telemetrie weer toont zoals voorheen:
 
 ```bash
 sudo rm -rf /var/lib/docker.old
@@ -1798,7 +1798,7 @@ Een adres antwoordt alleen zolang de server dat doet: ligt de hele server plat, 
 
 De achtergrondtaken van OneUptime controleren elke 5 minuten wat het van zichzelf ziet, en bewaren wat ze vinden 90 dagen. **OneUptime-gezondheid** toont de laatste controle, met sinds wanneer elk probleem er is en wat er de afgelopen 24 uur is verholpen, en de pagina Geschiedenis toont de afgelopen 30 dagen: wanneer elk probleem begon, wanneer het verdween, en per dag het aandeel controles dat niets vond om op te lossen. De Geschiedenis toont ook wat er op de server veranderde: elk `app`- of `worker`-proces dat startte, met de versie die het draait, elke versiewijziging, elke migratierun en elke keer dat de serverinstellingen zijn opgeslagen, met de namen van de instellingen en wie ze opsloeg, nooit hun waarden. Een probleem dat binnen 2 uur na een versiewijziging, een wijziging van de instellingen of een migratierun begon, wordt daarbij getoond. Is de laatste controle meer dan 15 minuten oud, dan zeggen beide pagina's dat: controleer of de service `app`, of de service `worker` van de schaal-overlay, draait. De knop Opnieuw controleren op de pagina, `npm run doctor` en `diagnose.sh` controleren altijd meteen.
 
-Bij het starten wacht de app op PostgreSQL tot die antwoordt, in plaats van opnieuw te starten. ClickHouse en, als hij die gebruikt, Valkey hebben een paar seconden om te antwoorden. Daarna start hij zonder: monitors, incidenten en bereikbaarheidsoproepen gaan door, en `/status/ready` en **OneUptime-gezondheid** zeggen welke er ontbreekt. Bij elke nieuwe poging zegt zijn log op welke hij wacht, waarom en wat u moet controleren. De doctor toont dezelfde oorzaak:
+Bij het starten wacht de app op PostgreSQL tot die antwoordt, in plaats van opnieuw te starten. ClickHouse en, als hij die gebruikt, Valkey hebben een paar seconden om te antwoorden. Daarna start hij zonder: monitoren, incidenten en bereikbaarheidsoproepen gaan door, en `/status/ready` en **OneUptime-gezondheid** zeggen welke er ontbreekt. Bij elke nieuwe poging zegt zijn log op welke hij wacht, waarom en wat u moet controleren. De doctor toont dezelfde oorzaak:
 
 ```text
 Waiting for Valkey at valkey:6379: authentication failed (WRONGPASS). Check VALKEY_PASSWORD in config.env (Helm: valkey.auth.password, or externalValkey.password or its existingSecret). Trying again in 20 s.
@@ -1958,7 +1958,7 @@ Een proxy vóór OneUptime kan een eigen id meesturen in `X-Request-Id`, zodat z
 
 :::cards
 - [De server afmaken](/docs/installation/self-hosting-guide#de-server-afmaken): E-mail, dan sms en oproepen, elk met een test.
-- [Snelstart](/docs/introduction/quickstart): Uw eerste monitor, uw eerste dienstbeleid en uw eerste statuspagina.
+- [Snelstart](/docs/introduction/quickstart): Uw eerste monitor, uw eerste bereikbaarheidsbeleid en uw eerste statuspagina.
 - [OneUptime upgraden](/docs/installation/upgrading): Wat elke hoofdversie van u vraagt.
 - [Zelf gehoste architectuur](/docs/self-hosted/architecture): Hoe de onderdelen samenwerken.
 :::

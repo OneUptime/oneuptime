@@ -445,9 +445,7 @@ async fn a_redirect_off_the_server_fails_the_call_and_says_where_it_pointed() ->
 
 #[tokio::test]
 async fn a_server_that_cannot_be_reached_fails_the_call() -> TestResult {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
-    let addr = listener.local_addr()?;
-    drop(listener);
+    let addr = ou_runtime::testing::address_of_its_own()?;
     let client = CodeFixBackendClient::new(&format!("http://{addr}"), "agent-1", "key-1")?;
     let error = error_of(client.alive()).await?;
     assert!(
@@ -529,10 +527,8 @@ async fn a_proxys_page_is_read_by_its_status_alone() -> TestResult {
 
 #[tokio::test]
 async fn a_model_call_the_server_never_answers_says_it_could_not_be_reached() -> TestResult {
-    // Nothing listens there any more.
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let addr = listener.local_addr()?;
-    drop(listener);
+    // Nothing listens there.
+    let addr = ou_runtime::testing::address_of_its_own()?;
     let client = CodeFixBackendClient::new(&format!("http://{addr}"), "agent-1", "key-1")?;
     let failure = model_call_failure(&client, LlmCallOptions::default()).await?;
     assert!(

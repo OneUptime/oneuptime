@@ -327,7 +327,7 @@ Atmosphere 執行 kube-prometheus-stack 與自己的警示規則，並以 Loki �
 
 ### 在 Atmosphere 上轉發觸發中的警示
 
-Atmosphere 隨附的警示規則曾真正呼叫過值班人員，所以從第一個小時起就能運作。請把接收器加到您的 Atmosphere 設定中，放在您已有的任何接收器旁邊，然後部署：
+Atmosphere 隨附的警示規則曾真正呼叫過待命人員，所以從第一個小時起就能運作。請把接收器加到您的 Atmosphere 設定中，放在您已有的任何接收器旁邊，然後部署：
 
 ```yaml title="Atmosphere 設定"
 kube_prometheus_stack_helm_values:

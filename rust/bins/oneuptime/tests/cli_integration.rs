@@ -145,9 +145,7 @@ fn a_setting_of_the_env_file_is_one_of_the_environment() -> Result<(), Box<dyn s
 #[test]
 fn oneuptime_binary_home_role_stops_cleanly_on_sigterm() -> Result<(), Box<dyn std::error::Error>> {
     let bin = env!("CARGO_BIN_EXE_oneuptime");
-    let free = std::net::TcpListener::bind("127.0.0.1:0")?;
-    let port = free.local_addr()?.port().to_string();
-    drop(free);
+    let port = ou_runtime::testing::port_of_its_own()?.to_string();
     let mut child = std::process::Command::new(bin)
         .args(["--role", "home", "--port", &port])
         .env("BIND_HOST", "127.0.0.1")
@@ -201,9 +199,7 @@ fn oneuptime_binary_home_role_stops_cleanly_on_sigterm() -> Result<(), Box<dyn s
 #[test]
 fn a_server_answers_and_stops_while_nobody_reads_its_log() -> Result<(), Box<dyn std::error::Error>>
 {
-    let free = std::net::TcpListener::bind("127.0.0.1:0")?;
-    let port = free.local_addr()?.port();
-    drop(free);
+    let port = ou_runtime::testing::port_of_its_own()?;
     let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_oneuptime"));
     server
         .args(["--role", "home", "--port", &port.to_string()])
@@ -266,9 +262,7 @@ async fn a_pooler_that_keeps_no_prepared_statements_is_named_with_what_to_set(
     }
 
     // The server says so at once, and goes on trying.
-    let free = std::net::TcpListener::bind("127.0.0.1:0")?;
-    let port = free.local_addr()?.port().to_string();
-    drop(free);
+    let port = ou_runtime::testing::port_of_its_own()?.to_string();
     let mut server = tokio::process::Command::new(bin)
         .args(["--role", "all", "--port", &port])
         .envs(settings)
@@ -375,9 +369,7 @@ async fn line_of_a_server(
 ) -> Result<String, ou_tls::testing::TestError> {
     use tokio::io::{AsyncBufReadExt, BufReader};
 
-    let free = std::net::TcpListener::bind("127.0.0.1:0")?;
-    let port = free.local_addr()?.port().to_string();
-    drop(free);
+    let port = ou_runtime::testing::port_of_its_own()?.to_string();
     let mut server = tokio::process::Command::new(env!("CARGO_BIN_EXE_oneuptime"))
         .args(["--role", "all", "--port", &port])
         .envs(settings.iter().cloned())

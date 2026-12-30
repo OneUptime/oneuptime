@@ -64,7 +64,7 @@ Selecteer de kaart **Sms-provider**, kies uw provider, vul de verbindingsgegeven
 Selecteer de kaart **Oproepprovider**, kies dezelfde provider of een andere spraakprovider, vul de inloggegevens in en klik op **Opslaan**.
 
 ### Aflevering testen
-Gebruik **Test-sms verzenden** en **Testoproep uitvoeren** op de pagina om de end-to-end-aflevering te bevestigen voordat u bereikbaarheidsschema's voor productie routeert.
+Gebruik **Test-sms verzenden** en **Testoproep uitvoeren** op de pagina om de end-to-end-aflevering te bevestigen voordat u bereikbaarheidsroosters voor productie routeert.
 :::
 
 ### Overschrijvingen per project

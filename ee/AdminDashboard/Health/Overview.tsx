@@ -1,3 +1,4 @@
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import URL from "Common/Types/API/URL";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
@@ -46,7 +47,7 @@ const bytesToReadable: (value: unknown) => string = (
     return EMPTY_VALUE_MARK;
   }
   if (bytes === 0) {
-    return "0\u00A0B";
+    return `${formatReaderFigure(0, { decimals: 0 })}\u00A0B`;
   }
 
   const units: Array<string> = ["B", "KB", "MB", "GB", "TB", "PB"];
@@ -58,7 +59,7 @@ const bytesToReadable: (value: unknown) => string = (
   const decimals: number = scaled >= 10 || exponent === 0 ? 0 : 1;
 
   // The figure held to its unit by a no-break space (#8720).
-  return `${scaled.toFixed(decimals)}\u00A0${units[exponent]}`;
+  return `${formatReaderFigure(scaled, { decimals: decimals })}\u00A0${units[exponent]}`;
 };
 
 const asObject: (value: unknown) => JSONObject = (

@@ -214,13 +214,9 @@ Cada plantilla lee al menos tres recopilaciones de lo que vigila, y solo dispara
 
 ### Cuando una dispara
 
-Con `nova-compute` detenido, su fila en la página **Servicios** de la nube pasa a caída en pocos minutos:
+Con `nova-compute` detenido, su fila en la página **Servicios** de la nube pasa a caída en pocos minutos.
 
-![La página Servicios con nova-compute caído en su host durante 10 minutos, y todos los demás servicios y API activos](/docs/static/images/OpenStackServicesComputeDown.png)
-
-Cuando eso ha durado toda la ventana de la plantilla, **Compute Service Down** abre un incidente, que nombra el host y se resuelve solo cuando el servicio vuelve:
-
-![Un incidente de la plantilla Compute Service Down, que nombra el host, el servicio y la región, explica qué ocurrió, y muestra el monitor y la nube en Recursos afectados](/docs/static/images/OpenStackIncidentComputeDown.png)
+Cuando eso ha durado toda la ventana de la plantilla, **Compute Service Down** abre un incidente, que nombra el host y se resuelve solo cuando el servicio vuelve.
 
 ### Qué dicen los servicios
 

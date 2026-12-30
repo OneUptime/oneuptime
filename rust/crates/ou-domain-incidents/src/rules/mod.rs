@@ -80,6 +80,17 @@ impl RuleRecordKind {
             Self::ScheduledMaintenance => "ScheduledMaintenance",
         }
     }
+
+    /// What the label, owner and privacy rules of the kind read as `monitorType`: the type of the
+    /// monitor they are for. Only those of incidents and alerts can name one (#13775, #22162).
+    const fn monitor_type_column(self) -> &'static str {
+        match self {
+            Self::Incident | Self::Alert => r#""monitorType""#,
+            Self::IncidentEpisode | Self::AlertEpisode | Self::ScheduledMaintenance => {
+                r#"NULL::text AS "monitorType""#
+            }
+        }
+    }
 }
 
 /// Which of a kind's rules are applied to a record, and for whom: every enabled one as OneUptime,
@@ -332,9 +343,9 @@ fn columns_hold(filter: &LegacyRuleFilter, record: &AskedRecord<'_>) -> Option<b
     all([a_monitor_meets, its_texts_match])
 }
 
-/// The monitor type the `monitorType` column of an alert grouping rule or a label rule names,
-/// trimmed: `None` when it names none. Setup Health's chains read the column with it too
-/// (`who_is_told::record_rules`), so the two agree on what the rule matches.
+/// The monitor type the `monitorType` column of a rule names, trimmed: `None` when it names none.
+/// Setup Health's chains read the column with it too (`who_is_told::record_rules`), so the two
+/// agree on what the rule matches.
 pub(crate) fn wanted_monitor_type(column: Option<&str>) -> Option<&str> {
     column.map(str::trim).filter(|wanted| !wanted.is_empty())
 }

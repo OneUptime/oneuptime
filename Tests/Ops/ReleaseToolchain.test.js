@@ -7,8 +7,8 @@
  * every week against the newest releases. The provider's release notes name
  * its Go and GoReleaser.
  *
- * And what scans the images (#22176): the syft that lists what is in them, and
- * the Grype that finds the vulnerabilities, wherever they run.
+ * And what scans the images (#22176): that syft, which lists what is in them,
+ * and the Grype that finds the vulnerabilities, wherever they run.
  *
  * The provider's build is reproducible for a given toolchain: its zips are the
  * same bytes when built twice
@@ -96,7 +96,6 @@ describe("versions.env", () => {
     expect(pins.go).toMatch(/^\d+\.\d+\.\d+$/);
     expect(pins.goreleaser).toMatch(/^v2\.\d+\.\d+$/);
     expect(pins.syft).toMatch(/^v1\.\d+\.\d+$/);
-    expect(pins.imageSyft).toMatch(/^v1\.\d+\.\d+$/);
     expect(pins.grype).toMatch(/^v0\.\d+\.\d+$/);
     expect(withoutComments(read(PINS_FILE))).not.toMatch(
       /stable|latest|~>|\^|\*/,
@@ -112,7 +111,6 @@ describe("versions.env", () => {
           "GO_VERSION=1.27.4 # the newest",
           "GORELEASER_VERSION=v2.20.3",
           "SYFT_VERSION=v1.57.2",
-          "IMAGE_SYFT_VERSION=v1.42.3",
           "GRYPE_VERSION=v0.122.1",
           "",
         ].join("\n"),
@@ -121,7 +119,6 @@ describe("versions.env", () => {
       go: "1.27.4",
       goreleaser: "v2.20.3",
       syft: "v1.57.2",
-      imageSyft: "v1.42.3",
       grype: "v0.122.1",
     });
   });
@@ -134,7 +131,6 @@ describe("versions.env", () => {
     ["GORELEASER_VERSION=2.20.3", "GORELEASER_VERSION"],
     ["GORELEASER_VERSION=v3.0.0", "GORELEASER_VERSION"],
     ["SYFT_VERSION=latest", "SYFT_VERSION"],
-    ["IMAGE_SYFT_VERSION=v1", "IMAGE_SYFT_VERSION"],
     ["GRYPE_VERSION=v0.124", "GRYPE_VERSION"],
   ])("refuses %s, which is not an exact version of its kind", (line, name) => {
     const text = read(PINS_FILE).replace(new RegExp(`^${name}=.*$`, "m"), line);
@@ -467,7 +463,7 @@ describe("every scan of ours is made with the pinned syft and Grype", () => {
   test("each step names the version that versions.env pins", () => {
     const pins = readPins();
     const pinned = {
-      "anchore/sbom-action/download-syft": { "syft-version": pins.imageSyft },
+      "anchore/sbom-action/download-syft": { "syft-version": pins.syft },
       "anchore/scan-action/download-grype": { "grype-version": pins.grype },
     };
 
@@ -507,7 +503,6 @@ describe("findStalePins", () => {
     go: "1.27.4",
     goreleaser: "v2.20.3",
     syft: "v1.57.2",
-    imageSyft: "v1.42.3",
     grype: "v0.122.1",
   };
   const current = {
@@ -517,7 +512,6 @@ describe("findStalePins", () => {
     grype: ["v0.122.1", "v0.122.0"],
   };
 
-  // The images' syft is older on purpose (versions.env), and is not named.
   test("nothing, when each pin is its newest release", () => {
     expect(findStalePins(pins, current)).toEqual([]);
   });
@@ -711,10 +705,7 @@ describe("the one issue that says a pin is behind", () => {
     ].map((match) => {
       return match[1].trim();
     });
-    expect(named).toEqual([
-      "Terraform Provider Generation",
-      "Vulnerability Re-scan",
-    ]);
+    expect(named).toEqual(["Terraform Provider Generation", "Build"]);
 
     const folder = path.join(REPO_ROOT, ".github", "workflows");
     const installing = fs

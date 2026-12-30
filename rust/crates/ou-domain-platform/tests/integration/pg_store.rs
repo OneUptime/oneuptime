@@ -689,7 +689,11 @@ async fn rows_the_store_writes_are_the_rows_node_reads() -> TestResult {
     let made = row(record.id.clone()).await?;
     let cipher: String = made.try_get("unsubscribeToken")?;
     assert!(cipher.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX));
-    assert_eq!(ou_crypto::decrypt(&cipher, &node_secret())?, "rust-token");
+    assert_eq!(
+        ou_crypto::decrypt_strict(&cipher, &node_secret())
+            .ok_or("not encrypted with this secret")?,
+        "rust-token"
+    );
     assert!(!made.try_get::<bool, _>("stamped")?);
     assert!(made.try_get::<bool, _>("isSubscribedToAllResources")?);
     assert_eq!(made.try_get::<i32, _>("version")?, 1);
@@ -1646,7 +1650,12 @@ async fn pg_form_follow_ups_round_trip_with_fk_safety_and_encryption() -> TestRe
     .fetch_one(&pool)
     .await?;
     assert!(enc_token.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX));
-    assert_eq!(ou_crypto::decrypt(&enc_token, &node_secret())?.len(), 64);
+    assert_eq!(
+        ou_crypto::decrypt_strict(&enc_token, &node_secret())
+            .ok_or("not encrypted with this secret")?
+            .len(),
+        64
+    );
 
     // Case-insensitive record_type lookup returns full follow-up.
     let loaded = store
@@ -2505,7 +2514,8 @@ async fn pg_calendar_feeds_all_four_kinds_rotation_and_leaving() -> TestResult {
         // Verbatim check: NOT double-encrypted!
         assert_eq!(by_scope.encrypted_token, already_encrypted, "{kind:?}");
         assert_eq!(
-            ou_crypto::decrypt(&by_scope.encrypted_token, &node_secret())?,
+            ou_crypto::decrypt_strict(&by_scope.encrypted_token, &node_secret())
+                .ok_or("not encrypted with this secret")?,
             format!("plain-{hash_prefix}")
         );
         assert!(by_scope.owner_is_project_member);

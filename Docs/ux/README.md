@@ -149,10 +149,19 @@ and phone summary: change the suite in the same pull request as the menu.
   open menu shows without unfolding anything, in its order, each lit on its own page, with its name
   and its count beside it on hover and on keyboard focus, and in its name for a screen reader. It was
   an empty strip with a button, so whoever wanted the width for a table gave up the menu (#22018).
-  There an icon is all that tells one entry from the next: every entry has one, and no two that start
-  in sight have the same. Active Incidents and Active Episodes did, a host's Collector and Processes,
-  and a cluster's Resource Usage and Metrics, by two names for one drawing. Enforced by
-  [SideMenuIconsGuard](../../packages/Common/Tests/App/SideMenuIconsGuard.test.tsx).
+  There an icon is all that tells one entry from the next: every entry has one, and no two of a menu
+  have the same. Active Incidents and Active Episodes did, a host's Collector and Processes, and a
+  cluster's Resource Usage and Metrics, by two names for one drawing. A folded section's entries count
+  too, as they join the rail on their own pages: half the menus had such a pair, Recommendations and
+  AI Assistants in nineteen (#22184). Enforced by
+  [SideMenuIconsGuard](../../packages/Common/Tests/App/SideMenuIconsGuard.test.tsx) and, for the
+  entries that only some records have,
+  [SideMenuIconsAudit](../../packages/App/Tests/Dashboard/SideMenuIconsAudit.test.ts).
+- **One thing has one icon.** Recommendations is a thumb up, Audit Logs a clipboard, an AI agent a
+  brain, wherever they are listed, and an icon that is taken in one menu is not given to another thing
+  there. Look at a new one at 20 pixels, light and dark: an icon nobody can read is worse than a pair.
+  Search shows a page with the icon its menu gives it. Enforced by
+  [PageSearchIndexCoversMenus](../../packages/Common/Tests/App/Dashboard/PageSearchIndexCoversMenus.test.tsx).
 - **A menu shows what the project uses.** Slack, Microsoft Teams and Mattermost entries come from
   `useWorkspaceSideMenuSection`, which lists only the workspaces the project has connected. Enforced by
   [WorkspaceConnectionsGuards](../../packages/Common/Tests/App/Dashboard/WorkspaceConnectionsGuards.test.ts).
@@ -226,17 +235,37 @@ The top bar is on every page, so it says only what a person has to know wherever
   which one it was, and two of them can differ by their last word (#16337). Once a page's own title has
   scrolled away, the bar with Home and the product says whose page it is, in room it has to spare, and
   stops when the title is back. `Page` tells it, so a page does nothing for it but name its record: with
-  `ModelPage`, or in its trail (`nameRecordInTrail`). No page draws a bar of its own for the name. That
-  covers what the person scrolled to, moves everything that sticks under the top bar, and is one more
-  place to look. The heading itself says the whole name, on as many lines as it needs: cut at one line,
+  `ModelPage`, or in its trail (`nameRecordInTrail`). What nobody names goes by what a person would call
+  it, in one line: an exception by its type and message, a trace or a profile by what it is of, whose it
+  is and when it started (`TelemetryRecordName`, #22183). No page draws a bar of its own for the name.
+  That covers what the person scrolled to, moves everything that sticks under the top bar, and is one
+  more place to look. The heading itself says the whole name, on as many lines as it needs: cut at one line,
   an incident's name had to be said a second time in the card under it (#22021). Enforced by
-  [RecordNameStaysInSight](../../packages/Common/Tests/App/Dashboard/RecordNameStaysInSight.test.tsx).
+  [RecordNameStaysInSight](../../packages/Common/Tests/App/Dashboard/RecordNameStaysInSight.test.tsx) and
+  [ExceptionPagesSayWhichOne](../../packages/Common/Tests/App/Dashboard/ExceptionPagesSayWhichOne.test.tsx).
+- **What stays in sight stays under it.** A panel or a strip that sticks while its page scrolls starts
+  below the top bar, and below the slim bar with an incident's buttons when that is there, from
+  `--app-header-height`, which follows both as they grow, come and go. Stuck to the window's own top,
+  the buttons for the insights a person had ticked went behind the bar altogether, and the preview of a
+  status page lost its upper part (#22181). A panel beside the page is no taller than the room under the
+  bar and scrolls inside itself, since what is past the window's edge cannot be reached: it takes
+  `PANEL_BESIDE_PAGE_FROM_LG_CLASS_NAME` from `Common/UI/Utils/PageTop`. A place a button or a link goes
+  to lands under the bar as well. Enforced by
+  [StaysUnderTheTopBarGuard](../../packages/Common/Tests/UI/StaysUnderTheTopBarGuard.test.ts) and, page
+  by page, [StickyPanels](../../packages/E2E/NavigationSearch/StickyPanels.spec.ts).
 
 ### Finding a page
 
 - **Every page has a breadcrumb trail.** The trail says where a page is and is the way back up. A new
   routed page gets one. Enforced by
   [EveryPageHasATrail](../../packages/Common/Tests/App/Dashboard/EveryPageHasATrail.test.tsx).
+- **A browser tab begins with what is open.** A row of tabs shows the first word or two of each, and every
+  one began "OneUptime | Project - …", so open pages could not be told apart. A tab says the record by
+  its name, or the page where there is no record, then the rest of the trail from its end back, the
+  project by its name and the product last: "INC-18 Checkout is slow | Owners | Incidents | Payments |
+  OneUptime". `Page` says it from the trail (`DocumentTitle`), so a page does nothing for it. A status
+  page's tab begins with the status page's own name, which is what its visitors look for. Enforced by
+  [DocumentTitle](../../packages/Common/Tests/UI/Utils/DocumentTitle.test.tsx).
 - **Search (Cmd/Ctrl+K) finds every page a menu links to,** by the menu's name for it, and says where
   it lives the way the menu does. Add a new page to `PageSearchIndex.ts`. Enforced by
   [PageSearchIndexCoversMenus](../../packages/Common/Tests/App/Dashboard/PageSearchIndexCoversMenus.test.tsx).
@@ -539,6 +568,15 @@ work out, starts from a default for everything else, and folds what most people 
   least 44px across, or 24px with room around it: the list's page buttons were 28px, 24px in a
   compact list, with nothing larger for touch (#9136). A mouse keeps the compact size. Not enforced:
   use judgement.
+- **A tooltip goes once its control is pressed.** It says what a link or a button is for, and after
+  the press it only covers what the press opened. Under a finger it stayed until the next tap: the
+  collapsed side menu's names hung over every page a tap opened (#22182). The shared `Tooltip` puts
+  it away on a press with the mouse, a finger or the keyboard and shows it again at the next hover
+  or focus, so no caller does. What does nothing when it is pressed, such as a cut name or a locked
+  button, keeps its tooltip, and a tap opens it. A button that only explains, an (i), says so
+  (`isShownOnPress`), and so do words that answer the press, such as "Copied!" (`isAnswerToPress`).
+  Enforced by
+  [TooltipPress](../../packages/Common/Tests/UI/Components/TooltipPress.test.tsx).
 - **A button keeps its words from a tablet to a wide screen.** A bell alone, named only by its
   tooltip, is found by hovering: the Logs and Traces explorers drew Create monitor so from 768px
   until their toolbars were 77rem wide, a service's Logs tab at 1280px too (#9455). A row with no
@@ -612,7 +650,10 @@ work out, starts from a default for everything else, and folds what most people 
 - **Show more and Show less say which way they are,** from the fold's state, and stay on screen both
   ways. Enforced by
   [DisclosureTogglesGuard](../../packages/Common/Tests/UI/DisclosureTogglesGuard.test.ts).
-- **A fold never cuts off what it holds.** No fixed height cap on an open fold. Enforced by
+- **A fold never cuts off what it holds, and keeps it to itself while folded.** No fixed height cap
+  on an open fold. A folded one says `relative max-h-0 invisible`: the keyboard does not walk through
+  fields nobody sees, and what they place absolutely does not stretch the page, as a status page's
+  branding did, which ended on an empty screen. Enforced by
   [FoldHeightCapGuard](../../packages/Common/Tests/UI/Components/FoldHeightCapGuard.test.ts).
 - **A folded line never cuts off the choice it names.** Folded on a type it holds, More monitor types
   names it after its words: "More monitor types · Selected: Kubernetes". The choice goes on the
@@ -722,6 +763,16 @@ work out, starts from a default for everything else, and folds what most people 
   (#7268). Enforced by
   [OtherSystemDetails](../../packages/Common/Tests/UI/Components/ErrorMessage/OtherSystemDetails.test.tsx)
   for the fold; for the words, not enforced: use judgement.
+- **What became of a message is said in the reader's words.** The server keeps one English sentence
+  of each SMS, call and push; the page that shows it reads the sentence back and says it in the
+  reader's language: the logs (`LogStatusMessage`), the on-call logs and Who Was Told
+  (`OnCallLogLineWords`). A line the page does not know is shown as it was written, never half
+  translated, and what a database said stays in the server's log: a German SMS log read "Could not
+  verify project SMS settings: pool timed out while waiting for an open connection" (#22215). The
+  server's own tests hold its lines to `message_lines.json` and `on_call_log_lines.json`, so a new
+  line fails until the page has words for it. Enforced by
+  [RustMessageLines](../../packages/Common/Tests/App/Dashboard/RustMessageLines.test.ts) and
+  [RustOnCallLogLines](../../packages/Common/Tests/App/Dashboard/RustOnCallLogLines.test.ts).
 - **An error inside a sentence is said in the reader's language.** A card that says what failed in
   a sentence of its own ("Couldn't work out who is told. {{error}}") draws the error with
   `ErrorSentence`, or fills it with `errorInSentence(message)` where it has to be text
@@ -1235,52 +1286,82 @@ what was further down.
   (`translator.formatNumber`): "۵/۸" and "۳۹ از ۴۰" on a Persian page. A status page's own i18n
   writes every count it puts into a sentence, so no page has to think of it: "همه ۱۲ سرویس"
   (#22154). Enforced by
-  [CountPairsInReadersDigitsGuard](../../packages/Common/Tests/UI/CountPairsInReadersDigitsGuard.test.ts),
-  whose list of " of " pairs still to write only shrinks, and
+  [CountPairsInReadersDigitsGuard](../../packages/Common/Tests/UI/CountPairsInReadersDigitsGuard.test.ts)
+  and
   [StatusPageCountsInLanguage](../../packages/Common/Tests/App/StatusPage/StatusPageCountsInLanguage.test.ts).
 - **A figure on its own is written in the reader's digits, decimal sign and percent sign:** a tile's
   "97.5%" is "۹۷٫۵٪" in Persian and "97,5 %" in German, with `formatReaderFigure` (toFixed's
   decimals, English exactly as toFixed writes it) or `translator.formatNumber`; a figure inside a
   sentence takes the sentence's language (`figureInSentence`, `withSentenceDigits`), and a count in
-  a list column is a count column (`isCount`). Arabic is written in Latin digits. A name, an id, a
-  port or a Kubernetes quantity ("500m") is drawn as written. A figure a helper wrote in English
+  a list column is a count column (`isCount`). React writes a number it is handed in Latin digits,
+  so a count in a chip or a tile is `{formatReaderNumber(rows.length)}`, never `{rows.length}`, a
+  percentage is `formatReaderFigure`'s, never `{share}%`, and a choice that is a number ("Rows per
+  page") is named with `formatReaderNumber` too (#22216). Arabic is written in Latin digits. A name,
+  an id, a port or a Kubernetes quantity ("500m") is drawn as written. A figure a helper wrote in English
   ("2.5k", "3.5 TiB") is put in the reader's language with `writeFigureInLanguage`, its scale letter
   and unit kept. Checked on the Host and Kubernetes pages, on a database's Runtime charts, on the
-  Storage Arrays pages (a volume read "۳٫۵ TiB" on a dashboard and "3.5 TiB" on its page, #8272) and
-  on a status page's uptime ("99.95٪ زمان کارکرد", #8292). The telemetry helpers (`formatCompact`,
+  Storage Arrays pages (a volume read "۳٫۵ TiB" on a dashboard and "3.5 TiB" on its page, #8272),
+  on a status page's uptime ("99.95٪ زمان کارکرد", #8292), and on the other infrastructure products'
+  pages, their maps and the network's traffic, links and transceivers, where a German page said
+  "24.0 MB" and "12.3 Mbps" (#22160). The telemetry helpers (`formatCompact`,
   `formatPercent`, `formatBytes`) take the reader's translator, and every Overview tile passes it: a
   service's, a function's, a site's and a cloud app's Requests, Error rate and Memory read "1.2k" in
   Latin digits beside a p95 tile in Persian (#8481). A figure's unit word is the reader's too: a
   database's and a queue's engine metric tile counts in a plural sentence of the locale, its noun
   agreeing with the number by the language's rules ("1 Verbindung", "24 Verbindungen",
   "۲۴ اتصال"), never "۲۴ connections" (#8482). Enforced by
+  [CountsInReadersDigitsGuard](../../packages/Common/Tests/UI/CountsInReadersDigitsGuard.test.ts),
   [HostOverviewFiguresInPersian](../../packages/Common/Tests/App/Dashboard/HostOverviewFiguresInPersian.test.tsx),
   [KubernetesOverviewFiguresInPersian](../../packages/Common/Tests/App/Dashboard/KubernetesOverviewFiguresInPersian.test.tsx),
   [DatabaseRuntimeChartsInReadersLanguage](../../packages/Common/Tests/App/Dashboard/DatabaseRuntimeChartsInReadersLanguage.test.tsx),
   [StorageArrayPageFiguresInReadersLanguage](../../packages/Common/Tests/App/Dashboard/StorageArrayPageFiguresInReadersLanguage.test.ts),
   [TelemetryOverviewTileFiguresInReadersLanguage](../../packages/Common/Tests/App/Dashboard/TelemetryOverviewTileFiguresInReadersLanguage.test.tsx),
   [EngineMetricTileUnitsInReadersLanguage](../../packages/Common/Tests/App/Dashboard/EngineMetricTileUnitsInReadersLanguage.test.ts),
+  [ProductFiguresInThePagesLanguage](../../packages/Common/Tests/App/Dashboard/ProductFiguresInThePagesLanguage.test.ts),
+  [ProductFiguresOnTheirPages](../../packages/Common/Tests/App/Dashboard/ProductFiguresOnTheirPages.test.tsx),
   [StatusPageUptimeFiguresInLanguage](../../packages/Common/Tests/App/StatusPage/StatusPageUptimeFiguresInLanguage.test.ts)
   and
   [UptimeDaySummaryFigure](../../packages/Common/Tests/UI/Components/Graphs/UptimeDaySummaryFigure.test.tsx).
+- **No page draws what `toFixed` or `toPrecision` wrote:** both write an English point and Latin
+  digits in every language, so a German page said "$0.0042" for a call to a model, "3.2%" for a
+  function's share and "1.2KB" for a request, where German writes "0,0042 $", "3,2 %" and "1,2KB"
+  (#22160). A figure with decimals is `formatReaderFigure`'s (`showsSign` for a change: "+1,2 %"), a
+  count `formatReaderCount`'s, an amount in dollars `formatReaderDollars`', a percentage inside a
+  translated sentence `percentInSentence`'s, and what a page's own helper writes in English goes
+  through `writeFigureInLanguage` where it is drawn, once. What is copied, exported, compared or
+  sent keeps its point: a CSV, a prompt, a summary kept on an incident (`inEnglishDates`), a width,
+  an SVG path. Each call that is left is on the guard's list with why it may stay, and the list only
+  gets shorter. Enforced by
+  [DecimalsInReadersLanguageGuard](../../packages/Common/Tests/UI/DecimalsInReadersLanguageGuard.test.ts),
+  [ReaderFigures](../../packages/Common/Tests/Types/ReaderFigures.test.ts),
+  [MoreFiguresInThePagesLanguage](../../packages/Common/Tests/App/Dashboard/MoreFiguresInThePagesLanguage.test.ts)
+  and
+  [MoreFiguresOnTheirPages](../../packages/Common/Tests/App/Dashboard/MoreFiguresOnTheirPages.test.tsx).
 - **A chart's value axis, its legend and its tooltip write a figure as the tiles beside it do:** in
   the reader's digits, decimal sign and percent sign, as its time axis always has. A duration in
   milliseconds is `formatMilliseconds` with the reader's translator and a longer or shorter one
-  `formatDurationInUnit` ("۴۲ میلی‌ثانیه", "1,50 Sek."); a metric's unit goes through `ValueFormatter`
-  with the reader's language, which writes a unit by its symbol ("23,5 °C", "50 Hz", "1,5 MB/s"),
-  never its English name; a count keeps its scale letter ("1,5K", `formatChartCount`); a metric
-  query's own `yAxisValueFormatter` writes English, and the metric chart words it
-  (`writeFigureInLanguage`), as it does the resource pages' byte and rate charts (#8428). The value
+  `formatDurationInUnit` ("۴۲ میلی‌ثانیه", "1,50 Sek."); a metric's unit goes through `ValueFormatter`,
+  which writes the page's language when no other is named (#22160) and a unit by its symbol
+  ("23,5 °C", "50 Hz", "1,5 MB/s"), never its English name; a count keeps its scale letter
+  ("1,5K", `formatChartCount`); a metric query's own `yAxisValueFormatter` is asked in English, and
+  the metric chart words it once (`writeFigureInLanguage`), as it does the resource pages' byte and
+  rate charts (#8428). The value
   axis is as wide as its widest tick: the shared charts measure it, and a chart drawn with recharts
   asks `getYAxisWidthForValuesInPx`, which counts no mark that is never drawn. A Persian chart's
   time axis was in Persian digits and the tile above it said "۴۲ میلی‌ثانیه", while its value axis
   and tooltip said "42 ms" in English on purpose, and a German metric chart read "23,5 Celsius"
-  (#8349, #8284). Only the AI chat's PDF export writes English (`formatMillisecondsInEnglish`): its
-  Latin-1 font holds no Persian digit. The words stay where there is room for them: the unit chip
-  and the metric's details. Enforced by
+  (#8349, #8284). So does a metric's value away from its chart: in the list of metrics, on a chart
+  Ask AI draws, in a Database Health check's summary and in an ESXi host's tables, where German read
+  "1.54 MB" (#22160). Only the AI chat's PDF export writes English, and all of it does
+  (`inEnglishDates`, `formatMillisecondsInEnglish`): its Latin-1 font holds no Persian digit, and
+  the ticks, times and token counts of a Persian reader's PDF were rows of question marks. The words
+  stay where there is room for them: the unit chip and the metric's details. Enforced by
   [ChartValueAxesInReadersLanguageGuard](../../packages/Common/Tests/UI/ChartValueAxesInReadersLanguageGuard.test.ts),
-  whose list of charts still to write only shrinks, and
-  [ChartFiguresInReadersLanguage](../../packages/Common/Tests/App/Dashboard/ChartFiguresInReadersLanguage.test.ts).
+  whose list of charts still to write only shrinks,
+  [ChartFiguresInReadersLanguage](../../packages/Common/Tests/App/Dashboard/ChartFiguresInReadersLanguage.test.ts),
+  [MetricValuesInThePagesLanguage](../../packages/Common/Tests/App/Dashboard/MetricValuesInThePagesLanguage.test.tsx)
+  and
+  [ConversationPdfInEnglish](../../packages/Common/Tests/UI/Utils/AIChatExport/ConversationPdfInEnglish.test.ts).
 - **A rate on a chart keeps its slash:** "100 req/s", as "1.5 MB/s" always read, on the value axis,
   in the legend and in the tooltip, and the value axis is as wide as its widest tick. Written out,
   "100 req per Second" broke over two lines on a 64px axis and was cut at the card's edge, with
@@ -1456,7 +1537,11 @@ what was further down.
   change's cause the same way (`StatusChangeCauseWording`, #9752), and so every note OneUptime
   writes there itself - "Changed when its episode changed state.", "Resolved because every
   incident in it is resolved." - each defined once with its older wordings, so last year's rows
-  read worded too (`StatusChangeNotes`, #9959). Enforced by
+  read worded too (`StatusChangeNotes`, #9959). So does the line under a network scan, which the
+  probe or the server writes sentence by sentence (`Common/Utils/NetworkDiscovery/DiscoveryScanMessage`,
+  #22199): one table has each sentence they write and what the page says for it, and
+  [DiscoveryScanLineOfTheProbe](../../packages/App/Tests/Dashboard/DiscoveryScanLineOfTheProbe.test.ts)
+  fails until it has a new one. Enforced by
   [ProbeMessagesInReadersLanguageGuard](../../packages/Common/Tests/UI/Monitor/ProbeMessagesInReadersLanguageGuard.test.ts)
   and
   [DatabaseCollectionIssuesInReadersLanguage](../../packages/Common/Tests/App/Dashboard/DatabaseCollectionIssuesInReadersLanguage.test.tsx).
@@ -1695,9 +1780,15 @@ then `npm run i18n:validate` from the root.
   no constant holding "Created", no lookup that falls back to the word, no options translated up
   front to get the English right (#8180). A word one list words for its own noun takes such a key
   too: an invoice's Deleted is "Eliminada" beside its "Pagada", where the Dashboard's shared
-  "Deleted" is "Eliminado" (#8181). Enforced by
+  "Deleted" is "Eliminado" (#8181). And "Dismiss" is two buttons. The bare word puts a notice, a
+  hint or a message away for its reader, most languages' Hide. Where it is the answer "no" to a
+  proposal or a finding, holds for the project and leaves the thing "Dismissed", the button is
+  "Dismiss (turn down)", and it, the question before it, the toast after it and the docs say the
+  verb of that status: German pressed "Ausblenden" and then read "Verworfen" (#22202). Enforced by
   [MatchConditionAnyWordGuard](../../packages/Common/Tests/UI/Components/Forms/MatchConditionAnyWordGuard.test.ts),
   [OneMeaningPerKey](../../packages/App/Tests/Dashboard/OneMeaningPerKey.test.ts),
+  [DismissWordsInEveryLanguage](../../packages/App/Tests/Dashboard/DismissWordsInEveryLanguage.test.ts),
+  [DismissAnswersInLocale](../../packages/Common/Tests/App/Dashboard/DismissAnswersInLocale.test.tsx),
   [MeaningKeys](../../packages/Common/Tests/Types/MeaningKeys.test.tsx)
   and
   [MeaningKeyFallbacksGuard](../../packages/Common/Tests/Types/MeaningKeyFallbacksGuard.test.ts).
@@ -1737,6 +1828,13 @@ then `npm run i18n:validate` from the root.
   [AuthenticatorAppWordPerLanguage](../../packages/App/Tests/Dashboard/AuthenticatorAppWordPerLanguage.test.ts)
   and
   [PersianPortWordDocs](../../packages/App/Tests/FeatureSet/Docs/PersianPortWordDocs.test.ts).
+- **A language speaks with one voice.** Every word of a text can be right, and the texts together
+  still read as if two people were speaking. OneUptime's Portuguese is Brazil's: some 270 texts were
+  Portugal's, "Anónimo" beside "Anônimo" and "Partilhar" beside "Compartilhar". And a language
+  addresses its reader one way: the server's Spanish said "tú" in most emails and "usted" in 145
+  texts, sometimes both in one email, and three Dutch pages on on-call said "u" in one line and "je"
+  in the next (#22195). Enforced by
+  [OneVoicePerLanguage](../../packages/App/Tests/Dashboard/OneVoicePerLanguage.test.ts).
 - **Two things never share one name in a language.** Arabic called the collector an agent runs
   and a Ceph pool both المجمّع, and a Ceph cluster's pages and its setup guide name the two side by
   side: "the collector reads `CEPH_MGR_ENDPOINTS`" beside the **Pool** row of what it collects

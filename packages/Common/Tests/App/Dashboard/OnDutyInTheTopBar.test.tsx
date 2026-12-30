@@ -291,6 +291,29 @@ describe("the on-duty pill", () => {
     );
   });
 
+  // An icon alone in a narrower bar: the pointer was told more, the keyboard was not.
+  test("says so to the keyboard too, and not for the focus a click leaves", async () => {
+    getMock.mockResolvedValue(onDuty({ escalationRulesByUser: [POLICY_A] }));
+    await draw(header(project(PROJECT_A)));
+
+    await act(async () => {
+      fireEvent.pointerDown(pill()!);
+      pill()!.focus();
+      jest.advanceTimersByTime(1000);
+    });
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+
+    await act(async () => {
+      pill()!.blur();
+      fireEvent.keyDown(document.body, { key: "Tab" });
+      pill()!.focus();
+      jest.advanceTimersByTime(1000);
+    });
+    expect(screen.getByRole("tooltip")).toHaveTextContent(
+      "On duty for 1 policy",
+    );
+  });
+
   test("leaves the bell alone: no line, no number and no dot of its own", async () => {
     getMock.mockResolvedValue(onDuty({ escalationRulesByUser: [POLICY_A] }));
     await draw(header(project(PROJECT_A)));

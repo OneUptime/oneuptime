@@ -729,7 +729,7 @@ Gli host Windows e Samba spesso non hanno un agente SNMP, quindi senza questa op
 :::
 
 :::details Quando un host non ha un nome
-Un host elencato per indirizzo in **Esamina i risultati** mostra **No name found** e una (i) accanto. Passa il puntatore sulla (i) o metti a fuoco la (i) per vedere cosa ha restituito ogni modo di dargli un nome:
+Un host elencato per indirizzo in **Esamina i risultati** mostra **Nessun nome trovato** e una (i) accanto. Passa il puntatore sulla (i) o metti a fuoco la (i) per vedere cosa ha restituito ogni modo di dargli un nome:
 
 - SNMP: la scansione non ha controllato SNMP, l'host non ha risposto, o ha risposto senza nome di sistema o con uno che non può essere un nome, come `localhost` o un indirizzo IP.
 - NetBIOS: l'opzione è disattiva per la scansione, la scansione è stata eseguita su una sonda globale, l'indirizzo non è stato interrogato (un indirizzo pubblico, o è stato raggiunto il limite di host o di tempo), o l'host non ha risposto su UDP 137.
@@ -1241,11 +1241,7 @@ Una [connessione Meraki](/docs/monitor/network-traffic#cisco-meraki-senza-netflo
 
 La panoramica del dispositivo ha una scheda **Connesso a** che indica lo switch, la porta e la VLAN. Uno switch, un router o un firewall che segnala i propri vicini tramite LLDP o CDP li elenca lì al suo posto: la propria porta, il vicino (un collegamento quando è un dispositivo di qui) e la porta all'altro capo, con **Apri la mappa** accanto. Sulla mappa, il pannello del dispositivo mostra lo stesso sotto **Connesso a**, e il pannello del collegamento dice che è stato appreso dalla tabella di inoltro dello switch. La vista Parent-Child disegna il dispositivo sotto il suo switch. Un collegamento che hai disegnato a mano in **Collegamenti del dispositivo** per la stessa coppia si fonde con quello appreso invece di raddoppiarlo: la porta appresa sostituisce una digitata male, e un padre che hai impostato sul collegamento disegnato a mano viene mantenuto.
 
-![Vista della topologia Parent-Child che disegna una cassa solo ping sotto il suo switch tramite un collegamento appreso](/docs/static/images/NetworkTopologyLearnedLink.png)
-
-![Il pannello del collegamento spiega che lo switch ha appreso l'indirizzo MAC del dispositivo sulla porta Gi0/4](/docs/static/images/NetworkTopologyLearnedLinkDrawer.png)
-
-![La scheda Connected to nella panoramica di un dispositivo indica lo switch, la porta e la VLAN](/docs/static/images/NetworkDeviceConnectedToCard.png)
+![La vista Parent-Child: due casse e una telecamera che rispondono solo al ping, sotto il loro switch, unite da collegamenti appresi tratteggiati](screen:network-learned-link)
 
 ## Buone pratiche
 

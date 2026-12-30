@@ -29,6 +29,9 @@ const MORNING: Date = new Date(2026, 9, 15, 8, 0);
 const LATE_MORNING: Date = new Date(2026, 9, 15, 9, 30);
 
 const ANY_SPACE: RegExp = /\s/g;
+// The white space a line may break at: no U+00A0 and no U+202F among it.
+const BREAKABLE_SPACE: RegExp =
+  /[ \t\n\u2000-\u2006\u2008-\u200B\u205F\u3000]+/;
 const TIME_OF_DAY: RegExp = /(\p{Nd}{1,2})[:.]\p{Nd}{2}/gu;
 
 const localizer: ReturnType<typeof momentLocalizer> = momentLocalizer(moment);
@@ -56,20 +59,40 @@ function format(formats: Formats, name: keyof Formats, date: Date): string {
   );
 }
 
+function writeRange(
+  formats: Formats,
+  name: keyof Formats,
+  range: DateRange,
+): string {
+  return (
+    formats[name] as (
+      range: DateRange,
+      culture?: string,
+      local?: typeof localizer,
+    ) => string
+  )(range, "en", localizer);
+}
+
 function formatRange(
   formats: Formats,
   name: keyof Formats,
   range: DateRange,
 ): string {
-  return spaced(
-    (
-      formats[name] as (
-        range: DateRange,
-        culture?: string,
-        local?: typeof localizer,
-      ) => string
-    )(range, "en", localizer),
-  );
+  return spaced(writeRange(formats, name, range));
+}
+
+// What a line of a range's hours may hold: its parts between line breaks.
+function partsOf(
+  formats: Formats,
+  name: keyof Formats,
+  range: DateRange,
+): Array<string> {
+  return writeRange(formats, name, range)
+    .split(BREAKABLE_SPACE)
+    .filter((part: string): boolean => {
+      return part.length > 0;
+    })
+    .map(spaced);
 }
 
 // The hours of the text's times, as written: ["8"], ["08"], ["۰۸"].
@@ -265,6 +288,56 @@ describe("a calendar's hours on the reader's clock", () => {
 
         expect(format(formats, "timeGutterFormat", MORNING)).toBe(table);
         expect(format(formats, "agendaTimeFormat", MORNING)).toBe(table);
+      }
+    },
+  );
+
+  /*
+   * A day's column too narrow for "8:00 AM – 9:30 AM" says until when on a
+   * second line (Calendar.css, #22204): the hours break between their two
+   * times, never inside one.
+   */
+  test.each(
+    DASHBOARD_LANGUAGES.map((code: string): [string] => {
+      return [code];
+    }),
+  )(
+    "%s: an event's hours break after their dash and nowhere else",
+    (language: string) => {
+      const midnight: Date = new Date(2026, 9, 16, 0, 0);
+      const nextMorning: Date = new Date(2026, 9, 16, 9, 30);
+
+      for (const twelveHour of [true, false]) {
+        const formats: Formats = getCalendarFormats(language, twelveHour);
+        const timeOf: (date: Date) => string = (date: Date): string => {
+          return format(formats, "timeGutterFormat", date);
+        };
+
+        expect(
+          partsOf(formats, "eventTimeRangeFormat", {
+            start: MORNING,
+            end: LATE_MORNING,
+          }),
+        ).toEqual([`${timeOf(MORNING)} –`, timeOf(LATE_MORNING)]);
+        // One that ends with its day, and one that goes on into the next.
+        expect(
+          partsOf(formats, "eventTimeRangeStartFormat", {
+            start: MORNING,
+            end: midnight,
+          }),
+        ).toEqual([`${timeOf(MORNING)} –`, timeOf(midnight)]);
+        expect(
+          partsOf(formats, "eventTimeRangeStartFormat", {
+            start: MORNING,
+            end: nextMorning,
+          }),
+        ).toEqual([`${timeOf(MORNING)} –`]);
+        expect(
+          partsOf(formats, "eventTimeRangeEndFormat", {
+            start: MORNING,
+            end: nextMorning,
+          }),
+        ).toEqual(["–", timeOf(nextMorning)]);
       }
     },
   );

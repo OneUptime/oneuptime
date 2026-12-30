@@ -9,12 +9,13 @@ use ou_ingress::from_app::Set;
 use ou_ingress::from_database::Job;
 use ou_ingress::Env;
 use ou_runtime::app_metrics::cron::RUN_COUNT;
+use ou_runtime::testing::port_of_its_own;
 use serde_json::{json, Value};
 
 use crate::cli::{ended, start};
 use crate::support::{
-    env_of, free_port, json_answer, read_error, until_stopped, with, App, Failure, FakeClock,
-    Ingress, Rows, TestResult, BOUND,
+    env_of, json_answer, read_error, until_stopped, with, App, Failure, FakeClock, Ingress, Rows,
+    TestResult, BOUND,
 };
 
 /// A stand-in for an OpenTelemetry collector.
@@ -109,7 +110,7 @@ async fn the_ingress_sends_its_lines_its_jobs_runs_and_its_processs_metrics() ->
     let app = App::start().await?;
     app.answer_with(json_answer(503, &json!({"message": "Starting up"})));
     let collector = collector().await?;
-    let port = free_port()?.to_string();
+    let port = port_of_its_own()?.to_string();
     let env = sending_to(&collector, "false", with(app.env(), &[("PORT", &port)]));
     let (stop, running) = start(&[], env);
     let failed = "Could not copy the custom domains' certificates from the app to disk";
@@ -145,7 +146,7 @@ async fn the_ingress_sends_its_lines_its_jobs_runs_and_its_processs_metrics() ->
 async fn with_its_switch_at_true_the_ingress_sends_nothing() -> TestResult {
     let app = App::start().await?;
     let collector = collector().await?;
-    let port = free_port()?.to_string();
+    let port = port_of_its_own()?.to_string();
     let env = sending_to(&collector, "true", with(app.env(), &[("PORT", &port)]));
     let (stop, running) = start(&[], env);
     let copying = async {
@@ -165,8 +166,8 @@ async fn copying_from_the_database_it_sends_the_lines_that_log_level_lets_throug
     let collector = collector().await?;
     let env = env_of(&[
         ("DATABASE_HOST", "127.0.0.1"),
-        ("DATABASE_PORT", &free_port()?.to_string()),
-        ("PORT", &free_port()?.to_string()),
+        ("DATABASE_PORT", &port_of_its_own()?.to_string()),
+        ("PORT", &port_of_its_own()?.to_string()),
         ("LOG_LEVEL", "WARN"),
     ]);
     let (stop, running) = start(&["--from-database"], sending_to(&collector, "false", env));

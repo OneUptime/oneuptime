@@ -104,6 +104,7 @@ import GoldenMetricTile, {
 import {
   fetchProxmoxInventoryRows,
   formatBytes,
+  formatPercent,
   routeParamFromExternalId,
   displayNameForResource,
   METRIC_STALE_MS,
@@ -156,9 +157,7 @@ import {
 import TableEmptyValue, {
   getValueOrQuietDash,
 } from "Common/UI/Components/Table/TableEmptyValue";
-import EmptyValue, {
-  EMPTY_VALUE_MARK,
-} from "Common/UI/Components/Detail/EmptyValue";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 
 // What a Degraded or Unhealthy cluster's pill opens (ResourceHealthPill).
 export const PROXMOX_HEALTH_WORDS: ResourceHealthDialogWords = {
@@ -285,15 +284,6 @@ interface ReplicationJob {
   durationSeconds: number | null;
   failedSyncs: number | null;
 }
-
-const formatPercent: (value: number | null) => string = (
-  value: number | null,
-): string => {
-  if (value === null || !isFinite(value)) {
-    return EMPTY_VALUE_MARK;
-  }
-  return `${value.toFixed(1)}%`;
-};
 
 const TILE_WINDOW_MINUTES: number = 5;
 
@@ -2611,11 +2601,9 @@ const ProxmoxClusterOverview: FunctionComponent<
                 description={PROXMOX_METRIC_DESCRIPTIONS.cephCapacityUsed}
               />
               <span className="font-medium text-gray-700">
-                {capacityPercent === null ? (
-                  <EmptyValue isSmall={true} />
-                ) : (
-                  `${capacityPercent.toFixed(1)}%`
-                )}
+                {getValueOrQuietDash(formatPercent(capacityPercent), {
+                  isSmall: true,
+                })}
               </span>
             </div>
             <div className="h-2 w-full rounded-full bg-gray-200">

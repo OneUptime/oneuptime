@@ -6,6 +6,7 @@ import CloudCostBasisSwitch, {
   CloudCostBasisChoice,
   useCloudCostBasis,
 } from "../../Components/Cloud/CloudCostBasis";
+import { percentInSentence } from "../../Components/ResourcePart/SentenceDigits";
 import { formatCloudMoney } from "../../Components/Cloud/CloudCostWords";
 import {
   CloudCostForecastAsk,
@@ -534,9 +535,9 @@ const CloudForecastPage: FunctionComponent<
                   data-testid="cloud-forecast-growth-applied"
                 >
                   {translator.translateTemplate(WHAT_IF_APPLIED, {
-                    percent: `${growth.percent > 0 ? "+" : "−"}${translator.formatNumber(
-                      Math.abs(growth.percent),
-                    )}%`,
+                    percent: percentInSentence(growth.percent, {
+                      showsSign: true,
+                    }),
                     month: formatCloudMonth(growth.fromMonth, translator),
                   })}
                 </span>

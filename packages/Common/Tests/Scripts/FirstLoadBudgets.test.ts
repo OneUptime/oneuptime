@@ -25,8 +25,9 @@ import zlib from "zlib";
  * and OneUptime Health, each a file of its own since 18.5.0, where the
  * Admin Dashboard's entry drew every page before. A page its frontend's
  * entry draws has no route of its own, and is the entry and what it
- * imports statically; each page's line says how much of it the entry is,
- * the one file every page of its frontend waits for.
+ * imports statically: none today, as a project's home was until it became
+ * a file of its own (#22229). Each page's line says how much of it the
+ * entry is, the one file every page of its frontend waits for.
  */
 
 interface HeadAsset {
@@ -712,18 +713,19 @@ describe("a page's first load", () => {
     // A module of Common as a frontend's build names it.
     const TABLE: string = "../../../Common/Types/PermissionHelper.ts";
 
-    // React is in the chunk the entry imports statically.
+    // React is in the chunk the entry imports statically: the frontend's own copy.
+    const react: string = "App/FeatureSet/Accounts/node_modules/react/index.js";
     const carried: Measured = Budgets.measurePage(
       METAFILE,
-      leaving(["node_modules/react/index.js"]),
+      leaving([react]),
       sentOf,
     );
 
-    expect(carried.leftOutLoaded).toEqual(["node_modules/react/index.js"]);
+    expect(carried.leftOutLoaded).toEqual([react]);
     expect(carried.over).toBe(false);
     expect(Budgets.report([carried]).failed).toBe(true);
     expect(Budgets.describe(carried)).toContain(
-      "It loads node_modules/react/index.js, which it leaves out (leavesOut).",
+      `It loads ${react}, which it leaves out (leavesOut).`,
     );
 
     // Common's module only in the chunk the entry loads lazily: left out.
@@ -767,6 +769,29 @@ describe("a page's first load", () => {
       "Common/Types/PermissionHelper.ts",
     ]);
     expect(Budgets.report([statically]).failed).toBe(true);
+
+    // A module of another frontend, as this one's build names it (#22197).
+    const catalog: string =
+      "App/FeatureSet/Dashboard/src/Components/Dashboard/Toolbar/WidgetCatalog.ts";
+    const ofAnotherFrontend: Measured = Budgets.measurePage(
+      {
+        outputs: {
+          ...outputs,
+          "public/dist/chunk-SHARED12.js": {
+            imports: [],
+            inputs: {
+              "../Dashboard/src/Components/Dashboard/Toolbar/WidgetCatalog.ts":
+                { bytesInOutput: 27000 },
+            },
+          },
+        },
+      },
+      leaving([catalog]),
+      sentOf,
+    );
+
+    expect(ofAnotherFrontend.leftOutLoaded).toEqual([catalog]);
+    expect(Budgets.report([ofAnotherFrontend]).failed).toBe(true);
 
     // A page that leaves nothing out carries nothing it leaves out.
     expect(
@@ -1001,9 +1026,9 @@ describe("a frontend's languages", () => {
         frontend: "Dashboard",
         locales: "src/Locales",
         fallbackLanguage: "en",
-        ceiling: 572 * 1024,
+        ceiling: 549 * 1024,
         // As the Enterprise Edition's build loads them (#13475): see "the Enterprise Edition's budgets".
-        enterpriseCeiling: 584 * 1024,
+        enterpriseCeiling: 564 * 1024,
       },
     ]);
 
@@ -1451,7 +1476,7 @@ describe("the pages' ceilings", () => {
     expect(statusPage?.ceiling).toBe(ceiling * 1024);
     // Under that 2%, the table could come back unnoticed: the run fails on it instead.
     expect(statusPage?.leavesOut).toEqual(["Common/Types/PermissionHelper.ts"]);
-    // No other page leaves it out: each loads the permission gate, which names permissions by their titles.
+    // Only a public dashboard leaves it out too (#22197): every other page loads the permission gate, which names permissions by their titles.
     expect(
       Budgets.PAGES.filter((page: Page): boolean => {
         return (page.leavesOut || []).includes(
@@ -1460,19 +1485,72 @@ describe("the pages' ceilings", () => {
       }).map((page: Page): string => {
         return page.frontend;
       }),
-    ).toEqual(["StatusPage"]);
+    ).toEqual(["StatusPage", "PublicDashboard"]);
   });
 
-  test("a page its entry draws has no route, one a route draws names it, and one a route of another page loads names each on the way (#12633)", () => {
+  test("the public dashboard's says beside it what leaving out the editor, the forms and the permissions' table took off it, its ceiling lowered with it, and it leaves them out (#22197)", () => {
+    const publicDashboard: Page | undefined = Budgets.PAGES.find(
+      (page: Page): boolean => {
+        return page.frontend === "PublicDashboard";
+      },
+    );
+    const note: RegExpMatchArray | null = source.match(
+      /\/\/ 2026-12-30: ([\d,]+) bytes \([\d.]+ KiB\) in [\d,]+ files, without what only editing a board needs, the forms and the permissions' table \(#22197\): ([\d,]+) bytes and [\d,]+ files less; plain http's gzip counts [\d,]+, [\d,]+ less\. The ceiling lowered to about 2% above it\.\n((?:\s*\/\/ [^\n]*\n)*)\s*ceiling: (\d+) \* KIB,/,
+    );
+    const bytes: (written: string) => number = (written: string): number => {
+      return Number(written.replace(/,/g, ""));
+    };
+
+    expect(note).not.toBeNull();
+
+    const twoPercentAbove: number = Math.ceil((bytes(note![1]!) * 1.02) / 1024);
+    const ceiling: number = Number(note![4]);
+
+    // The table alone is some 18 KB of the page's brotli.
+    expect(bytes(note![2]!)).toBeGreaterThan(60 * 1024);
+    expect(ceiling).toBeLessThanOrEqual(twoPercentAbove);
+    // A later change's note between it and the ceiling may have lowered it further.
+    if (note![3]!.trim().length === 0) {
+      expect(ceiling).toBe(twoPercentAbove);
+    }
+    expect(publicDashboard?.ceiling).toBe(ceiling * 1024);
+    // Under that 2%, any of them but the table could come back unnoticed: the run fails on it instead.
+    expect(publicDashboard?.leavesOut).toEqual([
+      "Common/Types/PermissionHelper.ts",
+      "Common/UI/Components/Forms/BasicForm.tsx",
+      "App/FeatureSet/Dashboard/src/Components/Dashboard/Toolbar/WidgetCatalog.ts",
+      "App/FeatureSet/Dashboard/src/Components/Dashboard/Toolbar/WidgetVisualPreview.tsx",
+    ]);
+  });
+
+  test("a module a page leaves out is one the repository has, by its path from packages/: a moved or misspelled one would hold nothing", () => {
+    const packages: string = path.resolve(__dirname, "..", "..", "..");
+    const missing: Array<string> = Budgets.PAGES.flatMap(
+      (page: Page): Array<string> => {
+        return page.leavesOut || [];
+      },
+    ).filter((module: string): boolean => {
+      return !fs.existsSync(path.join(packages, module));
+    });
+
+    expect(missing).toEqual([]);
+  });
+
+  test("a page names the route that draws it, and one a route of another page loads names each on the way: no frontend's entry draws a page, which every other would load with it (#12633, #22229)", () => {
     const routes: Record<string, string | Array<string> | undefined> = {};
 
     for (const page of Budgets.PAGES) {
       routes[`${page.frontend}: ${page.page}`] = page.route;
     }
 
+    for (const [page, route] of Object.entries(routes)) {
+      expect([page, route !== undefined]).toEqual([page, true]);
+    }
+
+    // Which the Dashboard's entry drew until 2026-12-30, so that every page loaded it first.
     expect(
       routes["Dashboard: a project's home (/dashboard/:projectId/home)"],
-    ).toBeUndefined();
+    ).toBe("src/Pages/Home/Home.tsx");
     // Init, which /admin opens on, then the page it sends a master admin to.
     expect(routes[`AdminDashboard: ${ADMIN_USERS}`]).toEqual([
       "src/Pages/Init/Init.tsx",
@@ -1729,7 +1807,7 @@ describe("the pages' ceilings", () => {
       return Number(written.replace(/,/g, ""));
     };
 
-    // Every page of the Dashboard: its entry draws Home, and drew the card with it.
+    // Every page of the Dashboard: its entry drew Home then, and the card with it.
     expect(notes).toHaveLength(
       Budgets.PAGES.filter((page: Page): boolean => {
         return page.frontend === "Dashboard";
@@ -1753,7 +1831,7 @@ describe("the pages' ceilings", () => {
       }
     }
 
-    // Under the ceiling's 2%, either could come back unnoticed: the run fails on it instead.
+    // Under the ceiling's 2%, any of them could come back unnoticed: the run fails on it instead.
     expect(
       Budgets.PAGES.find((page: Page): boolean => {
         return page.page === "a project's home (/dashboard/:projectId/home)";
@@ -1762,7 +1840,137 @@ describe("the pages' ceilings", () => {
       "Common/Types/ServerSetup/ServerSetupChecklist.ts",
       // Which a code repository's model brought to every page until 2026-12-30.
       "Common/Types/DataSecurity/DataSecurityCheckCatalog.ts",
+      // Which Home brought to everybody until then: a dialog of an invited member's, and who may dismiss a finding (#22229).
+      "App/FeatureSet/Dashboard/src/Components/OnCallTestPage/SendTestPageModal.tsx",
+      "App/FeatureSet/Dashboard/src/Components/SetupHealth/SetupHealthDismissalGate.ts",
     ]);
+  });
+
+  /*
+   * Home came with the Dashboard's entry, and so with every page of the
+   * Dashboard; what reads a rule's conditions came with ModelTable, and so
+   * with every list; and the rules of the server's setup came with the one
+   * question /admin asks about it, on the way to Users. Each loads where it
+   * is drawn now, and so do a dialog and some thirty models that came with
+   * Home (#22229).
+   */
+  describe("say what loading Home, the reading of a rule's conditions and the setup's rules only where each is drawn took off them (#22229)", () => {
+    const HOME: string = "a project's home (/dashboard/:projectId/home)";
+    const MONITORS: string =
+      "a project's monitors (/dashboard/:projectId/monitors)";
+    const EDITIONS: Array<"ceiling" | "enterpriseCeiling"> = [
+      "ceiling",
+      "enterpriseCeiling",
+    ];
+    // A note's date, what it measured, and what it says of the change.
+    const NOTE_OF_22229: RegExp =
+      /\/\/ \d{4}-\d{2}-\d{2}: ([\d,]+) bytes \([\d.]+ KiB\) in [\d,]+ files, [^\n]*\(#22229\): ([\d,]+) bytes (?:and [\d,]+ files? )?(less|more)[^\n]*\. The ceiling (lowered|raised|kept)[^\n]*\.\n((?:\s*\/\/ [^\n]*\n)*)\s*$/;
+
+    interface Note {
+      measured: number;
+      moved: number;
+      direction: string;
+      ceiling: string;
+      later: string;
+    }
+
+    const pageNamed: (name: string) => Page = (name: string): Page => {
+      return Budgets.PAGES.find((page: Page): boolean => {
+        return page.page === name;
+      })!;
+    };
+
+    // The note of #22229 beside one edition's ceiling of a page.
+    const noteOf: (
+      name: string,
+      edition: "ceiling" | "enterpriseCeiling",
+    ) => Note = (
+      name: string,
+      edition: "ceiling" | "enterpriseCeiling",
+    ): Note => {
+      const start: number = source.indexOf(`page: ${JSON.stringify(name)}`);
+      const end: number = source.indexOf(`\n    ${edition}: `, start);
+      const notes: string = source.slice(start, end + 1);
+      const note: RegExpMatchArray | null = notes.match(NOTE_OF_22229);
+
+      expect([name, edition, note !== null]).toEqual([name, edition, true]);
+
+      return {
+        measured: Number(note![1]!.replace(/,/g, "")),
+        moved: Number(note![2]!.replace(/,/g, "")),
+        direction: note![3]!,
+        ceiling: note![4]!,
+        later: note![5]!.trim(),
+      };
+    };
+
+    // About 2% above what the note measured, in whole KiB, unless a later note says otherwise.
+    const expectCeilingOf: (
+      name: string,
+      edition: "ceiling" | "enterpriseCeiling",
+      note: Note,
+    ) => void = (
+      name: string,
+      edition: "ceiling" | "enterpriseCeiling",
+      note: Note,
+    ): void => {
+      if (note.later.length > 0) {
+        return;
+      }
+
+      expect([name, edition, pageNamed(name)[edition]]).toEqual([
+        name,
+        edition,
+        Math.ceil((note.measured * 1.02) / 1024) * 1024,
+      ]);
+    };
+
+    test.each([MONITORS, ...MONITOR_PAGES])(
+      "%s, at least 100 KiB in both editions",
+      (name: string) => {
+        for (const edition of EDITIONS) {
+          const note: Note = noteOf(name, edition);
+
+          expect([edition, note.direction, note.ceiling]).toEqual([
+            edition,
+            "less",
+            "lowered",
+          ]);
+          expect(note.moved).toBeGreaterThan(100 * 1024);
+          expectCeilingOf(name, edition, note);
+        }
+      },
+    );
+
+    // Home too, though being a file of its own costs it some 9 KiB: it is cut finer where other pages share with it.
+    test.each([HOME, ADMIN_USERS])(
+      "%s, at least 20 KiB in both editions",
+      (name: string) => {
+        for (const edition of EDITIONS) {
+          const note: Note = noteOf(name, edition);
+
+          expect([edition, note.direction, note.ceiling]).toEqual([
+            edition,
+            "less",
+            "lowered",
+          ]);
+          expect(note.moved).toBeGreaterThan(20 * 1024);
+          expectCeilingOf(name, edition, note);
+        }
+      },
+    );
+
+    // Under a ceiling's 2%, the smaller ones could come back unnoticed: the run fails on each instead.
+    test("the monitors leave out Home and the engine that reads a rule's conditions, Users the engine and the setup's rules", () => {
+      expect(pageNamed(MONITORS).leavesOut).toEqual([
+        "App/FeatureSet/Dashboard/src/Pages/Home/Home.tsx",
+        "Common/Utils/Rules/RuleCriteriaMatcher.ts",
+      ]);
+      expect(pageNamed(ADMIN_USERS).leavesOut).toEqual([
+        "Common/Utils/Rules/RuleCriteriaMatcher.ts",
+        "Common/Types/ServerSetup/ServerSetupChecklist.ts",
+      ]);
+    });
   });
 });
 

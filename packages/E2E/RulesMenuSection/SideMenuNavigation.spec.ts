@@ -121,7 +121,7 @@ async function open(page: Page, address: string): Promise<void> {
 
 // The desktop menu, whatever the reader's language calls it.
 function desktopMenu(page: Page): Locator {
-  return page.locator("aside[role='navigation']");
+  return page.locator("[data-testid='side-menu']");
 }
 
 // The list inside the desktop menu that scrolls when the menu is tall.

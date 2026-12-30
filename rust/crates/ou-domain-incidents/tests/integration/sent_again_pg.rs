@@ -19,6 +19,7 @@ use ou_domain_incidents::state::{
     IncidentsDomainState, IncidentsSharedParts, NotificationDispatcher, SystemClock,
     UnconfiguredAiDraftProvider, UnconfiguredTranscriptProvider,
 };
+use ou_notifications::another_try::DATABASE_NOT_READ;
 use ou_notifications::email::EmailError;
 use ou_notifications::messaging_push::{TelegramClient, WhatsAppClient};
 use ou_notifications::rules::OnCallRuleClaimInFlight;
@@ -477,9 +478,9 @@ async fn page_ada_through(w: &OnCallWorld, table: &str, rule_column: &str) -> Te
     .await
 }
 
-/// The database fails just after a page's notification was written: what the sender reads then,
-/// the project's settings or the server's, says so on its line, and the message goes out a minute
-/// later, once.
+/// The database fails just after a page's notification was written: whichever settings the sender
+/// reads then, its line says so in OneUptime's words, and the message goes out a minute later,
+/// once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_message_goes_out_once_its_settings_can_be_read() -> TestResult {
     let mut w = ou_testkit::or_skip!(world().await?);
@@ -513,36 +514,14 @@ async fn a_message_goes_out_once_its_settings_can_be_read() -> TestResult {
     );
     let policy = w.policy("Payments", &[(&[ADA], 60)]).await?;
 
-    let of_the_project = "Could not verify project SMS settings: ";
-    let of_the_server = "Could not read this server's SMS and call settings: ";
-    for (method, rule_column, unread, why) in [
-        ("UserSMS", "userSmsId", "Project", of_the_project),
-        (
-            "UserSMS",
-            "userSmsId",
-            "ProjectCallSMSConfig",
-            of_the_project,
-        ),
-        ("UserSMS", "userSmsId", "GlobalConfig", of_the_server),
-        ("UserCall", "userCallId", "GlobalConfig", of_the_server),
-        (
-            "UserWhatsApp",
-            "userWhatsAppId",
-            "GlobalConfig",
-            "Could not read this server's WhatsApp settings: ",
-        ),
-        (
-            "UserTelegram",
-            "userTelegramId",
-            "GlobalConfig",
-            "Could not read this server's Telegram settings: ",
-        ),
-        (
-            "UserSlack",
-            "userSlackId",
-            "WorkspaceProjectAuthToken",
-            "OneUptime could not read this project's connection to Slack.",
-        ),
+    for (method, rule_column, unread) in [
+        ("UserSMS", "userSmsId", "Project"),
+        ("UserSMS", "userSmsId", "ProjectCallSMSConfig"),
+        ("UserSMS", "userSmsId", "GlobalConfig"),
+        ("UserCall", "userCallId", "GlobalConfig"),
+        ("UserWhatsApp", "userWhatsAppId", "GlobalConfig"),
+        ("UserTelegram", "userTelegramId", "GlobalConfig"),
+        ("UserSlack", "userSlackId", "WorkspaceProjectAuthToken"),
     ] {
         let what = format!("{method} without {unread}");
         page_ada_through(&w, method, rule_column).await?;
@@ -559,10 +538,7 @@ async fn a_message_goes_out_once_its_settings_can_be_read() -> TestResult {
         let incident = open(&w, Kind::Incident, policy).await?;
         let (status, line) = notification(&w, incident).await?;
         assert_eq!(status, "Sending", "{what}: {line}");
-        assert!(
-            line.starts_with(&format!("{NOT_SENT_YET}{why}")),
-            "{what}: {line}"
-        );
+        assert_eq!(line, format!("{NOT_SENT_YET}{DATABASE_NOT_READ}"), "{what}");
         run_sql(&w, "DROP FUNCTION away.go_away() CASCADE").await?;
         show(&w, unread).await?;
 

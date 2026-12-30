@@ -92,7 +92,11 @@ import {
   resolveChartTimeRangeZoom,
   useChartTimeRangeZoom,
 } from "../../Charts/TimeRangeZoom/TimeRangeZoomContext";
-import { getReaderNumberLocale } from "../../../../Types/DateLanguage";
+import {
+  formatReaderFigure,
+  formatReaderNumber,
+  getReaderNumberLocale,
+} from "../../../../Types/DateLanguage";
 import {
   formatChartCount,
   formatChartValue,
@@ -1252,7 +1256,7 @@ const LogsAnalyticsView: FunctionComponent<LogsAnalyticsViewProps> = (
                 setTopListLimit(Number(val));
               },
               TOP_LIST_LIMITS.map((limit: number) => {
-                return { value: limit, label: String(limit) };
+                return { value: limit, label: formatReaderNumber(limit) };
               }),
             )}
           </>
@@ -1741,7 +1745,10 @@ const LogsAnalyticsView: FunctionComponent<LogsAnalyticsViewProps> = (
                    */}
                   {isAdditive && (
                     <span className="w-10 text-right font-mono text-xs tabular-nums text-gray-500">
-                      {sharePercent}%
+                      {formatReaderFigure(sharePercent, {
+                        decimals: 0,
+                        isPercent: true,
+                      })}
                     </span>
                   )}
                 </div>

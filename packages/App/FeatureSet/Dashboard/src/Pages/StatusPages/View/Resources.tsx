@@ -1159,7 +1159,7 @@ const StatusPageResources: FunctionComponent<PageComponentProps> = (
           >
             {translator.translateText("Search groups by name")}
           </label>
-          <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3">
+          <div className="pointer-events-none absolute inset-y-0 left-0 z-10 flex items-center pl-3">
             <Icon icon={IconProp.Search} className="h-4 w-4 text-gray-400" />
           </div>
           <Input
@@ -1609,15 +1609,20 @@ const StatusPageResources: FunctionComponent<PageComponentProps> = (
           <aside
             className={`${
               isPaneOpenOnMobile ? "max-lg:hidden" : "block"
-            } rounded-b-xl bg-gray-50 px-5 py-5 lg:block lg:rounded-br-none lg:border-r lg:border-gray-200 md:px-6`}
+            } rounded-b-xl bg-gray-50 lg:block lg:rounded-br-none lg:border-r lg:border-gray-200`}
             data-testid="status-page-resource-navigator-pane"
           >
             {/*
-             * The hierarchy follows the page down a long list of resources; the
-             * pane it belongs to is the scroll container, so a status page with
-             * a thousand groups still scrolls in one place.
+             * The hierarchy follows the page down a long list of resources,
+             * from the foot of the top bar to the window's own, and scrolls
+             * there once its groups are more than fit: a group past the
+             * window's edge could not be picked before the list's end, and
+             * the monitors of one picked far down a long hierarchy were
+             * several screens up.
              */}
-            <div className="lg:sticky lg:top-4">{getNavigator()}</div>
+            <div className="px-5 py-5 md:px-6 lg:sticky lg:top-[var(--app-header-height,0px)] lg:max-h-[calc(100vh-var(--app-header-height,0px))] lg:overflow-y-auto">
+              {getNavigator()}
+            </div>
           </aside>
 
           <section

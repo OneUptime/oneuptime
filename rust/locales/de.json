@@ -527,7 +527,7 @@
   "SNMP is failing on {{monitorName}}": "SNMP schlägt auf {{monitorName}} fehl",
   "Same name as another label": "Gleicher Name wie eine andere Beschriftung",
   "Same name as another policy": "Gleicher Name wie eine andere Richtlinie",
-  "Same name as another schedule": "Gleicher Name wie ein anderer Zeitplan",
+  "Same name as another schedule": "Gleicher Name wie ein anderer Bereitschaftsplan",
   "Same name as another team": "Gleicher Name wie ein anderes Team",
   "Savings waiting": "Ausstehende Einsparungen",
   "Scheduled": "Geplant",

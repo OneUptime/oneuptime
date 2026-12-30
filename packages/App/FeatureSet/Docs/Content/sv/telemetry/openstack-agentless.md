@@ -95,9 +95,7 @@ Molnets **Översikt** visar ett kort **Datainsamling**. Det visar **Kontrollerar
 
 När ingen sond får samla in molnet visar kortet direkt **Samlar inte in**, med orsaken och vad som behöver ändras: inga inloggningsuppgifter är sparade, Keystones adress saknas, ingen sond är vald för att samla in det, dess sond får inte samla in det (en delad sond på OneUptime Cloud, eller ett annat projekts), eller dess sond är frånkopplad. **Nästa insamling** är tiden då en sond samlar in det nästa gång, **På tur nu** medan det väntar på en, **Försenad** när ingen har kommit på 15 minuter, och **Inte schemalagd** så länge ingen sond får samla in det. Ett arkiverat moln samlas fortfarande in.
 
-Kortet **Datainsamling** på molnets sida **Inställningar** innehåller det du anslöt det med:
-
-![Kortet Datainsamling på ett molns sida Inställningar: dess Keystone-adress, dess sond, den applikationsuppgift det loggar in med, dess regioner, certifikatet det litar på och hur ofta det samlar in](/docs/static/images/OpenStackDataCollection.png)
+Kortet **Datainsamling** på molnets sida **Inställningar** innehåller det du anslöt det med: dess Keystone-adress, dess sond, den applikationsuppgift det loggar in med, dess regioner, certifikatet det litar på och hur ofta det samlar in.
 
 ## Anslut ett moln från API:et eller Terraform
 

@@ -96,7 +96,7 @@ const GERMAN: Record<string, string> = {
   "This override is scoped to the {{policy}} policy, so it only re-routes alerts escalating through {{policy}}.":
     "Diese Vertretung gilt nur für die Richtlinie {{policy}} und leitet nur Alarme um, die über {{policy}} eskalieren.",
   "All policies": "Alle Richtlinien",
-  "This schedule": "Dieser Zeitplan",
+  "This schedule": "Dieser Bereitschaftsplan",
   "Covering {{name}} and {{count}} others":
     "Vertritt {{name}} und {{count}} weitere",
   "Covering {{name}} and {{count}} others_one":
@@ -105,9 +105,9 @@ const GERMAN: Record<string, string> = {
   "for {{name}}": "vertritt {{name}}",
   // OnCallPolicy/OnCallScheduleLayer/ActiveOverridesCard.tsx
   "{{count}} user overrides on this schedule":
-    "{{count}} Benutzervertretungen in diesem Dienstplan",
+    "{{count}} Benutzervertretungen in diesem Bereitschaftsplan",
   "{{count}} user overrides on this schedule_one":
-    "{{count}} Benutzervertretung in diesem Dienstplan",
+    "{{count}} Benutzervertretung in diesem Bereitschaftsplan",
   "+ {{count}} more overrides scheduled later in this window.":
     "+ {{count}} weitere Vertretungen später in diesem Zeitraum.",
   "+ {{count}} more overrides scheduled later in this window._one":
@@ -149,7 +149,7 @@ const GERMAN: Record<string, string> = {
   "Reached {{routes}}.": "Erreicht {{routes}}.",
   directly: "direkt",
   "through the {{name}} team": "über das Team {{name}}",
-  "through the {{name}} schedule": "über den Dienstplan {{name}}",
+  "through the {{name}} schedule": "über den Bereitschaftsplan {{name}}",
   "{{items}} and {{last}}": "{{items}} und {{last}}",
   "Whether the {{count}} people this level notifies can actually be paged.":
     "Ob die {{count}} Personen dieser Stufe tatsächlich alarmiert werden können.",
@@ -341,7 +341,7 @@ describe("user overrides in German", () => {
     expect(describeOverrideScope({}).label).toBe("Alle Richtlinien");
     expect(
       describeOverrideScope({ onCallDutyPolicyScheduleId: "schedule-1" }).label,
-    ).toBe("Dieser Zeitplan");
+    ).toBe("Dieser Bereitschaftsplan");
   });
 
   test("a calendar block says in German whose shift somebody covers", () => {
@@ -410,7 +410,7 @@ describe("user overrides in German", () => {
     );
 
     expect(normalizedText(container)).toContain(
-      "5 Benutzervertretungen in diesem Dienstplan",
+      "5 Benutzervertretungen in diesem Bereitschaftsplan",
     );
     // Four rows are listed; the fifth is counted in the singular.
     expect(normalizedText(container)).toContain(
@@ -567,7 +567,7 @@ describe("responder readiness in German", () => {
         { kind: "schedule", label: "Weekends" },
       ]),
     ).toBe(
-      "Erreicht direkt, über das Team Payments und über den Dienstplan Weekends.",
+      "Erreicht direkt, über das Team Payments und über den Bereitschaftsplan Weekends.",
     );
   });
 });

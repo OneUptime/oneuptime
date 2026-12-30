@@ -10,7 +10,7 @@ Senden Sie OneUptime-Vorfälle an [PagerDuty](https://www.pagerduty.com). Ein Wo
 :::
 
 > [!TIP]
-> OneUptime alarmiert auch selbst, mit Bereitschaftsrichtlinien, Dienstplänen und Eskalationsregeln. Um Ihr Team von PagerDuty wegzuholen, siehe [Wechsel von PagerDuty](/docs/moving-to-oneuptime/pagerduty): Ein Import bringt Ihre Benutzer, Dienstpläne und Eskalationsrichtlinien herüber.
+> OneUptime alarmiert auch selbst, mit Bereitschaftsrichtlinien, Bereitschaftsplänen und Eskalationsregeln. Um Ihr Team von PagerDuty wegzuholen, siehe [Wechsel von PagerDuty](/docs/moving-to-oneuptime/pagerduty): Ein Import bringt Ihre Benutzer, Bereitschaftspläne und Eskalationsrichtlinien herüber.
 
 ## So funktioniert es
 
@@ -156,7 +156,7 @@ Ein Verweis, der sich nicht auflöst, wird so gesendet, wie er geschrieben ist, 
 ## Nächste Schritte
 
 :::cards
-- [Wechsel von PagerDuty](/docs/moving-to-oneuptime/pagerduty): Bringen Sie Ihr Team, Ihre Dienstpläne und Eskalationsrichtlinien herüber.
+- [Wechsel von PagerDuty](/docs/moving-to-oneuptime/pagerduty): Bringen Sie Ihr Team, Ihre Bereitschaftspläne und Eskalationsrichtlinien herüber.
 - [Eskalationsregeln](/docs/on-call/escalation-rules): Alarmieren Sie Menschen direkt aus OneUptime.
 - [Opsgenie](/docs/integrations/opsgenie): Dieselben zwei Workflows für Opsgenie.
 - [Integrationsübersicht](/docs/integrations/index): Die Muster hinter jeder Integration.

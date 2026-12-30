@@ -335,7 +335,7 @@ In een titel wordt elk ervan afgekapt tot één regel van hoogstens 150 tekens. 
 | `processes[].command` | Het commando waarmee het proces werd gestart. | `string` |
 | `failureCause` | Waarom de controle mislukte, als dat zo was. | `string` |
 
-### Synthetische monitors
+### Synthetische monitoren
 
 Een synthetische monitor voert zijn script één keer uit voor elke browser en schermgrootte die hij moet gebruiken, zoals Chromium op een desktopscherm en Firefox op een mobiel scherm. `syntheticResponses` bevat één item per uitvoering: lees één uitvoering op haar positie, zoals in `{{syntheticResponses[0].browserType}}`, of elke uitvoering met `{{#each syntheticResponses}}`.
 

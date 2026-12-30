@@ -382,7 +382,7 @@ curl https://oneuptime.com/mcp/tools
 
 **`oneuptime_whoami`** 工具會傳回您的認證所屬的專案（其 ID 和名稱）。對於已登入的用戶端，它還會說明以誰的身分登入以及是否可以進行變更。這是代理程式了解自身處境的理想首次呼叫，而且由於建立工具會從認證中取得 `projectId`，代理程式永遠不必傳遞專案 ID。
 
-**`get_setup_health`** 工具會檢查專案中設定錯誤或缺少的項目（未設定值班原則的監測器、未驗證的通知方式、已中斷連線的探測器、無監測器的狀態頁），並回傳每項發現的建議修正方式。它不會更改任何內容。它會回應已登入的用戶端，就像「設定健康狀況」頁面回應專案成員一樣；使用 API 金鑰的請求則會被拒絕。
+**`get_setup_health`** 工具會檢查專案中設定錯誤或缺少的項目（未設定待命策略的監測器、未驗證的通知方式、已中斷連線的探測器、無監測器的狀態頁），並回傳每項發現的建議修正方式。它不會更改任何內容。它會回應已登入的用戶端，就像「設定健康狀況」頁面回應專案成員一樣；使用 API 金鑰的請求則會被拒絕。
 
 **`oneuptime_call_read_tool`** 工具可執行透過 `oneuptime_list_resources` 探索到的任何專案唯讀工具（例如 `list_security_events`、`get_runbook` 或 `get_data_table_lineage`），即使它未直接列在預設的 `core` 工具集中。傳入 `tool` 與選用的 `arguments` 物件即可。它不會修改任何內容並會拒絕寫入工具；若要呼叫 `core` 之外的寫入工具，請使用 `?toolsets=all` 或對應領域工具集連線。
 
@@ -428,7 +428,7 @@ curl https://oneuptime.com/mcp/tools
 
 工具只會讀取 API 金鑰或已登入的人在儀表板中可以讀取的內容，僅此而已。它的回答會略去機密，也會略去安全事件以外的個人資料，並附上連結，指向儀表板中顯示相同內容的頁面。若要列出所有這些工具，請使用 `?toolsets=sre` 連線。
 
-**`confirm_or_dismiss_insight`** 工具的作用與洞察的 **確認** 和 **隱藏** 按鈕相同：`verdict: "Confirmed"` 表示這項發現值得提出，`verdict: "Dismissed"` 表示不值得提出，並會關閉該洞察。確認已隱藏的洞察會重新開啟它。你的回答會讓 OneUptime 知道哪些發現有幫助。它會變更洞察，因此唯讀連線無法使用它；若要讓它出現在工具清單中，請使用 `?toolsets=closed-loop` 連線。
+**`confirm_or_dismiss_insight`** 工具的作用與洞察的 **確認** 和 **忽略** 按鈕相同：`verdict: "Confirmed"` 表示這項發現值得提出，`verdict: "Dismissed"` 表示不值得提出，並會關閉該洞察。確認已忽略的洞察會重新開啟它。你的回答會讓 OneUptime 知道哪些發現有幫助。它會變更洞察，因此唯讀連線無法使用它；若要讓它出現在工具清單中，請使用 `?toolsets=closed-loop` 連線。
 
 **`start_code_task`** 工具會請 AI 在儲存庫中工作，就像 **程式碼** 中的請求輸入框一樣：`message` 說明要調查或修正什麼，`incidentId`、`alertId` 或 `aiInsightId` 則把你正在查看的內容提供給它。它受到的限制與在 **程式碼** 中提出請求時相同：專案的方案、編輯該儲存庫的權限、專案已開啟 AI、儲存庫的連線、LLM 提供商、當日的限制，以及一個在線上的 Runner。任務會從儲存庫的主分支或 `baseBranch` 開始，變更程式碼時會開啟拉取請求；`list_code_tasks` 會顯示進展。它會啟動工作，因此唯讀連線無法使用它；若要讓它出現在工具清單中，請使用 `?toolsets=closed-loop` 連線。
 
@@ -467,7 +467,7 @@ curl https://oneuptime.com/mcp/tools
 - **`save_data_security_rule`**：`draft_data_security_rule` 草擬的規則
 - **`respond_on_data_store`**：透過資料儲存區的雲端連線執行的回應操作，例如 **封鎖公開存取**
 - **`fix_data_security_issue_with_ai`**：**用 AI 修正**，由某人審查並合併的 Pull Request
-- **`decide_data_security_proposal`**：對提議選擇 **核准** 或 **隱藏**
+- **`decide_data_security_proposal`**：對提議選擇 **核准** 或 **忽略**
 
 對其中一些操作，詢問 AI 會在每種模式下先以卡片詢問人，卡片會說明會變更什麼、什麼會停止運作，以及成本是什麼：對資料儲存區執行回應、**不敏感**、**接受風險**、**不是問題**、變更資料儲存區的擁有者、儲存規則、決定提議、有項目在讀取的清除，以及在會因嚴重問題呼叫某人的專案中執行 **確認**。此伺服器無法向你顯示這張卡片，因此會拒絕這些操作、說明原因，並指出你在 OneUptime 中進行變更的頁面。沒有卡片就絕不會執行。
 

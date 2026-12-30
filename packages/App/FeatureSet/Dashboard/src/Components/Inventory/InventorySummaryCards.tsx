@@ -13,6 +13,7 @@ import PageMap from "../../Utils/PageMap";
 import React, { FunctionComponent, ReactElement } from "react";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 /*
  * The number strip at the top of the Inventory Overview.
@@ -99,7 +100,7 @@ const InventorySummaryCards: FunctionComponent<ComponentProps> = (
                         count > 0 ? tile.attentionClassName : "text-gray-900"
                       }`}
                     >
-                      {count}
+                      {formatReaderNumber(count)}
                     </div>
                     <div className="mt-2 text-sm text-gray-500">
                       {translator.translateText(tile.caption)}

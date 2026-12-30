@@ -301,5 +301,5 @@ OneUptime 通过 `resource.host.name` 识别主机，代理从 `PODMAN_HOST_NAME
 - [Podman 代理](/docs/telemetry/podman-host): 安装、升级本监视器读取的代理并排查其问题。
 - [Docker 监控](/docs/monitor/docker-monitor): 适用于 Docker 主机的同类监视器。
 - [事件概览](/docs/incidents/index): 条件声明事件之后会发生什么。
-- [值班计划](/docs/on-call/schedules): 决定容器出问题时呼叫谁。
+- [值班排班](/docs/on-call/schedules): 决定容器出问题时呼叫谁。
 :::

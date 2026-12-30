@@ -3,29 +3,39 @@ import type { ExpoPushToken } from "expo-notifications";
 import * as Device from "expo-device";
 import Constants from "expo-constants";
 import { Platform } from "react-native";
-import { PermissionStatus } from "expo-modules-core";
+import {
+  PermissionStatus,
+  requireOptionalNativeModule,
+} from "expo-modules-core";
 import { NOTIFICATION_CHANNELS } from "./channels";
 import { preparePageAlarm } from "./pageAlarm";
 import { NOTIFICATION_CATEGORIES, RETIRED_CATEGORIES } from "./categories";
 import { registerUnifiedPush, usesUnifiedPush } from "./unifiedPush";
 import logger from "../utils/logger";
 
+export const FOREGROUND_NOTIFICATIONS_MODULE_NAME: string =
+  "OneUptimeForegroundNotifications";
+
 /*
- * A notification that arrives while the app is open is shown. An iPhone asks
- * this of every push. An Android phone has drawn a push before it asks
- * (modules/page-alarm), so that none waits for this app to start.
+ * A notification that arrives while the app is open is shown. No page waits
+ * for this app's JavaScript to say so: an Android phone has drawn a push
+ * before it asks (modules/page-alarm), and on an iPhone
+ * modules/foreground-notifications answers. iOS takes one answer, so none is
+ * given here in a build that has that module.
  */
-Notifications.setNotificationHandler({
-  handleNotification: async () => {
-    return {
-      shouldShowAlert: true,
-      shouldPlaySound: true,
-      shouldSetBadge: true,
-      shouldShowBanner: true,
-      shouldShowList: true,
-    };
-  },
-});
+if (!requireOptionalNativeModule(FOREGROUND_NOTIFICATIONS_MODULE_NAME)) {
+  Notifications.setNotificationHandler({
+    handleNotification: async () => {
+      return {
+        shouldShowAlert: true,
+        shouldPlaySound: true,
+        shouldSetBadge: true,
+        shouldShowBanner: true,
+        shouldShowList: true,
+      };
+    },
+  });
+}
 
 export async function setupNotificationChannels(): Promise<void> {
   if (Platform.OS !== "android") {

@@ -1,11 +1,15 @@
 import NetworkDeviceDiscoveryScan from "Common/Models/DatabaseModels/NetworkDeviceDiscoveryScan";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
+import {
+  getGlobalTranslator,
+  translationKey,
+  Translator,
+} from "Common/UI/Utils/TranslateTemplate";
 import ScanTargetUtil from "Common/Utils/NetworkDiscovery/ScanTargetUtil";
 import ScanNameUtil from "Common/Utils/NetworkDiscovery/ScanNameUtil";
 import SnmpScanConfigUtil from "Common/Utils/NetworkDiscovery/SnmpScanConfigUtil";
 import { MINIMUM_RESCAN_INTERVAL_IN_MINUTES } from "Common/Utils/NetworkDiscovery/RescanIntervalUtil";
 import ScanModeUtil from "Common/Utils/NetworkDiscovery/ScanModeUtil";
-import { NO_BREAK_SPACE } from "Common/Types/NoBreakSpaces";
 
 /*
  * Client-side validators for the "Create New Network Device Discovery Scan"
@@ -77,7 +81,8 @@ export type ScanTargetValidatorFunction = (
 /*
  * Delegates to the very function the server validates with
  * (NetworkDeviceDiscoveryScanService.validateScanTarget), so the two messages
- * are identical by construction and cannot drift. That buys three checks the
+ * are identical by construction and cannot drift - in English: the form says
+ * its own in the reader's language (#22254). That buys three checks the
  * form never had: notation (CIDR or octet range), the 32,768-address sweep
  * ceiling, and the 64-character target cap — every one of which was previously
  * a final-submit-only server error.
@@ -107,7 +112,7 @@ export const validateScanTarget: ScanTargetValidatorFunction = (
     return null;
   }
 
-  return ScanTargetUtil.getValidationError(raw.trim());
+  return ScanTargetUtil.getValidationError(raw.trim(), getGlobalTranslator());
 };
 
 export type ScanNameValidatorFunction = (
@@ -145,8 +150,16 @@ export type ScanNameValidatorFunction = (
 export const validateScanName: ScanNameValidatorFunction = (
   values: FormValues<NetworkDeviceDiscoveryScan>,
 ): string | null => {
-  return ScanNameUtil.getValidationError(values.name);
+  return ScanNameUtil.getValidationError(values.name, getGlobalTranslator());
 };
+
+const INTERVAL_NOT_WHOLE: string = translationKey(
+  "Rescan Interval must be a whole number of minutes.",
+);
+
+const INTERVAL_TOO_SHORT: string = translationKey(
+  "Rescan Interval must be at least {{minutes}} minutes.",
+);
 
 export type RescanIntervalValidatorFunction = (
   values: FormValues<NetworkDeviceDiscoveryScan>,
@@ -192,12 +205,16 @@ export const validateRescanInterval: RescanIntervalValidatorFunction = (
 
   const minutes: number = Number(raw.trim());
 
+  const translator: Translator = getGlobalTranslator();
+
   if (!isFinite(minutes) || !Number.isInteger(minutes)) {
-    return "Rescan Interval must be a whole number of minutes.";
+    return translator.translateTemplate(INTERVAL_NOT_WHOLE, {});
   }
 
   if (minutes < MINIMUM_RESCAN_INTERVAL_IN_MINUTES) {
-    return `Rescan Interval must be at least ${MINIMUM_RESCAN_INTERVAL_IN_MINUTES}${NO_BREAK_SPACE}minutes.`;
+    return translator.translateTemplate(INTERVAL_TOO_SHORT, {
+      minutes: translator.formatNumber(MINIMUM_RESCAN_INTERVAL_IN_MINUTES),
+    });
   }
 
   return null;

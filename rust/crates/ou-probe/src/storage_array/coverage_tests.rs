@@ -1680,9 +1680,7 @@ async fn storage_array_transport_types_and_dispatch_cover_all_branches() -> Test
     let _ = srv.await;
 
     // Closed port -> ConnectionFailed(ECONNREFUSED)
-    let closed_listener = TcpListener::bind("127.0.0.1:0").await?;
-    let closed_port = closed_listener.local_addr()?.port();
-    drop(closed_listener);
+    let closed_port = ou_runtime::testing::port_of_its_own()?;
     let tx_refused = LiveStorageArrayTransport::new(
         &StorageArrayAddress {
             url: format!("https://localhost:{closed_port}"),

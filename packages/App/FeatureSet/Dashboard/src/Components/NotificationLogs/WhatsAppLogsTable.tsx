@@ -20,6 +20,8 @@ import UserElement from "../User/User";
 import User from "Common/Models/DatabaseModels/User";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 import NotificationLogStatusPill from "./NotificationLogStatusPill";
+import { getOnCallLogNotificationLineWords } from "../OnCallPolicy/ExecutionLogs/OnCallLogLineWords";
+import { OnCallPageChannel } from "Common/Types/OnCallDutyPolicy/OnCallPageChannel";
 import {
   getNotificationLogStatusFilterOptions,
   NotificationLogKind,
@@ -188,11 +190,13 @@ const WhatsAppLogsTable: FunctionComponent<WhatsAppLogsTableProps> = (
             buttonStyleType: ButtonStyleType.NORMAL,
             icon: IconProp.Error,
             onClick: (item: WhatsAppLog, onCompleteAction: VoidFunction) => {
-              const fallbackStatusMessage: string = (
-                (item["statusMessage"] as string) || ""
-              )
-                .split(" | ")
-                .join("\n");
+              const statusMessage: string =
+                (item["statusMessage"] as string) || "";
+              const fallbackStatusMessage: string =
+                getOnCallLogNotificationLineWords(translator, {
+                  statusMessage: statusMessage,
+                  channel: OnCallPageChannel.WhatsApp,
+                }) ?? statusMessage.split(" | ").join("\n");
               const fallbackMessageId: string | undefined =
                 (item["whatsAppMessageId"] as string) || undefined;
               const messageParts: Array<string> = [];

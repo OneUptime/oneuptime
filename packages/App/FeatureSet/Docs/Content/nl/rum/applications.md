@@ -163,7 +163,7 @@ Een handige verdeling: geef een supportmedewerker `ReadRumApplication` en `ReadR
 
 ## Waarschuwingen op RUM-gegevens
 
-RUM-telemetrie bestaat uit gewone logs, metrieken en traces, dus er is geen aparte RUM-monitor: de gebruikelijke monitors werken ermee. De snelste start is de pagina **Aanbevelingen** van de applicatie, die monitors aanbiedt die al tot de applicatie beperkt zijn, de monitors die bij een web-app of een mobiele app passen:
+RUM-telemetrie bestaat uit gewone logs, metrieken en traces, dus er is geen aparte RUM-monitor: de gebruikelijke monitoren werken ermee. De snelste start is de pagina **Aanbevelingen** van de applicatie, die monitoren aanbiedt die al tot de applicatie beperkt zijn, de monitoren die bij een web-app of een mobiele app passen:
 
 | Groep | Aanbevelingen |
 | --- | --- |

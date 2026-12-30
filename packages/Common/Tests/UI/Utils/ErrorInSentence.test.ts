@@ -610,7 +610,10 @@ describe("getErrorReader: the page's reader", () => {
      * through DeleteConsequences, whose table of sentences would come along
      * into every page's first load (first-load-budgets.js).
      */
-    expect(importsOf("UI/Utils/SentenceSeparator.ts")).toEqual([]);
+    expect(importsOf("UI/Utils/SentenceSeparator.ts")).toEqual([
+      "../../Utils/SentenceSeparator",
+    ]);
+    expect(importsOf("Utils/SentenceSeparator.ts")).toEqual([]);
 
     // The refusals it reads back (#7678) bring nothing of the page's either.
     expect(importsOf("Types/Exception/RefusalWithValues.ts")).toEqual([

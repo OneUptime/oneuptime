@@ -847,9 +847,7 @@ mod tests {
         ));
         tokio::time::timeout(Duration::from_secs(20), raw_task).await???;
         // Transport error against a closed port
-        let closed_listener = TcpListener::bind("127.0.0.1:0").await?;
-        let closed_port = closed_listener.local_addr()?.port();
-        drop(closed_listener);
+        let closed_port = ou_runtime::testing::port_of_its_own()?;
         let transport_err = send_pinned_request(
             &policy,
             &retry,
@@ -1016,9 +1014,7 @@ mod tests {
         assert_eq!(redirect_hits.load(Ordering::SeqCst), 0);
 
         // Transport error on closed port
-        let closed = TcpListener::bind("127.0.0.1:0").await?;
-        let closed_addr = closed.local_addr()?;
-        drop(closed);
+        let closed_addr = ou_runtime::testing::address_of_its_own()?;
         assert!(matches!(
             post_internal_with_cluster_key(
                 &format!("http://{closed_addr}/ok"),

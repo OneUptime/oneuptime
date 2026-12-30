@@ -159,9 +159,9 @@ OneUptime 恢复运行后，**项目设置 > 工作区 > Slack** 会显示 **通
 
 ### 值班用户组
 
-要让值班计划的 Slack 用户组与正在值班的人保持一致（请参阅 [值班用户组](/docs/workspace-connections/slack#值班用户组)），需要机器人权限范围 `usergroups:read` 和 `usergroups:write`。生成的清单包含它们。
+要让值班排班的 Slack 用户组与正在值班的人保持一致（请参阅 [值班用户组](/docs/workspace-connections/slack#值班用户组)），需要机器人权限范围 `usergroups:read` 和 `usergroups:write`。生成的清单包含它们。
 
-如果你的 Slack 应用是用较旧的清单创建的，请在 **OAuth & Permissions > Bot Token Scopes** 下添加 `usergroups:read` 和 `usergroups:write`（或用当前清单更新应用）。然后在 **项目设置 > 工作区 > Slack** 中再次选择 **通过 Slack 连接**，以授予新的权限范围。在此之前，值班计划的卡片会显示 OneUptime 的 Slack 应用尚无权更改用户组。
+如果你的 Slack 应用是用较旧的清单创建的，请在 **OAuth & Permissions > Bot Token Scopes** 下添加 `usergroups:read` 和 `usergroups:write`（或用当前清单更新应用）。然后在 **项目设置 > 工作区 > Slack** 中再次选择 **通过 Slack 连接**，以授予新的权限范围。在此之前，值班排班的卡片会显示 OneUptime 的 Slack 应用尚无权更改用户组。
 
 ### 用较旧清单创建的应用
 

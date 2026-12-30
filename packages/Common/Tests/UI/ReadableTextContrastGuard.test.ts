@@ -225,6 +225,21 @@ describe("the scan finds faint and tiny text", () => {
     ).toEqual(["faint-gray text-gray-400"]);
   });
 
+  test("a sentence or a name in a component that draws words and nothing else", () => {
+    expect(
+      scan(
+        `<p className="text-[11px] text-gray-500"><TranslatedSentence template="Press {{key}} to search" slots={slots} /></p>`,
+      ),
+    ).toEqual(["small-size text-[11px]"]);
+    expect(
+      scan(`<p className="text-gray-400"><IsolatedText text={summary} /></p>`),
+    ).toEqual(["faint-gray text-gray-400"]);
+    // Any other is handed its words, and has a look of its own.
+    expect(
+      scan(`<div className="text-gray-400"><Pill text="New" /></div>`),
+    ).toEqual([]);
+  });
+
   test("text-[10px] and smaller, in any colour", () => {
     expect(
       scan(`<span className="text-[10px] text-indigo-700">Testing only</span>`),

@@ -679,9 +679,7 @@ mod tests {
     ) -> Result<(), Box<dyn std::error::Error>> {
         use tokio::io::AsyncWriteExt;
 
-        let probe = TcpListener::bind("127.0.0.1:0").await?;
-        let port = probe.local_addr()?.port();
-        drop(probe);
+        let port = ou_runtime::testing::port_of_its_own()?;
 
         let env = EnvSource::from_pairs([("BIND_HOST", "127.0.0.1")]);
         let app_config = AppConfig::from_env(&env, Some(AppRole::Home), Some(port))?;

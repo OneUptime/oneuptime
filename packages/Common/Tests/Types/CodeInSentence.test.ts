@@ -323,6 +323,11 @@ describe("an expression that starts with a number", () => {
       "مانند 203.0.113.7، 2001:db8::1 یا 10.0.0.0/8.",
       "مانند 203.0.113.7، <LRI>2001:db8::1<PDI> یا 10.0.0.0/8.",
     ],
+    // A hyphen joins two numbers after a Latin letter only: it was drawn "66-255.51-22.0-10.16".
+    [
+      "الشبكة 192.168.1.0/24 أو النطاق 10.16-22.0-255.51-66",
+      "الشبكة 192.168.1.0/24 أو النطاق <LRI>10.16-22.0-255.51-66<PDI>",
+    ],
     [
       "1.3.6.1.4.1.9.* (Cisco) أو 1.3.6.1.4.1.2636.* (Juniper)",
       "<LRI>1.3.6.1.4.1.9.* (Cisco)<PDI> أو <LRI>1.3.6.1.4.1.2636.* (Juniper)<PDI>",
@@ -336,7 +341,7 @@ describe("an expression that starts with a number", () => {
 
   test.each([
     // A number with the signs it is written with.
-    "الشبكة 192.168.1.0/24 أو النطاق 10.16-22.0-255.51-66",
+    "الشبكة 192.168.1.0/24 أو العنوان 10.16.0.51",
     "مثل 1.1.1.1, 8.8.8.8, 9.9.9.9 هنا",
     "السعة 3.8 TB والتوفر 99.9%",
     // A number the sentence sets off: by a space, a bracket, a dash, a dot.

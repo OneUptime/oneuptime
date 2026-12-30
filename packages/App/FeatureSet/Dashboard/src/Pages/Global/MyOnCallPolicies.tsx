@@ -171,7 +171,13 @@ const MyOnCallPolicies: FunctionComponent<
       case "team":
         return <Pill text="Team" color={Blue} icon={IconProp.Team} />;
       case "schedule":
-        return <Pill text="Schedule" color={Purple} icon={IconProp.Clock} />;
+        return (
+          <Pill
+            text="Schedule (on-call schedule)"
+            color={Purple}
+            icon={IconProp.Clock}
+          />
+        );
     }
   };
 

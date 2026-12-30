@@ -111,7 +111,11 @@ import {
 import TraceScopedFlamegraph from "../TraceScopedFlamegraph";
 import TraceProfilerLink from "./TraceProfilerLink";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
-import { getReaderNumberLocale } from "Common/Types/DateLanguage";
+import {
+  formatReaderFigure,
+  formatReaderNumber,
+  getReaderNumberLocale,
+} from "Common/Types/DateLanguage";
 
 export type CorrelatedSignalTab = "logs" | "exceptions" | "metrics" | "profile";
 
@@ -220,7 +224,7 @@ export function formatTraceMetricValue(value: number): string {
   if (Number.isInteger(value)) {
     return value.toLocaleString(getReaderNumberLocale());
   }
-  return value.toFixed(2);
+  return formatReaderFigure(value, { decimals: 2 });
 }
 
 /*
@@ -1621,7 +1625,7 @@ const TraceSignals: FunctionComponent<ComponentProps> = (
                                 )}
                               </td>
                               <td className="px-3 py-2 text-right font-mono tabular-nums text-gray-600">
-                                {series.distinctSpanCount}
+                                {formatReaderNumber(series.distinctSpanCount)}
                               </td>
                             </tr>
                           );

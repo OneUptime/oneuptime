@@ -467,7 +467,7 @@ mod tests {
             let addr = serve(Router::new().route("/", get(|| async { "up" }))).await?;
             format!("http://{addr}/")
         } else {
-            let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+            let closed = ou_runtime::testing::address_of_its_own()?;
             format!("http://{closed}/")
         };
         let program = PingProgram::in_dir(ping_dir, Duration::from_secs(5));

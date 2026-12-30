@@ -301,5 +301,5 @@ Een monitor die `container.restarts` zelf met een drempel vergelijkt, zoals een 
 - [Podman-agent](/docs/telemetry/podman-host): De agent installeren, bijwerken en problemen oplossen die deze monitor leest.
 - [Docker-monitor](/docs/monitor/docker-monitor): Dezelfde monitor voor Docker-hosts.
 - [Incidenten – Overzicht](/docs/incidents/index): Wat er gebeurt nadat een criterium een incident heeft gemeld.
-- [Bereikbaarheidsschema's](/docs/on-call/schedules): Bepalen wie wordt opgeroepen als een container stukgaat.
+- [Bereikbaarheidsroosters](/docs/on-call/schedules): Bepalen wie wordt opgeroepen als een container stukgaat.
 :::

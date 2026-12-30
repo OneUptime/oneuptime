@@ -36,6 +36,7 @@ use ou_runbook::{
 use ou_runtime::own_telemetry::{
     OtlpLogRecord, OtlpSpanRecord, OtlpSpanStatus, OwnTelemetryCollector,
 };
+use ou_runtime::testing::port_of_its_own;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -67,12 +68,6 @@ async fn pg_pool(
         }
         Err(error) => Err(error.into()),
     }
-}
-
-fn free_port() -> Result<u16, Box<dyn std::error::Error>> {
-    Ok(std::net::TcpListener::bind("127.0.0.1:0")?
-        .local_addr()?
-        .port())
 }
 
 async fn send_json(
@@ -2545,8 +2540,8 @@ async fn runner_runtime_covers_prometheus_otlp_recovery_job_export_and_legacy_k8
 
     // Run 1: Static runner with Prometheus + OTLP + collector + heartbeat/claim recovery + job OTLP spans
     let tmp = TempDir::new()?;
-    let metrics_port = free_port()?;
-    let prom_port = free_port()?;
+    let metrics_port = port_of_its_own()?;
+    let prom_port = port_of_its_own()?;
     let mut env = EnvSource::new();
     env.set("ONEUPTIME_URL", &base_url);
     env.set("ONEUPTIME_RUNNER_ID", Uuid::new_v4().to_string());
@@ -2619,7 +2614,7 @@ async fn runner_runtime_covers_prometheus_otlp_recovery_job_export_and_legacy_k8
     k8s_env.set("ONEUPTIME_KUBERNETES_AGENT_MODE", "true");
     k8s_env.set("ONEUPTIME_KUBERNETES_CLUSTER_NAME", "legacy-runtime-eks");
     k8s_env.set("ONEUPTIME_INGESTION_KEY", "legacy-ingest-key");
-    k8s_env.set("PORT", free_port()?.to_string());
+    k8s_env.set("PORT", port_of_its_own()?.to_string());
     let mut k8s_cfg = RunnerConfig::from_env(&k8s_env)?;
     k8s_cfg.temp_dir = tmp.path().to_path_buf();
     k8s_cfg.poll_interval_ms = 100;
@@ -2761,7 +2756,7 @@ async fn runner_runtime_covers_prometheus_otlp_recovery_job_export_and_legacy_k8
     env3.set("ONEUPTIME_URL", &err_url);
     env3.set("ONEUPTIME_RUNNER_ID", Uuid::new_v4().to_string());
     env3.set("ONEUPTIME_RUNNER_KEY", "err-runner-secret");
-    env3.set("PORT", free_port()?.to_string());
+    env3.set("PORT", port_of_its_own()?.to_string());
     env3.set(
         "OPENTELEMETRY_PROMETHEUS_PORT",
         occupied_prom_port.to_string(),
@@ -2817,7 +2812,7 @@ async fn runner_runtime_covers_prometheus_otlp_recovery_job_export_and_legacy_k8
     env4.set("ONEUPTIME_KUBERNETES_AGENT_MODE", "true");
     env4.set("ONEUPTIME_KUBERNETES_CLUSTER_NAME", "cancelled-reg-eks");
     env4.set("ONEUPTIME_INGESTION_KEY", "legacy-ingest-key-4");
-    env4.set("PORT", free_port()?.to_string());
+    env4.set("PORT", port_of_its_own()?.to_string());
     let mut cfg4 = RunnerConfig::from_env(&env4)?;
     cfg4.temp_dir = tmp.path().to_path_buf();
     let rt4 = RunnerRuntime::from_config(cfg4)?;

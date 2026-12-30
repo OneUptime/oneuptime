@@ -1,4 +1,5 @@
 import {
+  formatReaderFigure,
   getNumberLocale,
   getReaderNumberLocale,
 } from "Common/Types/DateLanguage";
@@ -623,7 +624,9 @@ const ProjectSubscription: FunctionComponent = (): ReactElement => {
 
       setSuccess(
         t("pages.projectSubscription.adjustSuccess", {
-          balance: (newBalanceInUSDCents / 100).toFixed(2),
+          balance: formatReaderFigure(newBalanceInUSDCents / 100, {
+            decimals: 2,
+          }),
         }),
       );
 

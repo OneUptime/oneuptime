@@ -2010,9 +2010,7 @@ mod tests {
     #[tokio::test]
     async fn an_error_of_mysql_and_sql_server_names_no_secret() -> TestResult {
         // Closed TCP port to exercise immediate connect failures & error sanitization.
-        let closed = TcpListener::bind("127.0.0.1:0").await?;
-        let closed_port = closed.local_addr()?.port();
-        drop(closed);
+        let closed_port = ou_runtime::testing::port_of_its_own()?;
 
         let exec = permissive_executor(150);
         let start = Utc

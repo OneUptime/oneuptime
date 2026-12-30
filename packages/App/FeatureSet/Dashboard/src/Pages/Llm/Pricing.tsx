@@ -7,6 +7,7 @@ import FieldType from "Common/UI/Components/Types/FieldType";
 import ResellerPlanNotice from "../../Components/Billing/ResellerPlanNotice";
 import Pill from "Common/UI/Components/Pill/Pill";
 import { Green } from "Common/Types/BrandColors";
+import { formatReaderDollars } from "Common/Types/DateLanguage";
 import LlmModelPrice from "Common/Models/DatabaseModels/LlmModelPrice";
 import ProjectUtil from "Common/UI/Utils/Project";
 import React, { FunctionComponent, ReactElement } from "react";
@@ -146,7 +147,10 @@ const LlmPricingPage: FunctionComponent<PageComponentProps> = (
           getElement: (item: LlmModelPrice): ReactElement => {
             return (
               <span className="text-sm text-gray-900">
-                {`$${(item.inputPricePerMillionTokensInUSD || 0).toFixed(2)}`}
+                {formatReaderDollars(
+                  item.inputPricePerMillionTokensInUSD || 0,
+                  { decimals: 2 },
+                )}
               </span>
             );
           },
@@ -158,7 +162,10 @@ const LlmPricingPage: FunctionComponent<PageComponentProps> = (
           getElement: (item: LlmModelPrice): ReactElement => {
             return (
               <span className="text-sm text-gray-900">
-                {`$${(item.outputPricePerMillionTokensInUSD || 0).toFixed(2)}`}
+                {formatReaderDollars(
+                  item.outputPricePerMillionTokensInUSD || 0,
+                  { decimals: 2 },
+                )}
               </span>
             );
           },

@@ -585,8 +585,7 @@ async fn a_batch_whose_services_cannot_be_looked_up_is_refused_and_counts_nothin
     assert_eq!(answer["retryAfter"], "5");
     assert!(site.buffer.rows_for_table("LogItemV3").is_empty());
     // The probe sends it again: what the project's budget counted is given back.
-    let counted = site.budgets.settled.lock().map(|settled| settled.clone());
-    assert_eq!(counted.ok(), Some(vec![(line.len() as u64, 0)]));
+    assert_eq!(site.budgets.settled(), [(line.len() as u64, 0)]);
 
     sqlx::query(r#"ALTER TABLE "ServiceGone" RENAME TO "Service""#)
         .execute(&site.pool)

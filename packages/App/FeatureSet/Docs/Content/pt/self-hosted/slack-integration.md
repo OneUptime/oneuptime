@@ -159,7 +159,7 @@ Se você criou o seu app do Slack a partir de um manifesto mais antigo, adicione
 
 ### Grupos de usuários de plantão
 
-Manter o grupo de usuários do Slack de um agendamento igual a quem está de plantão (veja [Grupos de usuários de plantão](/docs/workspace-connections/slack#grupos-de-usuários-de-plantão)) exige os escopos de bot `usergroups:read` e `usergroups:write`. O manifesto gerado os inclui.
+Manter o grupo de usuários do Slack de uma escala igual a quem está de plantão (veja [Grupos de usuários de plantão](/docs/workspace-connections/slack#grupos-de-usuários-de-plantão)) exige os escopos de bot `usergroups:read` e `usergroups:write`. O manifesto gerado os inclui.
 
 Se você criou o seu app do Slack a partir de um manifesto mais antigo, adicione `usergroups:read` e `usergroups:write` em **OAuth & Permissions > Bot Token Scopes** (ou atualize o app a partir do manifesto atual). Depois, selecione de novo **Conectar com o Slack** em **Configurações do projeto > Espaço de trabalho > Slack**, para que os novos escopos sejam concedidos. Até lá, o cartão do agendamento diz que o app do Slack do OneUptime ainda não tem permissão para alterar grupos de usuários.
 

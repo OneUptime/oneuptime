@@ -47,7 +47,7 @@ async fn serve(mut socket: TcpStream) -> std::io::Result<()> {
 
 /// The port of a server on this machine that [`serve`]s, and one where nothing listens.
 async fn ports() -> std::io::Result<(u16, u16)> {
-    let closed = TcpListener::bind("127.0.0.1:0").await?.local_addr()?.port();
+    let closed = ou_runtime::testing::port_of_its_own()?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let port = listener.local_addr()?.port();
     tokio::spawn(async move {

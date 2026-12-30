@@ -63,7 +63,7 @@ Cada usuário, host e endereço que um caso ou um evento nomeia é procurado ent
 
 - Os seus sinais, cada um abrindo no item e no período do caso: **Registros**, **Traços** e **Métricas**, as **Exceções** de um serviço, os **Eventos do Kubernetes** de um cluster, a **Topologia** do item e o seu item de **Inventário** quando o inventário tem um.
 - Os incidentes e alertas abertos nele agora e os monitores que o vigiam, cada um abrindo a sua página. Um monitor mostra o seu status ao lado do nome, e os seus **Registros** são o que ele viu em cada verificação.
-- Os agendamentos de plantão de um membro, com **De plantão agora** ao lado daqueles em que ele está de plantão, e as equipes de que faz parte.
+- As escalas de plantão de um membro, com **De plantão agora** ao lado daquelas em que ele está de plantão, e as equipes de que faz parte.
 - O que mudou nele no período: as implantações de um serviço, os rollouts de um cluster e as correções de um host.
 
 | Onde | Período |
@@ -91,7 +91,7 @@ Abaixo dos itens, Sinais conectados procura nos seus registros e traços, no mes
 
 - Sinais conectados e o cartão **Segurança** de um item exigem uma função que possa ler eventos de segurança: Administrador de segurança, Membro de segurança, Visualizador de segurança, Proprietário do projeto ou Administrador do projeto. Ninguém mais vê dados de segurança em nenhuma página. Veja [Funções](/docs/permissions/reference#funções).
 - O cartão **Segurança** de um incidente exige uma função que possa ler casos de segurança.
-- Cada item é lido com a sua própria função, e também o que há nele: uma função que não pode ler agendamentos de plantão não vê os de um membro. Um tipo de item que a sua função não pode ler é deixado de fora, e a página diz isso; um que não pôde ser lido agora também diz, com **Tentar novamente**.
+- Cada item é lido com a sua própria função, e também o que há nele: uma função que não pode ler escalas de plantão não vê as de um membro. Um tipo de item que a sua função não pode ler é deixado de fora, e a página diz isso; um que não pôde ser lido agora também diz, com **Tentar novamente**.
 - A página de um item mostra o seu cartão **Segurança** apenas num projeto que usa o Security Events: um que recebeu um evento de segurança nos últimos 7 dias.
 
 ## Incidentes que um caso declara
@@ -100,7 +100,7 @@ Abaixo dos itens, Sinais conectados procura nos seus registros e traços, no mes
 
 ## OneUptime AI
 
-A triagem de um caso pelo OneUptime AI lê os seus sinais conectados: o que está aberto e o que mudou nos hosts, serviços, monitores e membros que o caso nomeia, os agendamentos de plantão e as equipes de um membro, e onde os seus valores aparecem nos seus registros e traços. A investigação de um incidente lê o caso de segurança que o declarou e os casos abertos que nomeiam o que ele afeta. Veja [OneUptime AI na segurança](/docs/telemetry/security-ai).
+A triagem de um caso pelo OneUptime AI lê os seus sinais conectados: o que está aberto e o que mudou nos hosts, serviços, monitores e membros que o caso nomeia, as escalas de plantão e as equipes de um membro, e onde os seus valores aparecem nos seus registros e traços. A investigação de um incidente lê o caso de segurança que o declarou e os casos abertos que nomeiam o que ele afeta. Veja [OneUptime AI na segurança](/docs/telemetry/security-ai).
 
 ## Solução de problemas
 

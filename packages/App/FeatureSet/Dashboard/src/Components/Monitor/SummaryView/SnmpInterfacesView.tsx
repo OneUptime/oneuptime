@@ -1,3 +1,4 @@
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 import SnmpInterface from "Common/Types/Monitor/SnmpMonitor/SnmpInterface";
 import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import React, { FunctionComponent, ReactElement } from "react";
@@ -17,6 +18,7 @@ export interface ComponentProps {
   interfaceWalkFailure?: string | undefined;
 }
 
+// "1.25 Gbps", in the reader's digits and decimal sign.
 const formatBitsPerSecond: (bps: number | undefined) => string = (
   bps: number | undefined,
 ): string => {
@@ -25,18 +27,18 @@ const formatBitsPerSecond: (bps: number | undefined) => string = (
   }
 
   if (bps >= 1000000000) {
-    return `${(bps / 1000000000).toFixed(2)}\u00A0Gbps`;
+    return `${formatReaderFigure(bps / 1000000000, { decimals: 2 })}\u00A0Gbps`;
   }
 
   if (bps >= 1000000) {
-    return `${(bps / 1000000).toFixed(2)}\u00A0Mbps`;
+    return `${formatReaderFigure(bps / 1000000, { decimals: 2 })}\u00A0Mbps`;
   }
 
   if (bps >= 1000) {
-    return `${(bps / 1000).toFixed(2)}\u00A0Kbps`;
+    return `${formatReaderFigure(bps / 1000, { decimals: 2 })}\u00A0Kbps`;
   }
 
-  return `${Math.round(bps)}\u00A0bps`;
+  return `${formatReaderFigure(Math.round(bps), { decimals: 0 })}\u00A0bps`;
 };
 
 /*
@@ -205,23 +207,34 @@ const SnmpInterfacesView: FunctionComponent<ComponentProps> = (
                     )}
                   </td>
                   <td className="pr-4 py-1">
-                    {getValueOrQuietDash(
-                      formatBitsPerSecond(snmpInterface.speedInBitsPerSecond),
-                    )}
+                    <bdi>
+                      {getValueOrQuietDash(
+                        formatBitsPerSecond(snmpInterface.speedInBitsPerSecond),
+                      )}
+                    </bdi>
                   </td>
                   <td className="pr-4 py-1">
-                    {getValueOrQuietDash(
-                      formatBitsPerSecond(snmpInterface.inBitsPerSecond),
-                    )}
+                    <bdi>
+                      {getValueOrQuietDash(
+                        formatBitsPerSecond(snmpInterface.inBitsPerSecond),
+                      )}
+                    </bdi>
                   </td>
                   <td className="pr-4 py-1">
-                    {getValueOrQuietDash(
-                      formatBitsPerSecond(snmpInterface.outBitsPerSecond),
-                    )}
+                    <bdi>
+                      {getValueOrQuietDash(
+                        formatBitsPerSecond(snmpInterface.outBitsPerSecond),
+                      )}
+                    </bdi>
                   </td>
                   <td className="pr-4 py-1">
                     {snmpInterface.utilizationPercent !== undefined ? (
-                      `${snmpInterface.utilizationPercent}%`
+                      // The server rounds it to two decimals.
+                      formatReaderFigure(snmpInterface.utilizationPercent, {
+                        decimals: 2,
+                        dropTrailingZeros: true,
+                        isPercent: true,
+                      })
                     ) : (
                       <TableEmptyValue />
                     )}
@@ -235,7 +248,11 @@ const SnmpInterfacesView: FunctionComponent<ComponentProps> = (
                             : ""
                         }
                       >
-                        {snmpInterface.errorsPerSecond}
+                        {/* The server rounds it to four decimals. */}
+                        {formatReaderFigure(snmpInterface.errorsPerSecond, {
+                          decimals: 4,
+                          dropTrailingZeros: true,
+                        })}
                       </span>
                     ) : (
                       <TableEmptyValue />

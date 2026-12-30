@@ -9,7 +9,7 @@ import Analytics, {
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
-import posthog from "posthog-js";
+import posthog, { CaptureResult, PostHog, PostHogConfig } from "posthog-js";
 import {
   GoogleAnalyticsEventParameters,
   REVENUE_EVENT_SCHEMA_VERSION,
@@ -30,6 +30,12 @@ jest.mock("posthog-js", () => {
 const apiHost: string = "https://example.com";
 const apiKey: string = "your-api-key";
 
+const POSTHOG_CONFIG: Partial<PostHogConfig> = {
+  api_host: apiHost,
+  autocapture: false,
+  property_denylist: ["title"],
+};
+
 describe("Analytics Class", () => {
   afterEach(() => {
     jest.clearAllMocks();
@@ -42,11 +48,67 @@ describe("Analytics Class", () => {
 
     await analytics.whenPostHogLoaded();
 
-    expect(posthog.init).toHaveBeenCalledWith(apiKey, {
-      api_host: apiHost,
-      autocapture: false,
-    });
+    expect(posthog.init).toHaveBeenCalledWith(apiKey, POSTHOG_CONFIG);
     expect(analytics.isInitialized).toBe(true);
+  });
+
+  /*
+   * A Dashboard page's title names the record it shows: a customer's incident,
+   * an exception's message (#22183). PostHog adds the title to each page view
+   * by itself, so what it would send is read from PostHog itself here, set up
+   * as the class sets it up.
+   */
+  it("sends no page's title", async () => {
+    const analytics: Analytics = new Analytics(apiHost, apiKey);
+
+    await analytics.whenPostHogLoaded();
+
+    const setUp: Partial<PostHogConfig> = (posthog.init as jest.Mock).mock
+      .calls[0]![1] as Partial<PostHogConfig>;
+    const real: { default: PostHog } = jest.requireActual("posthog-js");
+    const titleBefore: string = document.title;
+
+    const titleSentWith: (
+      name: string,
+      config: Partial<PostHogConfig>,
+    ) => unknown = (name: string, config: Partial<PostHogConfig>): unknown => {
+      const sent: Array<CaptureResult> = [];
+
+      real.default
+        .init(
+          `phc_${name}`,
+          {
+            ...config,
+            advanced_disable_flags: true,
+            before_send: (event: CaptureResult | null): null => {
+              if (event) {
+                sent.push(event);
+              }
+
+              // Nothing leaves this test.
+              return null;
+            },
+            capture_pageview: false,
+            disable_external_dependency_loading: true,
+            persistence: "memory",
+          },
+          name,
+        )
+        .capture("$pageview");
+
+      expect(sent).toHaveLength(1);
+
+      return sent[0]!.properties["title"];
+    };
+
+    try {
+      document.title = "TypeError: no card | Exceptions | Acme | OneUptime";
+
+      expect(titleSentWith("unasked", {})).toBe(document.title);
+      expect(titleSentWith("as_set_up", setUp)).toBeUndefined();
+    } finally {
+      document.title = titleBefore;
+    }
   });
 
   it("should not initialize if apiHost and apiKey are not provided", async () => {
@@ -247,7 +309,7 @@ describe("PostHog, loaded once analytics starts", () => {
     await analytics.whenPostHogLoaded();
 
     expect(calls).toEqual([
-      ["init", apiKey, { api_host: apiHost, autocapture: false }],
+      ["init", apiKey, POSTHOG_CONFIG],
       ["capture", "accounts/login", { method: "password" }],
       ["identify", "test@example.com"],
       ["capture", "FORM SUBMIT: Login", undefined],
@@ -271,7 +333,7 @@ describe("PostHog, loaded once analytics starts", () => {
 
     // Synchronously: nothing waits once PostHog is there.
     expect(calls).toEqual([
-      ["init", apiKey, { api_host: apiHost, autocapture: false }],
+      ["init", apiKey, POSTHOG_CONFIG],
       ["capture", "dashboard/home", undefined],
     ]);
   });
@@ -376,9 +438,7 @@ describe("PostHog, loaded once analytics starts", () => {
 
     expect(analytics.isInitialized).toBe(false);
     // init was tried; nothing was handed to a PostHog that did not start.
-    expect(calls).toEqual([
-      ["init", apiKey, { api_host: apiHost, autocapture: false }],
-    ]);
+    expect(calls).toEqual([["init", apiKey, POSTHOG_CONFIG]]);
   });
 
   it("does not hold Google's events back while PostHog loads", () => {

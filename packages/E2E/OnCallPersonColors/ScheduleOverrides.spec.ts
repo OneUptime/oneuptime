@@ -61,7 +61,7 @@ const ENGLISH: Look["words"] = {
 };
 const GERMAN: Look["words"] = {
   addOverride: "Überschreibung hinzufügen",
-  thisSchedule: "Dieser Zeitplan",
+  thisSchedule: "Dieser Bereitschaftsplan",
   allPolicies: "Alle Richtlinien",
 };
 const PERSIAN: Look["words"] = {

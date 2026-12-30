@@ -98,6 +98,7 @@ import {
 } from "Common/UI/Utils/TranslateTemplate";
 import { joinList } from "Common/UI/Utils/ListSeparator";
 import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 /*
  * On-Call > Readiness.
@@ -481,6 +482,18 @@ const RESPONDER_SOURCE_ICONS: Record<ResponderSourceValue, IconProp> = {
   Override: IconProp.Bolt,
 };
 
+/*
+ * What a source reads as where it stands alone: a responder's "Reached via",
+ * and that column's filter. An on-call schedule's word is a key of its own
+ * (Common/Types/MeaningKeys): the bare "Schedule" is when something runs.
+ */
+const RESPONDER_SOURCE_WORDS: Record<ResponderSourceValue, string> = {
+  Direct: translationKey("Direct"),
+  Team: translationKey("Team"),
+  Schedule: translationKey("Schedule (on-call schedule)"),
+  Override: translationKey("Override"),
+};
+
 const RESPONDER_SOURCE_ORDER: Array<ResponderSourceValue> = [
   "Direct",
   "Team",
@@ -568,7 +581,10 @@ const ChannelMeter: FunctionComponent<ChannelMeterProps> = (
       <div className="mb-1 font-semibold text-gray-900">
         {translator.translateTemplate(
           "{{verified}} of {{total}} channels verified",
-          { verified: verifiedCount, total: CHANNEL_ORDER.length },
+          {
+            verified: formatReaderNumber(verifiedCount),
+            total: formatReaderNumber(CHANNEL_ORDER.length),
+          },
         )}
       </div>
       <ul className="space-y-0.5">
@@ -657,7 +673,10 @@ const ChannelMeter: FunctionComponent<ChannelMeterProps> = (
         className="inline-flex items-center gap-0.5"
         aria-label={translator.translateTemplate(
           "{{verified}} of {{total}} notification channels verified",
-          { verified: verifiedCount, total: CHANNEL_ORDER.length },
+          {
+            verified: formatReaderNumber(verifiedCount),
+            total: formatReaderNumber(CHANNEL_ORDER.length),
+          },
         )}
       >
         {CHANNEL_ORDER.map((channel: string): ReactElement => {
@@ -1290,7 +1309,7 @@ const OnCallReadinessPage: FunctionComponent<
         type: FieldType.MultiSelectDropdown,
         filterDropdownOptions: RESPONDER_SOURCE_ORDER.map(
           (source: ResponderSourceValue): DropdownOption => {
-            return { value: source, label: source };
+            return { value: source, label: RESPONDER_SOURCE_WORDS[source] };
           },
         ),
       },
@@ -1724,8 +1743,8 @@ const OnCallReadinessPage: FunctionComponent<
           <span className="whitespace-nowrap text-sm text-gray-600">
             {row.coverageCellCount > 0
               ? translator.translateTemplate("{{covered}} of {{total}}", {
-                  covered: row.coveredCount,
-                  total: row.coverageCellCount,
+                  covered: formatReaderNumber(row.coveredCount),
+                  total: formatReaderNumber(row.coverageCellCount),
                 })
               : translator.translateText("Not reported")}
           </span>
@@ -1805,7 +1824,8 @@ const OnCallReadinessPage: FunctionComponent<
           );
         }
 
-        const word: string = translator.translateText(source) || source;
+        const word: string =
+          translator.translateText(RESPONDER_SOURCE_WORDS[source]) || source;
 
         return [
           {

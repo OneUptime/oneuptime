@@ -1,3 +1,4 @@
+import { formatReaderDollars } from "Common/Types/DateLanguage";
 import { JSONObject } from "Common/Types/JSON";
 import CloudMarketplace, {
   CloudMarketplaceUtil,
@@ -154,11 +155,11 @@ export default class MarketplacePurchaseUtil {
     return (firstPaid || plans[0])?.planId || "";
   }
 
-  // "$22", "$0.50": how the pricing page writes money.
+  // "$22", "$0.50": how the pricing page writes money, "0,50 $" in German.
   public static formatPrice(amountInUSD: number): string {
-    return Number.isInteger(amountInUSD)
-      ? `$${amountInUSD}`
-      : `$${amountInUSD.toFixed(2)}`;
+    return formatReaderDollars(amountInUSD, {
+      decimals: Number.isInteger(amountInUSD) ? 0 : 2,
+    });
   }
 
   // Only a relative path on this site is ever followed after the purchase is set up.

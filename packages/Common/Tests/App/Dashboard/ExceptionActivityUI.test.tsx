@@ -23,7 +23,6 @@ import {
   ExceptionActivityLine,
   getExceptionActivityLine,
   getExceptionActivityLines,
-  getRelatedExceptionName,
 } from "../../../../App/FeatureSet/Dashboard/src/Utils/ExceptionActivityPresentation";
 import TelemetryException from "../../../Models/DatabaseModels/TelemetryException";
 import TelemetryExceptionActivity, {
@@ -425,19 +424,6 @@ describe("the lines, apart from the card", () => {
       TelemetryExceptionActivityType.Reopened,
       TelemetryExceptionActivityType.Resolved,
     ]);
-  });
-
-  test("another exception's name: its type and its message's first line, cut to a line's length", () => {
-    expect(
-      getRelatedExceptionName(relatedException("TypeError", "x\n  at y")),
-    ).toBe("TypeError: x");
-    expect(getRelatedExceptionName(relatedException("", ""))).toBeNull();
-
-    const long: string | null = getRelatedExceptionName(
-      relatedException("Error", "a".repeat(5000)),
-    );
-    expect(long!.length).toBe(120);
-    expect(long!.endsWith("…")).toBe(true);
   });
 
   test("an actor: the person's name, else their email, else the API key; else OneUptime", () => {

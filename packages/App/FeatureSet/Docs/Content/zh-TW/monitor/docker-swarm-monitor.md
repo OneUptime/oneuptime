@@ -226,5 +226,5 @@ Collector 讀取的是它所在節點的 Docker 常駐程式，所以只看得�
 - [Docker Swarm 代理程式](/docs/telemetry/docker-swarm): 安裝和升級本監測器讀取的代理程式。
 - [Docker 監控](/docs/monitor/docker-monitor): 監控單一 Docker 主機的容器。
 - [事件概觀](/docs/incidents/index): 條件宣告事件之後會發生什麼事。
-- [待命排程](/docs/on-call/schedules): 決定任務出問題時要呼叫誰。
+- [待命排班](/docs/on-call/schedules): 決定任務出問題時要呼叫誰。
 :::

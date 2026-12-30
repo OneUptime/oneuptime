@@ -1017,7 +1017,7 @@ const HostProcessView: FunctionComponent<
         min: 0,
         max: "auto",
         formatter: (value: number): string => {
-          return `${value.toFixed(1)}%`;
+          return formatReaderFigure(value, { decimals: 1, isPercent: true });
         },
         precision: YAxisPrecision.NoDecimals,
       },

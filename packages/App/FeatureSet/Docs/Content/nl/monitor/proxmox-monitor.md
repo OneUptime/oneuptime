@@ -148,7 +148,7 @@ Sjablonen lezen de laatste 5 minuten, tenzij de tabel iets anders zegt. Een crit
 
 ### Waarschuwingen op de meldingen van Proxmox VE
 
-Nog twee waarschuwingen lezen de eigen meldingen van Proxmox VE, die het cluster als logs verstuurt zodra u [ze naar OneUptime stuurt](/docs/telemetry/proxmox#de-meldingen-van-proxmox-ve-versturen). Het zijn logmonitors, aangeboden op de pagina **Aanbevelingen** van het cluster, en ze werken met de agent en met de native push.
+Nog twee waarschuwingen lezen de eigen meldingen van Proxmox VE, die het cluster als logs verstuurt zodra u [ze naar OneUptime stuurt](/docs/telemetry/proxmox#de-meldingen-van-proxmox-ve-versturen). Het zijn logmonitoren, aangeboden op de pagina **Aanbevelingen** van het cluster, en ze werken met de agent en met de native push.
 
 | Sjabloon | Ernst | Bewaakt | Gaat af als | Herstelt als |
 | --- | --- | --- | --- | --- |

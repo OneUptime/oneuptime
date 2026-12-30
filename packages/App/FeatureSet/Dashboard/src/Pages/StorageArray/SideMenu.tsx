@@ -83,7 +83,7 @@ const StorageArraySideMenu: FunctionComponent = (): ReactElement => {
               ] as Route,
             ),
           },
-          icon: IconProp.List,
+          icon: IconProp.ClipboardDocumentList,
         },
       ],
     },

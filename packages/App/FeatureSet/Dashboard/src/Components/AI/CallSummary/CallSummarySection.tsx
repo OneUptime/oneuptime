@@ -26,6 +26,7 @@ import Link from "Common/UI/Components/Link/Link";
 import Pill from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import API from "Common/UI/Utils/API/API";
+import { LANDS_UNDER_SLIM_BAR_CLASS_NAME } from "Common/UI/Utils/PageTop";
 import PermissionGate, {
   ModelAction,
   PermissionGateOptions,
@@ -519,7 +520,7 @@ const CallSummaryOfCall: FunctionComponent<{
                   )}
                   {props.canWorkOnCalls ? (
                     <Button
-                      title="Dismiss"
+                      title="Dismiss (turn down)"
                       buttonStyle={ButtonStyleType.NORMAL}
                       buttonSize={ButtonSize.Small}
                       isLoading={isDeciding}
@@ -698,7 +699,7 @@ const CallSummaryOfCall: FunctionComponent<{
         tabIndex={-1}
         data-testid="call-summary"
         data-reading={props.view.reading}
-        className="scroll-mt-32 space-y-4 outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-4"
+        className={`${LANDS_UNDER_SLIM_BAR_CLASS_NAME} space-y-4 outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-4`}
       >
         {heading}
         {body}

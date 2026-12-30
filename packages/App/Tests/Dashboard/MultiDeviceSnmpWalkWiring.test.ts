@@ -150,7 +150,7 @@ describe("the Network's SNMP Walk page's place in the product", () => {
     expect(walk).toBeGreaterThan(-1);
     expect(network).toBeGreaterThan(walk);
     expect(index).toContain(
-      'page: PageMap.NETWORK_SNMP_WALK, title: "SNMP Walk", icon: IconProp.Search,',
+      'page: PageMap.NETWORK_SNMP_WALK, title: "SNMP Walk", icon: IconProp.DocumentMagnifyingGlass,',
     );
     expect(index).toContain('"snmpwalk"');
   });
@@ -167,7 +167,7 @@ describe("the ways to the page", () => {
     expect(DEVICE_LIST).toContain("...snmpWalkBulkActions,");
 
     expect(BULK_ACTION).toContain('title: "SNMP Walk"');
-    expect(BULK_ACTION).toContain("icon: IconProp.Search");
+    expect(BULK_ACTION).toContain("icon: IconProp.DocumentMagnifyingGlass");
     expect(BULK_ACTION).toContain(
       'Navigation.navigate( getMultiDeviceSnmpWalkRoute({ deviceIds: deviceIds, startOid: "" }), );',
     );

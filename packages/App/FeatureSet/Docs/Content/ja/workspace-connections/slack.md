@@ -163,7 +163,7 @@ API や Terraform で作成するルールでは、この選択は `descriptionT
 
 | 更新 | チャンネルに届く内容 |
 | --- | --- |
-| **現在のオンコール担当者** | 上の行。引き継ぎのたびに投稿され、オンコール担当者が担当中にプロジェクトに参加したときにも投稿されます: "📞 Ivy has joined the project and is now on call for Payments until tomorrow at 5:50 PM, then @bob." |
+| **現在のオンコール担当者** | 上の行。引き継ぎのたびに投稿され、オンコール担当者が担当中にプロジェクトに参加したときにも投稿されます: "📞 Ivy has joined the project and is now on call for Payments until tomorrow at 5:50 PM, then @bob." 代理の人がまだプロジェクトに参加していないオーバーライドが始まったときにも、不在の人がオンコールのままになるため投稿されます: "📞 @ana is still on call for Payments until tomorrow at 5:50 PM. Ivy was to cover for @ana until tomorrow at 9:00 AM, but hasn't joined the project yet." |
 | **次のオンコール担当者** | 次の引き継ぎで誰が引き継ぐかと、その時刻。上の行の末尾に入るか、現在のオンコール担当者を投稿しないルールでは 1 行で投稿されます。次の人がまだプロジェクトに参加していない場合は誰も引き継がず、その理由が行に示されます: "📞 @ana is now on call for Payments until tomorrow at 5:50 PM, then nobody: Ivy is next but hasn't joined the project yet." |
 | **オンコール担当者なし** | スケジュールのオンコール担当者がいなくなり、そこに届いたアラートで誰も呼び出されないとき: "⚠️ Nobody is on call for Payments until tomorrow at 5:50 PM, when @bob takes over." まだプロジェクトに参加していない人の担当時間も含まれます。参加するまでその人は何からも呼び出されないためです: "⚠️ Nobody is paged for Payments through schedule Primary until tomorrow at 5:50 PM, when @bob takes over: Ivy is on call but hasn't joined the project yet." |
 | **ユーザーオーバーライド** | 追加、変更、または取り消されたオーバーライド。誰が不在で、誰が代理するか。 |

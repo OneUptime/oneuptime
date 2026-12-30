@@ -1732,7 +1732,7 @@ async fn domain_lookup_auto_falls_back_to_whois_with_referrals_and_combines_fail
     );
 
     // When both RDAP and WHOIS fail, Auto combines both errors in Node's exact sentence.
-    let closed_whois = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+    let closed_whois = ou_runtime::testing::address_of_its_own()?;
     let closed_spec = closed_whois.to_string();
     let both_fail_egress = RdapEgress {
         trusted_cas: &trusted_cas,

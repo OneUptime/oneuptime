@@ -265,7 +265,7 @@ const ExceptionRow: FunctionComponent<ExceptionRowProps> = (
             </div>
 
             {/* Line 3: metadata */}
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-gray-500">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-gray-500">
               {firstSeen && (
                 <span>
                   <TranslatedSentence

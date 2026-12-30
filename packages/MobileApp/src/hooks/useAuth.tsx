@@ -135,6 +135,7 @@ export function AuthProvider({
 
   const [sessionEndReason, setSessionEndReason] =
     useState<SessionEndReason | null>(null);
+  const [unsentChanges, setUnsentChanges] = useState<number>(0);
 
   /*
    * Said until the person is signed in again, however they sign in: a
@@ -144,6 +145,7 @@ export function AuthProvider({
   useEffect((): void => {
     if (isAuthenticated) {
       setSessionEndReason(null);
+      setUnsentChanges(0);
     }
   }, [isAuthenticated]);
 
@@ -372,7 +374,12 @@ export function AuthProvider({
        * the other direction is showing one account another account's data.
        */
       clearPersistedQueryCache();
-      clearOfflineMutationQueue();
+      const thrownAway: number = clearOfflineMutationQueue();
+
+      // Kept as the reason is: the requests refused afterwards find an empty queue.
+      if (thrownAway > 0) {
+        setUnsentChanges(thrownAway);
+      }
 
       /*
        * Clear SSO tokens, denials, permissions, and deferred deep links so a
@@ -703,6 +710,7 @@ export function AuthProvider({
      * waited for its renewal.
      */
     setSessionEndReason(null);
+    setUnsentChanges(0);
   }, []);
 
   const contextValue: AuthContextValue = useMemo((): AuthContextValue => {
@@ -717,6 +725,7 @@ export function AuthProvider({
       setNeedsServerUrl,
       setIsAuthenticated,
       sessionEndReason,
+      unsentChanges,
       pendingTwoFactor,
       pendingBackupCodes,
       showBackupCodes,
@@ -737,6 +746,7 @@ export function AuthProvider({
     loginWithPasskey,
     logout,
     sessionEndReason,
+    unsentChanges,
     pendingTwoFactor,
     pendingBackupCodes,
     showBackupCodes,

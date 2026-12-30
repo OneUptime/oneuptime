@@ -5,16 +5,19 @@ import Navigation from "../../../UI/Utils/Navigation";
 import { nameRecordInTrail } from "../../../UI/Components/Page/RecordNameInTrail";
 import RouteMap from "../../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
 import { getAlertsBreadcrumbs } from "../../../../App/FeatureSet/Dashboard/src/Utils/Breadcrumbs/AlertBreadcrumbs";
+import { getExceptionsBreadcrumbs } from "../../../../App/FeatureSet/Dashboard/src/Utils/Breadcrumbs/ExceptionsBreadcrumbs";
 import { getIncidentsBreadcrumbs } from "../../../../App/FeatureSet/Dashboard/src/Utils/Breadcrumbs/IncidentBreadcrumbs";
 import { getMonitorBreadcrumbs } from "../../../../App/FeatureSet/Dashboard/src/Utils/Breadcrumbs/MonitorBreadcrumbs";
 import {
   getIncomingCallPolicyBreadcrumbs,
   getOnCallDutyBreadcrumbs,
 } from "../../../../App/FeatureSet/Dashboard/src/Utils/Breadcrumbs/OnCallDutyBreadcrumbs";
+import { getProfilesBreadcrumbs } from "../../../../App/FeatureSet/Dashboard/src/Utils/Breadcrumbs/ProfilesBreadcrumbs";
 import { getScheduleMaintenanceBreadcrumbs } from "../../../../App/FeatureSet/Dashboard/src/Utils/Breadcrumbs/ScheduledMaintenanceBreadcrumbs";
 import { getSecurityEventsBreadcrumbs } from "../../../../App/FeatureSet/Dashboard/src/Utils/Breadcrumbs/SecurityEventsBreadcrumbs";
 import { getStatusPagesBreadcrumbs } from "../../../../App/FeatureSet/Dashboard/src/Utils/Breadcrumbs/StatusPagesBreadcrumbs";
 import { getTeamsBreadcrumbs } from "../../../../App/FeatureSet/Dashboard/src/Utils/Breadcrumbs/TeamsBreadcrumbs";
+import { getTracesBreadcrumbs } from "../../../../App/FeatureSet/Dashboard/src/Utils/Breadcrumbs/TracesBreadcrumbs";
 import { getUsersBreadcrumbs } from "../../../../App/FeatureSet/Dashboard/src/Utils/Breadcrumbs/UsersBreadcrumbs";
 import { getWorkflowsBreadcrumbs } from "../../../../App/FeatureSet/Dashboard/src/Utils/Breadcrumbs/WorkflowsBreadcrumbs";
 
@@ -144,6 +147,22 @@ const RECORD_KINDS: Array<RecordKind> = [
     viewTitle: "View Playbook",
     builder: getSecurityEventsBreadcrumbs,
   },
+  // Named by what the page reads of them (TelemetryRecordName, #22183).
+  {
+    viewKey: "EXCEPTIONS_VIEW",
+    viewTitle: "Exception",
+    builder: getExceptionsBreadcrumbs,
+  },
+  {
+    viewKey: "TRACE_VIEW",
+    viewTitle: "Trace Details",
+    builder: getTracesBreadcrumbs,
+  },
+  {
+    viewKey: "PROFILE_VIEW",
+    viewTitle: "Profile",
+    builder: getProfilesBreadcrumbs,
+  },
 ];
 
 /*
@@ -169,7 +188,8 @@ function pagesOf(kind: RecordKind): Array<RecordPage> {
       return { key, pattern: (RouteMap[key] as Route).toString() };
     })
     .filter((page: RecordPage): boolean => {
-      return !page.pattern.endsWith("/*");
+      // An address with no record in it (EXCEPTIONS_VIEW_ROOT) is no page of one.
+      return !page.pattern.endsWith("/*") && page.pattern.includes(":id");
     });
 }
 

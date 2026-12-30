@@ -9,7 +9,7 @@ use ou_runtime::{
     RuntimeState,
 };
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
@@ -149,7 +149,7 @@ fn a_server_whose_log_nobody_reads_goes_on_and_says_what_its_log_lacks() -> Test
     if is_role("server") {
         return serve();
     }
-    let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
+    let port = ou_runtime::testing::port_of_its_own()?;
     let (output, prints) = std::io::pipe()?;
     let mut server = Running(
         run_as(TEST, "server")?

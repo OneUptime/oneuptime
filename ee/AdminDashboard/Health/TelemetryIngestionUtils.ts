@@ -1,4 +1,8 @@
 import { JSONArray, JSONObject } from "Common/Types/JSON";
+import {
+  formatReaderFigure,
+  formatReaderNumber,
+} from "Common/Types/DateLanguage";
 import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 
 /*
@@ -444,7 +448,9 @@ export function computeSharePercent(
  */
 
 export function formatCount(value: number | null): string {
-  return value === null ? EMPTY_VALUE_MARK : Math.round(value).toLocaleString();
+  return value === null
+    ? EMPTY_VALUE_MARK
+    : formatReaderNumber(Math.round(value));
 }
 
 /*
@@ -459,7 +465,7 @@ export function formatCompactCount(value: number | null): string {
   const abs: number = Math.abs(value);
 
   if (abs < 1000) {
-    return String(Math.round(value));
+    return formatReaderFigure(Math.round(value), { decimals: 0 });
   }
 
   const units: Array<string> = ["K", "M", "B", "T"];
@@ -472,7 +478,7 @@ export function formatCompactCount(value: number | null): string {
   }
 
   const decimals: number = Math.abs(scaled) >= 10 ? 0 : 1;
-  return `${scaled.toFixed(decimals)}${units[unitIndex]}`;
+  return `${formatReaderFigure(scaled, { decimals: decimals })}${units[unitIndex]}`;
 }
 
 /*
@@ -484,7 +490,7 @@ export function formatBytes(value: number | null): string {
   }
 
   if (value === 0) {
-    return "0\u00A0B";
+    return `${formatReaderFigure(0, { decimals: 0 })}\u00A0B`;
   }
 
   const units: Array<string> = ["B", "KB", "MB", "GB", "TB", "PB"];
@@ -496,7 +502,7 @@ export function formatBytes(value: number | null): string {
   const decimals: number = Math.abs(scaled) >= 10 || exponent === 0 ? 0 : 1;
 
   // The figure held to its unit by a no-break space (#8720).
-  return `${scaled.toFixed(decimals)}\u00A0${units[exponent]}`;
+  return `${formatReaderFigure(scaled, { decimals: decimals })}\u00A0${units[exponent]}`;
 }
 
 /*
@@ -509,12 +515,15 @@ export function averagePerHour(lastDay: number | null): number | null {
 
 export function formatPercent(value: number): string {
   if (!Number.isFinite(value) || value <= 0) {
-    return "0%";
+    return formatReaderFigure(0, { decimals: 0, isPercent: true });
   }
 
   if (value < 1) {
-    return "<1%";
+    return `<${formatReaderFigure(1, { decimals: 0, isPercent: true })}`;
   }
 
-  return `${Math.round(value)}%`;
+  return formatReaderFigure(Math.round(value), {
+    decimals: 0,
+    isPercent: true,
+  });
 }

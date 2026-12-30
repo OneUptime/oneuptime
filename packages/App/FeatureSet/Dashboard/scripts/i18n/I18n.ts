@@ -60,10 +60,11 @@ import path from "path";
  *
  *   extract    find user-facing strings in the source, add the new ones to
  *              en.json, and line every locale up with en.json (English
- *              placeholders for new keys). Also puts locale files git could
- *              not merge back together.
+ *              placeholders for new keys). Also puts locale and progress
+ *              files git could not merge back together.
  *   check      what each locale still has to translate, and whether its file
- *              is sound; exits 1 on a broken file or a lost translation.
+ *              is sound; exits 1 on a broken file, a lost translation or a
+ *              new sentence left in English.
  *   export     one locale's untranslated strings, as JSON to translate.
  *   apply      write translations from such a JSON file into one locale.
  *   baseline   record each locale's progress so it can never go backwards.
@@ -160,7 +161,8 @@ export interface ExtractSummary {
 /*
  * Scans the sources, adds what en.json lacks, and rewrites every locale to
  * mirror en.json. Nothing already in a file is lost: existing keys keep their
- * place and their translations, and keys only en.json dropped are removed.
+ * place and their translations, and keys only en.json dropped are removed,
+ * from each locale's same-as-English list too.
  */
 export const runExtract: (
   context: I18nContext,
@@ -205,6 +207,7 @@ export const runExtract: (
       },
     );
 
+  const englishValues: Set<string> = getEnglishValues(english);
   const changedFiles: Array<string> = [];
   const placeholdersAdded: Record<string, number> = {};
   const removedKeys: Record<string, Array<string>> = {};
@@ -227,6 +230,10 @@ export const runExtract: (
     }
 
     const aligned: AlignedLocale = alignLocale(english, localeFile.tree);
+    const progress: LocaleProgress | undefined = readLocaleProgress(
+      code,
+      getProgressDirectory(context),
+    );
 
     placeholdersAdded[code] = aligned.placeholdersAdded.length;
     removedKeys[code] = aligned.removed;
@@ -234,6 +241,24 @@ export const runExtract: (
     if (!options?.dryRun) {
       if (writeLocaleFile(code, aligned.tree, context.localesDirectory)) {
         changedFiles.push(`${code}.json`);
+      }
+
+      if (
+        progress &&
+        writeLocaleProgress(
+          code,
+          {
+            ...progress,
+            sameAsEnglish: progress.sameAsEnglish.filter(
+              (value: string): boolean => {
+                return englishValues.has(value);
+              },
+            ),
+          },
+          getProgressDirectory(context),
+        )
+      ) {
+        changedFiles.push(`Progress/${code}.json`);
       }
     }
   }
@@ -375,7 +400,7 @@ export const getCheckResult: (
 
       return {
         status: status,
-        baselineRegression: progress
+        baselineRegression: progress?.baseline
           ? getBaselineRegression(status, progress.baseline)
           : undefined,
       };
@@ -470,7 +495,7 @@ export const runCheck: (
       locale.baselineRegression === undefined
         ? "none recorded"
         : locale.baselineRegression > 0
-          ? `${formatCount(locale.baselineRegression)} translations lost`
+          ? `${formatCount(locale.baselineRegression)} more untranslated`
           : "ok";
 
     lines.push(
@@ -510,7 +535,7 @@ export const runCheck: (
   lines.push(
     result.exitCode === 0
       ? "Every locale file is sound and no translation was lost."
-      : "Fix the problems above (npm run i18n:extract repairs order, missing keys and merge conflicts).",
+      : "Fix the problems above (npm run i18n:extract repairs order, missing keys and merge conflicts; npm run i18n:apply writes translations).",
   );
 
   context.write(`${lines.join("\n")}\n`);
@@ -648,7 +673,7 @@ export const runApply: (
   const progress: LocaleProgress = readLocaleProgress(
     options.locale,
     progressDirectory,
-  ) || { baseline: { keys: 0, untranslated: 0 }, sameAsEnglish: [] };
+  ) || { sameAsEnglish: [] };
 
   const rejected: Array<{ key: string; reason: string }> = [];
   let applied: number = 0;
@@ -735,10 +760,17 @@ export const runApply: (
     lines.push(`  ... and ${formatCount(rejected.length - 50)} more`);
   }
 
-  lines.push(
-    "Run npm run i18n:baseline -- --locale " +
-      `${options.locale} to record the progress.`,
-  );
+  // Translations of new sentences leave the baseline as it is: nothing to record.
+  const regression: number | undefined = getCheckResult(context, {
+    locales: [options.locale],
+  }).locales[0]?.baselineRegression;
+
+  if (regression === undefined || regression < 0) {
+    lines.push(
+      "Run npm run i18n:baseline -- --locale " +
+        `${options.locale} to record the progress.`,
+    );
+  }
 
   context.write(`${lines.join("\n")}\n`);
 
@@ -752,14 +784,14 @@ export const runApply: (
 
 export interface BaselineOptions {
   locales?: ReadonlyArray<string> | undefined;
-  // Accept a baseline that records lost translations.
+  // Accept a baseline with more untranslated than the one before.
   force?: boolean | undefined;
 }
 
 /*
- * Records each locale's current keys and untranslated count as its new
- * baseline - unless that would allow translations to be lost (an
- * untranslated count that grew beyond the keys added), which needs --force.
+ * Records each locale's current untranslated count as its new baseline -
+ * unless it grew, by lost translations or new sentences left in English,
+ * which needs --force.
  */
 export const runBaseline: (
   context: I18nContext,
@@ -788,7 +820,7 @@ export const runBaseline: (
       !options?.force
     ) {
       lines.push(
-        `${code}: not recorded - ${formatCount(locale.baselineRegression)} translations were lost since the baseline. Restore them, or pass --force.`,
+        `${code}: not recorded - ${formatCount(locale.baselineRegression)} more are untranslated than at the baseline. Translate them, or pass --force.`,
       );
       exitCode = 1;
       continue;
@@ -803,10 +835,7 @@ export const runBaseline: (
     writeLocaleProgress(
       code,
       {
-        baseline: {
-          keys: locale.status.keys,
-          untranslated: locale.status.untranslated.length,
-        },
+        baseline: { untranslated: locale.status.untranslated.length },
         sameAsEnglish: current?.sameAsEnglish || [],
       },
       progressDirectory,
@@ -1140,11 +1169,7 @@ export const runUnspelled: (
       writeLocaleProgress(
         code,
         {
-          baseline: {
-            keys:
-              progress.baseline.keys +
-              locale.status.keys -
-              previous.status.keys,
+          baseline: progress.baseline && {
             untranslated:
               progress.baseline.untranslated +
               locale.status.untranslated.length -

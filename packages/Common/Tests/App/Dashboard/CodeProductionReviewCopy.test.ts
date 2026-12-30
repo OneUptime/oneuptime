@@ -504,7 +504,7 @@ describe("figures, as a review draws them", () => {
     expect(formatReviewPercent(12.4, english)).toBe("12%");
     expect(formatReviewPercent(0.44, english)).toBe("0.4%");
     expect(formatReviewPercent(0, english)).toBe("0%");
-    expect(formatReviewPercent(2.5, german)).toBe("2,5%");
+    expect(formatReviewPercent(2.5, german)).toBe("2,5\u00A0%");
     expect(formatReviewPercent(-3, english)).toBe("");
     expect(formatReviewPercent(Number.POSITIVE_INFINITY, english)).toBe("");
   });

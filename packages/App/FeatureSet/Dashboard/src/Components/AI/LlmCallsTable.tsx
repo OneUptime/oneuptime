@@ -44,7 +44,10 @@ import {
 import useLlmSetupCheck, {
   LlmSetupCheckState,
 } from "./SetupCheck/useLlmSetupCheck";
-import { getReaderNumberLocale } from "Common/Types/DateLanguage";
+import {
+  formatReaderDollars,
+  getReaderNumberLocale,
+} from "Common/Types/DateLanguage";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 import {
   isLlmCallNameHidden,
@@ -563,7 +566,7 @@ const LlmCallsTable: FunctionComponent<ComponentProps> = (
             }
             return (
               <span className="font-mono text-xs text-gray-700">
-                ${cost.toFixed(6)}
+                {formatReaderDollars(cost, { decimals: 6 })}
               </span>
             );
           },

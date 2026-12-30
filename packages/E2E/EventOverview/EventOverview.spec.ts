@@ -1009,7 +1009,7 @@ async function expectHeaderActionsOnTheRight(
 
 function sideMenu(page: Page): Locator {
   return page
-    .locator("aside[role='navigation'][aria-label='Pages in this section']")
+    .locator("[data-testid='side-menu'][aria-label='Pages in this section']")
     .first();
 }
 
@@ -12635,8 +12635,11 @@ test.describe("affected resources card", () => {
     await expect(longItem).toBeVisible();
     expect(await isOverflowing(longItem)).toBe(false);
     const shortItem: Locator = resources.getByTitle("Checkout API p95 latency");
-    const nameLine: number = (await documentBox(shortItem)).height;
-    expect((await documentBox(longItem)).height).toBeCloseTo(nameLine * 2, 0);
+    const [shortName, longName] = (await documentBoxes(page, [
+      shortItem,
+      longItem,
+    ])) as [Box, Box];
+    expect(longName.height).toBeCloseTo(shortName.height * 2, 0);
 
     const hostsBefore: Box = await documentBox(
       resources.getByRole("list", { name: "Hosts 2" }),
@@ -12725,10 +12728,11 @@ test.describe("affected resources card", () => {
     // The long name goes on to a second line, whole, and widens nothing.
     const longItem: Locator = resources.getByTitle(LONG_MONITOR_NAME);
     expect(await isOverflowing(longItem)).toBe(false);
-    const nameLine: number = (
-      await documentBox(resources.getByTitle("Checkout API p95 latency"))
-    ).height;
-    expect((await documentBox(longItem)).height).toBeCloseTo(nameLine * 2, 0);
+    const [shortName, longName] = (await documentBoxes(page, [
+      resources.getByTitle("Checkout API p95 latency"),
+      longItem,
+    ])) as [Box, Box];
+    expect(longName.height).toBeCloseTo(shortName.height * 2, 0);
     await page.mouse.move(0, 0);
     await screenshotElement(resources, "incident-affected-resources-mobile");
   });

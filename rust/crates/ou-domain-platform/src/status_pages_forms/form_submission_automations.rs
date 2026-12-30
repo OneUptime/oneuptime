@@ -207,15 +207,12 @@ mod tests {
     use ou_http_kit::AllowlistEntry;
     use ou_notifications::custom_channel::webhook_ssrf_policy;
     use ou_testkit::CapturedLog;
-    use tokio::net::TcpListener;
 
     #[tokio::test]
     async fn a_webhook_that_cannot_be_reached_is_logged_without_its_address() -> std::io::Result<()>
     {
-        // Nothing listens on a port that was just let go.
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let port = listener.local_addr()?.port();
-        drop(listener);
+        // Nothing listens on this port.
+        let port = ou_runtime::testing::port_of_its_own()?;
         let policy = SsrfPolicy {
             allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
             ..SsrfPolicy::default()

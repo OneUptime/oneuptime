@@ -38,7 +38,7 @@ const TRANSLATION: SetupGuideTranslation = {
   "- **Device** — an individual device within a fleet, identified by the `device.id` attribute on each datapoint. OneUptime builds and maintains a per-fleet device inventory keyed on `device.id`.":
     "- **Enhet**: en enskild enhet i en flotta, identifierad med attributet `device.id` på varje datapunkt. OneUptime bygger och underhåller ett enhetsinventarium per flotta, nycklat på `device.id`.",
   "The attributes OneUptime reads — the optional ones refine how each device is classified and scoped in monitors:":
-    "Attributen som OneUptime läser; de valfria förfinar hur varje enhet klassificeras och avgränsas i övervakare:",
+    "Attributen som OneUptime läser; de valfria förfinar hur varje enhet klassificeras och avgränsas i monitorer:",
   "| Attribute | Set on | Required | Description |":
     "| Attribut | Sätts på | Obligatorisk | Beskrivning |",
   "| `iot.fleet.name` | Resource | Yes | The fleet this device belongs to. Becomes the OneUptime service `iot/<fleet>` |":
@@ -48,14 +48,14 @@ const TRANSLATION: SetupGuideTranslation = {
   "| `iot.device.kind` | Each datapoint | No | The device class — for example `Device`, `Sensor`, or `Gateway`. Defaults to `Device` |":
     "| `iot.device.kind` | Varje datapunkt | Nej | Enhetsklassen, till exempel `Device`, `Sensor` eller `Gateway`. Standard är `Device` |",
   "| `iot.device.type` | Each datapoint | No | A finer device type/model used for filtering monitors (for example `temp-sensor`) |":
-    "| `iot.device.type` | Varje datapunkt | Nej | En finare enhetstyp eller -modell för filtrering av övervakare (till exempel `temp-sensor`) |",
+    "| `iot.device.type` | Varje datapunkt | Nej | En finare enhetstyp eller -modell för filtrering av monitorer (till exempel `temp-sensor`) |",
   "| `iot.device.firmware` | Each datapoint | No | Firmware version reported by the device |":
     "| `iot.device.firmware` | Varje datapunkt | Nej | Firmwareversionen som enheten rapporterar |",
   "OneUptime recognizes the following `iot_*` metric names. Each datapoint should carry the `device.id` label so the reading is attributed to the right device. You only need to send the metrics that make sense for your device — missing ones are simply not charted.":
     "OneUptime känner igen följande `iot_*`-mätvärdesnamn. Varje datapunkt bör ha etiketten `device.id` så att avläsningen tillskrivs rätt enhet. Du behöver bara skicka de mätvärden som är meningsfulla för din enhet: de som saknas visas helt enkelt inte.",
   "| Metric Name | Meaning |": "| Mätvärdesnamn | Betydelse |",
   "| `iot_device_up` | Device availability. `1` = up/reachable, `0` = down. Drives the IoT Device monitor |":
-    "| `iot_device_up` | Enhetens tillgänglighet. `1` = uppe/nåbar, `0` = nere. Styr IoT-enhetsövervakaren |",
+    "| `iot_device_up` | Enhetens tillgänglighet. `1` = uppe/nåbar, `0` = nere. Styr IoT-enhetsmonitorn |",
   "| `iot_device_info` | Identity-only signal. Carries `device.id` / kind / type / firmware so a device appears in the inventory even before it reports readings |":
     "| `iot_device_info` | Signal med enbart identitet. Bär `device.id` / klass / typ / firmware så att en enhet visas i inventariet redan innan den rapporterar avläsningar |",
   "| `iot_battery_percent` | Battery charge level, `0`–`100` (%) |":
@@ -137,12 +137,12 @@ const TRANSLATION: SetupGuideTranslation = {
   "- **Device** — the `<device>` in `oneuptime/<fleet>/<device>/…`: an individual device within the fleet. It becomes the `device.id` of every reading, and OneUptime builds and maintains a per-fleet device inventory keyed on it.":
     "- **Enhet**: `<device>` i `oneuptime/<fleet>/<device>/…`, en enskild enhet i flottan. Den blir `device.id` för varje avläsning, och OneUptime bygger och underhåller ett enhetsinventarium per flotta, nycklat på den.",
   'Optional attributes refine how each device is classified and scoped in monitors. Put them in a telemetry publish\'s `"attributes"` map — they are stamped on every datapoint of that publish:':
-    'Valfria attribut förfinar hur varje enhet klassificeras och avgränsas i övervakare. Lägg dem i tabellen `"attributes"` i en telemetripublicering: de sätts på varje datapunkt i den publiceringen:',
+    'Valfria attribut förfinar hur varje enhet klassificeras och avgränsas i monitorer. Lägg dem i tabellen `"attributes"` i en telemetripublicering: de sätts på varje datapunkt i den publiceringen:',
   "| Attribute | Description |": "| Attribut | Beskrivning |",
   "| `iot.device.kind` | The device class — for example `Device`, `Sensor`, or `Gateway`. Defaults to `Device` |":
     "| `iot.device.kind` | Enhetsklassen, till exempel `Device`, `Sensor` eller `Gateway`. Standard är `Device` |",
   "| `iot.device.type` | A finer device type/model used for filtering monitors (for example `temp-sensor`) |":
-    "| `iot.device.type` | En finare enhetstyp eller -modell för filtrering av övervakare (till exempel `temp-sensor`) |",
+    "| `iot.device.type` | En finare enhetstyp eller -modell för filtrering av monitorer (till exempel `temp-sensor`) |",
   "| `iot.device.firmware` | Firmware version reported by the device |":
     "| `iot.device.firmware` | Firmwareversionen som enheten rapporterar |",
   "OneUptime recognizes the following `iot_*` metric names. Over MQTT the topic names the device, so every reading is attributed to it. You only need to send the metrics that make sense for your device — missing ones are simply not charted.":

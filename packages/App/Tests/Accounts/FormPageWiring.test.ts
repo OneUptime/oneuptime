@@ -667,7 +667,7 @@ const SAME_AS_ENGLISH: Record<string, Array<string>> = {
   fr: ["Code"],
   it: ["File {{number}}"],
   pt: ["Link"],
-  nl: ["Code"],
+  nl: ["Link", "Code"],
   da: ["Link"],
 };
 

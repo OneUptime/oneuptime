@@ -1,13 +1,6 @@
 //! Integration tests for `oneuptime-runner`.
 
-/// A port nothing listens on now, for a Runner's own server (`PORT`): Node's
-/// Runner reads `PORT=0` as no port and keeps its default, 3875.
-fn free_port() -> std::io::Result<String> {
-    Ok(std::net::TcpListener::bind("0.0.0.0:0")?
-        .local_addr()?
-        .port()
-        .to_string())
-}
+use ou_runtime::testing::{port_of_its_own, run_unread};
 
 #[test]
 fn oneuptime_runner_binary_runs() -> Result<(), Box<dyn std::error::Error>> {
@@ -203,7 +196,7 @@ async fn signs_off_on(signal: &str) -> Result<(), Box<dyn std::error::Error>> {
             "11111111-1111-1111-1111-111111111111",
         )
         .env("ONEUPTIME_RUNNER_KEY", "test-key-12345678")
-        .env("PORT", free_port()?)
+        .env("PORT", port_of_its_own()?.to_string())
         .env("TMPDIR", temp.path())
         .env_remove("ONEUPTIME_RUNNER_IS_GLOBAL")
         .env_remove("ONEUPTIME_RUNNER_SANDBOX_MODE")
@@ -273,7 +266,7 @@ fn spawn_runner(
             "11111111-1111-1111-1111-111111111111",
         )
         .env("ONEUPTIME_RUNNER_KEY", "test-key-12345678")
-        .env("PORT", free_port()?)
+        .env("PORT", port_of_its_own()?.to_string())
         .env("RUST_LOG", "info")
         .env("NO_COLOR", "1")
         .env("TMPDIR", temp)
@@ -683,7 +676,7 @@ async fn a_steps_process_is_stopped_at_its_deadline_and_at_what_it_may_send(
 fn the_runner_answers_and_stops_while_nobody_reads_its_log(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir()?;
-    let port = free_port()?;
+    let port = port_of_its_own()?;
     let mut runner = std::process::Command::new(env!("CARGO_BIN_EXE_oneuptime-runner"));
     // Nothing listens at this address: it goes on asking for OneUptime.
     runner
@@ -693,11 +686,11 @@ fn the_runner_answers_and_stops_while_nobody_reads_its_log(
             "11111111-1111-1111-1111-111111111111",
         )
         .env("ONEUPTIME_RUNNER_KEY", "test-key-12345678")
-        .env("PORT", &port)
+        .env("PORT", port.to_string())
         .env("TMPDIR", temp.path())
         .env_remove("ONEUPTIME_RUNNER_IS_GLOBAL")
         .env_remove("ONEUPTIME_RUNNER_SANDBOX_MODE");
-    let ended = ou_runtime::testing::run_unread(runner, port.parse()?, "/status/live")?;
+    let ended = run_unread(runner, port, "/status/live")?;
     assert!(ended.success(), "{ended}");
     Ok(())
 }

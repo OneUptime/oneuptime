@@ -382,7 +382,7 @@ Een typische lus: `list_incidents` → `acknowledge_incident` → onderzoeken me
 
 De tool **`oneuptime_whoami`** geeft het project terug waartoe je inloggegevens behoren (de ID en de naam). Voor een client die zich heeft aangemeld, zegt hij ook als wie hij is aangemeld en of hij wijzigingen mag aanbrengen. Het is een goede eerste aanroep voor een agent om zich te oriënteren, en omdat aanmaaktools `projectId` uit de inloggegevens halen, hoeft de agent nooit een project-ID mee te geven.
 
-De tool **`get_setup_health`** controleert wat er in het project verkeerd is geconfigureerd of ontbreekt (monitors zonder oproepbeleid, niet-geverifieerde meldingsmethoden, losgekoppelde sondes, statuspagina's zonder monitors) en geeft voor elke bevinding de aanbevolen oplossing terug. Deze tool wijzigt niets. Hij antwoordt een client die zich heeft aangemeld zoals de pagina Inrichtingsstatus een lid van het project antwoordt, en weigert een API-sleutel.
+De tool **`get_setup_health`** controleert wat er in het project verkeerd is geconfigureerd of ontbreekt (monitoren zonder oproepbeleid, niet-geverifieerde meldingsmethoden, losgekoppelde sondes, statuspagina's zonder monitoren) en geeft voor elke bevinding de aanbevolen oplossing terug. Deze tool wijzigt niets. Hij antwoordt een client die zich heeft aangemeld zoals de pagina Inrichtingsstatus een lid van het project antwoordt, en weigert een API-sleutel.
 
 De tool **`oneuptime_call_read_tool`** voert elke alleen-lezen projecttool uit die via `oneuptime_list_resources` wordt gevonden — zoals `list_security_events`, `get_runbook` of `get_data_table_lineage` — ook wanneer deze niet rechtstreeks in de standaardtoolset `core` staat. Geef `tool` en een optioneel `arguments`-object mee. Deze tool wijzigt niets en weigert schrijftools; maak verbinding met `?toolsets=all` of een domeintoolset om schrijftools buiten `core` aan te roepen.
 
@@ -428,7 +428,7 @@ Deze tools zoeken uit wat er in je project is gebeurd, aan de hand van zijn tele
 
 Een tool leest wat de API-sleutel of de aangemelde persoon in het dashboard mag lezen, en niets meer. Zijn antwoord laat geheimen weg, en ook persoonsgegevens, behalve die van de beveiligingsgebeurtenissen, en linkt naar de pagina in het dashboard die hetzelfde toont. Maak verbinding met `?toolsets=sre` om al deze tools in de lijst te krijgen.
 
-De tool **`confirm_or_dismiss_insight`** doet wat de knoppen **Bevestigen** en **Verbergen** van een inzicht doen: `verdict: "Confirmed"` zegt dat de bevinding het melden waard was, en `verdict: "Dismissed"` zegt dat ze dat niet was en sluit het inzicht. Een verborgen inzicht bevestigen opent het weer. Je antwoorden vertellen OneUptime welke van zijn bevindingen helpen. De tool wijzigt het inzicht, dus een alleen-lezen verbinding kan hem niet gebruiken; maak verbinding met `?toolsets=closed-loop` om hem in de lijst te krijgen.
+De tool **`confirm_or_dismiss_insight`** doet wat de knoppen **Bevestigen** en **Negeren** van een inzicht doen: `verdict: "Confirmed"` zegt dat de bevinding het melden waard was, en `verdict: "Dismissed"` zegt dat ze dat niet was en sluit het inzicht. Een genegeerd inzicht bevestigen opent het weer. Je antwoorden vertellen OneUptime welke van zijn bevindingen helpen. De tool wijzigt het inzicht, dus een alleen-lezen verbinding kan hem niet gebruiken; maak verbinding met `?toolsets=closed-loop` om hem in de lijst te krijgen.
 
 De tool **`start_code_task`** vraagt AI om in een repository te werken, zoals het vraagvak in **Code** doet: `message` zegt wat er moet worden onderzocht of hersteld, en een `incidentId`, `alertId` of `aiInsightId` geeft mee waar je naar kijkt. Voor de tool geldt hetzelfde als voor een verzoek in **Code**: het abonnement van het project, toestemming om de repository te bewerken, AI ingeschakeld in het project, de verbinding van de repository, een LLM-provider, de daglimieten en een Runner die online is. De taak begint vanaf de hoofdbranch van de repository, of vanaf `baseBranch`, en opent een pull request als ze code wijzigt; `list_code_tasks` laat zien hoe het ermee gaat. De tool zet werk in gang, dus een alleen-lezen verbinding kan hem niet gebruiken; maak verbinding met `?toolsets=closed-loop` om hem in de lijst te krijgen.
 
@@ -467,7 +467,7 @@ De server heeft ook [de Gegevensbeveiligingsacties van AI vragen](/docs/data-sec
 - **`save_data_security_rule`**: een regel die `draft_data_security_rule` heeft opgesteld
 - **`respond_on_data_store`**: een reactieactie via de cloudverbinding van de gegevensopslag, zoals **Openbare toegang blokkeren**
 - **`fix_data_security_issue_with_ai`**: **Oplossen met AI**, een pull request die iemand beoordeelt en samenvoegt
-- **`decide_data_security_proposal`**: **Goedkeuren** of **Verbergen** voor een voorstel
+- **`decide_data_security_proposal`**: **Goedkeuren** of **Negeren** voor een voorstel
 
 AI vragen vraagt een persoon vóór sommige hiervan in elke modus, op een kaart die zegt wat er verandert, wat niet meer werkt en wat het kost: reageren op een gegevensopslag, **Niet gevoelig**, **Risico accepteren**, **Geen probleem**, de eigenaren van een gegevensopslag wijzigen, een regel opslaan, over een voorstel beslissen, een opschoning die iets leest, en **Bevestigen** in een project dat iemand alarmeert bij een kritiek probleem. Deze server kan u die kaart niet tonen, dus weigert hij die, zegt waarom en noemt de pagina in OneUptime waar u de wijziging doorvoert. Niets draait ooit zonder die kaart.
 
@@ -497,7 +497,7 @@ De operatoren zijn `EqualTo`, `NotEqual`, `IsNull`, `NotNull`, `EqualToOrNull`, 
 
 De tools `list_` en `count_` nemen elk veld, waardoor de lijst met tools klein genoeg blijft om in één keer door een client te worden geladen. Om de velden van een resource te zien, wat elk veld betekent en welke operatoren het neemt, roept een agent `oneuptime_describe_resource` aan met de resource of een van de tools ervan, zoals `Incident` of `list_incidents`.
 
-De andere `list_`-tools, voor incidenten, monitors en elk ander soort record, sorteren zoals de API dat doet: een veld krijgt een richting, of `{ "direction": "DESC", "nulls": "LAST" }` om de records zonder waarde erin achteraan te zetten, en een relatie met één record sorteert op een veld van het record dat ze noemt, zoals in `{ "incidentSeverity": { "order": "ASC" } }`. `oneuptime_describe_resource` markeert elke zulke relatie met `sort` en noemt de velden waarop ze sorteert onder `sortBy`.
+De andere `list_`-tools, voor incidenten, monitoren en elk ander soort record, sorteren zoals de API dat doet: een veld krijgt een richting, of `{ "direction": "DESC", "nulls": "LAST" }` om de records zonder waarde erin achteraan te zetten, en een relatie met één record sorteert op een veld van het record dat ze noemt, zoals in `{ "incidentSeverity": { "order": "ASC" } }`. `oneuptime_describe_resource` markeert elke zulke relatie met `sort` en noemt de velden waarop ze sorteert onder `sortBy`.
 
 ## Veldselectie en paginering
 

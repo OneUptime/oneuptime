@@ -167,7 +167,7 @@ const LogSearchHelp: FunctionComponent<LogSearchHelpProps> = (
         </table>
 
         <div className="border-t border-gray-100 px-3 py-1.5">
-          <span className="text-[10px] text-gray-400">
+          <span className="text-xs text-gray-500">
             <TranslatedSentence
               template="Press {{key}} to search · Filters combine with AND · {{example}} · Use {{escape}} for a literal asterisk"
               slots={{

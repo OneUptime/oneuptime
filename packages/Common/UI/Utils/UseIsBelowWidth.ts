@@ -3,6 +3,12 @@ import React, { useEffect, useRef, useState } from "react";
 // Tailwind's md: below it a page is laid out for a phone.
 export const PHONE_BELOW_WIDTH_IN_PX: number = 768;
 
+/*
+ * Tailwind's sm: below it a dialog is a sheet at the foot of the screen, with
+ * its buttons one under the other and as wide as the sheet (Modal).
+ */
+export const DIALOG_SHEET_BELOW_WIDTH_IN_PX: number = 640;
+
 // Whether the window is narrower than a width, now; never on a server.
 export const isWindowBelowWidth: (width: number) => boolean = (
   width: number,

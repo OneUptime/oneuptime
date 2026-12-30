@@ -419,9 +419,7 @@ async fn connects_through_sentinel_with_separate_auth_db_and_failover() -> TestR
     .await?;
 
     // Allocate an unreachable port for sentinel-0 so failover to sentinel-1 is exercised.
-    let dead_listener = TcpListener::bind("127.0.0.1:0").await?;
-    let dead_port = dead_listener.local_addr()?.port();
-    drop(dead_listener);
+    let dead_port = ou_runtime::testing::port_of_its_own()?;
 
     let sentinel_port = start_mock_sentinel(
         "mymaster",

@@ -80,7 +80,7 @@ const INGESTION_BUDGET_COLUMN_ACCESS: BaseColumnAccessControl = {
   // Was "Telemetry Ingestion Key" (#6817): oneuptime_telemetry_ingestion_key stays.
   apiSingularName: "Telemetry Ingestion Key",
   apiPluralName: "Telemetry Ingestion Keys",
-  icon: IconProp.Code,
+  icon: IconProp.CloudArrowUp,
   tableDescription: "Manage ingestion keys for your project",
 })
 export default class TelemetryIngestionKey extends BaseModel {

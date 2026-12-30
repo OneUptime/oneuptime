@@ -150,7 +150,7 @@ flowchart TB
 
 | 메트릭 | 설명 |
 | --- | --- |
-| `container.blockio.io_service_bytes_recursive` | 컨테이너가 시작된 이후 각 블록 장치에서 읽고 쓴 바이트 수로, `operation`(`read`, `write`)별로 나뉩니다. 수명 전체에 걸친 카운터입니다. 목록에서는 읽기와 쓰기로 각각 필터링해 제공합니다. |
+| `container.blockio.io_service_bytes_recursive` | 컨테이너가 시작된 이후 각 블록 디바이스에서 읽고 쓴 바이트 수로, `operation`(`read`, `write`)별로 나뉩니다. 수명 전체에 걸친 카운터입니다. 목록에서는 읽기와 쓰기로 각각 필터링해 제공합니다. |
 
 ### 컨테이너
 

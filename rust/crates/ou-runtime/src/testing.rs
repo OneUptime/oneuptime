@@ -1,6 +1,7 @@
 //! What a process prints to its log, for a test that reads it as an operator does, what it
-//! answers a request with, a program whose log nobody reads, and what else a thread has to do while
-//! it works on something for long (`ou_runtime::testing`).
+//! answers a request with, a program whose log nobody reads, a port for a program that a test
+//! starts, and what else a thread has to do while it works on something for long
+//! (`ou_runtime::testing`).
 
 use crate::log_lines::LogLines;
 use crate::turns::worked_by_this_thread;
@@ -16,8 +17,10 @@ use parking_lot::Mutex;
 use serde_json::Value;
 use std::future::{ready, Future};
 use std::io::{self, PipeReader, PipeWriter, Read as _, Write as _};
-use std::net::TcpStream;
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::mem;
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::ops::Range;
+use std::process::{self, Child, Command, ExitStatus, Stdio};
 use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -192,12 +195,53 @@ impl OtherWork {
     }
 }
 
+/// The ports [`port_of_its_own`] gives. They and their [claims](CLAIM) are below those that the
+/// system hands out by itself, to whoever asks for any port and to every connection that goes
+/// out: from 32768 on Linux, from 49152 on macOS and Windows.
+const OWN_PORTS: Range<u16> = 20_000..26_000;
+
+/// So far above a port listens the process that was given it, for as long as it lives. No other
+/// one can listen there, and so none is given the port as well.
+const CLAIM: u16 = OWN_PORTS.end - OWN_PORTS.start;
+
+/// A port of 127.0.0.1 for a program or a server that a test starts afterwards, or for a test that
+/// needs one where nobody listens. It is free now, for TCP and for UDP, and no other test is given
+/// it before this one's process ends.
+///
+/// A port that is asked of the system (`127.0.0.1:0`) and let go again is the next one's that asks.
+/// So another test's server got the port of a program that was about to start: it answered in the
+/// program's place, and the program ended because its port was in use.
+pub fn port_of_its_own() -> io::Result<u16> {
+    // Each process looks from another place on, so that few find a port that is given.
+    let first = process::id() as usize % OWN_PORTS.len();
+    for port in OWN_PORTS.cycle().skip(first).take(OWN_PORTS.len()) {
+        let Ok(claim) = TcpListener::bind((Ipv4Addr::LOCALHOST, port + CLAIM)) else {
+            continue;
+        };
+        if is_free(port) {
+            mem::forget(claim);
+            return Ok(port);
+        }
+    }
+    Err(io::Error::other("every port for tests is in use"))
+}
+
+fn is_free(port: u16) -> bool {
+    let address = (Ipv4Addr::LOCALHOST, port);
+    TcpListener::bind(address).is_ok() && UdpSocket::bind(address).is_ok()
+}
+
+/// [`port_of_its_own`], with 127.0.0.1 before it.
+pub fn address_of_its_own() -> io::Result<SocketAddr> {
+    Ok((Ipv4Addr::LOCALHOST, port_of_its_own()?).into())
+}
+
 /// Longer than a program takes to start, or to stop.
 const LIMIT: Duration = Duration::from_secs(60);
 
 /// Runs `program` while nobody reads what it prints, as in a container whose node is too busy to
-/// keep its log (#18362). Once it answers `path` on `port` with 200, it is told to stop, with
-/// SIGTERM. Returns how it ended.
+/// keep its log (#18362). Once it answers `path` on `port` ([`port_of_its_own`]) with 200, it is
+/// told to stop, with SIGTERM. Returns how it ended.
 pub fn run_unread(mut program: Command, port: u16, path: &str) -> io::Result<ExitStatus> {
     let (_reader, output) = full_pipe()?;
     program.stdin(Stdio::null());
@@ -264,4 +308,47 @@ fn until<T>(what: &str, mut found: impl FnMut() -> io::Result<Option<T>>) -> io:
         thread::sleep(Duration::from_millis(50));
     }
     Err(io::Error::other(format!("waited too long for {what}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn a_port_of_its_own_is_given_once_and_never_by_the_system() -> io::Result<()> {
+        let given: HashSet<u16> = (0..50)
+            .map(|_| port_of_its_own())
+            .collect::<io::Result<_>>()?;
+        assert_eq!(given.len(), 50, "{given:?}");
+        for port in given {
+            assert!(OWN_PORTS.contains(&port), "{port}");
+            // What another test's process finds.
+            let claim = TcpListener::bind((Ipv4Addr::LOCALHOST, port + CLAIM));
+            assert!(claim.is_err(), "{port}");
+        }
+        for _ in 0..200 {
+            let any = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
+                .local_addr()?
+                .port();
+            assert!(
+                any > OWN_PORTS.end + CLAIM,
+                "this system hands out {any} by itself, which a test may have been given"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_port_in_use_is_not_free() -> io::Result<()> {
+        let address = address_of_its_own()?;
+        assert!(address.ip().is_loopback());
+        assert!(is_free(address.port()));
+        let server = TcpListener::bind(address)?;
+        assert!(!is_free(address.port()));
+        drop(server);
+        let _server = UdpSocket::bind(address)?;
+        assert!(!is_free(address.port()));
+        Ok(())
+    }
 }

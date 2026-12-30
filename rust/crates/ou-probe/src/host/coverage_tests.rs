@@ -1154,9 +1154,7 @@ async fn redfish_ssh_router_tls_and_types_cover_remaining_branches() -> TestResu
             .error_code,
         Some(HostCollectionErrorCode::AuthenticationFailed)
     );
-    let closed_tcp = TcpListener::bind("127.0.0.1:0").await?;
-    let closed_p = closed_tcp.local_addr()?.port();
-    drop(closed_tcp);
+    let closed_p = ou_runtime::testing::port_of_its_own()?;
     assert_eq!(
         live_ssh
             .execute(
@@ -1441,9 +1439,7 @@ async fn host_d5_covers_live_ssh_executor_connect_banner_key_and_error_paths() -
         Some(HostCollectionErrorCode::ProtocolError)
     );
 
-    let closed_l = TcpListener::bind("127.0.0.1:0").await?;
-    let closed_p = closed_l.local_addr()?.port();
-    drop(closed_l);
+    let closed_p = ou_runtime::testing::port_of_its_own()?;
     let refused = exec
         .execute(
             "127.0.0.1",

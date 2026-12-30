@@ -636,6 +636,9 @@ describe("npm start sets POSTGRES_VERSION: 17 for a new install, the data's own 
           return { status: 0, stdout: "postgres:15\n" };
         }
         if (args[0] === "run") {
+          if (options.runs) {
+            return options.runs.shift();
+          }
           return options.data
             ? { status: 0, stdout: `${options.data}\n` }
             : { status: 1, stdout: "" };
@@ -670,8 +673,65 @@ describe("npm start sets POSTGRES_VERSION: 17 for a new install, the data's own 
     ]);
     // Read only, never pulled, with no network.
     expect(result.calls).toContain(
-      "docker run --rm --pull never --network none --entrypoint cat --volume oneuptime_postgres:/data:ro postgres:17 /data/PG_VERSION",
+      "docker run --rm --name oneuptime_postgres-version-check --pull never --network none --entrypoint cat --volume oneuptime_postgres:/data:ro postgres:17 /data/PG_VERSION",
     );
+    // Nothing of an install's is removed when the version could be read.
+    expect(
+      result.calls.filter((call) => {
+        return call.startsWith("docker rm");
+      }),
+    ).toEqual([]);
+  });
+
+  test("a check that Docker was too slow for leaves no container behind, which would keep the volume in use", () => {
+    const remove = "docker rm --force oneuptime_postgres-version-check";
+    // The time limit ended `docker run`, which says nothing then.
+    const cut = {
+      status: null,
+      signal: "SIGTERM",
+      error: Object.assign(new Error("spawnSync docker ETIMEDOUT"), {
+        code: "ETIMEDOUT",
+      }),
+      stdout: "",
+      stderr: "",
+    };
+    const taken = {
+      status: 125,
+      stdout: "",
+      stderr:
+        'docker: Error response from daemon: Conflict. The container name "/oneuptime_postgres-version-check" is already in use by container "47af40cbd28a". You have to remove (or rename) that container to be able to reuse that name.\n',
+    };
+    const readsAndRemovals = (result) => {
+      return result.calls
+        .filter((call) => {
+          return /^docker (run|rm) /.test(call);
+        })
+        .map((call) => {
+          return call === remove ? "rm" : /postgres:\d+/.exec(call)[0];
+        });
+    };
+
+    // Each one that was cut short is removed at once, and nothing is said.
+    const slow = check({ runs: [cut, cut] });
+
+    expect(readsAndRemovals(slow)).toEqual([
+      "postgres:17",
+      "rm",
+      "postgres:15",
+      "rm",
+    ]);
+    expect(slow.findings).toEqual([]);
+
+    // One that Docker made only after that is removed by the next npm start,
+    // which reads the version all the same.
+    const next = check({ runs: [taken, { status: 0, stdout: "15\n" }] });
+
+    expect(readsAndRemovals(next)).toEqual([
+      "postgres:17",
+      "rm",
+      "postgres:17",
+    ]);
+    expect(next.config).toBe("POSTGRES_VERSION=15\n");
   });
 
   test("a new install: no POSTGRES_VERSION and no volume yet, so config.env says 17 before PostgreSQL first starts", () => {

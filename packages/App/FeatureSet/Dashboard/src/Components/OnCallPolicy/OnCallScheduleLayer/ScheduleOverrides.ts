@@ -13,6 +13,10 @@ import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import ProjectUtil from "Common/UI/Utils/Project";
 import OnCallDutyPolicyEscalationRuleSchedule from "Common/Models/DatabaseModels/OnCallDutyPolicyEscalationRuleSchedule";
 import OnCallDutyPolicyUserOverride from "Common/Models/DatabaseModels/OnCallDutyPolicyUserOverride";
+import ProjectMembershipLoader, {
+  ProjectMembershipAnswer,
+  ProjectMembershipStatus,
+} from "../../../Utils/ProjectMembershipLoader";
 import { useEffect, useMemo, useState } from "react";
 
 /*
@@ -216,6 +220,40 @@ async function fetchOverrides(params: {
 }
 
 /*
+ * The overrides whose cover nothing pages, because they are not a member of
+ * the project: only invited to it, or gone from it. The person away keeps
+ * their turns then, as they do when a page goes out (#22214). An override
+ * that is over keeps the cover it had, though they have left since.
+ */
+async function getOverridesWithoutTheirCover(params: {
+  projectId: ObjectID;
+  overrides: Array<OnCallDutyPolicyUserOverride>;
+}): Promise<Set<OnCallDutyPolicyUserOverride>> {
+  const now: Date = OneUptimeDate.getCurrentDate();
+
+  const memberships: Array<ProjectMembershipAnswer> = await Promise.all(
+    params.overrides.map((override: OnCallDutyPolicyUserOverride) => {
+      return ProjectMembershipLoader.getMembership({
+        projectId: params.projectId,
+        userId: override.routeAlertsToUserId,
+      });
+    }),
+  );
+
+  return new Set<OnCallDutyPolicyUserOverride>(
+    params.overrides.filter(
+      (override: OnCallDutyPolicyUserOverride, index: number) => {
+        return (
+          memberships[index] === ProjectMembershipStatus.Invited ||
+          (memberships[index] === ProjectMembershipStatus.NotMember &&
+            OneUptimeDate.isAfter(override.endsAt!, now))
+        );
+      },
+    ),
+  );
+}
+
+/*
  * Nothing resolved, and nothing to resolve: no project, or a schedule with
  * nobody on any layer. There is no policy context to discover, so this is a
  * final answer rather than a pending one.
@@ -381,6 +419,12 @@ export function useScheduleUserOverrides(
         overrides = [];
       }
 
+      const withoutTheirCover: Set<OnCallDutyPolicyUserOverride> =
+        await getOverridesWithoutTheirCover({
+          projectId: projectId,
+          overrides: overrides,
+        });
+
       if (isCancelled) {
         return;
       }
@@ -435,6 +479,7 @@ export function useScheduleUserOverrides(
               // None for a skip: the next person in the rotation covers.
               routeAlertsToUserId:
                 override.routeAlertsToUserId?.toString() || null,
+              isCoverNotAMember: withoutTheirCover.has(override),
               startsAt: override.startsAt!,
               endsAt: override.endsAt!,
               onCallDutyPolicyId:

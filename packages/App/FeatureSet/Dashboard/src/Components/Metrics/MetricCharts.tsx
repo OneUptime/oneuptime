@@ -55,7 +55,11 @@ import ExemplarPoint from "Common/UI/Components/Charts/Types/ExemplarPoint";
 import ValueFormatter, {
   ValueFormatterOptions,
 } from "Common/Utils/ValueFormatter";
-import { writeFigureInLanguage } from "Common/Types/DateLanguage";
+import {
+  formatReaderNumber,
+  inEnglishDates,
+  writeFigureInLanguage,
+} from "Common/Types/DateLanguage";
 import {
   getUnitNameInLanguage,
   isTypedUnit,
@@ -1148,12 +1152,22 @@ function getMemberValueFormatter(
     metricName: member.metricName,
     language: language,
   };
+  const pageFormatter: ((value: number) => string) | undefined =
+    member.queryConfig.yAxisValueFormatter;
 
   return (value: number, precision?: ValueAxisPrecision): string => {
-    if (member.queryConfig.yAxisValueFormatter) {
-      // The page writes its figure in English; the chart, in the reader's digits.
+    if (pageFormatter) {
+      /*
+       * The page writes its figure in English; the chart, in the reader's
+       * digits. It is asked in English, whatever it writes with
+       * (ValueFormatter and formatReaderFigure follow the page, #22160):
+       * a figure already in German, "12.350", would be read as twelve and
+       * a third and written "12,350".
+       */
       return writeFigureInLanguage(
-        member.queryConfig.yAxisValueFormatter(value),
+        inEnglishDates((): string => {
+          return pageFormatter(value);
+        }),
         language,
       );
     }
@@ -1667,7 +1681,7 @@ function renderSeriesControls(input: {
               onInvestigateSeries ? "rounded-l-md" : "rounded-md"
             } ${
               isHidden
-                ? "text-gray-400 hover:text-gray-500"
+                ? "text-gray-500 hover:text-gray-700"
                 : "text-gray-700 hover:bg-gray-50 hover:text-gray-900"
             }`}
             title={translator.translateTemplate(
@@ -1781,12 +1795,12 @@ function renderSeriesControls(input: {
               slots={{
                 shown: (
                   <span className="font-medium text-gray-700">
-                    {totalSeries}
+                    {formatReaderNumber(totalSeries)}
                   </span>
                 ),
                 total: (
                   <span className="font-medium text-gray-700">
-                    {serverTotalGroups}
+                    {formatReaderNumber(serverTotalGroups!)}
                   </span>
                 ),
               }}
@@ -1972,11 +1986,13 @@ function renderSeriesControls(input: {
             slots={{
               visible: (
                 <span className="font-medium text-gray-700">
-                  {visibleCount}
+                  {formatReaderNumber(visibleCount)}
                 </span>
               ),
               total: (
-                <span className="font-medium text-gray-700">{totalSeries}</span>
+                <span className="font-medium text-gray-700">
+                  {formatReaderNumber(totalSeries)}
+                </span>
               ),
             }}
           />

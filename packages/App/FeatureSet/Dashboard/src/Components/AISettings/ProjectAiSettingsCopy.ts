@@ -36,6 +36,7 @@ import { AUTOMATIC_FIX_SWITCH_COLUMNS } from "Common/Types/AI/AutomaticFixPullRe
 import AutoRemediationTriggerEntity, {
   IncidentOrAlertTriggerEntity,
 } from "Common/Types/AutoRemediation/AutoRemediationTriggerEntity";
+import { formatReaderDollars } from "Common/Types/DateLanguage";
 
 /*
  * What the project's AI settings pages say, in one place: Incidents → AI
@@ -1384,6 +1385,23 @@ export const getProjectAiAdvancedItems: (
 };
 
 /*
+ * AI credits in the reader's language: "$25" and "$3.20", in German "25 $" and
+ * "3,20 $". A round amount has no cents, as in English.
+ */
+const formatSpend: (
+  amountInUSDCents: number,
+  translator: Translator,
+) => string = (amountInUSDCents: number, translator: Translator): string => {
+  const cents: number = Math.max(0, Math.round(amountInUSDCents));
+
+  return formatReaderDollars(cents / 100, {
+    decimals: cents % 100 === 0 ? 0 : 2,
+    english: ProjectAiDailyLimits.formatUsd(cents),
+    language: translator.language,
+  });
+};
+
+/*
  * The line under the folded More settings header, translated: what applies
  * ("Nothing limits how much OneUptime AI uses each day." / "At most 200,000
  * tokens a day."), then what AI used today, or - once a limit is reached -
@@ -1418,7 +1436,7 @@ export const getProjectAiAdvancedSummary: (data: {
       data.translator.translatePlural(
         PROJECT_AI_TOKEN_AND_SPEND_LIMIT_SUMMARY,
         tokenLimit,
-        { amount: ProjectAiDailyLimits.formatUsd(spendLimitInUSD * 100) },
+        { amount: formatSpend(spendLimitInUSD * 100, data.translator) },
       ),
     );
   } else if (tokenLimit !== null) {
@@ -1432,7 +1450,7 @@ export const getProjectAiAdvancedSummary: (data: {
     sentences.push(
       data.translator.translateTemplate(
         ProjectAiDailyLimitsCopy.spendLimitSummary,
-        { amount: ProjectAiDailyLimits.formatUsd(spendLimitInUSD * 100) },
+        { amount: formatSpend(spendLimitInUSD * 100, data.translator) },
       ),
     );
   } else {
@@ -1462,8 +1480,9 @@ export const getProjectAiAdvancedSummary: (data: {
           PROJECT_AI_USED_TODAY_WITH_SPEND,
           data.usage.usedTokensToday,
           {
-            amount: ProjectAiDailyLimits.formatUsd(
+            amount: formatSpend(
               data.usage.spentTodayInUSDCents,
+              data.translator,
             ),
           },
         ),

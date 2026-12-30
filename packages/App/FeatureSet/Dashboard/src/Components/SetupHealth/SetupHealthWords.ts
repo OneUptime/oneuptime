@@ -103,7 +103,7 @@ export const SETUP_HEALTH_WORDS_PAGE: Readonly<{
   dismissedDescription: translationKey(
     "Findings your team hid on purpose. Restore one to see it again.",
   ),
-  dismiss: translationKey("Dismiss"),
+  dismiss: translationKey("Dismiss (turn down)"),
   restore: translationKey("Restore"),
   dismissTitle: translationKey("Dismiss Finding"),
   dismissDescription: translationKey(

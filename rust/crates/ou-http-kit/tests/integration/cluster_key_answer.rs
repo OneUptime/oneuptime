@@ -98,7 +98,7 @@ async fn the_answer_comes_back_whatever_its_status_and_no_redirect_is_followed()
     assert_eq!(seen.lock().await.len(), 1);
     server.abort();
 
-    let closed = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
+    let closed = ou_runtime::testing::address_of_its_own()?;
     let unanswered = post_internal_with_cluster_key_for_answer(
         &format!("http://{closed}/api/ingress/certificates"),
         "a-key-of-this-installation",

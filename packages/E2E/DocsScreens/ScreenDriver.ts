@@ -3,6 +3,7 @@ import fs from "fs";
 import path from "path";
 import { escapeRegExp } from "Common/Utils/RegExpEscape";
 import {
+  DocsScreen,
   DocsScreenAction,
   DocsScreenFixture,
 } from "../../App/FeatureSet/Docs/Screens/DocsScreenList";
@@ -37,6 +38,14 @@ export const DASHBOARD_LANGUAGE_KEY: string = "oneuptimeLang";
  * journeys' driver waits (Journeys/Journey.ts).
  */
 const QUIET_MS: number = 700;
+
+// A box on the page, in its pixels from the page's top left corner.
+interface PageBox {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
 
 const DIALOG: string =
   '[data-testid="modal"], [data-testid="side-over"], .full-page-modal';
@@ -283,27 +292,106 @@ export default class ScreenDriver {
    * its words - or, where no button or link has them, the field to fill
    * in, by its label ("Paged after (in minutes)", #9419).
    */
-  private async highlighted(area: Locator, english: string): Promise<Locator> {
-    const button: Locator = this.button(area, english);
+  private async highlighted(
+    parts: ReadonlyArray<Locator>,
+    english: string,
+  ): Promise<Locator> {
+    const inAnyPart: (find: (part: Locator) => Locator) => Locator = (
+      find: (part: Locator) => Locator,
+    ): Locator => {
+      return parts
+        .map(find)
+        .reduce((found: Locator, next: Locator): Locator => {
+          return found.or(next);
+        });
+    };
+    const button: Locator = inAnyPart((part: Locator): Locator => {
+      return this.button(part, english);
+    });
 
     if ((await button.count()) > 0) {
       return button;
     }
 
-    return area.getByLabel(namePattern(this.lang, english));
+    return inAnyPart((part: Locator): Locator => {
+      return part.getByLabel(namePattern(this.lang, english));
+    });
   }
 
-  // What the shot is cropped to: the first visible match of its selector.
-  public crop(selector: string): Locator {
-    return this.page.locator(`${selector} >> visible=true`).first();
+  /*
+   * The parts of the page a shot shows, from the top down: what it is
+   * cropped to, and the part it reaches down to (DocsScreen.cropTo). Each is
+   * the first visible match of its selector.
+   */
+  public parts(shot: Pick<DocsScreen, "crop" | "cropTo">): Array<Locator> {
+    return [shot.crop, ...(shot.cropTo ? [shot.cropTo] : [])].map(
+      (selector: string): Locator => {
+        return this.page.locator(`${selector} >> visible=true`).first();
+      },
+    );
+  }
+
+  // The box that holds every part, in the page's pixels.
+  private async frame(parts: ReadonlyArray<Locator>): Promise<PageBox> {
+    const boxes: Array<PageBox> = [];
+
+    for (const part of parts) {
+      boxes.push(
+        await part.evaluate((element: Element): PageBox => {
+          const rect: DOMRect = element.getBoundingClientRect();
+          return {
+            left: rect.left + window.scrollX,
+            top: rect.top + window.scrollY,
+            right: rect.right + window.scrollX,
+            bottom: rect.bottom + window.scrollY,
+          };
+        }),
+      );
+    }
+
+    return boxes.reduce((frame: PageBox, box: PageBox): PageBox => {
+      return {
+        left: Math.min(frame.left, box.left),
+        top: Math.min(frame.top, box.top),
+        right: Math.max(frame.right, box.right),
+        bottom: Math.max(frame.bottom, box.bottom),
+      };
+    });
   }
 
   /*
    * What a shot says and how it is built, read from the page
-   * (DocsScreenFingerprint.ts).
+   * (DocsScreenFingerprint.ts): the words and the outline of each part, one
+   * after the other, and the size of the frame that holds them.
    */
-  public async fingerprint(crop: Locator): Promise<DocsScreenFingerprint> {
-    return await crop.evaluate((element: Element): DocsScreenFingerprint => {
+  public async fingerprint(
+    parts: ReadonlyArray<Locator>,
+  ): Promise<DocsScreenFingerprint> {
+    const text: Array<string> = [];
+    const outline: Array<string> = [];
+
+    for (const part of parts) {
+      const read: Pick<DocsScreenFingerprint, "text" | "outline"> =
+        await this.read(part);
+      text.push(...read.text);
+      outline.push(...read.outline);
+    }
+
+    const frame: PageBox = await this.frame(parts);
+
+    return {
+      text,
+      outline,
+      width: Math.round(frame.right - frame.left),
+      height: Math.round(frame.bottom - frame.top),
+    };
+  }
+
+  // One part's words and outline.
+  private async read(
+    part: Locator,
+  ): Promise<Pick<DocsScreenFingerprint, "text" | "outline">> {
+    return await part.evaluate((element: Element) => {
       const clean: (text: string) => string = (text: string): string => {
         return text.replace(/[⁦-⁩]/g, "").replace(/\s+/g, " ").trim();
       };
@@ -371,24 +459,17 @@ export default class ScreenDriver {
         outline.push(`${kind}: ${name}`);
       }
 
-      const box: DOMRect = element.getBoundingClientRect();
-
-      return {
-        text,
-        outline,
-        width: Math.round(box.width),
-        height: Math.round(box.height),
-      };
+      return { text, outline };
     });
   }
 
   /*
-   * Draws the crop: no focus ring or hover left over from the steps, the
-   * next thing to press ringed, and the page's pixels at the context's
-   * ratio, as PNG.
+   * Draws the shot's parts in one frame: no focus ring or hover left over
+   * from the steps, the next thing to press ringed, and the page's pixels at
+   * the context's ratio, as PNG.
    */
   public async draw(
-    crop: Locator,
+    parts: ReadonlyArray<Locator>,
     padding: number,
     highlight: string | undefined,
   ): Promise<Buffer> {
@@ -398,15 +479,12 @@ export default class ScreenDriver {
     await this.page.mouse.move(0, 0);
 
     // Where the ring is drawn, in the page's pixels, once there is one.
-    let ringBox: {
-      left: number;
-      top: number;
-      right: number;
-      bottom: number;
-    } | null = null;
+    let ringBox: PageBox | null = null;
 
     if (highlight) {
-      const target: Locator = (await this.highlighted(crop, highlight)).first();
+      const target: Locator = (
+        await this.highlighted(parts, highlight)
+      ).first();
       ringBox = await target.evaluate((element: Element) => {
         const box: DOMRect = element.getBoundingClientRect();
         const ring: HTMLDivElement = document.createElement("div");
@@ -435,16 +513,7 @@ export default class ScreenDriver {
     }
 
     await this.settle();
-    const box: { x: number; y: number; width: number; height: number } =
-      await crop.evaluate((element: Element) => {
-        const rect: DOMRect = element.getBoundingClientRect();
-        return {
-          x: rect.left + window.scrollX,
-          y: rect.top + window.scrollY,
-          width: rect.width,
-          height: rect.height,
-        };
-      });
+    const frame: PageBox = await this.frame(parts);
     /*
      * A ring at the crop's edge sticks out of it by 5px: the picture holds it
      * whole. One well inside it needs no room of its own - around a dialog,
@@ -452,19 +521,19 @@ export default class ScreenDriver {
      */
     const sticksOut: boolean = Boolean(
       ringBox &&
-        (ringBox.left < box.x ||
-          ringBox.top < box.y ||
-          ringBox.right > box.x + box.width ||
-          ringBox.bottom > box.y + box.height),
+        (ringBox.left < frame.left ||
+          ringBox.top < frame.top ||
+          ringBox.right > frame.right ||
+          ringBox.bottom > frame.bottom),
     );
     const margin: number = padding + (sticksOut ? 6 : 0);
-    const x: number = Math.max(0, Math.floor(box.x - margin));
-    const y: number = Math.max(0, Math.floor(box.y - margin));
+    const x: number = Math.max(0, Math.floor(frame.left - margin));
+    const y: number = Math.max(0, Math.floor(frame.top - margin));
     const clip: { x: number; y: number; width: number; height: number } = {
       x,
       y,
-      width: Math.ceil(box.x + box.width + margin) - x,
-      height: Math.ceil(box.y + box.height + margin) - y,
+      width: Math.ceil(frame.right + margin) - x,
+      height: Math.ceil(frame.bottom + margin) - y,
     };
 
     const png: Buffer = await this.page.screenshot({

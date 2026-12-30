@@ -26,7 +26,7 @@ flowchart TB
     rules -->|"Ja"| ready["Gereed"]
 ```
 
-Een responder is iedereen die een bereikbaarheidsbeleid kan oproepen: een persoon die in een escalatieregel staat, een lid van een team dat een regel oproept, iemand in een laag van een schema dat een regel oproept, en de vervanger in een gebruikersoverschrijving die nog niet voorbij is. Een schema dat geen beleid oproept, voegt niemand toe.
+Een responder is iedereen die een bereikbaarheidsbeleid kan oproepen: een persoon die in een escalatieregel staat, een lid van een team dat een regel oproept, iemand in een laag van een rooster dat een regel oproept, en de vervanger in een gebruikersoverschrijving die nog niet voorbij is. Een rooster dat geen beleid oproept, voegt niemand toe.
 
 | Status | Wat die betekent |
 | --- | --- |
@@ -56,7 +56,7 @@ Boven de lijst tellen de tegels **Ontvangers**, **Gereed**, **Moet worden ingest
 | **Status** | **Gereed**, **Onbereikbaar**, hoeveel gaten de persoon heeft, of **Niet afgeleverd**. |
 | **Kanalen** | Een segment per kanaal: gevuld voor een geverifieerde methode, hol voor een die nog niet is geverifieerd. |
 | **Dekking** | Voor hoeveel ernstniveaus er een regel is, op elk tabblad, van allemaal. |
-| **Bereikt via** | Hoe het beleid de persoon bereikt: elk team dat de persoon via een escalatieregel oproept, met zijn naam, of **Direct**, **Schema** of **Overschrijving**. |
+| **Bereikt via** | Hoe het beleid de persoon bereikt: elk team dat de persoon via een escalatieregel oproept, met zijn naam, of **Direct**, **Rooster** of **Overschrijving**. |
 
 **Dekking** in een rij toont de meldingsmethoden van de persoon, waarom die deze status heeft, en een raster van elke ernst met of zonder regel. De trechter filtert de lijst op **Ontvanger**, **Status**, **Team** of **Bereikt via**. Het antwoord kan een minuut oud zijn: **Vernieuwen** bepaalt het opnieuw.
 
@@ -107,9 +107,9 @@ Een week waarin iedereen gereed is, verstuurt niets, dus de e-mail betekent alti
 | **Gebruiker** | De persoon. |
 | **Tijd dat de gebruiker bereikbaar was** | De tijd dat de persoon dienst had in de periode, in uren en minuten. |
 
-Tijd wordt vastgelegd terwijl mensen dienst krijgen en weer afgeven: vanaf het moment dat een schema dat een regel oproept hun een beurt geeft, of dat ze direct of via een team aan een regel worden toegevoegd, tot de overdracht of tot ze worden weggehaald. Dienst via twee beleidsregels tegelijk telt één keer, en tijd die nog loopt, telt tot nu.
+Tijd wordt vastgelegd terwijl mensen dienst krijgen en weer afgeven: vanaf het moment dat een rooster dat een regel oproept hun een beurt geeft, of dat ze direct of via een team aan een regel worden toegevoegd, tot de overdracht of tot ze worden weggehaald. Dienst via twee beleidsregels tegelijk telt één keer, en tijd die nog loopt, telt tot nu.
 
-De **Tijdlijn van bereikbaarheidsschema's** en de agendafeeds tonen eerdere diensten zoals de rotatie vandaag is ingericht. Dit rapport wordt geschreven terwijl het gebeurt, dus gebruik het voor een eerlijke verdeling en de vergoeding van bereikbaarheidsdiensten.
+De **Tijdlijn van bereikbaarheidsroosters** en de agendafeeds tonen eerdere diensten zoals de rotatie vandaag is ingericht. Dit rapport wordt geschreven terwijl het gebeurt, dus gebruik het voor een eerlijke verdeling en de vergoeding van bereikbaarheidsdiensten.
 
 > [!NOTE]
 > In OneUptime Cloud heeft het rapport het abonnement **Growth** nodig, en tijd die meer dan 200 dagen geleden eindigde, wordt verwijderd. Een zelfgehoste installatie bewaart alles.
@@ -123,7 +123,7 @@ Of de laatste oproepen naar het nummer zijn niet afgeleverd: **Dekking** op de r
 :::
 
 :::details Iemand ontbreekt in de lijst
-De lijst bevat alleen mensen die een bereikbaarheidsbeleid kan oproepen. Een teamlid dat de uitnodiging niet heeft geaccepteerd, iemand in een schema dat geen beleid oproept, en een vervanger van wie de overschrijving voorbij is, staan er niet in.
+De lijst bevat alleen mensen die een bereikbaarheidsbeleid kan oproepen. Een teamlid dat de uitnodiging niet heeft geaccepteerd, iemand in een rooster dat geen beleid oproept, en een vervanger van wie de overschrijving voorbij is, staan er niet in.
 :::
 
 :::details De eigenaren krijgen de wekelijkse e-mail nooit

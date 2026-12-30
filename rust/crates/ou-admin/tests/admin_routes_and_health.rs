@@ -4850,7 +4850,7 @@ async fn the_network_check_reaches_each_host_the_settings_use_and_the_page_reads
         exp: Some((Utc::now() + ChronoDuration::hours(1)).timestamp()),
     })?;
     let auth_hdr = format!("Bearer {master_jwt}");
-    // One host that answers, and one that refuses: a port nothing listens on any more.
+    // One host that answers, and one that refuses: a port nothing listens on.
     let open = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let open_port = open.local_addr()?.port();
     tokio::spawn(async move {
@@ -4858,10 +4858,7 @@ async fn the_network_check_reaches_each_host_the_settings_use_and_the_page_reads
             drop(socket);
         }
     });
-    let closed_port = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await?
-        .local_addr()?
-        .port();
+    let closed_port = ou_runtime::testing::port_of_its_own()?;
     let settings = ou_admin::network_targets::NetworkCheckSettings {
         update_check_url: Some(format!("http://127.0.0.1:{open_port}/releases")),
         llm_base_urls: vec![format!("http://127.0.0.1:{closed_port}/v1")],
@@ -6734,7 +6731,8 @@ async fn r3_admin_health_capacity_logs_failed_jobs_self_monitoring_and_live_tele
     .fetch_one(&pool)
     .await?;
     assert!(stored_secret.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX));
-    let decrypted = ou_crypto::decrypt(&stored_secret, encryption_secret)?;
+    let decrypted = ou_crypto::decrypt_strict(&stored_secret, encryption_secret)
+        .ok_or("not encrypted with this secret")?;
     assert_eq!(
         stored_hash,
         ou_crypto::legacy_hash_bare(&decrypted.to_ascii_lowercase(), encryption_secret)

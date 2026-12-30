@@ -1,6 +1,6 @@
 # Podman-agent
 
-De OneUptime Podman-agent is één container die je op een Podman-host draait. Hij leest de statistieken en logbestanden van elke container op de host en stuurt ze naar OneUptime, waar de host verschijnt met zijn containers, metrics en logs. Met een tweede container, de Podman-AI-agent, kan OneUptime AI de host onderzoeken. [Podman-monitors](/docs/monitor/podman-monitor) waarschuwen op basis van wat de agent stuurt.
+De OneUptime Podman-agent is één container die je op een Podman-host draait. Hij leest de statistieken en logbestanden van elke container op de host en stuurt ze naar OneUptime, waar de host verschijnt met zijn containers, metrics en logs. Met een tweede container, de Podman-AI-agent, kan OneUptime AI de host onderzoeken. [Podman-monitoren](/docs/monitor/podman-monitor) waarschuwen op basis van wat de agent stuurt.
 
 :::cards
 - [De agent installeren](#de-agent-installeren): Twee containers, met `podman run` of Podman Compose.

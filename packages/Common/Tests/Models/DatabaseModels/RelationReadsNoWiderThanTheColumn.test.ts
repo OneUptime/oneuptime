@@ -930,9 +930,12 @@ function getRecordedButNotWider(
     .sort();
 }
 
-const WIDER_READS: Array<WiderRelationRead> = findWiderRelationReads(
-  AllModelTypes as Array<{ new (): BaseModel }>,
-);
+type ModelType = { new (): BaseModel };
+
+const ALL_MODELS: Array<ModelType> = AllModelTypes as Array<ModelType>;
+
+const WIDER_READS: Array<WiderRelationRead> =
+  findWiderRelationReads(ALL_MODELS);
 
 describe("no relation reads a column wider than its own read, but for a reason written down", () => {
   test("the sweep reads the relations of every model", () => {
@@ -1121,7 +1124,7 @@ describe("a data store's security facts are no relation's label (#10281)", () =>
 
     try {
       const unrecorded: Array<string> = getUnrecordedWiderReads(
-        findWiderRelationReads(AllModelTypes as Array<{ new (): BaseModel }>),
+        findWiderRelationReads(ALL_MODELS, [DataStore]),
         WIDER_ON_PURPOSE,
       );
 
@@ -1200,7 +1203,8 @@ describe("a monitor's steps are no relation's label (#10309)", () => {
 
     try {
       const reads: Array<WiderRelationRead> = findWiderRelationReads(
-        AllModelTypes as Array<{ new (): BaseModel }>,
+        ALL_MODELS,
+        [Monitor],
       );
       const unrecorded: Array<string> = getUnrecordedWiderReads(
         reads,
@@ -1367,7 +1371,12 @@ describe("a Security record's details are no relation's label (#10310)", () => {
 
     try {
       const unrecorded: Array<string> = getUnrecordedWiderReads(
-        findWiderRelationReads(AllModelTypes as Array<{ new (): BaseModel }>),
+        findWiderRelationReads(
+          ALL_MODELS,
+          RECORDS.map((record: HeldRecord): ModelType => {
+            return record.model.constructor as ModelType;
+          }),
+        ),
         WIDER_ON_PURPOSE,
       );
 
@@ -1420,7 +1429,7 @@ describe("a Security record's details are no relation's label (#10310)", () => {
     try {
       expect(
         getUnrecordedWiderReads(
-          findWiderRelationReads(AllModelTypes as Array<{ new (): BaseModel }>),
+          findWiderRelationReads(ALL_MODELS, [ThreatIntelFeed]),
           WIDER_ON_PURPOSE,
         ),
       ).toEqual([

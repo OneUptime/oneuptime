@@ -455,7 +455,7 @@ pub(crate) async fn failing_socket() -> std::io::Result<(
     std::net::SocketAddr,
     std::net::SocketAddr,
 )> {
-    let refused_at = std::net::UdpSocket::bind("127.0.0.1:0")?.local_addr()?;
+    let refused_at = ou_runtime::testing::address_of_its_own()?;
     let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
     socket.connect(refused_at).await?;
     socket.send(b"is anybody there?").await?;

@@ -29,7 +29,9 @@ jobs:
   build-and-test:
     name: Build and test Rust oneuptime-cli
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # 20 to 30 minutes, as fast as the machine is: at a limit of 30 a run
+    # whose tests had all passed was cut off while it saved its cache.
+    timeout-minutes: 45
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"

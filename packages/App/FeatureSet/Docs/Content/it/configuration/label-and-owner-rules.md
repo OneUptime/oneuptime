@@ -25,7 +25,7 @@ Le etichette e i proprietari servono a filtrare e raggruppare le risorse, decido
 
 ## Dove trovare le regole
 
-Ogni prodotto con etichette e proprietari ha entrambe le regole nelle sue **Impostazioni** (per monitor, pagine di stato, incidenti, avvisi, manutenzione programmata e Sicurezza dei dati, in **Regole**): monitor, incidenti ed episodi di incidente, avvisi ed episodi di avviso, eventi di manutenzione, pagine di stato, servizi, host, cluster Kubernetes, host Docker, cluster Docker Swarm, host Podman, cluster Proxmox, cloud OpenStack, vCenter VMware, cluster Ceph, storage array, database, archivi dati, tabelle, code, flotte IoT, funzioni serverless, risorse cloud, applicazioni RUM, dashboard, policy di reperibilità, turni di reperibilità, policy per le chiamate in arrivo, flussi di lavoro, runbook, dispositivi di rete e SLO.
+Ogni prodotto con etichette e proprietari ha entrambe le regole nelle sue **Impostazioni** (per monitor, pagine di stato, incidenti, avvisi, manutenzione programmata e Sicurezza dei dati, in **Regole**): monitor, incidenti ed episodi di incidente, avvisi ed episodi di avviso, eventi di manutenzione, pagine di stato, servizi, host, cluster Kubernetes, host Docker, cluster Docker Swarm, host Podman, cluster Proxmox, cloud OpenStack, vCenter VMware, cluster Ceph, storage array, database, archivi dati, tabelle, code, flotte IoT, funzioni serverless, risorse cloud, applicazioni RUM, dashboard, policy di reperibilità, pianificazioni di reperibilità, policy per le chiamate in arrivo, flussi di lavoro, runbook, dispositivi di rete e SLO.
 
 Per esempio, le regole per le etichette dei monitor sono in **Monitor → Regole → Regole etichette**, e quelle degli SLO in **SLOs → Impostazioni → Regole etichette**. **Impostazioni** e **Regole** sono inizialmente chiuse nel menu laterale: fai clic sul titolo della sezione per aprirla. Le pagine degli incidenti e degli avvisi hanno una scheda **Regole degli incidenti** (o **Regole degli avvisi**) e una scheda **Regole degli episodi**.
 
@@ -40,7 +40,7 @@ Apri la pagina **Regole etichette** o **Regole del proprietario** del prodotto e
 
 ### Scegliere a cosa corrisponde la regola
 
-Nel passaggio **Corrispondenza**, **Si applica a** parte da ogni nuova risorsa, per esempio **Tutti gli host** in una regola per gli host. Per restringerla, scegli **Solo gli host che soddisfano le condizioni** e compila la condizione che si apre; fai clic su **Aggiungi condizione** per ogni altra condizione che la risorsa deve soddisfare. Con due o più condizioni, scegli **Soddisfa tutte** o **Soddisfa almeno una**. Una regola etichette per incidenti o avvisi può corrispondere anche per **Tipo di monitor**, così tutto ciò che segnalano i tuoi monitor dei certificati riceve la stessa etichetta.
+Nel passaggio **Corrispondenza**, **Si applica a** parte da ogni nuova risorsa, per esempio **Tutti gli host** in una regola per gli host. Per restringerla, scegli **Solo gli host che soddisfano le condizioni** e compila la condizione che si apre; fai clic su **Aggiungi condizione** per ogni altra condizione che la risorsa deve soddisfare. Con due o più condizioni, scegli **Soddisfa tutte** o **Soddisfa almeno una**. Una regola per incidenti o avvisi può corrispondere anche per **Tipo di monitor**, così tutto ciò che segnalano i tuoi monitor dei certificati riceve la stessa etichetta o gli stessi proprietari.
 
 ### Scegliere cosa aggiunge la regola
 

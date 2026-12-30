@@ -1072,10 +1072,9 @@ mod tests {
     #[tokio::test]
     async fn a_cloud_that_does_not_answer_is_named_with_its_host_and_the_reason(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        // Nobody listens there any more.
-        let left = std::net::TcpListener::bind("127.0.0.1:0")?;
-        let address = format!("http://{}/?X-Amz-Signature=0a1b2c", left.local_addr()?);
-        drop(left);
+        // Nobody listens there.
+        let nobody = ou_runtime::testing::address_of_its_own()?;
+        let address = format!("http://{nobody}/?X-Amz-Signature=0a1b2c");
         let asked = http_client()?.get(address).send().await;
         let error = asked.err().ok_or("somebody answered")?;
         let failed = CloudError::unreachable("AWS", "sign-in check", &error);

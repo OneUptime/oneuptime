@@ -248,9 +248,7 @@ mod tests {
         );
 
         // Connection refused on an unbound port.
-        let closed = TcpListener::bind("127.0.0.1:0").await?;
-        let closed_port = closed.local_addr()?.port();
-        drop(closed);
+        let closed_port = ou_runtime::testing::port_of_its_own()?;
         let err = healthcheck_at(&format!("127.0.0.1:{closed_port}"), Duration::from_secs(2))
             .await
             .err()

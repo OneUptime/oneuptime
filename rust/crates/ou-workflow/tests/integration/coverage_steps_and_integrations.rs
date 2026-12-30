@@ -471,9 +471,7 @@ async fn zabbix_update_problem_covers_all_actions_skip_and_error_paths() -> Test
     }
 
     // Closing reads the problem first; a server that is not there was not reached.
-    let port = std::net::TcpListener::bind("127.0.0.1:0")?
-        .local_addr()?
-        .port();
+    let port = ou_runtime::testing::port_of_its_own()?;
     let nobodys = format!("http://zabbix.test:{port}");
     let not_there = format!("Could not reach Zabbix: connect ECONNREFUSED 127.0.0.1:{port}");
     for (url, said) in [

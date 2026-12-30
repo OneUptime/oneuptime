@@ -634,9 +634,7 @@ async fn domain_lookup_d4_covers_whois_timeouts_not_registered_empty_data_and_mo
     assert!(to_err.is_timeout);
 
     // Closed port with 2 addresses -> multi-attempt connect failed description!
-    let closed_l = TcpListener::bind("127.0.0.1:0").await?;
-    let closed_p = closed_l.local_addr()?.port();
-    drop(closed_l);
+    let closed_p = ou_runtime::testing::port_of_its_own()?;
     let multi_res = MockDnsHostResolver(Ok(vec![
         format!("127.0.0.1:{closed_p}").parse()?,
         format!("127.0.0.1:{closed_p}").parse()?,

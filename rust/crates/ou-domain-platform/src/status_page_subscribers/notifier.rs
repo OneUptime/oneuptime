@@ -744,7 +744,7 @@ mod tests {
     #[tokio::test]
     async fn the_address_of_a_channel_that_is_away_is_not_logged(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let closed = ou_runtime::testing::address_of_its_own()?;
         let mut notifier = posting_to_this_machine();
         notifier.slack.retry_max_attempts = 0;
         notifier.teams.retry_max_attempts = 0;

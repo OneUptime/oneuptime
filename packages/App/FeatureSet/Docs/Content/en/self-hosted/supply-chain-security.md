@@ -77,6 +77,8 @@ grype sbom:app-14.0.102-linux-amd64.cdx.json
 
 Security fixes ship in new releases. OneUptime publishes its advisories on [GitHub](https://github.com/OneUptime/oneuptime/security/advisories), and the [update check](/docs/self-hosted/update-checks) tells your master admins when one affects the version you run.
 
+A scan of the `oneuptime/browser-runner` image can also list vulnerabilities that a newer Firefox or Chromium fixes. [Synthetic monitors](/docs/monitor/synthetic-monitor) run in these browsers, which come with Playwright: OneUptime can ship a newer one only once Playwright has it, often weeks after Mozilla or Google release theirs, and then does so in its next release. The browsers open only what your own synthetic monitors visit. On Kubernetes, a probe without synthetic monitors can do without the image: set `probes.<name>.browserRunner.enabled` to `false` in your Helm values.
+
 ## Check a bundle after it crosses
 
 `air-gap.sh push` checks every file of a bundle against its `SHA256SUMS` before it pushes anything, so a file changed on its way across is caught. To check by hand:

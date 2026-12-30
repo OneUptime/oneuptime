@@ -665,13 +665,13 @@ Each insert writes a part, and ClickHouse merges parts in the background. A part
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime batches telemetry inserts already. Make the batches larger and fewer: raise `TELEMETRY_FANIN_MAX_WAIT_MS` and lower `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS` in `config.env`, then run `npm start`. Give the server more CPU if merges still fall behind.
+OneUptime batches telemetry inserts already. Make the batches larger and fewer: set `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS=1` in `config.env`, then run `npm start`. Inserts then run one after the other, each with what arrived in the meantime, and new telemetry shows up a second or two later. Give the server more CPU if merges still fall behind.
 @tab Kubernetes
 ```bash
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | kubectl exec -i my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime batches telemetry inserts already. Make the batches larger and fewer: raise `app.telemetryFanInMaxWaitMs` and lower `app.telemetryFanInMaxConcurrentInserts` (the same under `worker` with `worker.enabled`). Give ClickHouse more CPU with `clickhouse.resources`. Then run `helm upgrade`.
+OneUptime batches telemetry inserts already. Make the batches larger and fewer when only one pod takes in telemetry: set `app.telemetryFanInMaxConcurrentInserts` to `1` (the same under `worker` with `worker.enabled`). Inserts then run one after the other, each with what arrived in the meantime, and new telemetry shows up a second or two later. With several of these pods, leave it at `4`: ClickHouse joins their inserts itself, and a lower number can make more parts. Give ClickHouse more CPU with `clickhouse.resources`. Then run `helm upgrade`.
 :::
 
 ### ClickHouse disk

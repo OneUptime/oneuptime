@@ -89,7 +89,7 @@ kubectl exec my-oneuptime-postgresql-0 -c postgresql -- df -h /var/lib/postgresq
 
 ### ClickHouse antwoordt niet
 
-ClickHouse bewaart logboeken, metrieken, traces en monitorresultaten. Zolang het niet antwoordt, wordt geen ervan opgeslagen. Monitors van logboeken, metrieken en traces wachten erop. Alle andere monitors, incidenten en bereikbaarheidsoproepen gaan door. OneUptime start ook zonder en gebruikt het zodra het antwoordt. De gebruikelijke oorzaken: de container of pod ervan is gestopt, de schijf ervan is vol, of het geheugen is op.
+ClickHouse bewaart logboeken, metrieken, traces en monitorresultaten. Zolang het niet antwoordt, wordt geen ervan opgeslagen. Monitoren van logboeken, metrieken en traces wachten erop. Alle andere monitoren, incidenten en bereikbaarheidsoproepen gaan door. OneUptime start ook zonder en gebruikt het zodra het antwoordt. De gebruikelijke oorzaken: de container of pod ervan is gestopt, de schijf ervan is vol, of het geheugen is op.
 
 :::tabs
 @tab Docker Compose
@@ -112,7 +112,7 @@ kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --previous --tail=20
 
 ### Valkey antwoordt niet
 
-Valkey bevat de cache van OneUptime, de tellers van zijn snelheidslimieten en zijn locks, en geeft de live-updates door. Zolang het niet antwoordt, stoppen de live-updates en kan niemand inloggen, omdat de pogingen niet kunnen worden geteld. Monitors, bereikbaarheidsoproepen en de andere achtergrondtaken gaan door. OneUptime start ook zonder en gebruikt het zodra het antwoordt. De gebruikelijke oorzaken: de container of pod ervan is gestopt, het geheugen is op, of het wachtwoord waarmee OneUptime verbinding maakt is niet dat van Valkey.
+Valkey bevat de cache van OneUptime, de tellers van zijn snelheidslimieten en zijn locks, en geeft de live-updates door. Zolang het niet antwoordt, stoppen de live-updates en kan niemand inloggen, omdat de pogingen niet kunnen worden geteld. Monitoren, bereikbaarheidsoproepen en de andere achtergrondtaken gaan door. OneUptime start ook zonder en gebruikt het zodra het antwoordt. De gebruikelijke oorzaken: de container of pod ervan is gestopt, het geheugen is op, of het wachtwoord waarmee OneUptime verbinding maakt is niet dat van Valkey.
 
 :::tabs
 @tab Docker Compose
@@ -665,13 +665,13 @@ Elke insert schrijft een part, en ClickHouse voegt parts op de achtergrond samen
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime groepeert inserts van telemetrie al. Maak de batches groter en minder talrijk: verhoog `TELEMETRY_FANIN_MAX_WAIT_MS` en verlaag `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS` in `config.env`, en voer daarna `npm start` uit. Geef de server meer CPU als de merges nog steeds achterlopen.
+OneUptime groepeert inserts van telemetrie al. Maak de batches groter en minder talrijk: zet `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS=1` in `config.env`, en voer daarna `npm start` uit. De inserts lopen dan na elkaar, elk met wat er intussen is binnengekomen, en nieuwe telemetrie verschijnt een of twee seconden later. Geef de server meer CPU als de merges nog steeds achterlopen.
 @tab Kubernetes
 ```bash
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | kubectl exec -i my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime groepeert inserts van telemetrie al. Maak de batches groter en minder talrijk: verhoog `app.telemetryFanInMaxWaitMs` en verlaag `app.telemetryFanInMaxConcurrentInserts` (hetzelfde onder `worker` met `worker.enabled`). Geef ClickHouse meer CPU met `clickhouse.resources`. Voer daarna `helm upgrade` uit.
+OneUptime groepeert inserts van telemetrie al. Maak de batches groter en minder talrijk als maar één pod telemetrie aanneemt: zet `app.telemetryFanInMaxConcurrentInserts` op `1` (hetzelfde onder `worker` met `worker.enabled`). De inserts lopen dan na elkaar, elk met wat er intussen is binnengekomen, en nieuwe telemetrie verschijnt een of twee seconden later. Laat het bij meerdere van deze pods op `4` staan: ClickHouse voegt hun inserts zelf samen, en een lager getal kan juist meer parts opleveren. Geef ClickHouse meer CPU met `clickhouse.resources`. Voer daarna `helm upgrade` uit.
 :::
 
 ### ClickHouse-schijf
@@ -855,13 +855,13 @@ npm run ps
 npm run logs -- browser-runner
 ```
 
-`npm start` start `browser-runner` naast `probe-1`: voer het uit als de lijst er geen heeft. Als de log zegt dat poort 4100 in gebruik is, zet dan `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT` in `config.env` op een vrije poort en voer daarna `npm start` uit. Een sonde die u zelf draait, of `probe-2`, heeft een eigen nodig: zie [Synthetische monitors uitvoeren](/docs/probe/custom-probe#synthetische-monitors-uitvoeren).
+`npm start` start `browser-runner` naast `probe-1`: voer het uit als de lijst er geen heeft. Als de log zegt dat poort 4100 in gebruik is, zet dan `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT` in `config.env` op een vrije poort en voer daarna `npm start` uit. Een sonde die u zelf draait, of `probe-2`, heeft een eigen nodig: zie [Synthetische monitoren uitvoeren](/docs/probe/custom-probe#synthetische-monitoren-uitvoeren).
 @tab Kubernetes
 ```bash
 kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 ```
 
-De chart draait `browser-runner` in de pod van elke sonde. Heeft de pod die container niet, dan staat `probes.<name>.browserRunner.enabled` op `false` in uw Helm-waarden: zet het op `true` en voer daarna `helm upgrade` uit. Een sonde die u zelf draait, heeft een eigen nodig: zie [Synthetische monitors uitvoeren](/docs/probe/custom-probe#synthetische-monitors-uitvoeren).
+De chart draait `browser-runner` in de pod van elke sonde. Heeft de pod die container niet, dan staat `probes.<name>.browserRunner.enabled` op `false` in uw Helm-waarden: zet het op `true` en voer daarna `helm upgrade` uit. Een sonde die u zelf draait, heeft een eigen nodig: zie [Synthetische monitoren uitvoeren](/docs/probe/custom-probe#synthetische-monitoren-uitvoeren).
 :::
 
 Een sonde ouder dan 18.8 draait de browsers zelf. Werk haar bij, of geef haar Chromium en minstens 512 MiB aan `/dev/shm`.

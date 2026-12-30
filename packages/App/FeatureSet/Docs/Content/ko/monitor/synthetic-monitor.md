@@ -120,7 +120,7 @@ return {
 
 `page.waitForNavigation(...)`, `page.setDefaultTimeout(...)`, `page.setDefaultNavigationTimeout(...)` 은 지원됩니다. `page.waitForEvent(...)` 는 `dialog`, `domcontentloaded`, `load`, `popup`, `request`, `requestfailed`, `requestfinished`, `response` 를 기다립니다. `page.evaluate()` 같은 메서드에 넘긴 평가 함수는 모니터링 대상 브라우저 페이지에서 실행되며, 프로브 프로세스에서는 실행되지 않습니다. 실행마다 최대 여덟 개의 페이지를 사용할 수 있습니다.
 
-브라우저 권한은 위치 정보와 알림으로 제한됩니다. 클립보드, 카메라, 마이크, MIDI, 로컬 글꼴 등 호스트 장치에 대한 권한은 모니터 스크립트에서 사용할 수 없습니다.
+브라우저 권한은 위치 정보와 알림으로 제한됩니다. 클립보드, 카메라, 마이크, MIDI, 로컬 글꼴 등 호스트 디바이스에 대한 권한은 모니터 스크립트에서 사용할 수 없습니다.
 
 ### 스크립트가 반환하는 것
 

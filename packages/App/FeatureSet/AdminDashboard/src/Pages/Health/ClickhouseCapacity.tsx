@@ -38,7 +38,10 @@ import React, {
   useEffect,
   useState,
 } from "react";
-import { getReaderNumberLocale } from "Common/Types/DateLanguage";
+import {
+  formatReaderFigure,
+  getReaderNumberLocale,
+} from "Common/Types/DateLanguage";
 import TableEmptyValue, {
   getValueOrQuietDash,
 } from "Common/UI/Components/Table/TableEmptyValue";
@@ -80,7 +83,7 @@ const bytesToReadable: (value: unknown) => string = (
     return EMPTY_VALUE_MARK;
   }
   if (bytes === 0) {
-    return "0\u00A0B";
+    return `${formatReaderFigure(0, { decimals: 0 })}\u00A0B`;
   }
 
   const units: Array<string> = ["B", "KB", "MB", "GB", "TB", "PB"];
@@ -92,7 +95,7 @@ const bytesToReadable: (value: unknown) => string = (
   const decimals: number = scaled >= 10 || exponent === 0 ? 0 : 1;
 
   // The figure held to its unit by a no-break space (#8720).
-  return `${scaled.toFixed(decimals)}\u00A0${units[exponent]}`;
+  return `${formatReaderFigure(scaled, { decimals: decimals })}\u00A0${units[exponent]}`;
 };
 
 const ClickhouseCapacity: FunctionComponent = (): ReactElement => {
@@ -232,7 +235,10 @@ const ClickhouseCapacity: FunctionComponent = (): ReactElement => {
           <ResourceUsageBar
             label={formatInline([diskTitle, ...labels], translator)}
             value={percent}
-            valueLabel={`${percent.toFixed(0)}%`}
+            valueLabel={formatReaderFigure(percent, {
+              decimals: 0,
+              isPercent: true,
+            })}
             secondaryLabel={`${bytesToReadable(used)} / ${bytesToReadable(
               total,
             )}`}
@@ -285,7 +291,10 @@ const ClickhouseCapacity: FunctionComponent = (): ReactElement => {
         <ResourceUsageBar
           label={diskTitle}
           value={diskPercent}
-          valueLabel={`${diskPercent.toFixed(0)}%`}
+          valueLabel={formatReaderFigure(diskPercent, {
+            decimals: 0,
+            isPercent: true,
+          })}
           secondaryLabel={`${bytesToReadable(diskUsed)} / ${bytesToReadable(
             diskTotal,
           )}`}

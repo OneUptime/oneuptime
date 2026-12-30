@@ -29,6 +29,7 @@ import {
   searchWidgetCatalog,
 } from "./WidgetCatalog";
 import WidgetVisualPreview from "./WidgetVisualPreview";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 const CATEGORY_ICON_COLOR: Record<string, string> = {
   Essentials: "indigo",
@@ -214,7 +215,7 @@ const AddWidgetModal: FunctionComponent<ComponentProps> = (
             options.isSelected ? "text-indigo-400" : "text-gray-500"
           }`}
         >
-          {options.count}
+          {formatReaderNumber(options.count)}
         </span>
       </button>
     );

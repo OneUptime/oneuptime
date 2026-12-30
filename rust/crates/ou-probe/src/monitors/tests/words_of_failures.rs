@@ -16,6 +16,7 @@ use flate2::{
     write::{DeflateEncoder, GzEncoder},
     Compression,
 };
+use ou_runtime::testing::address_of_its_own;
 use std::io::Write;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -53,11 +54,6 @@ fn gzipped(text: &str) -> std::io::Result<Vec<u8>> {
     gzip.finish()
 }
 
-/// A port nobody listens on.
-fn closed_port() -> std::io::Result<SocketAddr> {
-    std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()
-}
-
 /// A server for HTTPS with the certificate and key `leaf`.
 async fn https(leaf: (Vec<u8>, PrivateKeyDer<'static>)) -> Result<SocketAddr, BoxError> {
     Ok(serve_https_with_cert(leaf.0, leaf.1, "{}").await?.0)
@@ -82,7 +78,7 @@ async fn a_request_that_failed_says_why_in_plain_words() -> TestResult {
         let expired = https(expired_localhost_leaf(&ca)?).await?;
         let self_signed = https(self_signed_localhost_leaf()?).await?;
         let unknown = https(localhost_leaf(&ca)?).await?;
-        let closed = closed_port()?;
+        let closed = address_of_its_own()?;
         let plain = serve(Router::new()).await?;
         let not_gzip = answer_of(
             "Content-Encoding: gzip\r\nContent-Length: 9\r\n",
@@ -306,7 +302,7 @@ async fn a_check_that_ran_out_of_time_says_how_often_it_was_tried() -> TestResul
 async fn a_port_and_a_certificate_check_say_why_they_failed() -> TestResult {
     let ca = TestCa::new()?;
     let exec = executor()?;
-    let closed = closed_port()?;
+    let closed = address_of_its_own()?;
     for (address, is_online, cause) in [
         (closed, false, "Connection Refused."),
         (serve(Router::new()).await?, false, NOT_TLS),
@@ -681,7 +677,7 @@ async fn website_head_transport_error_falls_back_to_get() -> TestResult {
 /// `response_time_in_ms` (leaving attempt timings intact), while HTTP error statuses keep it.
 #[tokio::test]
 async fn unanswered_http_checks_omit_response_time_while_error_statuses_keep_it() -> TestResult {
-    let closed = closed_port()?;
+    let closed = address_of_its_own()?;
     let silent = TcpListener::bind("127.0.0.1:0").await?;
     let err_srv =
         serve(Router::new().route("/", get(|| async { StatusCode::INTERNAL_SERVER_ERROR })))

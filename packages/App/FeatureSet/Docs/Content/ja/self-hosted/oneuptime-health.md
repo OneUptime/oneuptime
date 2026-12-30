@@ -665,13 +665,13 @@ echo "KILL MUTATION WHERE database = '<database>' AND table = '<table>' AND muta
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime はすでにテレメトリの挿入をまとめています。まとまりをより大きく、より少なくします: `config.env` で `TELEMETRY_FANIN_MAX_WAIT_MS` を引き上げ、`TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS` を下げてから、`npm start` を実行します。それでもマージが遅れる場合は、サーバーに CPU を増やします。
+OneUptime はすでにテレメトリの挿入をまとめています。まとまりをより大きく、より少なくします: `config.env` で `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS=1` を設定してから、`npm start` を実行します。挿入は 1 つずつ順に行われ、それぞれがその間に届いた分を含み、新しいテレメトリは 1、2 秒遅れて表示されます。それでもマージが遅れる場合は、サーバーに CPU を増やします。
 @tab Kubernetes
 ```bash
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | kubectl exec -i my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime はすでにテレメトリの挿入をまとめています。まとまりをより大きく、より少なくします: `app.telemetryFanInMaxWaitMs` を引き上げ、`app.telemetryFanInMaxConcurrentInserts` を下げます (`worker.enabled` の場合は `worker` の下の同じ値も)。`clickhouse.resources` で ClickHouse に CPU を増やします。その後 `helm upgrade` を実行します。
+OneUptime はすでにテレメトリの挿入をまとめています。テレメトリを受け取るポッドが 1 つだけの場合は、まとまりをより大きく、より少なくします: `app.telemetryFanInMaxConcurrentInserts` を `1` に設定します (`worker.enabled` の場合は `worker` の下の同じ値も)。挿入は 1 つずつ順に行われ、それぞれがその間に届いた分を含み、新しいテレメトリは 1、2 秒遅れて表示されます。このようなポッドが複数ある場合は `4` のままにします: ClickHouse がそれらの挿入を自分でまとめるため、値を下げるとパーツがかえって増えることがあります。`clickhouse.resources` で ClickHouse に CPU を増やします。その後 `helm upgrade` を実行します。
 :::
 
 ### ClickHouseディスク

@@ -15,6 +15,7 @@ import useTranslateValue from "Common/UI/Utils/Translation";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import React, { FunctionComponent, ReactElement, useId, useState } from "react";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 export interface ComponentProps {
   searchText: string;
@@ -267,7 +268,7 @@ const NetworkTopologyToolbar: FunctionComponent<ComponentProps> = (
             {translateString("Map options")}
             {optionFilterCount > 0 ? (
               <span className="rounded-full bg-indigo-100 px-1.5 text-xs text-indigo-700">
-                {optionFilterCount}
+                {formatReaderNumber(optionFilterCount)}
               </span>
             ) : (
               <></>

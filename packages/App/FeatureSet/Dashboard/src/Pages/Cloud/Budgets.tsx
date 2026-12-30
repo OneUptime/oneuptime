@@ -8,6 +8,7 @@ import {
   getCloudBudgetRowFigures,
   getCloudBudgetStatus,
 } from "../../Components/Cloud/CloudBudgetStatus";
+import { percentInSentence } from "../../Components/ResourcePart/SentenceDigits";
 import { formatCloudMoney } from "../../Components/Cloud/CloudCostWords";
 import {
   CloudCostBasisChoice,
@@ -418,7 +419,7 @@ const CloudBudgets: FunctionComponent<
                   text={
                     status.threshold !== undefined
                       ? translator.translateTemplate(status.label, {
-                          percent: `${translator.formatNumber(status.threshold)}%`,
+                          percent: percentInSentence(status.threshold),
                         })
                       : translator.translateText(status.label) || status.label
                   }

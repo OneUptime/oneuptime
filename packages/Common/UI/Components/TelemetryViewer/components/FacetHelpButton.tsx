@@ -93,8 +93,8 @@ export interface FacetHelpButtonProps {
  *
  *   - Hovering it shows the help, as every (i) does.
  *   - A tap (or a click) shows it and keeps it until the next one
- *     (Tooltip's isShownOnPress): on a phone nothing hovers, and a tap ends
- *     with the pointer leaving, which would hide it again at once.
+ *     (Tooltip's isShownOnPress): on a phone nothing hovers, and the tap is
+ *     how a person asks.
  *   - Tab reaches it - a real button, named "About Span Type" - and focus
  *     shows the help.
  *   - A screen reader hears the help as the button's description, from a

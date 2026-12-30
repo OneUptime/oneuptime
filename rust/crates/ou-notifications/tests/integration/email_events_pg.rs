@@ -708,10 +708,8 @@ async fn a_subscription_that_amazon_did_not_confirm_is_asked_for_again() -> Test
     let confirmation = sns.asks_to_confirm_at(&format!("{AMAZON}/?{query}"))?;
     let confirms = sns.answering(StatusCode::OK).await?;
     let refuses = sns.answering(StatusCode::INTERNAL_SERVER_ERROR).await?;
-    // Nobody listens there once the listener is dropped.
-    let nobody = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await?
-        .local_addr()?;
+    // Nobody listens there.
+    let nobody = ou_runtime::testing::address_of_its_own()?;
     let nobody = format!("http://{nobody}");
     let of_emails = "/email/events/amazon-ses".to_owned();
     let of_sms = format!("/sms/aws-status-callback/{SMS_TOKEN}");

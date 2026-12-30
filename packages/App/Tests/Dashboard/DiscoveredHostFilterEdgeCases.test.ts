@@ -2,6 +2,7 @@ import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
 import { DiscoveredNetworkDevice } from "Common/Models/DatabaseModels/NetworkDeviceDiscoveryScan";
+import { setDateDisplayLanguage } from "Common/Types/DateLanguage";
 import {
   DiscoveredHostCounts,
   DiscoveredHostFilter,
@@ -856,7 +857,7 @@ describe("the numbers on the filter buttons", () => {
     expect(allLabel(1000000)).toBe("All (1,000,000)");
   });
 
-  test("the locale is pinned, so the runner's default cannot change the label", () => {
+  test("the page's language groups them, never the runner's default", () => {
     /*
      * `Number.prototype.toLocaleString()` with no argument follows the host's
      * default locale. On a de-DE box 1000 renders "1.000" and 1000000 renders
@@ -865,24 +866,30 @@ describe("the numbers on the filter buttons", () => {
      * with a different ICU default would flip the assertion above without a
      * line of code changing.
      *
-     * Asserted twice on purpose. The behavioural half proves today's output is
-     * not the German grouping; the source half proves that is because the call
-     * names its locale rather than because this machine happens to be en-US,
-     * which is the part a value assertion alone can never show.
+     * Asserted twice on purpose. The behavioural half proves that the page's
+     * language decides: an English page has a comma, and a German one a dot,
+     * as the counts around the badge do (#22160). The source half proves that
+     * no call is left to this machine's default, which is the part a value
+     * assertion alone can never show.
      */
-    expect(allLabel(1000)).not.toContain((1000).toLocaleString("de-DE"));
+    expect(allLabel(1000)).toBe("All (1,000)");
 
-    /*
-     * Whitespace is squashed so Prettier stays free to reflow the argument
-     * onto its own line (which it has), and the trailing comma is optional for
-     * the same reason.
-     */
+    setDateDisplayLanguage("de");
+
+    try {
+      expect(allLabel(1000)).toBe("All (1.000)");
+      expect(allLabel(1000000)).toBe("All (1.000.000)");
+    } finally {
+      setDateDisplayLanguage("en");
+    }
+
+    // Whitespace is squashed so Prettier stays free to reflow the call.
     const source: string = fs
       .readFileSync(FILTER_SOURCE, "utf8")
       .replace(/\s+/g, "");
 
-    expect(source).toMatch(/toLocaleString\("en-US",?\)/);
-    expect(source).not.toContain("toLocaleString()");
+    expect(source).toContain("formatReaderCount(count)");
+    expect(source).not.toContain("toLocaleString(");
   });
 });
 
