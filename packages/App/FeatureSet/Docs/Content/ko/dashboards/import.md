@@ -44,7 +44,9 @@ Grafana에서는 대시보드 설정에서 JSON 모델을 복사합니다. Datad
 각 패널과 각 변수가 무엇이 되는지 확인하고, 대시보드에 이름을 붙인 뒤 **대시보드 만들기** 를 선택합니다. 새 대시보드가 열립니다.
 :::
 
-Grafana의 PromQL은 작성된 그대로 유지됩니다. OneUptime은 `$__interval`, `$__rate_interval`, `$__range` 를 Grafana와 같은 방식으로 채우며, All로 둔 변수는 모든 값과 일치합니다. Datadog 쿼리는 Datadog Agent가 보낸 메트릭에 대한 PromQL이 됩니다. `avg:system.cpu.user{host:web-1}` 은 `system_cpu_user{resource_host_name="web-1"}` 을 읽고, `.as_count()` 는 Agent가 비율로 보낸 카운트를 각 간격에 센 수로 되돌립니다. 로그를 나열하는 Datadog 위젯은 **로그 스트림**이 되고, 로그를 세는 시계열은 **로그 차트**가 되며, 둘 다 Datadog Agent가 보낸 로그를 Datadog의 검색으로 걸러 읽습니다.
+Grafana의 PromQL은 작성된 그대로 유지됩니다. OneUptime은 `$__interval`, `$__rate_interval`, `$__range` 를 Grafana와 같은 방식으로 채우며, All로 둔 변수는 모든 값과 일치합니다. 19.1.0부터 `$__rate_interval` 은 메트릭이 전송되는 간격을 따릅니다. Grafana에서는 이 간격을 직접 설정해야 합니다. 15초마다 전송되는 메트릭은 적어도 1분, 1분에 한 번 전송되는 메트릭은 적어도 4분 전까지 봅니다.
+
+Datadog 쿼리는 Datadog Agent가 보낸 메트릭에 대한 PromQL이 됩니다. `avg:system.cpu.user{host:web-1}` 은 `system_cpu_user{resource_host_name="web-1"}` 을 읽고, `.as_count()` 는 Agent가 비율로 보낸 카운트를 각 간격에 센 수로 되돌립니다. 로그를 나열하는 Datadog 위젯은 **로그 스트림**이 되고, 로그를 세는 시계열은 **로그 차트**가 되며, 둘 다 Datadog Agent가 보낸 로그를 Datadog의 검색으로 걸러 읽습니다.
 
 ## 경고 규칙 가져오기
 
@@ -62,7 +64,7 @@ Prometheus 규칙 파일이나 PrometheusRule 리소스, Grafana의 경고 규�
 원하지 않는 규칙의 선택을 해제하고, **When a rule fires** 에서 발생한 규칙이 무엇을 열지 고른 다음 **모니터 생성** 을 선택합니다.
 :::
 
-각 규칙은 PromQL 쿼리 하나, 규칙의 조건과 그 시간 창을 가진 Metrics 모니터가 됩니다. 임계값을 넘는 시리즈마다 경고나 인시던트를 열고, 시리즈가 회복되면 해결합니다. 제목과 설명은 규칙의 요약이나 메시지에서 가져오며, 시리즈의 레이블이 채워집니다.
+각 규칙은 PromQL 쿼리 하나, 규칙의 조건과 그 시간 창을 가진 Metrics 모니터가 됩니다. 임계값을 넘는 시리즈마다 경고나 인시던트를 열고, 시리즈가 회복되면 해결합니다. 제목과 설명은 규칙의 요약이나 메시지에서 가져오며, 시리즈의 레이블이 채워집니다. Grafana 규칙에서 `$__rate_interval` 은 `240s` 가 됩니다. 1분에 한 번 전송되는 메트릭에도 충분한 길이입니다.
 
 Datadog의 이상 탐지 모니터나 예측 모니터는 OneUptime의 이상 탐지 또는 예측 조건을 가진 Metrics 모니터가 되고, Datadog의 로그 모니터는 검색과 일치하는 로그를 세는 Logs 모니터가 됩니다.
 
