@@ -47,6 +47,7 @@ import {
   TABLE_STICKY_HEADER_TOP_CLASS_NAME,
   TABLE_STUCK_END_CELL_CLASS_NAME,
   getTableCellPaddingClassName,
+  getTableHeaderUnspacedNameClassName,
 } from "./TableLayout";
 import { TABLE_STICKY_END_ATTRIBUTE } from "./TableStickyEndFocus";
 import SortOrder, {
@@ -378,7 +379,9 @@ const TableHeader: TableHeaderFunction = <T extends GenericObject>(
            * a screen reader, not a word over every row's View. Any other
            * name is drawn in the language it reads in, so that, once the
            * header row wraps, its long words break where that language
-           * hyphenates them (TableLayout's TABLE_HEADER_LONG_WORDS).
+           * hyphenates them (TableLayout's TABLE_HEADER_LONG_WORDS), and
+           * a name without spaces never stands one character to a line
+           * (getTableHeaderUnspacedNameClassName).
            */
           const titleLanguage: string | undefined = getDrawnLanguage({
             english: column.title,
@@ -391,13 +394,13 @@ const TableHeader: TableHeaderFunction = <T extends GenericObject>(
           ) : (
             <span
               lang={titleLanguage}
-              className={
+              className={`${
                 getDrawnWords({
                   text: title,
                   lang: titleLanguage,
                   rule: TABLE_HEADER_LONG_WORDS,
                 }).className
-              }
+              } ${getTableHeaderUnspacedNameClassName(title)}`.trim()}
             >
               <HyphenatedWords
                 text={title}

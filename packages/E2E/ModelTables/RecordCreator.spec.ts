@@ -253,6 +253,27 @@ async function titles(page: Page): Promise<Array<string>> {
     });
 }
 
+// Each column's name, and on how many lines it is drawn.
+async function linesOfTitles(page: Page): Promise<Array<[string, number]>> {
+  return await page
+    .locator("thead th span[lang]")
+    .evaluateAll((names: Array<Element>): Array<[string, number]> => {
+      return names.map((name: Element): [string, number] => {
+        const range: Range = document.createRange();
+
+        range.selectNodeContents(name);
+
+        const tops: Set<number> = new Set(
+          Array.from(range.getClientRects()).map((line: DOMRect): number => {
+            return Math.round(line.top);
+          }),
+        );
+
+        return [name.textContent || "", tops.size];
+      });
+    });
+}
+
 async function openPicker(
   page: Page,
   language: string = "en",
@@ -471,7 +492,7 @@ test.describe("who created each monitor, and when", () => {
    * beside the side menu: whoever switches the two on never has to scroll
    * a list sideways, or further, for them.
    */
-  for (const language of ["en", "de"]) {
+  for (const language of ["en", "de", "ja"]) {
     for (const list of [
       "monitors?data=creators&names=long",
       "incidents?data=long",
@@ -506,6 +527,51 @@ test.describe("who created each monitor, and when", () => {
       });
     }
   }
+
+  /*
+   * Japanese puts no spaces between its words, so a browser may break it
+   * after any character: to make room for the two, "Response Time" stood
+   * eight lines tall over its values, one character to a line.
+   */
+  test("in Japanese every column's name keeps to two lines", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`${MONITORS}&wide=1&lang=ja`);
+    await settled(page);
+    await switchOn(page, "ja");
+
+    for (const width of LAPTOPS_BESIDE_THE_SIDE_MENU) {
+      await page.setViewportSize({ width: width, height: 900 });
+      await settled(page);
+
+      const lines: Array<[string, number]> = await linesOfTitles(page);
+
+      expect(
+        lines.map(([title]: [string, number]): string => {
+          return title;
+        }),
+      ).toContain(dashboardWord("ja", "Response Time"));
+
+      for (const [title, count] of lines) {
+        expect(
+          count,
+          `the lines of ${title} in a window of ${width}px`,
+        ).toBeLessThanOrEqual(2);
+      }
+
+      await expectNoSidewaysScroll(page);
+    }
+
+    await page.setViewportSize({
+      width: LAPTOPS_BESIDE_THE_SIDE_MENU[1]!,
+      height: 900,
+    });
+    await settled(page);
+    await screenshot(page, "record-creator-ja-headers");
+  });
 
   test("with room for one more column, the day goes under who created it, whole on its line", async ({
     page,
