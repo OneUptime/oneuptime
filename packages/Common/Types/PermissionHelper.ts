@@ -2916,7 +2916,7 @@ export class PermissionHelper {
 
       {
         permission: Permission.CreateRunner,
-        title: "Create Runbook Agent",
+        title: "Create Runner",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -2924,7 +2924,7 @@ export class PermissionHelper {
       },
       {
         permission: Permission.DeleteRunner,
-        title: "Delete Runbook Agent",
+        title: "Delete Runner",
         isAssignableToTenant: true,
         isAccessControlPermission: true,
         isRolePermission: false,
@@ -2932,7 +2932,7 @@ export class PermissionHelper {
       },
       {
         permission: Permission.EditRunner,
-        title: "Edit Runbook Agent",
+        title: "Edit Runner",
         isAssignableToTenant: true,
         isAccessControlPermission: true,
         isRolePermission: false,
@@ -2940,7 +2940,7 @@ export class PermissionHelper {
       },
       {
         permission: Permission.ReadRunner,
-        title: "Read Runbook Agent",
+        title: "Read Runner",
         isAssignableToTenant: true,
         isAccessControlPermission: true,
         isRolePermission: false,
@@ -2949,7 +2949,7 @@ export class PermissionHelper {
 
       {
         permission: Permission.CreateRunnerOwnerTeam,
-        title: "Create Runbook Agent Team Owner",
+        title: "Create Runner Team Owner",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -2957,7 +2957,7 @@ export class PermissionHelper {
       },
       {
         permission: Permission.DeleteRunnerOwnerTeam,
-        title: "Delete Runbook Agent Team Owner",
+        title: "Delete Runner Team Owner",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -2965,7 +2965,7 @@ export class PermissionHelper {
       },
       {
         permission: Permission.EditRunnerOwnerTeam,
-        title: "Edit Runbook Agent Team Owner",
+        title: "Edit Runner Team Owner",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -2973,7 +2973,7 @@ export class PermissionHelper {
       },
       {
         permission: Permission.ReadRunnerOwnerTeam,
-        title: "Read Runbook Agent Team Owner",
+        title: "Read Runner Team Owner",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -2982,7 +2982,7 @@ export class PermissionHelper {
 
       {
         permission: Permission.CreateRunnerOwnerUser,
-        title: "Create Runbook Agent User Owner",
+        title: "Create Runner User Owner",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -2990,7 +2990,7 @@ export class PermissionHelper {
       },
       {
         permission: Permission.DeleteRunnerOwnerUser,
-        title: "Delete Runbook Agent User Owner",
+        title: "Delete Runner User Owner",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -2998,7 +2998,7 @@ export class PermissionHelper {
       },
       {
         permission: Permission.EditRunnerOwnerUser,
-        title: "Edit Runbook Agent User Owner",
+        title: "Edit Runner User Owner",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -3006,7 +3006,7 @@ export class PermissionHelper {
       },
       {
         permission: Permission.ReadRunnerOwnerUser,
-        title: "Read Runbook Agent User Owner",
+        title: "Read Runner User Owner",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
