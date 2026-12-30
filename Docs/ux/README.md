@@ -241,7 +241,8 @@ The top bar is on every page, so it says only what a person has to know wherever
   That covers what the person scrolled to, moves everything that sticks under the top bar, and is one
   more place to look. The heading itself says the whole name, on as many lines as it needs: cut at one line,
   an incident's name had to be said a second time in the card under it (#22021). Enforced by
-  [RecordNameStaysInSight](../../packages/Common/Tests/App/Dashboard/RecordNameStaysInSight.test.tsx).
+  [RecordNameStaysInSight](../../packages/Common/Tests/App/Dashboard/RecordNameStaysInSight.test.tsx) and
+  [ExceptionPagesSayWhichOne](../../packages/Common/Tests/App/Dashboard/ExceptionPagesSayWhichOne.test.tsx).
 
 ### Finding a page
 
