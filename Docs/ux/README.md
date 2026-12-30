@@ -1042,6 +1042,13 @@ what was further down.
   the quiet empty-value dash. The guard reads every app, and a class held in a const of the same
   file (#9192). Enforced by
   [ReadableTextContrastGuard](../../packages/Common/Tests/UI/ReadableTextContrastGuard.test.ts).
+- **A colour made for a dot is not for words.** A status, a state and a severity have a colour someone
+  picked, made for a dot, a tile or a bar: a new project's yellow is 1.6:1 on a white card and its
+  green 2.6:1. So a list on a dashboard draws the dot in that colour and the name beside it in gray,
+  and a severity as the `Pill` its own page draws. "Degraded" and "Minor Incident" were written in
+  the yellow, 10px small (#22104). A state the product itself names, as a pod's phase, may take the
+  theme's shade for text (`var(--ou-success-text)`), which reads on both themes. Enforced by
+  [DashboardListWidgetStates](../../packages/Common/Tests/App/Dashboard/DashboardListWidgetStates.test.tsx).
 - **Banners are for exceptions the person must act on,** never for the default state. Enforced by
   [NoAlwaysOnInfoBannersGuard](../../packages/App/Tests/Dashboard/NoAlwaysOnInfoBannersGuard.test.ts).
 - **A button that cannot be pressed looks it,** the same way everywhere: faded, with the not-allowed
