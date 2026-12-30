@@ -966,14 +966,18 @@ describe("SloNoticeBanner of a Metric SLO", () => {
       ["checkout_requests_total", null],
     ] as Array<[string, string | null]>) {
       serveMetricSlo(metricName);
-      serveNewestPoint(pointType);
+      const newestPoint: ReturnType<typeof jest.spyOn> =
+        serveNewestPoint(pointType);
 
       const { unmount } = render(<SloNoticeBanner sloId={SLO_ID} />);
 
       expect(
         await screen.findByText("Waiting for its metric"),
       ).toBeInTheDocument();
-      // Let the kind's read commit: it changes nothing.
+      // Let the kind be read, and its read commit: it changes nothing.
+      await waitFor(() => {
+        expect(newestPoint).toHaveBeenCalledTimes(1);
+      });
       await act(async () => {
         await Promise.resolve();
       });
