@@ -3,6 +3,7 @@ import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
 import germanLocale from "../../../../App/FeatureSet/Dashboard/src/Locales/de.json";
+import persianLocale from "../../../../App/FeatureSet/Dashboard/src/Locales/fa.json";
 import {
   getMessageLineWords,
   NO_ANSWER_REASONS,
@@ -15,9 +16,14 @@ import { getOnCallLogNotificationLineWords } from "../../../../App/FeatureSet/Da
 import { readRefusalValues } from "../../../Types/Exception/RefusalWithValues";
 import { OnCallPageChannel } from "../../../Types/OnCallDutyPolicy/OnCallPageChannel";
 import {
+  POP_DIRECTIONAL_ISOLATE,
+  RIGHT_TO_LEFT_ISOLATE,
+} from "../../../Types/ReadingDirection";
+import {
   createTranslator,
   Translator,
 } from "../../../UI/Utils/TranslateTemplate";
+import { getEnglishLeft } from "../../Helpers/EnglishLeft";
 
 /*
  * WHAT THE RUST SERVER WRITES ABOUT A MESSAGE, READ BY THE DASHBOARD (#22215).
@@ -75,6 +81,10 @@ const GERMAN: Translator = createTranslator((text: string) => {
   return (germanLocale as unknown as Record<string, string>)[text];
 }, "de");
 
+const PERSIAN: Translator = createTranslator((text: string) => {
+  return (persianLocale as unknown as Record<string, string>)[text];
+}, "fa");
+
 const ENGLISH: Translator = createTranslator((text: string) => {
   return text;
 }, "en");
@@ -86,12 +96,27 @@ function wordsOf(translator: Translator, statusMessage: string): string | null {
   });
 }
 
+// What a line quotes: an address, what a provider answered.
+const QUOTED: Array<string> = [
+  "ada@example.com",
+  "Invalid 'to' address",
+  "Service temporarily unavailable",
+  // A permission's name, which is English on every page.
+  "Create Call and SMS",
+];
+
 describe("a line about a message is said in the reader's language", () => {
   test.each(ALL_NOTIFICATIONS)("%s", (line: string) => {
+    const words: string | null = wordsOf(GERMAN, line);
+
     expect(wordsOf(ENGLISH, line)).toEqual(expect.any(String));
-    expect(wordsOf(GERMAN, line)).toEqual(expect.any(String));
-    expect(wordsOf(GERMAN, line)).not.toBe(line);
-    expect(wordsOf(GERMAN, line)).not.toBe(wordsOf(ENGLISH, line));
+    expect(words).toEqual(expect.any(String));
+    expect(words).not.toBe(line);
+    expect(words).not.toBe(wordsOf(ENGLISH, line));
+    // Whole: none of the line's English is left in it.
+    expect(
+      getEnglishLeft({ line, words: words || "", quoted: QUOTED }),
+    ).toEqual([]);
   });
 
   // Whole: never half of it in the reader's words.
@@ -166,6 +191,20 @@ describe("what a reader gets for a line", () => {
     ],
   ])("%s", (line: string, words: string) => {
     expect(getMessageLineWords(ENGLISH, line)).toBe(words);
+  });
+
+  test("the reason of a last try reads from the right in Persian", () => {
+    const reason: string = PERSIAN.translateTemplate(
+      "OneUptime could not read its database.",
+    );
+
+    expect(reason).toMatch(/^OneUptime /);
+    expect(
+      getMessageLineWords(
+        PERSIAN,
+        "Not sent yet. OneUptime tries again until the page is answered. Last try: OneUptime could not read its database.",
+      ),
+    ).toContain(`${RIGHT_TO_LEFT_ISOLATE}${reason}${POP_DIRECTIONAL_ISOLATE}`);
   });
 
   test("a last try that has no words is quoted as it was written", () => {

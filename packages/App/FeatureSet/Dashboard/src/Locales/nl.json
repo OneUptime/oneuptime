@@ -70947,6 +70947,7 @@
   "Not sent yet. OneUptime tries again until the page is answered.": "Nog niet verstuurd. OneUptime blijft het proberen tot de oproep is beantwoord.",
   "On-call policy was deleted. Execution did not start.": "Het bereikbaarheidsbeleid is verwijderd. De uitvoering is niet gestart.",
   "OneUptime could not read its database.": "OneUptime kon zijn database niet lezen.",
+  "OneUptime could not read or write its database.": "OneUptime kon niet uit zijn database lezen of erin schrijven.",
   "OneUptime could not read this server's keys for browser push.": "OneUptime kon de sleutels van deze server voor browserpush niet lezen.",
   "OneUptime stopped while this was on its way, so it may not have arrived.": "OneUptime stopte terwijl dit onderweg was, dus mogelijk is het niet aangekomen.",
   "Paging level '{{level}}'.": "Niveau '{{level}}' wordt opgeroepen.",

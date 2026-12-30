@@ -377,6 +377,16 @@ export const LOG_PAGE_OUT_OF_TRIES: PluralTemplate = {
     "OneUptime tried {{count}} times in {{duration}} to send this page's notifications, and every try failed, so it stopped.",
 };
 
+/*
+ * What the last try failed with when the database did not let it through, as
+ * the server writes it (DATABASE_FAILED of policy_runs/retries.rs), and as its
+ * reader gets it. The database's own words stay in the server's log.
+ */
+const DATABASE_FAILED: string = "the database could not be read or written.";
+export const LOG_DATABASE_FAILED: string = translationKey(
+  "OneUptime could not read or write its database.",
+);
+
 // What to do once a run ran out of tries, by the record it pages about.
 export const LOG_RUN_OUT_OF_TRIES_NEXT: Readonly<
   Record<OnCallPolicyRunRecordKind, string>
@@ -1069,7 +1079,11 @@ function getOutOfTriesSentence(
     line.words
       ? translator.translateTemplate(
           LOG_OWN_LINE_SENTENCES.lastTryFailedWith,
-          { error: errorInSentence(line.words) },
+          {
+            error: errorInSentence(
+              line.words === DATABASE_FAILED ? LOG_DATABASE_FAILED : line.words,
+            ),
+          },
           { setsValuesApart: true },
         )
       : "",

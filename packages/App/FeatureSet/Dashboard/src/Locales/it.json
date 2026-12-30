@@ -70947,6 +70947,7 @@
   "Not sent yet. OneUptime tries again until the page is answered.": "Non ancora inviato. OneUptime riprova finché qualcuno non risponde alla chiamata.",
   "On-call policy was deleted. Execution did not start.": "La policy di reperibilità è stata eliminata. L'esecuzione non è stata avviata.",
   "OneUptime could not read its database.": "OneUptime non è riuscito a leggere il proprio database.",
+  "OneUptime could not read or write its database.": "OneUptime non è riuscito a leggere il proprio database o a scrivervi.",
   "OneUptime could not read this server's keys for browser push.": "OneUptime non è riuscito a leggere le chiavi di questo server per le notifiche push del browser.",
   "OneUptime stopped while this was on its way, so it may not have arrived.": "OneUptime si è fermato durante l'invio, quindi potrebbe non essere arrivato.",
   "Paging level '{{level}}'.": "Chiamata del livello «{{level}}» in corso.",

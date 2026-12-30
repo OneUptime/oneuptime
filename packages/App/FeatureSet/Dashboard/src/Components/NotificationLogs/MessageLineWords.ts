@@ -265,6 +265,10 @@ const TRIED: PluralTemplate = {
 // How a line says so of its last try, before its full stop.
 const TRIED_IN_A_LINE: RegExp = / \(tried (\d+) times\)/;
 
+const NAME: RegExp = /^(?!the )[^.:()]+$/i;
+const HTTP_CODE: RegExp = /^\d{3}$/;
+const NUMBER: RegExp = /^\d+$/;
+
 /*
  * What a value of a line of the server's can be. Another one is somebody
  * else's sentence: "Sorry. The number" and "the push service" are no names.
@@ -272,13 +276,13 @@ const TRIED_IN_A_LINE: RegExp = / \(tried (\d+) times\)/;
  */
 const VALUES: Readonly<Record<string, (value: string) => boolean>> = {
   name: (value: string): boolean => {
-    return /^(?!the )[^.:()]+$/i.test(value);
+    return NAME.test(value);
   },
   code: (value: string): boolean => {
-    return /^\d{3}$/.test(value);
+    return HTTP_CODE.test(value);
   },
   number: (value: string): boolean => {
-    return /^\d+$/.test(value);
+    return NUMBER.test(value);
   },
   why: (value: string): boolean => {
     return NO_ANSWER_REASONS.has(value);

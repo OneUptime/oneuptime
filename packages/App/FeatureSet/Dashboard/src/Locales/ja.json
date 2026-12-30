@@ -70947,6 +70947,7 @@
   "Not sent yet. OneUptime tries again until the page is answered.": "まだ送信されていません。OneUptime は、呼び出しに応答があるまで再試行します。",
   "On-call policy was deleted. Execution did not start.": "オンコールポリシーが削除されました。実行は開始されませんでした。",
   "OneUptime could not read its database.": "OneUptime は自身のデータベースを読み取れませんでした。",
+  "OneUptime could not read or write its database.": "OneUptime は自身のデータベースの読み取りまたは書き込みができませんでした。",
   "OneUptime could not read this server's keys for browser push.": "OneUptime は、このサーバーのブラウザープッシュ用の鍵を読み取れませんでした。",
   "OneUptime stopped while this was on its way, so it may not have arrived.": "送信中に OneUptime が停止したため、届いていない可能性があります。",
   "Paging level '{{level}}'.": "レベル「{{level}}」を呼び出しています。",

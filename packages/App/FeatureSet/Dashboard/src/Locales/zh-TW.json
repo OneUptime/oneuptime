@@ -70947,6 +70947,7 @@
   "Not sent yet. OneUptime tries again until the page is answered.": "尚未傳送。在呼叫得到回應之前，OneUptime 會繼續嘗試。",
   "On-call policy was deleted. Execution did not start.": "待命策略已刪除。執行未開始。",
   "OneUptime could not read its database.": "OneUptime 無法讀取其資料庫。",
+  "OneUptime could not read or write its database.": "OneUptime 無法讀取或寫入其資料庫。",
   "OneUptime could not read this server's keys for browser push.": "OneUptime 無法讀取此伺服器用於瀏覽器推播的金鑰。",
   "OneUptime stopped while this was on its way, so it may not have arrived.": "OneUptime 在傳送過程中停止運作，因此這則訊息可能未送達。",
   "Paging level '{{level}}'.": "正在呼叫層級「{{level}}」。",

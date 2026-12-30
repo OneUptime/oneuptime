@@ -70947,6 +70947,7 @@
   "Not sent yet. OneUptime tries again until the page is answered.": "아직 보내지 않았습니다. OneUptime은 호출에 응답할 때까지 다시 시도합니다.",
   "On-call policy was deleted. Execution did not start.": "온콜 정책이 삭제되었습니다. 실행이 시작되지 않았습니다.",
   "OneUptime could not read its database.": "OneUptime이 자체 데이터베이스를 읽을 수 없었습니다.",
+  "OneUptime could not read or write its database.": "OneUptime이 자체 데이터베이스를 읽거나 쓸 수 없었습니다.",
   "OneUptime could not read this server's keys for browser push.": "OneUptime이 이 서버의 브라우저 푸시용 키를 읽을 수 없었습니다.",
   "OneUptime stopped while this was on its way, so it may not have arrived.": "보내는 도중 OneUptime이 중지되어 도착하지 않았을 수 있습니다.",
   "Paging level '{{level}}'.": "'{{level}}' 단계를 호출하는 중입니다.",

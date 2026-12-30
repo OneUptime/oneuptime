@@ -70947,6 +70947,7 @@
   "Not sent yet. OneUptime tries again until the page is answered.": "Ещё не отправлено. OneUptime повторяет попытки, пока на вызов не ответят.",
   "On-call policy was deleted. Execution did not start.": "Политика дежурства была удалена. Выполнение не началось.",
   "OneUptime could not read its database.": "OneUptime не удалось прочитать свою базу данных.",
+  "OneUptime could not read or write its database.": "OneUptime не удалось прочитать свою базу данных или записать в неё.",
   "OneUptime could not read this server's keys for browser push.": "OneUptime не удалось прочитать ключи этого сервера для push-уведомлений в браузере.",
   "OneUptime stopped while this was on its way, so it may not have arrived.": "OneUptime остановился во время отправки, поэтому сообщение могло не дойти.",
   "Paging level '{{level}}'.": "Вызывается уровень «{{level}}».",

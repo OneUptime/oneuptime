@@ -70947,6 +70947,7 @@
   "Not sent yet. OneUptime tries again until the page is answered.": "لم يُرسَل بعد. يعيد OneUptime المحاولة حتى يُجاب على الاستدعاء.",
   "On-call policy was deleted. Execution did not start.": "حُذفت سياسة المناوبة. لم يبدأ التنفيذ.",
   "OneUptime could not read its database.": "تعذّر على OneUptime قراءة قاعدة بياناته.",
+  "OneUptime could not read or write its database.": "تعذّر على OneUptime قراءة قاعدة بياناته أو الكتابة فيها.",
   "OneUptime could not read this server's keys for browser push.": "تعذّر على OneUptime قراءة مفاتيح هذا الخادم الخاصة بالإشعارات الفورية في المتصفح.",
   "OneUptime stopped while this was on its way, so it may not have arrived.": "توقف OneUptime أثناء إرسال هذا، لذا ربما لم يصل.",
   "Paging level '{{level}}'.": "جارٍ استدعاء المستوى «{{level}}».",

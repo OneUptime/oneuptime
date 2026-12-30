@@ -27,14 +27,18 @@ const NO_STATUS_MESSAGE: string = translationKey("No data");
 const LogStatusMessage: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
+  const { statusMessage, channel } = props;
   const translator: Translator = useTranslator();
 
   return (
     <ResultLine
-      statusMessage={props.statusMessage || ""}
+      statusMessage={statusMessage || ""}
       words={
-        props.statusMessage
-          ? getOnCallLogNotificationLineWords(translator, props)
+        statusMessage
+          ? getOnCallLogNotificationLineWords(translator, {
+              statusMessage,
+              channel,
+            })
           : translator.translateTemplate(NO_STATUS_MESSAGE)
       }
       className={ON_CALL_LOG_DIALOG_LINE_CLASS_NAME}
