@@ -782,12 +782,12 @@ function checkDashboardBaseline({
     }
   }
 
-  const baseline = progress.baseline || { keys: 0, untranslated: 0 };
-  const regression =
-    untranslated - baseline.untranslated - (enKeys.length - baseline.keys);
+  // As getBaselineRegression in Dashboard/scripts/i18n/LocaleStatus.ts counts it.
+  const allowedUntranslated = progress.baseline?.untranslated ?? 0;
+  const regression = untranslated - allowedUntranslated;
 
   if (regression > 0) {
-    return `lost ${regression} translation(s) against baseline (untranslated=${untranslated}, baseline=${baseline.untranslated} at ${baseline.keys} keys, current keys=${enKeys.length})`;
+    return `${regression} more untranslated than its baseline allows (${untranslated} of ${enKeys.length} keys, baseline ${allowedUntranslated}): a translation was lost, or a new sentence is still in English`;
   }
   return null;
 }
