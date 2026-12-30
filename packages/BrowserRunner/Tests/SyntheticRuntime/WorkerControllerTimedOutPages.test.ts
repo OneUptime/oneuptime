@@ -11,6 +11,7 @@ import {
 import WorkerController from "../../src/SyntheticRuntime/WorkerController";
 import PlaywrightCapabilityBroker from "../../src/SyntheticRuntime/PlaywrightCapabilityBroker";
 import { SandboxExecutionResult } from "../../src/SyntheticRuntime/RpcProtocol";
+import launchRunnerBrowser from "./Fixtures/RunnerBrowser";
 
 /*
  * A SCRIPT THAT RUNS OUT OF TIME SHOWS WHERE IT STOPPED.
@@ -139,7 +140,7 @@ describe.each([
     let browser: Browser;
 
     beforeAll(async () => {
-      browser = await data.launcher.launch({ headless: true });
+      browser = await launchRunnerBrowser(data.launcher);
     });
 
     afterAll(async () => {
@@ -342,7 +343,7 @@ describe("the screenshot limits when a script runs out of time", () => {
   let browser: Browser;
 
   beforeAll(async () => {
-    browser = await chromium.launch({ headless: true });
+    browser = await launchRunnerBrowser(chromium);
   });
 
   afterAll(async () => {
@@ -412,7 +413,7 @@ describe("a timed-out run whose pages cannot be photographed", () => {
   let browser: Browser;
 
   beforeAll(async () => {
-    browser = await chromium.launch({ headless: true });
+    browser = await launchRunnerBrowser(chromium);
   });
 
   afterAll(async () => {
