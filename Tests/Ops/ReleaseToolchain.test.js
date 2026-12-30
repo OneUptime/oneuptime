@@ -481,6 +481,23 @@ describe("every scan of ours is made with the pinned syft and Grype", () => {
       }),
     ).toEqual([]);
   });
+
+  /*
+   * Without a version, a newer syft writes a newer CycloneDX, which whoever
+   * reads a release's lists with an older tool cannot read. It happened to our
+   * own nightly scan with the agent's (#13141).
+   */
+  test("every list that syft writes is CycloneDX 1.6, named where it is written", () => {
+    const written = spawnSync(
+      "git",
+      ["grep", "-hoE", 'cyclonedx-json[^=" ]*', "--", ".github", "Scripts"],
+      { cwd: REPO_ROOT, encoding: "utf8" },
+    );
+
+    expect([...new Set(written.stdout.trim().split("\n"))]).toEqual([
+      "cyclonedx-json@1.6",
+    ]);
+  });
 });
 
 /* ---------------------------------------------- what is behind, and why */

@@ -1324,13 +1324,13 @@ function checkCommands(group) {
     `docker build${target} -t oneuptime-check:${image} -f ${dockerfile} .`,
     ...(group.key === BUNDLED_OPENSSL
       ? [
-          `syft oneuptime-check:${image} --output cyclonedx-json=${image}.cdx.json`,
+          `syft oneuptime-check:${image} --output cyclonedx-json@1.6=${image}.cdx.json`,
           `node Scripts/Security/AddBundledOpenSsl.js ${image} ${image}.cdx.json`,
           `grype sbom:${image}.cdx.json --only-fixed --fail-on high`,
         ]
       : group.kind === "rust-crate"
         ? [
-            `syft oneuptime-check:${image} --output cyclonedx-json=${image}.cdx.json`,
+            `syft oneuptime-check:${image} --output cyclonedx-json@1.6=${image}.cdx.json`,
             `node Scripts/Security/AddRustCrates.js ${image} ${image}.cdx.json`,
             `grype sbom:${image}.cdx.json --only-fixed --fail-on high`,
           ]
