@@ -233,9 +233,7 @@ async fn custom_channel_payloads_http_and_health_pg() -> TestResult {
     // 2. send_custom_channel: MQTT missing cfg, HTTP missing/bad/SSRF/200/500/refused.
     let policy = local_ssrf_policy();
     let fast_delays = [Duration::from_millis(1), Duration::from_millis(1)];
-    let closed_listener = TcpListener::bind("127.0.0.1:0").await?;
-    let closed_addr = closed_listener.local_addr()?;
-    drop(closed_listener);
+    let closed_addr = ou_runtime::testing::address_of_its_own()?;
     let no_mqtt_cfg = CustomChannelConfig {
         id: None,
         name: "NoMqtt".into(),

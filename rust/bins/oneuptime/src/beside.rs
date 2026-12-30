@@ -97,6 +97,7 @@ pub(crate) async fn open_once_ready(
 mod tests {
     use super::*;
     use axum::routing::get;
+    use ou_runtime::testing::port_of_its_own;
     use ou_runtime::RuntimeState;
     use std::sync::Arc;
     use tokio::time::{timeout, Instant};
@@ -115,21 +116,6 @@ mod tests {
             ("INSTALLED_WITH", "docker-compose"),
             ("SERVER_APP_HOSTNAME", name),
         ])
-    }
-
-    /// A port that nobody has on [`THIS_CONTAINER`], [`FROM_OUTSIDE`] or [`THE_OTHER`].
-    async fn free_port() -> std::io::Result<u16> {
-        loop {
-            let port = TcpListener::bind((THIS_CONTAINER, 0))
-                .await?
-                .local_addr()?
-                .port();
-            let is_free = TcpListener::bind((FROM_OUTSIDE, port)).await.is_ok()
-                && TcpListener::bind((THE_OTHER, port)).await.is_ok();
-            if is_free {
-                return Ok(port);
-            }
-        }
     }
 
     fn opened_from_outside(port: u16) -> Result<AppConfig, ou_config::ConfigError> {
@@ -153,7 +139,7 @@ mod tests {
 
     #[tokio::test]
     async fn another_server_is_one_that_answers_under_the_name_the_ingress_asks() -> TestResult {
-        let port = free_port().await?;
+        let port = port_of_its_own()?;
         assert!(!another_serves(&compose_env(THE_OTHER), port).await);
         let serving = TcpListener::bind((THE_OTHER, port)).await?;
         assert!(another_serves(&compose_env(THE_OTHER), port).await);
@@ -173,7 +159,7 @@ mod tests {
 
     #[tokio::test]
     async fn only_its_own_container_is_answered_until_it_is_ready() -> TestResult {
-        let port = free_port().await?;
+        let port = port_of_its_own()?;
         let config = opened_from_outside(port)?;
         let this_container = TcpListener::bind((THIS_CONTAINER, port)).await?;
         let router = Router::new().route("/status/live", get(|| async { "ok" }));
@@ -201,7 +187,7 @@ mod tests {
     #[tokio::test]
     async fn it_waits_no_longer_when_it_stops_or_cannot_start() -> TestResult {
         for stops_first in [true, false] {
-            let port = free_port().await?;
+            let port = port_of_its_own()?;
             let config = opened_from_outside(port)?;
             let this_container = TcpListener::bind((THIS_CONTAINER, port)).await?;
             let (mounted, routes) = watch::channel::<Option<Router>>(None);
@@ -222,7 +208,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_port_it_cannot_open_is_named() -> TestResult {
-        let port = free_port().await?;
+        let port = port_of_its_own()?;
         let config = opened_from_outside(port)?;
         let this_container = TcpListener::bind((THIS_CONTAINER, port)).await?;
         let _taken = TcpListener::bind((FROM_OUTSIDE, port)).await?;
@@ -247,7 +233,7 @@ mod tests {
 
     #[tokio::test]
     async fn one_that_stops_alone_does_not_stay() -> TestResult {
-        let port = free_port().await?;
+        let port = port_of_its_own()?;
         let stops = refuse_for_a_while(compose_env(THE_OTHER), port);
         assert!(timeout(REFUSES_FOR / 2, stops).await.is_ok());
         Ok(())
@@ -271,7 +257,7 @@ mod tests {
             docs.join("Content/en/introduction/getting-started.md"),
             "# Getting Started\n",
         )?;
-        let port = free_port().await?;
+        let port = port_of_its_own()?;
         let _serving = TcpListener::bind((THE_OTHER, port)).await?;
         let mut env = compose_env(THE_OTHER);
         env.set("HOST", "oneuptime.example.com");

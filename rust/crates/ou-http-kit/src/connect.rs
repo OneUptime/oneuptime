@@ -207,9 +207,7 @@ mod tests {
     /// A caller that gives up soon learns of each address why, before it does.
     #[tokio::test]
     async fn a_caller_is_told_of_each_address_in_time() -> Result<(), TestError> {
-        let closed = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-        let refusing = closed.local_addr()?;
-        drop(closed);
+        let refusing = ou_runtime::testing::address_of_its_own()?;
         let silent = SilentAddress::on(refusing.port()).await?;
         let given_up_at = tokio::time::Instant::now() + Duration::from_secs(1);
         let addresses = [silent.address(), refusing];

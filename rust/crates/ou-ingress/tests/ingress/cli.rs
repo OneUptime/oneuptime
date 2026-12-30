@@ -10,6 +10,7 @@ use ou_db_pg::testing::outcome_over_tls;
 use ou_http_kit::testing::run_again;
 use ou_ingress::cli::{postgres_options, run_until};
 use ou_ingress::Env;
+use ou_runtime::testing::port_of_its_own;
 use ou_testkit::{or_skip, TestPgRole};
 use ou_tls::testing::{postgres_over_tls, Certificate, Speaks, Wanted, NO_USER_IS_LET_IN};
 use serde_json::json;
@@ -18,8 +19,8 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 use crate::support::{
-    certificates_answer, env_of, free_port, json_answer, wait_for_status, with, App, Failure,
-    TestResult, BOUND,
+    certificates_answer, env_of, json_answer, wait_for_status, with, App, Failure, TestResult,
+    BOUND,
 };
 
 /// `oneuptime-ingress` with `args`, running until the stop it returns is sent.
@@ -78,7 +79,7 @@ async fn once_copies_each_set_once_and_exits_78_when_the_app_cannot_be_asked() -
 
 #[tokio::test]
 async fn it_exits_78_at_once_when_oneuptime_secret_is_shipped() -> TestResult {
-    let port = free_port()?.to_string();
+    let port = port_of_its_own()?.to_string();
     let (_stop, running) = start(
         &[],
         env_of(&[("PORT", &port), ("ONEUPTIME_SECRET", "please-change-this")]),
@@ -91,7 +92,7 @@ async fn it_exits_78_at_once_when_oneuptime_secret_is_shipped() -> TestResult {
 async fn it_is_ready_once_both_sets_are_copied_and_a_stop_ends_it_with_0() -> TestResult {
     let app = App::start().await?;
     app.answer_with(certificates_answer(&[], "etag-1"));
-    let port = free_port()?;
+    let port = port_of_its_own()?;
     let (_pid_directory, pid_file) = pid_file()?;
     let (stop, running) = start(
         &[],
@@ -111,7 +112,7 @@ async fn it_is_ready_once_both_sets_are_copied_and_a_stop_ends_it_with_0() -> Te
 
 #[tokio::test]
 async fn a_port_that_is_taken_stops_it_with_1() -> TestResult {
-    let port = free_port()?;
+    let port = port_of_its_own()?;
     let _taken = std::net::TcpListener::bind(("0.0.0.0", port))?;
     let port = port.to_string();
     let app = App::start().await?;
@@ -155,9 +156,9 @@ async fn from_the_database_it_answers_at_once_waits_for_postgresql_and_a_stop_en
 ) -> TestResult {
     let (_pid_directory, pid_file) = pid_file()?;
     // Refused, with settings Node refuses said as warnings.
-    let status_port = free_port()?;
+    let status_port = port_of_its_own()?;
     let env = with(
-        database_env("127.0.0.1", free_port()?, status_port, &pid_file),
+        database_env("127.0.0.1", port_of_its_own()?, status_port, &pid_file),
         &[("DATABASE_SSL_ENABLED", "maybe"), ("PROVISION_SSL", "TRUE")],
     );
     let (stop, running) = start(&["--from-database"], env);
@@ -176,7 +177,7 @@ async fn from_the_database_it_answers_at_once_waits_for_postgresql_and_a_stop_en
     assert_eq!(ended(running).await?, 0);
     // A server that never answers: each try gives up after the timeout.
     let silent = std::net::TcpListener::bind("127.0.0.1:0")?;
-    let status_port = free_port()?;
+    let status_port = port_of_its_own()?;
     let env = with(
         database_env(
             "127.0.0.1",
@@ -201,7 +202,7 @@ async fn from_the_database_it_is_ready_once_each_job_has_copied_and_a_stop_ends_
     let (database, _pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let url = url::Url::parse(database.url())?;
     let (_pid_directory, pid_file) = pid_file()?;
-    let status_port = free_port()?;
+    let status_port = port_of_its_own()?;
     let env = with(
         database_env(
             url.host_str().ok_or("no host")?,
@@ -234,7 +235,7 @@ async fn from_the_database_it_logs_in_with_the_password_its_file_comes_to_hold()
     let (directory, pid_file) = pid_file()?;
     let password_file = directory.path().join("password");
     std::fs::write(&password_file, "the-first-password")?;
-    let status_port = free_port()?;
+    let status_port = port_of_its_own()?;
     let env = with(
         database_env(
             url.host_str().ok_or("no host")?,

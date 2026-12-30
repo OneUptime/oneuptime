@@ -5,11 +5,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use ou_runtime::testing::port_of_its_own;
 use serde_json::json;
 use tokio::time::{sleep, Instant};
 
 use crate::common::calls::{
-    closed_port, inbound_config, ring, Caller, People, Voice, ANSWERS, BUSY, ON_CALL_NUMBER, SECRET,
+    inbound_config, ring, Caller, People, Voice, ANSWERS, BUSY, ON_CALL_NUMBER, SECRET,
 };
 use crate::common::{eventually, HttpRecorder, TestResult};
 use ou_sip_gateway::inbound::SipInboundServer;
@@ -36,7 +37,7 @@ fn soon() -> Patience {
 async fn a_caller_holds_the_line_until_oneuptime_is_back_and_the_first_person_s_phone_rings(
 ) -> TestResult {
     let (people, voice) = (People::on_call().await?, Voice::new("de_DE")?);
-    let port = closed_port().await?;
+    let port = port_of_its_own()?;
     let webhook = format!("http://127.0.0.1:{port}/voice");
     let gateway = SipInboundServer::new(inbound_config(webhook, &people, &voice));
     let (sip_port, _) = gateway.start().await?;
@@ -73,7 +74,7 @@ async fn a_caller_holds_the_line_until_oneuptime_is_back_and_the_first_person_s_
 async fn a_caller_hears_that_they_cannot_be_put_through_and_oneuptime_hears_of_it_once_it_is_back(
 ) -> TestResult {
     let (people, voice) = (People::on_call().await?, Voice::new("en_US")?);
-    let port = closed_port().await?;
+    let port = port_of_its_own()?;
     let webhook = format!("http://127.0.0.1:{port}/voice");
     let config = inbound_config(webhook, &people, &voice);
     let gateway = Arc::new(SipInboundServer::with_patience(config, soon()));
@@ -217,7 +218,7 @@ async fn a_refusal_is_not_asked_for_again_and_the_caller_hears_that_they_cannot_
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_caller_who_gives_up_while_oneuptime_is_away_is_reported() -> TestResult {
     let (people, voice) = (People::on_call().await?, Voice::new("en_US")?);
-    let port = closed_port().await?;
+    let port = port_of_its_own()?;
     let webhook = format!("http://127.0.0.1:{port}/voice");
     let patience = Patience {
         asks_for: Duration::from_secs(60),

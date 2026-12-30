@@ -344,11 +344,8 @@ async fn serve(
 }
 
 /// A port nothing listens on.
-async fn closed_port() -> Result<u16, std::io::Error> {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-    let port = listener.local_addr()?.port();
-    drop(listener);
-    Ok(port)
+fn closed_port() -> Result<u16, std::io::Error> {
+    ou_runtime::testing::port_of_its_own()
 }
 
 /// A file holding `pem`, gone when the test drops it.
@@ -498,7 +495,7 @@ async fn a_server_is_read_as_a_browser_reads_it() -> TestResult {
 #[tokio::test]
 async fn a_server_that_cannot_be_opened_could_not_be_checked_which_is_no_failure() -> TestResult {
     let now = Utc::now();
-    let port = closed_port().await?;
+    let port = closed_port()?;
     let target = ServedCertificateTarget {
         hostname: "127.0.0.1".to_string(),
         port,
@@ -1595,7 +1592,7 @@ async fn without_postgresql_hosts_certificate_is_not_read_and_the_served_one_sti
     let pool = sqlx::postgres::PgPoolOptions::new()
         .acquire_timeout(StdDuration::from_secs(2))
         .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/none")?;
-    let port = closed_port().await?;
+    let port = closed_port()?;
     let report = PgInstallationHealthFindings::new(pool)
         .with_tls_certificates(https_at(port, None))
         .evaluate_detailed()

@@ -1422,14 +1422,7 @@ mod tests {
         let _ = accept_task.await;
 
         // 2. Direct plain TCP refused on closed port
-        let closed_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .map_err(|e| e.to_string())?;
-        let closed_port = closed_listener
-            .local_addr()
-            .map_err(|e| e.to_string())?
-            .port();
-        drop(closed_listener);
+        let closed_port = ou_runtime::testing::port_of_its_own().map_err(|e| e.to_string())?;
         let refused_res = check_host(
             &NetworkCheckTarget {
                 port: closed_port,

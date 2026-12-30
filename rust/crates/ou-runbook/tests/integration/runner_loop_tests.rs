@@ -15,6 +15,7 @@ use ou_runbook::{
     RunnerRuntime,
 };
 use ou_runtime::own_telemetry::OwnTelemetryCollector;
+use ou_runtime::testing::port_of_its_own;
 use ou_runtime::{init_tracing_with_collector, LogOutput, LogStream};
 use ou_security::GLOBAL_AI_AGENT_GONE_MESSAGE;
 use ou_testkit::CapturedLog;
@@ -33,15 +34,6 @@ use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 type Responder = Arc<dyn Fn(&str, usize) -> (StatusCode, Value) + Send + Sync>;
-
-/// A port nothing listens on now, for a Runner's own server (`PORT`): Node's
-/// Runner reads `PORT=0` as no port and keeps its default, 3875.
-fn free_port() -> Result<String, Box<dyn std::error::Error>> {
-    Ok(std::net::TcpListener::bind("0.0.0.0:0")?
-        .local_addr()?
-        .port()
-        .to_string())
-}
 
 /// Every request the stand-in saw: its path and JSON body.
 #[derive(Clone, Debug, Default)]
@@ -94,7 +86,7 @@ fn runner_env(
     env.set("ONEUPTIME_URL", base);
     env.set("ONEUPTIME_RUNNER_ID", Uuid::new_v4().to_string());
     env.set("ONEUPTIME_RUNNER_KEY", "runner-key-for-loop-tests");
-    env.set("PORT", free_port()?);
+    env.set("PORT", port_of_its_own()?.to_string());
     env.set("ONEUPTIME_RUNNER_POLL_INTERVAL_MS", "1000");
     env.set("ONEUPTIME_RUNNER_JOB_HEARTBEAT_INTERVAL_MS", "1000");
     env.set("TMPDIR", temp.path().display().to_string());
@@ -473,7 +465,7 @@ async fn connect_to_metrics(port: u16) -> Result<TcpStream, Box<dyn std::error::
 async fn a_connection_left_open_on_the_metrics_port_does_not_hold_the_runner_stop() -> TestResult {
     // The metrics server listens on every address, so anyone who reaches the
     // port can open a connection and send half a request.
-    let port = TcpListener::bind("0.0.0.0:0").await?.local_addr()?.port();
+    let port = port_of_its_own()?;
     let (env, _temp) = runner_env(
         "http://127.0.0.1:9",
         &[
@@ -528,7 +520,7 @@ async fn a_runner_is_ready_once_oneuptime_answers_its_heartbeat() -> TestResult 
         ),
         (true, (200, json!({"status": "ok"}))),
     ] {
-        let port = TcpListener::bind("0.0.0.0:0").await?.local_addr()?.port();
+        let port = port_of_its_own()?;
         let (calls, base) = stand_in(Arc::new(move |_: &str, _: usize| {
             if answers {
                 (StatusCode::OK, granting(false, false))

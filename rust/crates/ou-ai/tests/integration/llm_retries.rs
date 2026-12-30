@@ -397,10 +397,8 @@ async fn no_try_starts_after_the_deadline() -> TestResult {
 
 #[tokio::test]
 async fn no_answer_at_all_is_tried_again() -> TestResult {
-    // Nothing listens on this port any more: every try is refused.
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let port = listener.local_addr()?.port();
-    drop(listener);
+    // Nothing listens on this port: every try is refused.
+    let port = ou_runtime::testing::port_of_its_own()?;
     let clock = TestClock::new(0.0);
     let failed = client(clock.clone())
         .complete(&request(port, Some(3)))

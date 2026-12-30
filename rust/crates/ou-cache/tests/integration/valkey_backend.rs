@@ -463,9 +463,7 @@ async fn connect_reports_a_backend_error_for_a_bad_url_or_an_unreachable_server(
         ValkeyCacheBackend::connect("not-a-redis-url").await,
         Err(CacheError::Backend(_))
     ));
-    let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let port = closed.local_addr()?.port();
-    drop(closed);
+    let port = ou_runtime::testing::port_of_its_own()?;
     let unreachable = timeout(
         Duration::from_secs(10),
         ValkeyCacheBackend::connect(&format!("redis://127.0.0.1:{port}")),

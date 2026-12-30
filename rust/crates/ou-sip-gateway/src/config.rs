@@ -459,16 +459,10 @@ mod tests {
     #[tokio::test]
     async fn run_until_starts_and_cleanly_shuts_down_control_inbound_and_registrar(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        // Bind and drop ephemeral listeners for control API, inbound SIP, and closed PBX.
-        let closed_pbx = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let pbx_port = closed_pbx.local_addr()?.port().to_string();
-        drop(closed_pbx);
-        let control_probe = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let control_port_str = control_probe.local_addr()?.port().to_string();
-        drop(control_probe);
-        let sip_probe = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let sip_listen_port_str = sip_probe.local_addr()?.port().to_string();
-        drop(sip_probe);
+        // Ports for the control API and for inbound SIP, and one where no PBX listens.
+        let pbx_port = ou_runtime::testing::port_of_its_own()?.to_string();
+        let control_port_str = ou_runtime::testing::port_of_its_own()?.to_string();
+        let sip_listen_port_str = ou_runtime::testing::port_of_its_own()?.to_string();
 
         let cfg = env(&[
             ("PORT", &control_port_str),

@@ -562,9 +562,8 @@ async fn an_older_server_is_told_why_a_message_did_not_go_out() -> TestResult {
     let mut w = ou_testkit::or_skip!(OnCallWorld::new().await?);
     let outside = Outside::of(&mut w).await?;
     let page = Page::of_bob(&w).await?;
-    let nobody = TcpListener::bind("127.0.0.1:0").await?;
-    let nobody_is_at = format!("http://{}/hooks", nobody.local_addr()?);
-    drop(nobody);
+    let nobody = ou_runtime::testing::address_of_its_own()?;
+    let nobody_is_at = format!("http://{nobody}/hooks");
     let a_webhook = |url: &str| json!({ "url": url, "eventType": "created", "payload": {} });
     let hooks = format!("{}/hooks", outside.address);
     let blocked = json!({ "ok": false, "description": "Forbidden: bot was blocked by the user" });

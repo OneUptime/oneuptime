@@ -356,7 +356,7 @@ mod tests {
     #[tokio::test]
     async fn an_endpoint_that_stays_away_is_given_up() -> TestResult {
         let endpoint = Endpoint::answering(|_, _| answered(503)).await?;
-        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let closed = ou_runtime::testing::address_of_its_own()?;
         let policy = allowing_this_machine();
         let post = |url: String| {
             let policy = &policy;

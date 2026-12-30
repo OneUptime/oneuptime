@@ -2519,7 +2519,7 @@ mod tests {
 
     /// An online check that finds the probe offline: its one site refuses connections.
     fn offline() -> std::io::Result<OnlineCheck> {
-        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let closed = ou_runtime::testing::address_of_its_own()?;
         Ok(OnlineCheck::asking(vec![format!("http://{closed}/")]))
     }
 
@@ -2573,7 +2573,7 @@ mod tests {
     #[tokio::test]
     async fn an_unreachable_page_is_not_reported_by_a_probe_that_is_offline(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let closed = ou_runtime::testing::address_of_its_own()?;
         let (mut cfg, _) = counted_page("/", Duration::ZERO).await?;
         cfg.url = format!("http://{closed}/");
         assert!(check_external_status_page(&cfg, 0, Some(&offline()?))
@@ -2689,7 +2689,7 @@ mod tests {
     #[tokio::test]
     async fn a_check_that_failed_names_no_provider() -> Result<(), Box<dyn std::error::Error>> {
         let (cfg, _) = counted_page("/", Duration::ZERO).await?;
-        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let closed = ou_runtime::testing::address_of_its_own()?;
         for provider in [
             AUTO,
             ExternalStatusPageProviderType::IncidentIo,

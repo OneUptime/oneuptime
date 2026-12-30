@@ -87,11 +87,8 @@ async fn http_server(how: Answer) -> Result<(u16, Server), std::io::Error> {
 }
 
 /// A port nothing listens on, on 127.0.0.1 and on ::1.
-async fn closed_port() -> Result<u16, std::io::Error> {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-    let port = listener.local_addr()?.port();
-    drop(listener);
-    Ok(port)
+fn closed_port() -> Result<u16, std::io::Error> {
+    ou_runtime::testing::port_of_its_own()
 }
 
 /// A policy letting a request reach `HOST`, and the loopback addresses by
@@ -149,7 +146,7 @@ async fn failure(url: &str, ips: Vec<IpAddr>) -> Result<PinnedRequestError, Stri
 
 #[tokio::test]
 async fn a_refused_connection_names_each_address_as_node_dials_them() -> TestResult {
-    let port = closed_port().await?;
+    let port = closed_port()?;
     let v6 = IpAddr::V6(Ipv6Addr::LOCALHOST);
     let second = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
     for (url, ips, expected) in [
@@ -199,7 +196,7 @@ async fn a_refused_connection_names_each_address_as_node_dials_them() -> TestRes
 /// dials in Node's order, and its refused connection has Node's words too.
 #[tokio::test]
 async fn a_callers_own_client_dials_in_node_s_order_and_is_refused_in_node_s_words() -> TestResult {
-    let port = closed_port().await?;
+    let port = closed_port()?;
     let v6 = IpAddr::V6(Ipv6Addr::LOCALHOST);
     let second = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
     assert_eq!(
@@ -239,7 +236,7 @@ async fn code_of(client: &reqwest::Client, url: &str) -> Result<Option<String>, 
 
 #[tokio::test]
 async fn a_callers_own_client_s_failures_have_node_s_codes() -> TestResult {
-    let closed = closed_port().await?;
+    let closed = closed_port()?;
     let (closing, _closing) = http_server(Answer::Bytes(b"")).await?;
     let (resetting, _resetting) = http_server(Answer::BytesThenReset(b"")).await?;
     let self_signed = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()])?;
@@ -600,7 +597,7 @@ async fn answers_that_share_a_budget_are_counted_together() -> TestResult {
 
 #[tokio::test]
 async fn the_older_senders_say_why_in_the_same_words() -> TestResult {
-    let port = closed_port().await?;
+    let port = closed_port()?;
     let (cutting, _cutting) = http_server(Answer::Bytes(
         b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\nabc",
     ))
@@ -669,7 +666,7 @@ async fn the_older_senders_say_why_in_the_same_words() -> TestResult {
 /// The address may hold a token, and whoever sends the request logs why it failed (#17626).
 #[tokio::test]
 async fn a_failure_never_names_the_address_it_was_sent_to() -> TestResult {
-    let closed = closed_port().await?;
+    let closed = closed_port()?;
     let (cutting, _cutting) = http_server(Answer::Bytes(
         b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\nabc",
     ))

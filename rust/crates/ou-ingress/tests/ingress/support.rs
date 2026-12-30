@@ -1007,13 +1007,6 @@ impl Made {
     }
 }
 
-/// A free port on this host, for a server the test starts.
-pub fn free_port() -> Result<u16, Failure> {
-    Ok(std::net::TcpListener::bind("127.0.0.1:0")?
-        .local_addr()?
-        .port())
-}
-
 /// What a status route answers: its status and its JSON body, or `None`
 /// while nothing answers.
 pub async fn status_of(port: u16, route: &str) -> Option<(u16, Value)> {

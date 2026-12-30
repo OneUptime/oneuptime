@@ -34,6 +34,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
+use ou_runtime::testing::port_of_its_own;
 use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, KeyPair};
 use serde_json::{json, Value};
 use tokio::process::{Child, Command};
@@ -102,18 +103,6 @@ fn install() -> Result<Option<Install>, TestError> {
             var("OU_TEST_ASTERISK_DATA").unwrap_or_else(|| "/usr/share/asterisk".to_string()),
         ),
     }))
-}
-
-/// A port free for both UDP and TCP on loopback.
-fn free_port() -> Result<u16, TestError> {
-    for _ in 0..100 {
-        let tcp = std::net::TcpListener::bind("127.0.0.1:0")?;
-        let port = tcp.local_addr()?.port();
-        if std::net::UdpSocket::bind(("127.0.0.1", port)).is_ok() {
-            return Ok(port);
-        }
-    }
-    Err("no port is free for both UDP and TCP".into())
 }
 
 /// A certificate authority of the test's own, and the certificate it signed
@@ -199,9 +188,9 @@ impl Asterisk {
         }
         let at = |sub: &str| dir.path().join(sub).display().to_string();
         let etc = dir.path().join("etc");
-        let (udp, tls) = (free_port()?, free_port()?);
-        // Even ports below the kernel's ephemeral ones, a range per test.
-        let rtp_start = 20_000 + 2 * (std::process::id() % 5_000);
+        let (udp, tls) = (port_of_its_own()?, port_of_its_own()?);
+        // Even ports below those of `port_of_its_own`, a range per test.
+        let rtp_start = 10_400 + 2 * (std::process::id() % 4_700);
 
         std::fs::write(
             etc.join("asterisk.conf"),
@@ -777,7 +766,7 @@ async fn an_inbound_call_from_asterisk_reaches_the_policy_and_is_bridged_to_the_
         .to_string()
     });
 
-    let inbound_port = free_port()?;
+    let inbound_port = port_of_its_own()?;
     let asterisk = Asterisk::start(&install, &pki()?, Some(inbound_port)).await?;
     let inbound = inbound(&hooks, &asterisk, inbound_port, PBX_USER);
     inbound.start().await?;
@@ -925,7 +914,7 @@ async fn a_conversation_asterisk_connects_directly_goes_on_for_longer_than_40_se
         }
         .to_string()
     });
-    let port = free_port()?;
+    let port = port_of_its_own()?;
     let asterisk = Asterisk::start(&install, &pki()?, Some(port)).await?;
     let gateway = inbound(&hooks, &asterisk, port, DIRECT_USER);
     gateway.start().await?;

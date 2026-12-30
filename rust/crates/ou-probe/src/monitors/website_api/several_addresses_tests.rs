@@ -56,9 +56,7 @@ async fn a_site_is_online_when_one_of_its_addresses_answers() -> TestResult {
 /// Whoever reads why a site is offline learns of each address what it said.
 #[tokio::test]
 async fn an_offline_site_s_addresses_are_all_named() -> TestResult {
-    let closed = TcpListener::bind(("127.0.0.1", 0)).await?;
-    let refusing = closed.local_addr()?;
-    drop(closed);
+    let refusing = ou_runtime::testing::address_of_its_own()?;
     let silent = SilentAddress::on(refusing.port()).await?;
     let addresses = [silent.address(), refusing];
     let timeout = Duration::from_millis(1500);

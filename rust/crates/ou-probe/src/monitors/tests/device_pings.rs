@@ -199,7 +199,7 @@ async fn a_probe_without_fping_or_without_pings_starts_none() -> TestResult {
     // It connects to a port of each device, which refuses that here and so is there.
     let dir = programs(true)?;
     let program = PingProgram::in_dir(dir.path(), Duration::from_secs(5));
-    let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+    let closed = ou_runtime::testing::address_of_its_own()?;
     let icmp = IcmpCapability::looking_at(Vec::new()).with_fallback_port(closed.port());
     let online_check = OnlineCheck::new(false, true, SsrfPolicy::default());
     icmp.decide_at_start(&online_check).await;

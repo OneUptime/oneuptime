@@ -1976,9 +1976,7 @@ mod tests {
     async fn each_check_is_counted_by_its_outcome_and_a_monitor_without_steps_as_no_step(
     ) -> TestResult {
         let exec = executor()?;
-        let closed = std::net::TcpListener::bind("127.0.0.1:0")?
-            .local_addr()?
-            .port();
+        let closed = ou_runtime::testing::port_of_its_own()?;
         let offline = json!({
             "_id": "mon-port",
             "monitorType": "Port",
@@ -2357,14 +2355,14 @@ mod tests {
 
     /// An online check whose rounds all fail: its site, and port 80 of it, refuse.
     fn offline_check() -> std::io::Result<OnlineCheck> {
-        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let closed = ou_runtime::testing::address_of_its_own()?;
         Ok(OnlineCheck::asking(vec![format!("http://{closed}/")])
             .connecting(vec![("127.0.0.1".to_string(), closed.port())]))
     }
 
     #[tokio::test]
     async fn a_port_step_without_time_left_for_a_trace_says_so() -> TestResult {
-        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let closed = ou_runtime::testing::address_of_its_own()?;
         let step = json!({
             "monitorDestination": { "_type": "IP", "value": "127.0.0.1" },
             "monitorDestinationPort": { "_type": "Port", "value": closed.port() }
@@ -2411,7 +2409,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_probe_that_cannot_connect_anywhere_reports_no_port_result() -> TestResult {
-        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let closed = ou_runtime::testing::address_of_its_own()?;
         let step = json!({
             "monitorDestination": { "_type": "IP", "value": "127.0.0.1" },
             "monitorDestinationPort": { "_type": "Port", "value": closed.port() }
@@ -2493,7 +2491,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_probe_that_is_offline_reports_no_website_or_api_result() -> TestResult {
-        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let closed = ou_runtime::testing::address_of_its_own()?;
         let step = json!({ "monitorDestination": format!("http://{closed}/") });
         let exec = executor()?.with_online_check(offline_check()?);
         for monitor_type in ["Website", "API"] {
@@ -2655,8 +2653,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_ping_step_of_a_probe_that_cannot_ping_connects_to_port_80() -> TestResult {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let port = listener.local_addr()?.port();
+        let port = ou_runtime::testing::port_of_its_own()?;
+        let listener = TcpListener::bind(("127.0.0.1", port)).await?;
         let icmp = IcmpCapability::looking_at(Vec::new()).with_fallback_port(port);
         // A self-hosted probe reaches the sites it needs, so it falls back.
         icmp.decide_at_start(&OnlineCheck::new(false, true, SsrfPolicy::default()))
@@ -2953,7 +2951,7 @@ mod tests {
 
     #[tokio::test]
     async fn ssl_step_tries_an_unreachable_server_again_a_second_later() -> TestResult {
-        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let closed = ou_runtime::testing::address_of_its_own()?;
         let started = std::time::Instant::now();
         let res = run_step(
             &executor()?,
@@ -3183,7 +3181,7 @@ mod tests {
     async fn a_self_hosted_probe_that_lost_the_internet_holds_scheduled_failures_of_public_addresses(
     ) -> TestResult {
         let server = FakeDns::start(answer_nxdomain).await?;
-        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let closed = ou_runtime::testing::address_of_its_own()?;
         let public = FakeResolver::answering(&[[1, 1, 1, 1].into()]);
         let online_check =
             OnlineCheck::self_hosted_asking(vec![format!("http://{closed}/")], public);
@@ -3258,7 +3256,7 @@ mod tests {
     #[tokio::test]
     async fn a_probe_without_its_internet_access_holds_the_failed_scripts_of_public_addresses(
     ) -> TestResult {
-        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let closed = ou_runtime::testing::address_of_its_own()?;
         let sites = vec![format!("http://{closed}/")];
         let public = FakeResolver::answering(&[[1, 1, 1, 1].into()]);
         let self_hosted = OnlineCheck::self_hosted_asking(sites.clone(), public);
@@ -3297,7 +3295,7 @@ mod tests {
     #[tokio::test]
     async fn a_probe_that_is_offline_reports_no_dns_result() -> TestResult {
         let server = FakeDns::start(answer_nxdomain).await?;
-        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let closed = ou_runtime::testing::address_of_its_own()?;
         let exec = executor()?
             .with_host_resolver(FakeResolver::failing("no such host"))
             .with_online_check(OnlineCheck::asking(vec![format!("http://{closed}/")]));
@@ -3531,7 +3529,7 @@ mod tests {
 
         // A registry that says the domain is not registered has shown the network works: the
         // failure is reported however the probe's online check would answer.
-        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let closed = ou_runtime::testing::address_of_its_own()?;
         let exec = exec.with_online_check(OnlineCheck::asking(vec![format!("http://{closed}/")]));
         let missing = run_step(
             &exec,
@@ -3630,7 +3628,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_probe_that_is_offline_reports_no_domain_result() -> TestResult {
-        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let closed = ou_runtime::testing::address_of_its_own()?;
         let exec = executor()?
             .with_rdap_base_url(format!("http://{closed}/domain/"))
             .with_online_check(OnlineCheck::asking(vec![format!("http://{closed}/")]));
@@ -3910,7 +3908,7 @@ mod tests {
     #[tokio::test]
     async fn a_probe_that_is_offline_reports_no_sql_query_result() -> TestResult {
         // Neither the database nor the one reference site can be reached.
-        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let closed = ou_runtime::testing::address_of_its_own()?;
         let exec =
             executor()?.with_online_check(OnlineCheck::asking(vec![format!("http://{closed}/")]));
         let monitor = json!({
@@ -3995,7 +3993,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_database_step_is_tried_as_often_as_the_step_says() -> TestResult {
-        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let closed = ou_runtime::testing::address_of_its_own()?;
         let res = run_step(&executor()?, "Database", database_step(closed, 1)).await?;
         let cause = format!("connect ECONNREFUSED ***:{}", closed.port());
         assert_eq!(res.is_online, Some(false));
@@ -4015,7 +4013,7 @@ mod tests {
     #[tokio::test]
     async fn a_probe_that_is_offline_reports_no_database_result() -> TestResult {
         // Neither the database nor the one reference site can be reached.
-        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let closed = ou_runtime::testing::address_of_its_own()?;
         let exec =
             executor()?.with_online_check(OnlineCheck::asking(vec![format!("http://{closed}/")]));
         let monitor = json!({
@@ -4519,7 +4517,7 @@ mod tests {
             "#!/bin/sh\necho 'traceroute to 127.0.0.1 (127.0.0.1), 15 hops max'\necho ' 1  127.0.0.1  0.5 ms'\n",
         )?;
         fake_ping(dir.path(), "ping", PING_UNANSWERED, 1)?;
-        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let closed = ou_runtime::testing::address_of_its_own()?;
         let silent_ntp = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
         let ntp_port = silent_ntp.local_addr()?.port();
 
@@ -5141,9 +5139,7 @@ mod tests {
             ),
         )?;
         fake_ping(dir.path(), "ping", PING_UNANSWERED, 1)?;
-        let closed_port = std::net::TcpListener::bind("127.0.0.2:0")?
-            .local_addr()?
-            .port();
+        let closed_port = ou_runtime::testing::port_of_its_own()?;
         let silent_ntp = UdpSocket::bind("127.0.0.2:0").await?;
         let ntp_port = silent_ntp.local_addr()?.port();
 

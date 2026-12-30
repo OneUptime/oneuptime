@@ -865,9 +865,7 @@ mod tests {
         assert_eq!(bad_att.error.as_deref(), Some(INVALID_HEARTBEAT_URL_ERROR));
 
         // 2. Unreachable ClickHouse holds back heartbeat cleanly.
-        let dead_ch_listener = TcpListener::bind("127.0.0.1:0").await?;
-        let dead_ch_addr = dead_ch_listener.local_addr()?;
-        drop(dead_ch_listener);
+        let dead_ch_addr = ou_runtime::testing::address_of_its_own()?;
 
         let app = Router::new().route(
             "/hb/fail",

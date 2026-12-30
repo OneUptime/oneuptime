@@ -1636,9 +1636,7 @@ async fn r3_t2_17_call_and_sms_gateway_test_returns_response_status_code() -> Te
     assert!(ok_body.get("statusCode").is_none());
 
     // 2. Unreachable closed local port -> transport error, responseStatusCode MUST be null.
-    let closed_listener = TcpListener::bind("127.0.0.1:0").await?;
-    let closed_addr = closed_listener.local_addr()?;
-    drop(closed_listener);
+    let closed_addr = ou_runtime::testing::address_of_its_own()?;
     let (st, err_body) = send_http(
         &app,
         Method::POST,

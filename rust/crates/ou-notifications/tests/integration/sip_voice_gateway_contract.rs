@@ -360,9 +360,7 @@ async fn live_pg_a_call_through_the_rust_gateway_is_answered_and_its_keypad_1_ac
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn live_pg_a_call_whose_pbx_cannot_be_reached_is_reported_failed_to_the_app() -> TestResult {
     // Nothing listens on the PBX's port.
-    let closed = std::net::TcpListener::bind("127.0.0.1:0")?
-        .local_addr()?
-        .port();
+    let closed = ou_runtime::testing::port_of_its_own()?;
     let speaks = GatewayServerConfig {
         tts_engine: TtsPreference::Only(TtsBackendKind::Synthetic),
         ..GatewayServerConfig::default()
@@ -946,7 +944,7 @@ async fn live_pg_a_call_the_app_was_away_for_is_in_its_log_once_it_is_back() -> 
     ];
     let policy_phone = seed_incoming_call_policy(&pool, project, responders).await?;
     // Nobody listens there until the app starts.
-    let address = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
+    let address = ou_runtime::testing::address_of_its_own()?;
     let app_url = format!("http://{address}");
     let (pbx_port, dialed) = responders_pbx("+14155550101").await?;
     let patience = Patience {

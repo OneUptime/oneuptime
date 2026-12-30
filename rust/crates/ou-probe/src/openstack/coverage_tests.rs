@@ -2418,9 +2418,7 @@ async fn transport_keystone_helpers_access_and_split_cover_all_edge_cases() -> T
     ));
     assert!(resolve_openstack_url("https://10.1.2.3:5000").await.is_ok());
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let closed_port = listener.local_addr()?.port();
-    drop(listener);
+    let closed_port = ou_runtime::testing::port_of_its_own()?;
     let live_tx = LiveOpenStackTransport::new(
         vec![],
         Arc::new(|_| Box::pin(async { Ok(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]) })),

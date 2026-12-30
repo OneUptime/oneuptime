@@ -205,13 +205,7 @@ async fn the_runner_reaches_a_oneuptime_whose_certificate_the_extra_ca_signed() 
         env.set("ONEUPTIME_URL", format!("https://127.0.0.1:{port}"));
         env.set("ONEUPTIME_RUNNER_ID", Uuid::new_v4().to_string());
         env.set("ONEUPTIME_RUNNER_KEY", "runner-key-for-trust-tests");
-        env.set(
-            "PORT",
-            std::net::TcpListener::bind("0.0.0.0:0")?
-                .local_addr()?
-                .port()
-                .to_string(),
-        );
+        env.set("PORT", ou_runtime::testing::port_of_its_own()?.to_string());
         env.set("TMPDIR", temp.path().display().to_string());
         let runtime = RunnerRuntime::from_config(RunnerConfig::from_env(&env)?)?;
         let (stop, stopped) = watch::channel(false);

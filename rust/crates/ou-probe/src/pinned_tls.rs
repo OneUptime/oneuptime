@@ -1408,9 +1408,7 @@ mod tests {
         server_task.await?;
 
         // Closed port returns ConnectionRefused.
-        let closed_listener = TcpListener::bind("127.0.0.1:0").await?;
-        let dead_port = closed_listener.local_addr()?.port();
-        drop(closed_listener);
+        let dead_port = ou_runtime::testing::port_of_its_own()?;
         let dead_client = PinnedHttpClient::new(PinnedHttpConfig {
             host: "127.0.0.1".to_string(),
             port: dead_port,

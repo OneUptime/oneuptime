@@ -101,10 +101,8 @@ impl WalHandoff for ToReplicas {
 }
 
 /// A ClickHouse that does not answer: nothing listens at its address.
-async fn away() -> TestResult<ClickHouseClient> {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let address = listener.local_addr()?;
-    drop(listener);
+fn away() -> TestResult<ClickHouseClient> {
+    let address = ou_runtime::testing::address_of_its_own()?;
     Ok(ClickHouseClient::new(ClickHouseConfig::new(format!(
         "http://{address}"
     )))?)
@@ -137,7 +135,7 @@ async fn held(log: &WalBatchWriter) -> TestResult<Vec<String>> {
 /// Stops the pod `log` is of, as Kubernetes stops it, while ClickHouse is away.
 async fn stop(log: &Arc<WalBatchWriter>) -> TestResult {
     let (stop, stopping) = tokio::sync::watch::channel(false);
-    let flusher = log.spawn_background_flusher(away().await?, stopping);
+    let flusher = log.spawn_background_flusher(away()?, stopping);
     stop.send(true)?;
     flusher.await?;
     Ok(())

@@ -359,7 +359,7 @@ fn an_answer_says_whether_the_results_may_go_again() {
 async fn transport_unreachable_drops_offline_checks_but_keeps_online_and_restart_503() -> TestResult
 {
     // 1. Transport-unreachable OneUptime (closed port): failed checks are dropped, online kept.
-    let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+    let closed = ou_runtime::testing::address_of_its_own()?;
     let client = probe_client(&format!("http://{closed}"))?;
     let batcher = ProbeResponseBatcher::new(
         client,

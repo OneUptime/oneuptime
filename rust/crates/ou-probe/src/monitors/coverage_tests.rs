@@ -149,7 +149,7 @@ async fn monitors_mod_covers_device_ping_icmp_fallback_and_status_code_range_par
     assert!(ok_r_dns.resolved_address.is_some());
 
     // A device that refuses the connection is there (#17751), one that is silent may not be.
-    let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+    let closed = ou_runtime::testing::address_of_its_own()?;
     let (silent, _queued) = saturated_listener().await?;
     for (port, is_there) in [(closed.port(), true), (silent.local_addr()?.port(), false)] {
         executor.icmp = IcmpCapability::looking_at(Vec::new()).with_fallback_port(port);
@@ -1128,9 +1128,7 @@ async fn ssl_dnssec_and_snmp_suppress_failures_when_probe_offline_but_report_ssr
     )?;
 
     // Closed local port for deterministic fast failure.
-    let closed_tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let closed_port = closed_tcp.local_addr()?.port();
-    drop(closed_tcp);
+    let closed_port = ou_runtime::testing::port_of_its_own()?;
 
     let offline = OnlineCheck::asking(Vec::new()).connecting(Vec::new());
     let mut exec = MonitorExecutor::from_config(&cfg)

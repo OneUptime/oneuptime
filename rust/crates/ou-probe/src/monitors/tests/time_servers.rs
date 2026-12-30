@@ -116,10 +116,8 @@ async fn a_check_that_fails_says_why_in_the_dashboards_words() -> TestResult {
     const NAME: &str = "time.example.com";
     let lists = FailureSentences::read()?;
     let silent = time_server(|_| Vec::new()).await?;
-    // Nobody listens on the port of a socket that is closed again.
-    let closed = std::net::UdpSocket::bind("127.0.0.1:0")?
-        .local_addr()?
-        .port();
+    // Nobody listens on this port.
+    let closed = ou_runtime::testing::port_of_its_own()?;
     let second = || ("seconds", "1 second".to_string());
     let check = |resolver, port: u16, cause, values, meaning| FailedCheck {
         resolver,

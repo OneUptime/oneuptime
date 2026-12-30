@@ -1223,6 +1223,7 @@ mod tests {
     use ou_config::EnvSource;
     use ou_http_kit::{AllowlistEntry, SsrfPolicy};
     use ou_runtime::app_metrics::cron;
+    use ou_runtime::testing::{address_of_its_own, port_of_its_own};
     use ou_runtime::ShutdownController;
     use parking_lot::Mutex;
     use std::io::Read as _;
@@ -1677,12 +1678,6 @@ mod tests {
     /// What the probe stops with when `refusing_oneuptime` refuses it.
     const REFUSED: &str = "This probe stops: OneUptime refused its registration, and trying again would not change that. OneUptime answered (HTTP 400): Invalid Probe ID or Probe Key";
 
-    /// A TCP port nothing listens on just now, for a control server a test talks to.
-    fn free_port() -> std::io::Result<u16> {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
-        Ok(listener.local_addr()?.port())
-    }
-
     #[tokio::test]
     async fn a_refused_registration_stops_the_probe_in_oneuptime_s_words() -> TestResult {
         let cfg = daemon_config(&refusing_oneuptime().await?, &[])?;
@@ -1720,7 +1715,7 @@ mod tests {
             .with_state(cp.clone());
         let base = format!("http://{}", serve(app).await?);
         let mut cfg = daemon_config(&base, &[])?;
-        cfg.port = free_port()?;
+        cfg.port = port_of_its_own()?;
         let control = format!("http://127.0.0.1:{}", cfg.port);
         let exec = executor_asking(&cfg, Vec::new());
         let daemon = ProbeDaemon::new(cfg)?
@@ -1913,7 +1908,7 @@ mod tests {
             .route("/probe-ingest/alive", post(failing_heartbeats))
             .with_state(cp.clone());
         let mut cfg = daemon_config(&format!("http://{}", serve(app).await?), &[])?;
-        cfg.port = free_port()?;
+        cfg.port = port_of_its_own()?;
         let control = format!("http://127.0.0.1:{}", cfg.port);
         let exec = executor_asking(&cfg, Vec::new());
         let daemon = ProbeDaemon::new(cfg)?
@@ -2170,7 +2165,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_scheduled_check_retries_only_while_its_budget_has_time() -> TestResult {
-        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let closed = address_of_its_own()?;
         let monitor = json!({
             "_id": "mon-port",
             "projectId": "proj-1",
@@ -2254,7 +2249,7 @@ mod tests {
         });
         let base = format!("http://{}", serve(app).await?);
         let config = daemon_config(&base, &[])?;
-        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let closed = address_of_its_own()?;
         let public = FakeResolver::answering(&[[1, 1, 1, 1].into()]);
         let online_check =
             OnlineCheck::self_hosted_asking(vec![format!("http://{closed}/")], public)
