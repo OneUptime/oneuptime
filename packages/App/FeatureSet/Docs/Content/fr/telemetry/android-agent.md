@@ -50,7 +50,7 @@ Dans la console Esper, téléversez `oneuptime-android-agent.apk` dans l'**App L
 
 Dans le blueprint, ouvrez la **Managed Configuration** de l'agent et collez-y ses paramètres. Esper remplit les espaces réservés sur chaque appareil, avec Esper Agent 8.00.0764 ou ultérieur :
 
-```json title="Managed configuration"
+```json title="Configuration gérée"
 {
   "oneuptime_url": "https://oneuptime.com",
   "oneuptime_token": "YOUR_TELEMETRY_INGESTION_TOKEN",

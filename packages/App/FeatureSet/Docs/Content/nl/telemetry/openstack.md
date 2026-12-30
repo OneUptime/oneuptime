@@ -24,11 +24,11 @@ De OneUptime OpenStack-agent bewaakt een OpenStack-cloud: de services en agents,
 
 De agent bestaat uit twee vastgepinde upstream-programma's en hun configuratie, op één machine: [openstack-exporter](https://github.com/openstack-exporter/openstack-exporter) leest de API's van de cloud en zet ze om in `openstack_*`-reeksen, en een OpenTelemetry Collector vraagt hem om één OpenStack-service tegelijk, voorziet elke reeks van de cloud en regio waar die vandaan komt en stuurt ze naar OneUptime. Er draait niets op uw controllers of compute-nodes, tenzij u het optionele [logboekprofiel](#servicelogboeken) toevoegt, dat hun logboeken leest.
 
-```mermaid title="From a cloud to OneUptime"
+```mermaid title="Van een cloud naar OneUptime"
 flowchart TB
     apis["Keystone, Nova, Neutron, Cinder,<br/>Glance, Placement"]
-    exporter["openstack-exporter"] -->|"reads with<br/>your credential"| apis
-    collector["Collector"] -->|"one service at a time,<br/>every 2 or 5 minutes"| exporter
+    exporter["openstack-exporter"] -->|"leest met<br/>uw referentie"| apis
+    collector["Collector"] -->|"één service tegelijk,<br/>elke 2 of 5 minuten"| exporter
     collector -->|"OTLP"| oneuptime["OneUptime"]
 ```
 
@@ -134,7 +134,7 @@ Elke OneUptime serveert het installatiescript en de bestanden van de agent voor 
 Kies het niveau dat u hebt gekozen. Elk maakt een application credential aan, dat een `id` en een `secret` toont: het secret wordt maar één keer getoond. Geef het een vervaldatum en nooit `--unrestricted`, want daarmee kan het meer referenties aanmaken.
 
 :::tabs
-@tab Level 1: Full view
+@tab Niveau 1: Volledig zicht
 Maak als admin een project en een account voor de agent aan:
 
 ```bash
@@ -198,7 +198,7 @@ Op de services die een cloud misschien niet draait, verschilt wat elk niveau op 
 Keystone heeft niets nodig. Met de afgestemde regels, `service_type` ingesteld en de API's herstart, werd elke lezing beantwoord met `200` en elke schrijfactie met `401`, op elke release die we vastleggen. De exporter krijgt wat een admin krijgt, behalve Keystones gebruikers en groepen, met opzet. Dat geldt ook voor de services die een cloud misschien niet draait: vastgelegd op DevStack kreeg niveau 1 van elke service die de exporter leest dezelfde reeksen als de referentie van een admin, en elke schrijfactie werd beantwoord met `401`.
 
 Als u die wijziging niet wilt doorvoeren, maak dan dezelfde referentie zonder `--access-rules`: een gewoon admin application credential. Het werkt en het kan schrijven, dus het diagnostische script labelt het als zodanig.
-@tab Level 2: Infrastructure only
+@tab Niveau 2: Alleen infrastructuur
 Maak als admin de rol, een project dat niets bevat en nul quota heeft, en een account aan:
 
 ```bash
@@ -234,7 +234,7 @@ openstack application credential create oneuptime-agent --expiration 2027-11-01T
 ```
 
 De rol op een echt project zetten om de volumes en routers ervan te zien laat het account daar ook schrijven, op een cloud waar Cinder `enforce_new_defaults` uit heeft. Het diagnostische script waarschuwt wanneer het project van de referentie iets bevat.
-@tab Level 3: Project view
+@tab Niveau 3: Projectzicht
 Geef een account de gewone rol `reader` op het project en maak daarna, ingelogd als dat account op dat project, de referentie aan:
 
 ```bash
@@ -308,7 +308,7 @@ sudo chown 65532:65532 clouds.yaml
 sudo chmod 600 clouds.yaml
 docker compose up -d
 ```
-@tab Without Docker
+@tab Zonder Docker
 Op Linux (x86_64 of arm64) met systemd 235 of nieuwer en glibc 2.34 of nieuwer draait het installatiescript de upstream-releases van dezelfde twee programma's als systemd-services. RHEL 8 en verwanten hebben een oudere glibc, waarop de release van de exporter niet kan draaien: het script zegt dat en wijzigt niets, gebruik dus Docker daar.
 
 ```bash

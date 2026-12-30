@@ -55,13 +55,13 @@ Klicka på **Spara ändringar**. Nästa incident eller larm som det här kriteri
 
 En platshållare är en variabels namn inom dubbla klammerparenteser. När incidenten skapas ersätter OneUptime den med variabelns värde och låter texten runt omkring stå som du skrev den.
 
-```text title="Title template"
+```text title="Titelmall"
 {{monitorName}} returned {{responseStatusCode}} in {{responseTimeInMs}} ms
 ```
 
 Om monitorn heter `Checkout API`, svarets statuskod är `502` och svaret tog `842` millisekunder, får incidenten titeln:
 
-```text title="Title as created"
+```text title="Titeln som det blir"
 Checkout API returned 502 in 842 ms
 ```
 
@@ -103,7 +103,7 @@ Varje kanal återger texten på en tid som växer med längden. En del som skull
 
 `{{#each path}}` upprepar texten fram till `{{/each}}` en gång för varje element i listan vid `path`:
 
-```text title="Loop syntax"
+```text title="Syntax för en loop"
 {{#each arrayPath}}
   ...text with {{field}} placeholders for each item...
 {{/each}}
@@ -119,7 +119,7 @@ Inne i loopen:
 
 Till exempel en [Övervakning av inkommande förfrågningar](/docs/monitor/incoming-request-monitor) som tar emot den här larmaviseringen:
 
-```json title="Request body"
+```json title="Begärandekropp"
 {
   "receiver": "payments",
   "alerts": [
@@ -131,7 +131,7 @@ Till exempel en [Övervakning av inkommande förfrågningar](/docs/monitor/incom
 
 och har den här beskrivningsmallen:
 
-```text title="Description template"
+```text title="Beskrivningsmall"
 Alerts for {{requestBody.receiver}}:
 {{#each requestBody.alerts}}
 - {{@index}}: {{labels.alertname}} ({{status}})
@@ -140,7 +140,7 @@ Alerts for {{requestBody.receiver}}:
 
 skapar en incident vars beskrivning lyder som nedan. Varje element behåller radbrytningarna runt sig, så en tom rad skiljer elementen åt, och beskrivningen visar fortfarande en enda lista:
 
-```text title="Description as created"
+```text title="Beskrivningen som det blir"
 Alerts for payments:
 
 - 0: HighLatency (firing)
@@ -355,7 +355,7 @@ En syntetisk monitor kör sitt skript en gång för varje webbläsare och skärm
 
 Varje post i `screenshots` är en skärmbild som skriptet tog, under namnet som skriptet gav den (`screenshots["login-page"] = await page.screenshot()`), som base64-text. För att visa en i en incidents eller ett larms beskrivning eller åtgärdsanteckningar skriver du en bild runt den:
 
-```text title="Description template"
+```text title="Beskrivningsmall"
 {{syntheticResponses[0].scriptError}}
 
 ![Login page](data:image/png;base64,{{syntheticResponses[0].screenshots.login-page}})
@@ -373,7 +373,7 @@ Skärmbilden visas då på incidentens eller larmets sida, på de statussidor so
 
 För att visa skärmbilden från varje misslyckad körning lägger du bilden i en loop. Här sparar skriptet varje skärmbild som `screenshots["failure"]`:
 
-```text title="Description template"
+```text title="Beskrivningsmall"
 ### What the page looked like
 {{#each syntheticResponses}}
 **{{browserType}} / {{screenSizeType}}**: {{scriptError}}
@@ -495,11 +495,11 @@ Logs-, Traces-, Säkerhetshändelser-, AI / LLM- och SQL-fråga-monitorer har in
 
 ### Ett långsamt API
 
-```text title="Title"
+```text title="Titel"
 {{monitorName}} is slow: {{responseTimeInMs}} ms
 ```
 
-```text title="Description"
+```text title="Beskrivning"
 ### API error
 Status: **{{responseStatusCode}}**
 Latency: **{{responseTimeInMs}} ms**
@@ -508,13 +508,13 @@ Message: `{{responseBody.error.message}}`
 
 ### Ett certifikat som snart går ut
 
-```text title="Title"
+```text title="Titel"
 Certificate for {{commonName}} expires {{expiresAt}}
 ```
 
 ### En server som håller på att få slut på utrymme
 
-```text title="Description"
+```text title="Beskrivning"
 ### {{hostname}}
 CPU: **{{cpuUsagePercent}}%**
 Memory: **{{memoryUsagePercent}}%**
@@ -532,7 +532,7 @@ Memory: **{{memoryUsagePercent}}%**
 
 ### En ping-, IP- eller portkontroll som misslyckades
 
-```text title="Description"
+```text title="Beskrivning"
 {{monitorName}} could not be reached: {{failureCause}}
 Timed out: {{isTimeout}}
 Response time: {{responseTimeInMs}} ms
@@ -540,7 +540,7 @@ Response time: {{responseTimeInMs}} ms
 
 ### Varje körning av en syntetisk monitor
 
-```text title="Description"
+```text title="Beskrivning"
 ### Synthetic monitor results
 {{#each syntheticResponses}}
 - **{{browserType}} / {{screenSizeType}}**: {{result}} in {{executionTimeInMs}} ms
@@ -551,7 +551,7 @@ Response time: {{responseTimeInMs}} ms
 
 ### En kontroll med anpassad kod
 
-```text title="Description"
+```text title="Beskrivning"
 The script ran for {{executionTimeInMs}} ms and returned {{result}}.
 Last log line: {{logMessages[last]}}
 ```
@@ -560,11 +560,11 @@ Last log line: {{logMessages[last]}}
 
 De här förutsätter att enheten har SNMP-inloggningsuppgifter: på en enhet med bara ping blir allt utom `{{isOnline}}` kvar som det skrevs.
 
-```text title="Title"
+```text title="Titel"
 {{sysName}}: {{interfacesDown}} interfaces down
 ```
 
-```text title="Description"
+```text title="Beskrivning"
 ### {{sysName}} ({{sysLocation}})
 Online: {{isOnline}}
 SNMP walk: {{responseTimeInMs}} ms
@@ -576,11 +576,11 @@ SNMP walk: {{responseTimeInMs}} ms
 
 ### Undantag i en tjänst
 
-```text title="Title"
+```text title="Titel"
 {{exceptions[0].type}} in {{exceptions[0].serviceName}}: {{exceptions[0].message}}
 ```
 
-```text title="Description"
+```text title="Beskrivning"
 {{exceptionCount}} exceptions in the window. The most frequent:
 {{#each exceptions}}
 - {{type}} in {{serviceName}} ({{environment}}), {{occurrenceCount}} times: {{message}} [Open in OneUptime]({{url}})
@@ -589,11 +589,11 @@ SNMP walk: {{responseTimeInMs}} ms
 
 ### Larm från Alertmanager eller Grafana
 
-```text title="Title"
+```text title="Titel"
 [{{requestBody.status}}] {{requestBody.receiver}}
 ```
 
-```text title="Description"
+```text title="Beskrivning"
 ### Alerts from {{requestBody.receiver}}
 {{#each requestBody.alerts}}
 **Alert {{@index}}**: {{labels.alertname}}

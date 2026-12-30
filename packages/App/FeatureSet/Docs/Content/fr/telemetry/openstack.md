@@ -24,11 +24,11 @@ L'agent OpenStack de OneUptime surveille un cloud OpenStack : ses services et se
 
 L'agent se compose de deux programmes amont figés et de leur configuration, sur une seule machine : [openstack-exporter](https://github.com/openstack-exporter/openstack-exporter) lit les API du cloud et les transforme en séries `openstack_*`, et un OpenTelemetry Collector lui demande un service OpenStack à la fois, marque chaque série du cloud et de la région dont elle provient, puis les envoie à OneUptime. Rien ne s'exécute sur vos contrôleurs ni sur vos nœuds de calcul, sauf si vous ajoutez le [profil de journaux](#journaux-de-service) facultatif, qui lit leurs journaux.
 
-```mermaid title="From a cloud to OneUptime"
+```mermaid title="D'un cloud à OneUptime"
 flowchart TB
     apis["Keystone, Nova, Neutron, Cinder,<br/>Glance, Placement"]
-    exporter["openstack-exporter"] -->|"reads with<br/>your credential"| apis
-    collector["Collector"] -->|"one service at a time,<br/>every 2 or 5 minutes"| exporter
+    exporter["openstack-exporter"] -->|"lit avec<br/>votre identifiant"| apis
+    collector["Collector"] -->|"un service à la fois,<br/>toutes les 2 ou 5 minutes"| exporter
     collector -->|"OTLP"| oneuptime["OneUptime"]
 ```
 
@@ -134,7 +134,7 @@ Chaque OneUptime sert le script d'installation de l'agent et ses fichiers pour s
 Choisissez le niveau que vous avez retenu. Chacun crée un identifiant d'application, qui affiche un `id` et un `secret` : le secret n'est montré qu'une seule fois. Donnez-lui une expiration et jamais `--unrestricted`, qui lui permettrait de créer d'autres identifiants.
 
 :::tabs
-@tab Level 1: Full view
+@tab Niveau 1 : Vue complète
 En tant qu'admin, créez un projet et un compte pour l'agent :
 
 ```bash
@@ -198,7 +198,7 @@ Sur les services qu'un cloud peut ne pas exécuter, ce que chaque niveau a obten
 Keystone n'exige rien. Avec les règles ajustées, `service_type` défini et les API redémarrées, chaque lecture a répondu `200` et chaque écriture `401`, sur chaque version que nous enregistrons. L'exporter obtient ce qu'obtient un admin, sauf les utilisateurs et groupes de Keystone, volontairement. Cela vaut aussi pour les services qu'un cloud peut ne pas exécuter : enregistré sur DevStack, le niveau 1 a obtenu les mêmes séries que l'identifiant d'un admin pour chacun de ceux que l'exporter lit, et chaque écriture a répondu `401`.
 
 Si vous ne voulez pas faire ce changement, créez le même identifiant sans `--access-rules` : un identifiant d'application admin ordinaire. Il fonctionne, et il peut écrire ; le script de diagnostic l'étiquette donc comme tel.
-@tab Level 2: Infrastructure only
+@tab Niveau 2 : Infrastructure uniquement
 En tant qu'admin, créez le rôle, un projet qui ne contient rien et a un quota nul, et un compte :
 
 ```bash
@@ -234,7 +234,7 @@ openstack application credential create oneuptime-agent --expiration 2027-11-01T
 ```
 
 Mettre le rôle sur un vrai projet pour voir ses volumes et ses routeurs permet aussi au compte d'y écrire, sur un cloud où Cinder a `enforce_new_defaults` désactivé. Le script de diagnostic avertit quand le projet de l'identifiant contient des éléments.
-@tab Level 3: Project view
+@tab Niveau 3 : Vue du projet
 Donnez à un compte le rôle `reader` ordinaire sur le projet, puis, connecté avec ce compte sur ce projet, créez l'identifiant :
 
 ```bash
@@ -308,7 +308,7 @@ sudo chown 65532:65532 clouds.yaml
 sudo chmod 600 clouds.yaml
 docker compose up -d
 ```
-@tab Without Docker
+@tab Sans Docker
 Sur Linux (x86_64 ou arm64) avec systemd 235 ou version ultérieure et glibc 2.34 ou version ultérieure, le script d'installation exécute les versions amont des mêmes deux programmes comme services systemd. RHEL 8 et ses dérivés ont une glibc plus ancienne, sur laquelle la version de l'exporter ne peut pas s'exécuter : le script le dit et ne change rien, utilisez donc Docker dans ce cas.
 
 ```bash

@@ -123,7 +123,7 @@ Webhook は、各呼び出しを JSON としてあなたの HTTPS エンドポ�
 呼び出しは、以下のような JSON の `POST` です。10 秒以内に任意の `2xx` ステータスで応答してください。リダイレクトはたどられません。
 :::
 
-```json title="A page, as your endpoint receives it"
+```json title="エンドポイントが受け取る呼び出し"
 {
   "eventType": "on-call.incident.created",
   "timestamp": "2026-10-15T09:30:00.000Z",
@@ -179,7 +179,7 @@ Webhook のアドレスは暗号化して保存され、読み返せるのはあ
 
 ## 通知方法を削除する
 
-通知方法の行の **削除** をクリックします。通知方法を削除すると、それを使うオンコールルールもすべて削除されるため、ダイアログはまずそれらのルールの数を示し、削除によってルールが一つもなくなる重大度を挙げます。 It also says when no page would reach you any more: because no verified method is left, or because what is left is on channels that are switched off, or its last pages were not delivered.
+通知方法の行の **削除** をクリックします。通知方法を削除すると、それを使うオンコールルールもすべて削除されるため、ダイアログはまずそれらのルールの数を示し、削除によってルールが一つもなくなる重大度を挙げます。呼び出しがまったく届かなくなる場合も、そのことを示します。確認済みの方法が一つも残らない場合、残る方法がオフになっているチャネルのものである場合、またはその方法への直近の呼び出しが配信されなかった場合です。
 
 ## トラブルシューティング
 

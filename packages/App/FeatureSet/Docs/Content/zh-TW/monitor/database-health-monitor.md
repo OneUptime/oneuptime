@@ -268,18 +268,18 @@ ALTER SERVER ROLE ##MS_ServerStateReader## ADD MEMBER oneuptime_health;
 
 ## 收集的指標
 
-八個類別，共四十一個序列。Engines 列出的是真正能提供該序列的引擎；在其他任何引擎上，該序列都不存在。Group 是該序列所屬的收集群組，也就是你開關的單位，以及會一起降級的單位。
+八個類別，共四十一個序列。「引擎」列出的是真正能提供該序列的引擎；在其他任何引擎上，該序列都不存在。「群組」是該序列所屬的收集群組，也就是你開關的單位，以及會一起降級的單位。
 
 ### 可用性
 
-| 指標 | 序列 | Group | Engines |
+| 指標 | 序列 | 群組 | 引擎 |
 |---|---|---|---|
 | **運行時間** (s) | `oneuptime.monitor.database.uptime.seconds` | 連線 | PostgreSQL, MySQL, SQL Server |
 | **失敗的指標群組** | `oneuptime.monitor.database.metric.groups.failed` | 連線 | PostgreSQL, MySQL, SQL Server |
 
 ### 連線
 
-| 指標 | 序列 | Group | Engines |
+| 指標 | 序列 | 群組 | 引擎 |
 |---|---|---|---|
 | **連線** | `oneuptime.monitor.database.connections.total` | 連線 | PostgreSQL, MySQL, SQL Server |
 | **活動連線** | `oneuptime.monitor.database.connections.active` | 連線 | PostgreSQL, MySQL, SQL Server |
@@ -290,7 +290,7 @@ ALTER SERVER ROLE ##MS_ServerStateReader## ADD MEMBER oneuptime_health;
 
 ### 輸送量
 
-| 指標 | 序列 | Group | Engines |
+| 指標 | 序列 | 群組 | 引擎 |
 |---|---|---|---|
 | **交易** | `oneuptime.monitor.database.transactions.total` | 輸送量 | PostgreSQL, SQL Server |
 | **查詢** | `oneuptime.monitor.database.queries.total` | 輸送量 | MySQL, SQL Server |
@@ -302,7 +302,7 @@ ALTER SERVER ROLE ##MS_ServerStateReader## ADD MEMBER oneuptime_health;
 
 ### 鎖與阻塞
 
-| 指標 | 序列 | Group | Engines |
+| 指標 | 序列 | 群組 | 引擎 |
 |---|---|---|---|
 | **被阻塞的工作階段** | `oneuptime.monitor.database.sessions.blocked` | 鎖與阻塞 | PostgreSQL, MySQL, SQL Server |
 | **鎖等待** | `oneuptime.monitor.database.locks.waiting` | 鎖與阻塞 | PostgreSQL, MySQL, SQL Server |
@@ -313,7 +313,7 @@ ALTER SERVER ROLE ##MS_ServerStateReader## ADD MEMBER oneuptime_health;
 
 ### 快取與 I/O
 
-| 指標 | 序列 | Group | Engines |
+| 指標 | 序列 | 群組 | 引擎 |
 |---|---|---|---|
 | **快取命中率** (%) | `oneuptime.monitor.database.cache.hit.percent` | 輸送量 | PostgreSQL, MySQL, SQL Server |
 | **磁碟讀取** | `oneuptime.monitor.database.disk.reads.total` | 輸送量 | PostgreSQL, MySQL, SQL Server |
@@ -327,7 +327,7 @@ ALTER SERVER ROLE ##MS_ServerStateReader## ADD MEMBER oneuptime_health;
 
 ### 儲存空間
 
-| 指標 | 序列 | Group | Engines |
+| 指標 | 序列 | 群組 | 引擎 |
 |---|---|---|---|
 | **資料庫大小** (位元組) | `oneuptime.monitor.database.size.bytes` | 儲存空間 | PostgreSQL, MySQL, SQL Server |
 | **寫入的臨時位元組** (位元組) | `oneuptime.monitor.database.temp.bytes.total` | 儲存空間 | PostgreSQL |
@@ -337,7 +337,7 @@ ALTER SERVER ROLE ##MS_ServerStateReader## ADD MEMBER oneuptime_health;
 
 ### 複寫
 
-| 指標 | 序列 | Group | Engines |
+| 指標 | 序列 | 群組 | 引擎 |
 |---|---|---|---|
 | **已連線的副本** | `oneuptime.monitor.database.replica.count` | 複寫 | PostgreSQL, SQL Server |
 | **複寫延遲** (s) | `oneuptime.monitor.database.replication.lag.seconds` | 複寫 | PostgreSQL, MySQL |
@@ -351,7 +351,7 @@ ALTER SERVER ROLE ##MS_ServerStateReader## ADD MEMBER oneuptime_health;
 
 ### 維護
 
-| 指標 | 序列 | Group | Engines |
+| 指標 | 序列 | 群組 | 引擎 |
 |---|---|---|---|
 | **已用交易 ID** (%) | `oneuptime.monitor.database.transaction.id.used.percent` | 維護 | PostgreSQL |
 | **死元群組** | `oneuptime.monitor.database.dead.tuples` | 維護 | PostgreSQL |

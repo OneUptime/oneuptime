@@ -55,13 +55,13 @@ flowchart TB
 
 یک جای‌نگهدار نام یک متغیر درون دو آکولاد است. وقتی حادثه ساخته می‌شود، OneUptime آن را با مقدار متغیر جایگزین می‌کند، و متن پیرامونش را همان‌طور که نوشته‌اید نگه می‌دارد.
 
-```text title="Title template"
+```text title="قالب عنوان"
 {{monitorName}} returned {{responseStatusCode}} in {{responseTimeInMs}} ms
 ```
 
 اگر نام مانیتور `Checkout API` باشد، کد وضعیت پاسخ `502` باشد و پاسخ `842` میلی‌ثانیه طول کشیده باشد، عنوان حادثه این می‌شود:
 
-```text title="Title as created"
+```text title="عنوان ساخته‌شده"
 Checkout API returned 502 in 842 ms
 ```
 
@@ -103,7 +103,7 @@ Checkout API returned 502 in 842 ms
 
 `{{#each path}}` متن تا `{{/each}}` را یک بار برای هر آیتم فهرستی که در `path` است تکرار می‌کند:
 
-```text title="Loop syntax"
+```text title="نحو حلقه"
 {{#each arrayPath}}
   ...text with {{field}} placeholders for each item...
 {{/each}}
@@ -119,7 +119,7 @@ Checkout API returned 502 in 842 ms
 
 برای نمونه، یک [مانیتور درخواست ورودی](/docs/monitor/incoming-request-monitor) که این اعلان هشدار را دریافت می‌کند:
 
-```json title="Request body"
+```json title="بدنه درخواست"
 {
   "receiver": "payments",
   "alerts": [
@@ -131,7 +131,7 @@ Checkout API returned 502 in 842 ms
 
 و این قالب توضیحات را دارد:
 
-```text title="Description template"
+```text title="قالب توضیحات"
 Alerts for {{requestBody.receiver}}:
 {{#each requestBody.alerts}}
 - {{@index}}: {{labels.alertname}} ({{status}})
@@ -140,7 +140,7 @@ Alerts for {{requestBody.receiver}}:
 
 حادثه‌ای می‌سازد که توضیحاتش مانند زیر است. هر آیتم شکست‌های خط پیرامونش را نگه می‌دارد، پس یک خط خالی آیتم‌ها را از هم جدا می‌کند، و توضیحات همچنان یک فهرست نشان می‌دهد:
 
-```text title="Description as created"
+```text title="توضیحات ساخته‌شده"
 Alerts for payments:
 
 - 0: HighLatency (firing)
@@ -355,7 +355,7 @@ Alerts for payments:
 
 هر مدخل `screenshots` نماگرفتی است که اسکریپت گرفته، زیر نامی که اسکریپت به آن داده (`screenshots["login-page"] = await page.screenshot()`)، به‌صورت متن base64. برای نشان دادن یکی در توضیحات یا یادداشت‌های رفع مشکل یک حادثه یا هشدار، یک تصویر دور آن بنویسید:
 
-```text title="Description template"
+```text title="قالب توضیحات"
 {{syntheticResponses[0].scriptError}}
 
 ![Login page](data:image/png;base64,{{syntheticResponses[0].screenshots.login-page}})
@@ -373,7 +373,7 @@ Alerts for payments:
 
 برای نشان دادن نماگرفت هر اجرای ناموفق، تصویر را در یک حلقه بگذارید. اینجا اسکریپت هر نماگرفت را به‌صورت `screenshots["failure"]` ذخیره می‌کند:
 
-```text title="Description template"
+```text title="قالب توضیحات"
 ### What the page looked like
 {{#each syntheticResponses}}
 **{{browserType}} / {{screenSizeType}}**: {{scriptError}}
@@ -495,11 +495,11 @@ Alerts for payments:
 
 ### یک API کند
 
-```text title="Title"
+```text title="عنوان"
 {{monitorName}} is slow: {{responseTimeInMs}} ms
 ```
 
-```text title="Description"
+```text title="توضیحات"
 ### API error
 Status: **{{responseStatusCode}}**
 Latency: **{{responseTimeInMs}} ms**
@@ -508,13 +508,13 @@ Message: `{{responseBody.error.message}}`
 
 ### گواهی‌ای که به‌زودی منقضی می‌شود
 
-```text title="Title"
+```text title="عنوان"
 Certificate for {{commonName}} expires {{expiresAt}}
 ```
 
 ### سروری که جایش در حال تمام شدن است
 
-```text title="Description"
+```text title="توضیحات"
 ### {{hostname}}
 CPU: **{{cpuUsagePercent}}%**
 Memory: **{{memoryUsagePercent}}%**
@@ -532,7 +532,7 @@ Memory: **{{memoryUsagePercent}}%**
 
 ### بررسی Ping، IP یا پورتی که شکست خورد
 
-```text title="Description"
+```text title="توضیحات"
 {{monitorName}} could not be reached: {{failureCause}}
 Timed out: {{isTimeout}}
 Response time: {{responseTimeInMs}} ms
@@ -540,7 +540,7 @@ Response time: {{responseTimeInMs}} ms
 
 ### هر اجرای یک مانیتور مصنوعی
 
-```text title="Description"
+```text title="توضیحات"
 ### Synthetic monitor results
 {{#each syntheticResponses}}
 - **{{browserType}} / {{screenSizeType}}**: {{result}} in {{executionTimeInMs}} ms
@@ -551,7 +551,7 @@ Response time: {{responseTimeInMs}} ms
 
 ### یک بررسی کد سفارشی
 
-```text title="Description"
+```text title="توضیحات"
 The script ran for {{executionTimeInMs}} ms and returned {{result}}.
 Last log line: {{logMessages[last]}}
 ```
@@ -560,11 +560,11 @@ Last log line: {{logMessages[last]}}
 
 این نمونه‌ها فرض می‌کنند دستگاه اعتبارنامه SNMP دارد: روی دستگاهی که فقط ping می‌شود، همه چیز جز `{{isOnline}}` همان‌طور که نوشته شده می‌ماند.
 
-```text title="Title"
+```text title="عنوان"
 {{sysName}}: {{interfacesDown}} interfaces down
 ```
 
-```text title="Description"
+```text title="توضیحات"
 ### {{sysName}} ({{sysLocation}})
 Online: {{isOnline}}
 SNMP walk: {{responseTimeInMs}} ms
@@ -576,11 +576,11 @@ SNMP walk: {{responseTimeInMs}} ms
 
 ### استثناها در یک سرویس
 
-```text title="Title"
+```text title="عنوان"
 {{exceptions[0].type}} in {{exceptions[0].serviceName}}: {{exceptions[0].message}}
 ```
 
-```text title="Description"
+```text title="توضیحات"
 {{exceptionCount}} exceptions in the window. The most frequent:
 {{#each exceptions}}
 - {{type}} in {{serviceName}} ({{environment}}), {{occurrenceCount}} times: {{message}} [Open in OneUptime]({{url}})
@@ -589,11 +589,11 @@ SNMP walk: {{responseTimeInMs}} ms
 
 ### هشدارهای Alertmanager یا Grafana
 
-```text title="Title"
+```text title="عنوان"
 [{{requestBody.status}}] {{requestBody.receiver}}
 ```
 
-```text title="Description"
+```text title="توضیحات"
 ### Alerts from {{requestBody.receiver}}
 {{#each requestBody.alerts}}
 **Alert {{@index}}**: {{labels.alertname}}

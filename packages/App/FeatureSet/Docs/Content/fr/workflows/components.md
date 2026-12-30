@@ -284,7 +284,7 @@ Exécutez quelques lignes de JavaScript quand les autres blocs ne peuvent pas fa
 { "title": "{{local.components.incident-on-create-1.returnValues.model.title}}" }
 ```
 
-```javascript title="JavaScript Code"
+```javascript title="Code JavaScript"
 const words = args.title.split(" ");
 
 return {
@@ -308,7 +308,7 @@ Exécutez quelques lignes de JavaScript, puis prenez **Oui** ou **Non** selon ce
 | **Code JavaScript** | Votre code. `return true` prend **Oui**. Pour transmettre aussi des valeurs, renvoyez un objet avec `proceed: true`, les valeurs et une `reason`. |
 | **Arguments**       | Un objet JSON de valeurs à transmettre au code, qui les lit comme `args`, comme dans **Exécuter du JavaScript personnalisé**. |
 
-```javascript title="JavaScript Code"
+```javascript title="Code JavaScript"
 if (args.environment !== "production") {
   return { proceed: false, reason: "Not production, so nothing was sent." };
 }
@@ -481,7 +481,7 @@ Ajoutez **Exécuter du JavaScript personnalisé** sur sa sortie **Succès**, ave
 
 Le code fait pointer chaque adresse d'une image vers sa pièce jointe (`cid:` et son `contentId`), et joint l'image intégrée sous le même ID :
 
-```javascript title="JavaScript Code"
+```javascript title="Code JavaScript"
 const escapeHtml = (text) =>
   text
     .replace(/&/g, "&amp;")
@@ -584,7 +584,7 @@ Il ne peut pas lister les fichiers, ni en lire un par son ID : il ne lit que ce 
 
 Pour joindre les fichiers à l'e-mail envoyé avec Microsoft Graph de l'[exemple ci-dessus](#exemple-des-images-intégrées-dans-un-e-mail-envoyé-avec-microsoft-graph), ajoutez **Récupérer les pièces jointes de l'enregistrement** après **Récupérer les fichiers du Markdown**, ajoutez `"attachments": {{local.components.get-attachments-from-record-1.returnValues.files}}` aux **Arguments** du code, et ajoutez chacun d'eux avec `isInline: false` :
 
-```javascript title="JavaScript Code"
+```javascript title="Code JavaScript"
 for (const file of args.attachments) {
   attachments.push({
     "@odata.type": "#microsoft.graph.fileAttachment",

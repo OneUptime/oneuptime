@@ -137,8 +137,8 @@ Een traces-monitor die via de API of Terraform is aangemaakt, heeft alleen de cr
 
 | Criterium | Filter | Effect |
 | --- | --- | --- |
-| Check if … is offline | **Aantal spans** **Gelijk aan** `0` | Zet de monitor offline en meldt een incident, dat automatisch wordt opgelost |
-| Check if … is online | **Aantal spans** **Groter dan** `0` | Zet de monitor online |
+| Controleer of … offline is | **Aantal spans** **Gelijk aan** `0` | Zet de monitor offline en meldt een incident, dat automatisch wordt opgelost |
+| Controleer of … online is | **Aantal spans** **Groter dan** `0` | Zet de monitor online |
 
 ## Uitgewerkt voorbeeld: mislukte checkout-verzoeken
 

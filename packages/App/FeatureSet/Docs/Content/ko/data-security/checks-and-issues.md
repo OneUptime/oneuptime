@@ -145,13 +145,13 @@ stateDiagram-v2
     state "수락됨" as Accepted
     state "해결됨" as Resolved
     state "문제 아님" as NotAnIssue
-    [*] --> Open: A check fails
-    Open --> Resolved: The check passes
-    Open --> Accepted: Someone accepts<br/>the risk
-    Open --> NotAnIssue: Someone says it<br/>is not an issue
-    Accepted --> Open: The acceptance<br/>expires
-    Accepted --> Resolved: The check passes
-    Resolved --> Open: The check<br/>fails again
+    [*] --> Open: 점검에 실패함
+    Open --> Resolved: 점검을 통과함
+    Open --> Accepted: 누군가 위험을<br/>수용함
+    Open --> NotAnIssue: 누군가 문제가<br/>아니라고 함
+    Accepted --> Open: 수용 기한이<br/>만료됨
+    Accepted --> Resolved: 점검을 통과함
+    Resolved --> Open: 점검에 다시<br/>실패함
 ```
 
 OneUptime은 검사가 실행되면서 이슈를 열고, 갱신하고, 해결합니다. 사람이 이슈에 대해 하는 일은 그다음에 무슨 일이 일어날지 정하는 것입니다.
@@ -252,7 +252,7 @@ OneUptime AI는 이슈를 절대 변경하지 않습니다. 상태와 심각도�
 | 생성자 | 클라우드 변경 로그에 따르면 이를 생성한 ID. 태그가 생성 원인을 가리키지 않는 데이터 저장소의 경우 |
 | 이름 패턴 | 다른 데이터 저장소에는 거의 없는 이름의 일부. `static-site-*` 등 |
 
-그룹에는 이슈가 최소 2건 있고, 이슈는 최대 하나의 그룹에만 속하며, 데이터 저장소가 그룹의 사실을 공유하는 동안 그 그룹에 남습니다. A part of their names that many of your stores on the same cloud have, such as your company's name, makes no group. **데이터 보안 → AI** 에서 **새 이슈 처리** 가 켜져 있는 동안 OneUptime AI는 사실로부터 각 그룹의 이름을 짓습니다(예: "static-site 모듈이 액세스 로그를 끔"). 사실에 없는 내용을 말하는 이름은 보관하지 않습니다. 그렇지 않으면 그룹은 그 사실로 이름이 붙습니다.
+그룹에는 이슈가 최소 2건 있고, 이슈는 최대 하나의 그룹에만 속하며, 데이터 저장소가 그룹의 사실을 공유하는 동안 그 그룹에 남습니다. 같은 클라우드에 있는 많은 데이터 저장소의 이름에 공통으로 들어 있는 부분(예: 회사 이름)은 그룹을 만들지 않습니다. **데이터 보안 → AI** 에서 **새 이슈 처리** 가 켜져 있는 동안 OneUptime AI는 사실로부터 각 그룹의 이름을 짓습니다(예: "static-site 모듈이 액세스 로그를 끔"). 사실에 없는 내용을 말하는 이름은 보관하지 않습니다. 그렇지 않으면 그룹은 그 사실로 이름이 붙습니다.
 
 그룹의 **원인 수정** 은 무엇이든 바뀌기 전에 무엇을 변경하고, 무엇을 제외하며, 그 이유가 무엇인지 알려 줍니다.
 

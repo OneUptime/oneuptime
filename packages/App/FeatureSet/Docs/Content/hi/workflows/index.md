@@ -142,7 +142,7 @@ flowchart TB
 
 API ब्लॉक पर क्लिक करें, जिस पर **Click to set up** लिखा है। **URL** में अपना एंडपॉइंट डालें। **अनुरोध बॉडी** में भेजने वाला JSON लिखें, जहाँ ज़रूरत हो वहाँ घटना के फ़ील्ड डालने के लिए **{ }** का इस्तेमाल करें, और **सहेजें** पर क्लिक करें।
 
-```json title="Request Body"
+```json title="अनुरोध बॉडी"
 {
   "id": "{{local.components.incident-on-create-1.returnValues.model._id}}",
   "title": "{{local.components.incident-on-create-1.returnValues.model.title}}",

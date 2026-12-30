@@ -71,7 +71,7 @@ flowchart TB
 
 OneUptime はこの三つを `|` でつないで **環境キー** にし、同じ値を使って環境に _AWS ECS · us-east-1 · 123456789012_ のような名前を付けます:
 
-```text title="Environment keys"
+```text title="環境キー"
 aws_ecs|123456789012|us-east-1
 gcp_cloud_run|my-project|us-central1
 azure_container_apps|00000000-0000-0000-0000-000000000000|eastus

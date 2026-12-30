@@ -146,7 +146,7 @@ Attiva **Abilitato** in cima al **Costruttore**.
 
 Le **Intestazioni della richiesta** del blocco API:
 
-```json title="Request Headers"
+```json title="Intestazioni della richiesta"
 {
   "Authorization": "Bearer {{global.variables.AGENT_KILL_TOKEN}}",
   "Content-Type": "application/json"
@@ -155,7 +155,7 @@ Le **Intestazioni della richiesta** del blocco API:
 
 Il suo **Corpo della Richiesta**:
 
-```json title="Request Body"
+```json title="Corpo della Richiesta"
 {
   "source": "oneuptime-circuit-breaker",
   "alertId": "{{local.components.alert-on-create-1.returnValues.model._id}}",

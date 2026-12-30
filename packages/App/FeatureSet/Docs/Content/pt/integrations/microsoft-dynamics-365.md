@@ -152,7 +152,7 @@ Os modelos Dynamics 365 → OneUptime, três para incidentes e três para alerta
 Cada modelo só precisa saber qual linha mudou. Ele lê essa linha de novo no Dynamics 365 antes de fazer qualquer coisa, então nunca pega da requisição o título, o status ou a ligação de um caso, e não importa qual dos dois a envie.
 
 :::tabs
-@tab Power Automate flow
+@tab Fluxo do Power Automate
 No [Power Automate](https://make.powerautomate.com), crie um **Automated cloud flow** com o gatilho **When a row is added, modified or deleted** do **Microsoft Dataverse**, configurado como abaixo, com **Scope** em **Organization**. Adicione a ação embutida **HTTP**: **Method** `POST`, **URI** a URL do workflow, um cabeçalho `Content-Type: application/json` e o corpo abaixo, com o ID da linha escolhido no conteúdo dinâmico do gatilho.
 
 | Modelo | Change type | Table name | Select columns | Body |
@@ -162,7 +162,7 @@ No [Power Automate](https://make.powerautomate.com), crie um **Automated cloud f
 | Adicionar as notas do caso ao incidente / ao alerta como notas privadas | Added | Notes | | `{"PrimaryEntityId": "<Note>"}` |
 
 Para enviar só alguns casos, use **Filter rows** do gatilho, como `prioritycode eq 1` para os casos de prioridade alta. O corpo indica a linha como `PrimaryEntityId`, como faz um webhook do Dataverse: os modelos leem a própria linha de volta do Dynamics 365.
-@tab Dataverse webhook
+@tab Webhook do Dataverse
 Registre a URL com a [Plug-in Registration Tool](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/register-web-hook): **Register New WebHook**, com autenticação **HttpHeader** e um cabeçalho seu; a própria URL é o segredo. Depois registre nele uma etapa para cada evento abaixo, com **Event Pipeline Stage of Execution** em **PostOperation** e **Execution Mode** em **Asynchronous**.
 
 | Modelo | Message | Primary Entity | Filtering Attributes |
@@ -369,14 +369,14 @@ Primeiro monte o workflow que recebe:
 Ative-o e depois faça o Dynamics 365 chamá-lo:
 
 :::tabs
-@tab Power Automate flow
+@tab Fluxo do Power Automate
 1. No [Power Automate](https://make.powerautomate.com), crie um **Automated cloud flow** com o gatilho **When a row is added, modified or deleted** do **Microsoft Dataverse**: **Change type** `Modified`, **Table name** `Cases`, **Scope** `Organization` e **Select columns** `statecode,statuscode`, para que ele só dispare nas mudanças de status.
 2. Adicione **Get a row by ID** em `Cases`, com o ID da linha vindo do gatilho: uma atualização só traz as colunas que mudaram.
 3. Adicione a ação embutida **HTTP**: **Method** `POST`, **URI** a URL do workflow, os cabeçalhos `Content-Type: application/json` e `X-OneUptime-Secret: <your secret>`, e um corpo montado a partir da linha: `oneuptimeIncidentId` é a coluna de ligação sem `oneuptime-incident-`, como `replace(<link column>, 'oneuptime-incident-', '')`, ao lado de `ticketnumber` e `statecode`.
 4. Salve o fluxo e ative-o.
 
 O conector do Microsoft Dataverse é premium: o dono do fluxo precisa da licença, e o fluxo para se ela expirar. A entrega costuma levar segundos.
-@tab Dataverse webhook
+@tab Webhook do Dataverse
 1. Registre a URL do workflow com a [Plug-in Registration Tool](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/register-web-hook): **Register New WebHook**, com autenticação **HttpHeader** e o cabeçalho `X-OneUptime-Secret`.
 2. Registre uma etapa para a mensagem **Update** em `incident`, com **Filtering Attributes** limitado às colunas de que você precisa, **PostOperation** e **Asynchronous**.
 3. No workflow, leia o payload: ele é o contexto de execução do plug-in, em que `InputParameters` é uma lista de pares `{key, value}` e a linha alterada fica em `Target`. Um bloco **Executar JavaScript personalizado** é a forma mais fácil de lê-lo.

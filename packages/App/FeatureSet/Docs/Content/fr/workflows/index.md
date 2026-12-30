@@ -142,7 +142,7 @@ Cliquez sur **Ajouter un composant**, puis sur **Appel d'API POST (JSON)** sous 
 
 Cliquez sur le bloc API, qui affiche **Click to set up**. Saisissez votre point de terminaison dans **URL**. Dans **Corps de la requête**, écrivez le JSON à envoyer, en utilisant **{ }** pour insérer les champs de l'incident là où vous en avez besoin, puis cliquez sur **Enregistrer**.
 
-```json title="Request Body"
+```json title="Corps de la requête"
 {
   "id": "{{local.components.incident-on-create-1.returnValues.model._id}}",
   "title": "{{local.components.incident-on-create-1.returnValues.model.title}}",

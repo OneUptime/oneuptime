@@ -364,45 +364,45 @@ OneUptime bewaart bij de zaak wat die moet starten. Als de database net dan niet
 
 | Categorie | Stap | Wat hij doet |
 | --- | --- | --- |
-| Zaak | Assign the case | Geeft de zaak aan een persoon, een team of beide |
-| Zaak | Set the priority | Verhoogt of verlaagt de prioriteit van de zaak |
-| Zaak | Set the status | Zet de zaak op een andere status van het project, met het oordeel dat je kiest als die status haar sluit |
-| Zaak | Add a note | Schrijft een notitie bij de zaak, zoals context voor de analist |
-| Zaak | Add labels | Voorziet de zaak van labels |
-| Zaak | Add tasks | Voegt taken toe aan de checklist van de zaak, voor een persoon of voor wie de zaak behandelt |
-| Onderzoeken | Check entities against threat intel | Zoekt elke entiteit op in je threat intelligence, en kan bij een match de prioriteit verhogen |
-| Onderzoeken | Look up entity activity | Telt de beveiligingsgebeurtenissen van elke entiteit over een recent venster, en noteert dat bij de zaak |
-| Onderzoeken | Preserve the evidence | Bewaart de gebeurtenissen achter de detecties van de zaak en de sessie-opnames van haar verzoeken, en noteert hun traces en exceptions bij de zaak |
-| Informeren | Email people | Mailt gebruikers en teams een samenvatting van de zaak, met een link ernaartoe |
-| Informeren | Notify data store owners | Mailt de eigenaars van elke gegevensopslag waar de zaak over gaat, met een link naar de zaak |
-| Informeren | Post to Slack | Plaatst een samenvatting van de zaak in een Slack-kanaal |
-| Informeren | Post to Microsoft Teams | Plaatst een samenvatting van de zaak in een kanaal van Microsoft Teams |
-| Informeren | Post a status page announcement | Plaatst een aankondiging die u schreef op de statuspagina's die u kiest |
-| Escaleren | Page on-call | Voert een on-callbeleid uit |
-| Escaleren | Declare an incident | Opent een OneUptime-incident dat aan de zaak is gekoppeld |
-| Inperken | Suspend the user in Okta | Schorst in Okta de gebruiker waar de zaak over gaat |
-| Inperken | End the user's Okta sessions | Meldt de gebruiker waar de zaak over gaat af bij Okta en trekt zijn tokens in |
-| Inperken | Contain the host in CrowdStrike | Isoleert de host waar de zaak over gaat van het netwerk met CrowdStrike Falcon |
-| Inperken | Isolate the device in Microsoft Defender | Isoleert de host waar de zaak over gaat met Microsoft Defender for Endpoint |
-| Inperken | Quarantine the container in NeuVector | Plaatst de container of Kubernetes-pod waar de zaak over gaat in quarantaine in NeuVector en blokkeert al het netwerkverkeer |
-| Inperken | Disable the user in Microsoft Entra ID | Schakelt in Microsoft Entra ID het account uit van de gebruiker waar de zaak over gaat |
-| Inperken | Sign the user out of Microsoft Entra ID | Meldt de gebruiker waar de zaak over gaat overal af bij Microsoft Entra ID en trekt de vernieuwingstokens in |
-| Inperken | Suspend the user in Google Workspace | Schort in Google Workspace de gebruiker op waar de zaak over gaat |
-| Inperken | Sign the user out of Google Workspace | Meldt de gebruiker waar de zaak over gaat af bij Google Workspace, in elke browser en op elk apparaat |
-| Inperken | Unsuspend the user in Okta | Heft in Okta de schorsing op van de gebruiker waar de zaak over gaat |
-| Inperken | Lift containment in CrowdStrike | Heft voor de host waar de zaak over gaat de netwerkisolatie van CrowdStrike Falcon op |
-| Inperken | Release the device in Microsoft Defender | Haalt in Microsoft Defender for Endpoint de host waar de zaak over gaat uit isolatie |
-| Inperken | Release the container in NeuVector | Haalt de container of Kubernetes-pod waar de zaak over gaat uit quarantaine in NeuVector |
-| Inperken | Enable the user in Microsoft Entra ID | Schakelt in Microsoft Entra ID het account weer in van de gebruiker waar de zaak over gaat |
-| Inperken | Unsuspend the user in Google Workspace | Heft in Google Workspace de opschorting op van de gebruiker waar de zaak over gaat |
+| Zaak | Zaak toewijzen | Geeft de zaak aan een persoon, een team of beide |
+| Zaak | Prioriteit instellen | Verhoogt of verlaagt de prioriteit van de zaak |
+| Zaak | Status instellen | Zet de zaak op een andere status van het project, met het oordeel dat je kiest als die status haar sluit |
+| Zaak | Notitie toevoegen | Schrijft een notitie bij de zaak, zoals context voor de analist |
+| Zaak | Labels toevoegen | Voorziet de zaak van labels |
+| Zaak | Taken toevoegen | Voegt taken toe aan de checklist van de zaak, voor een persoon of voor wie de zaak behandelt |
+| Onderzoeken | Entiteiten controleren in dreigingsinformatie | Zoekt elke entiteit op in je threat intelligence, en kan bij een match de prioriteit verhogen |
+| Onderzoeken | Activiteit van entiteiten opzoeken | Telt de beveiligingsgebeurtenissen van elke entiteit over een recent venster, en noteert dat bij de zaak |
+| Onderzoeken | Het bewijs bewaren | Bewaart de gebeurtenissen achter de detecties van de zaak en de sessie-opnames van haar verzoeken, en noteert hun traces en exceptions bij de zaak |
+| Informeren | Mensen e-mailen | Mailt gebruikers en teams een samenvatting van de zaak, met een link ernaartoe |
+| Informeren | Eigenaren van gegevensopslag op de hoogte stellen | Mailt de eigenaars van elke gegevensopslag waar de zaak over gaat, met een link naar de zaak |
+| Informeren | Posten in Slack | Plaatst een samenvatting van de zaak in een Slack-kanaal |
+| Informeren | Posten in Microsoft Teams | Plaatst een samenvatting van de zaak in een kanaal van Microsoft Teams |
+| Informeren | Een aankondiging op de statuspagina plaatsen | Plaatst een aankondiging die u schreef op de statuspagina's die u kiest |
+| Escaleren | Bereikbaarheidsdienst oproepen | Voert een on-callbeleid uit |
+| Escaleren | Een incident melden | Opent een OneUptime-incident dat aan de zaak is gekoppeld |
+| Inperken | Gebruiker opschorten in Okta | Schorst in Okta de gebruiker waar de zaak over gaat |
+| Inperken | Okta-sessies van de gebruiker beëindigen | Meldt de gebruiker waar de zaak over gaat af bij Okta en trekt zijn tokens in |
+| Inperken | Host indammen in CrowdStrike | Isoleert de host waar de zaak over gaat van het netwerk met CrowdStrike Falcon |
+| Inperken | Apparaat isoleren in Microsoft Defender | Isoleert de host waar de zaak over gaat met Microsoft Defender for Endpoint |
+| Inperken | Container in quarantaine plaatsen in NeuVector | Plaatst de container of Kubernetes-pod waar de zaak over gaat in quarantaine in NeuVector en blokkeert al het netwerkverkeer |
+| Inperken | Gebruiker uitschakelen in Microsoft Entra ID | Schakelt in Microsoft Entra ID het account uit van de gebruiker waar de zaak over gaat |
+| Inperken | Gebruiker afmelden bij Microsoft Entra ID | Meldt de gebruiker waar de zaak over gaat overal af bij Microsoft Entra ID en trekt de vernieuwingstokens in |
+| Inperken | Gebruiker opschorten in Google Workspace | Schort in Google Workspace de gebruiker op waar de zaak over gaat |
+| Inperken | Gebruiker afmelden bij Google Workspace | Meldt de gebruiker waar de zaak over gaat af bij Google Workspace, in elke browser en op elk apparaat |
+| Inperken | Opschorting van gebruiker opheffen in Okta | Heft in Okta de schorsing op van de gebruiker waar de zaak over gaat |
+| Inperken | Indamming opheffen in CrowdStrike | Heft voor de host waar de zaak over gaat de netwerkisolatie van CrowdStrike Falcon op |
+| Inperken | Apparaat vrijgeven in Microsoft Defender | Haalt in Microsoft Defender for Endpoint de host waar de zaak over gaat uit isolatie |
+| Inperken | Container vrijgeven in NeuVector | Haalt de container of Kubernetes-pod waar de zaak over gaat uit quarantaine in NeuVector |
+| Inperken | Gebruiker inschakelen in Microsoft Entra ID | Schakelt in Microsoft Entra ID het account weer in van de gebruiker waar de zaak over gaat |
+| Inperken | Opschorting van gebruiker opheffen in Google Workspace | Heft in Google Workspace de opschorting op van de gebruiker waar de zaak over gaat |
 | Inperken | Openbare toegang tot gegevensopslagen blokkeren | Blokkeert de openbare toegang tot elke bucket of elk opslagaccount waar de zaak over gaat, via de cloudkoppeling ervan |
 | Inperken | Delen van gegevensopslag intrekken | Stopt het delen buiten je accounts van de snapshots van elke database waar de zaak over gaat, via de cloudkoppeling ervan |
 | Inperken | Adres blokkeren | Blokkeert het adres waar de zaak over gaat, of stelt er een challenge voor, bij elke bestemming die je blokkeerlijst toepast |
 | Inperken | Blokkering van het adres opheffen | Heft de blokkering op van het adres waar de zaak over gaat |
-| Automatiseren | Send a webhook | Post de zaak als JSON naar een URL |
-| Automatiseren | Run a workflow | Start een OneUptime-workflow met de zaak als invoer |
-| Automatiseren | Run a runbook | Start een van uw OneUptime-runbooks met de zaak als invoer |
-| Automatiseren | Fix the code with AI | Vraagt OneUptime AI om een pull request die de exceptions oplost die de verzoeken van de zaak veroorzaakten |
+| Automatiseren | Een webhook versturen | Post de zaak als JSON naar een URL |
+| Automatiseren | Een workflow uitvoeren | Start een OneUptime-workflow met de zaak als invoer |
+| Automatiseren | Een runbook uitvoeren | Start een van uw OneUptime-runbooks met de zaak als invoer |
+| Automatiseren | De code corrigeren met AI | Vraagt OneUptime AI om een pull request die de exceptions oplost die de verzoeken van de zaak veroorzaakten |
 | Verloopbesturing | De uitvoering stoppen | Beëindigt de uitvoering daar als voltooid: de stappen erna worden niet uitgevoerd |
 
 Een playbook heeft hoogstens 25 stappen. Ze draaien op volgorde, elk zodra de vorige klaar is. Elke stap kan ook:
@@ -450,12 +450,12 @@ De inperkingsstappen werken via een verbinding die meer dan leestoegang nodig he
 
 | Stap | Verbinding | Vereist |
 | --- | --- | --- |
-| Suspend the user in Okta, End the user's Okta sessions, Unsuspend the user in Okta | Okta System Log | Een API-token dat gebruikers mag beheren |
-| Contain the host in CrowdStrike, Lift containment in CrowdStrike | CrowdStrike Falcon | Een API-client met schrijfrechten in de scope Hosts |
-| Isolate the device in Microsoft Defender, Release the device in Microsoft Defender | Microsoft Defender XDR | Een app met de machtiging Machine.Isolate |
-| Quarantine the container in NeuVector, Release the container in NeuVector | NeuVector | Een controller-URL en een API-sleutel of gebruikersaccount met machtiging om workloads te bekijken en in quarantaine te plaatsen |
-| Disable the user in Microsoft Entra ID, Sign the user out of Microsoft Entra ID, Enable the user in Microsoft Entra ID | Microsoft Entra ID | Een app met de toepassingsmachtigingen User.Read.All, User.EnableDisableAccount.All en User.RevokeSessions.All |
-| Suspend the user in Google Workspace, Sign the user out of Google Workspace, Unsuspend the user in Google Workspace | Google Workspace | Domeinbrede delegatie met de scopes admin.directory.user en admin.directory.user.security, voor een beheerder die de gebruiker beheert |
+| Gebruiker opschorten in Okta, Okta-sessies van de gebruiker beëindigen, Opschorting van gebruiker opheffen in Okta | Okta System Log | Een API-token dat gebruikers mag beheren |
+| Host indammen in CrowdStrike, Indamming opheffen in CrowdStrike | CrowdStrike Falcon | Een API-client met schrijfrechten in de scope Hosts |
+| Apparaat isoleren in Microsoft Defender, Apparaat vrijgeven in Microsoft Defender | Microsoft Defender XDR | Een app met de machtiging Machine.Isolate |
+| Container in quarantaine plaatsen in NeuVector, Container vrijgeven in NeuVector | NeuVector | Een controller-URL en een API-sleutel of gebruikersaccount met machtiging om workloads te bekijken en in quarantaine te plaatsen |
+| Gebruiker uitschakelen in Microsoft Entra ID, Gebruiker afmelden bij Microsoft Entra ID, Gebruiker inschakelen in Microsoft Entra ID | Microsoft Entra ID | Een app met de toepassingsmachtigingen User.Read.All, User.EnableDisableAccount.All en User.RevokeSessions.All |
+| Gebruiker opschorten in Google Workspace, Gebruiker afmelden bij Google Workspace, Opschorting van gebruiker opheffen in Google Workspace | Google Workspace | Domeinbrede delegatie met de scopes admin.directory.user en admin.directory.user.security, voor een beheerder die de gebruiker beheert |
 | Openbare toegang tot gegevensopslagen blokkeren, Delen van gegevensopslag intrekken | De cloudkoppeling van de opslag | **Gegevensbeveiligingsrespons** aangezet, en de installatieopdracht ervan opnieuw uitgevoerd |
 
 Een stap voor gebruikers of hosts werkt alleen op de gebruikers of hosts waar de zaak over gaat, nooit op alle gebruikers en hosts die ze noemt:

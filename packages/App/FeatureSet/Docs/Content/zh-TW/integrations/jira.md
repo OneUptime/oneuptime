@@ -445,7 +445,7 @@ Jira 管理員也可以改為新增一個短文字自訂欄位，例如命名為
 啟用它，然後讓 Jira 透過自動化規則或 Webhook 呼叫它：
 
 :::tabs
-@tab Automation rule
+@tab 自動化規則
 1. 在 Jira 中開啟專案的自動化：**Space settings → Automation**，舊網站上為 **Project settings → Automation**。如果涉及多個專案，請使用 **Settings → System → Global automation**。
 2. 用 **Work item transitioned** 觸發器（舊網站上為 **Issue transitioned**）建立一條規則，設定為在狀態變為 **Done** 時執行。**Work item updated** 觸發器不包括狀態變更。
 3. 新增 **Send web request** 操作：**Web request URL** 為工作流程的 URL，**HTTP method** 為 `POST`，一個 `Content-Type: application/json` 標頭，以及一個 **Custom data** 內文：
@@ -465,7 +465,7 @@ Jira 管理員也可以改為新增一個短文字自訂欄位，例如命名為
 為確保請求來自你的規則，請新增第二個標頭 `X-OneUptime-Secret`，值由你自己設定，並對它使用該操作的 **Hide** 選項。在工作流程中，在更新之前放一個 **如果 / 否則** 區塊：**要檢查的值** 為 `{{local.components.webhook-1.returnValues.request-headers.x-oneuptime-secret}}`，**比較** 為 **等於**，**比較對象** 為同一個值，儲存在一個密鑰全域變數中。
 
 Send web request 只呼叫連接埠 80、8080、443、6017、8443、8444、7990、8090、8085、8060、8900 和 9900。Jira Cloud 會把規則執行次數計入取決於你方案的每月額度，因此對一個繁忙專案的每次轉換都執行的規則，次數會累積得很快。
-@tab Jira webhook
+@tab Jira Webhook
 1. 以 Jira 管理員身分前往 **Settings → System → WebHooks**（位於 **Advanced** 下），點選 **Create a WebHook**。
 2. 貼上工作流程的 URL，勾選 **Issue updated**，並輸入一個 JQL 篩選器，例如 `project = OPS AND labels = oneuptime`。
 3. 在工作流程中讀取 Jira 自己的酬載：`issue` 包含問題，`changelog.items` 包含每個已變更欄位變更前後的值。對於狀態變更，取 `field` 為 `status` 的那一項。讀取它最簡單的方式是用 **執行自訂 JavaScript** 區塊。

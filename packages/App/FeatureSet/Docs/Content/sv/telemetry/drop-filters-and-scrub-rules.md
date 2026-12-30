@@ -186,8 +186,8 @@ Titta på **Kasserade**-räknaren och tiden för **Last Dropped** för varje dro
 Dess mönster är tomt, så den rensar ingenting. Redigera regeln och ge den ett mönster som matchar minst ett tecken.
 :::
 
-:::details A custom scrub rule says Hides whole values
-Its pattern is not a valid regular expression, or cannot run, such as one with a back-reference like `\1`. The rule then hides every value it reads whole, so that nothing it was made for is stored. Edit the rule and give it a pattern that can run, or delete it. Values it has already hidden can't be brought back.
+:::details En anpassad scrub-regel säger Döljer hela värden
+Dess mönster är inget giltigt reguljärt uttryck, eller kan inte köras, till exempel ett med en bakåtreferens som `\1`. Regeln döljer då varje värde den läser i sin helhet, så att inget av det den skapades för lagras. Redigera regeln och ge den ett mönster som kan köras, eller ta bort den. Värden som den redan har dolt går inte att få tillbaka.
 :::
 
 :::details Gamla poster visar fortfarande data som en ny regel rensar

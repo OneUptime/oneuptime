@@ -137,8 +137,8 @@ Ein über die API oder Terraform angelegter Traces-Monitor hat nur die Kriterien
 
 | Kriterium | Filter | Wirkung |
 | --- | --- | --- |
-| Check if … is offline | **Span-Anzahl** **Gleich** `0` | Setzt den Monitor auf offline und eröffnet einen Vorfall, der automatisch behoben wird |
-| Check if … is online | **Span-Anzahl** **Größer als** `0` | Setzt den Monitor auf online |
+| Prüfen, ob … offline ist | **Span-Anzahl** **Gleich** `0` | Setzt den Monitor auf offline und eröffnet einen Vorfall, der automatisch behoben wird |
+| Prüfen, ob … online ist | **Span-Anzahl** **Größer als** `0` | Setzt den Monitor auf online |
 
 ## Ein Beispiel: fehlgeschlagene Checkout-Anfragen
 

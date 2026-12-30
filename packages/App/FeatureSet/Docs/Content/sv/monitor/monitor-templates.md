@@ -187,7 +187,7 @@ För mallar med flera steg matchas det varje monitor behåller via steg-ID:na. F
 
 Varje mallsteg accepterar en array `doNotSyncFields` i sitt objekt `MonitorStep.value`. För en API-monitor skyddar du dess mål och hela samlingen av huvuden med:
 
-```json title="monitorSteps (excerpt)"
+```json title="monitorSteps (utdrag)"
 {
   "_type": "MonitorSteps",
   "value": {

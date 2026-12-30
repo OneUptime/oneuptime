@@ -57,7 +57,7 @@ curl http://localhost/version
 git checkout release
 npm run update
 ```
-`npm run update` تنظیمات تازه را بدون تغییر تنظیمات شما به `config.env` شما اضافه می‌کند، هر کدام را زیر همان توضیحی از `config.example.env` که آن را شرح می‌دهد، و نام آن‌ها را چاپ می‌کند. ایمیج‌های تازه را می‌کشد و نسخهٔ تازه را راه‌اندازی می‌کند. نسخهٔ در حال اجرا تا آماده شدن نسخهٔ تازه به سرویس دادن ادامه می‌دهد. فایل‌های این پوشه را هم به‌روز می‌کند، البته پس از آنکه نسخه‌ای را که در حال اجراست بررسی کرد: اگر به‌روزرسانی از یک نسخهٔ اصلی رد شود، پیش از آنکه چیزی را تغییر دهد متوقف می‌شود و فرمان هر نسخهٔ اصلی را به نوبت چاپ می‌کند. وقتی کشیدن ایمیج‌ها شکست می‌خورد، این را زیر خطای Docker می‌گوید: نسخه‌ای که اجرا می‌شد هنوز اجرا می‌شود، و فایل‌های این پوشه و `config.env` اکنون از آنِ نسخهٔ تازه‌اند. وقتی Docker توانست ایمیج‌ها را بکشد، `npm run update` را دوباره اجرا کنید. On releases before 18.1.0, `npm run update` did not check for skipped major versions (and before 14.0.89 it ran `git pull` and started the newest release without merging `config.env`), so run `git pull` first to use the new release's check and upgrade one major version at a time.
+`npm run update` تنظیمات تازه را بدون تغییر تنظیمات شما به `config.env` شما اضافه می‌کند، هر کدام را زیر همان توضیحی از `config.example.env` که آن را شرح می‌دهد، و نام آن‌ها را چاپ می‌کند. ایمیج‌های تازه را می‌کشد و نسخهٔ تازه را راه‌اندازی می‌کند. نسخهٔ در حال اجرا تا آماده شدن نسخهٔ تازه به سرویس دادن ادامه می‌دهد. فایل‌های این پوشه را هم به‌روز می‌کند، البته پس از آنکه نسخه‌ای را که در حال اجراست بررسی کرد: اگر به‌روزرسانی از یک نسخهٔ اصلی رد شود، پیش از آنکه چیزی را تغییر دهد متوقف می‌شود و فرمان هر نسخهٔ اصلی را به نوبت چاپ می‌کند. وقتی کشیدن ایمیج‌ها شکست می‌خورد، این را زیر خطای Docker می‌گوید: نسخه‌ای که اجرا می‌شد هنوز اجرا می‌شود، و فایل‌های این پوشه و `config.env` اکنون از آنِ نسخهٔ تازه‌اند. وقتی Docker توانست ایمیج‌ها را بکشد، `npm run update` را دوباره اجرا کنید. در نسخه‌های پیش از 18.1.0، `npm run update` بررسی نمی‌کرد که آیا از یک نسخهٔ اصلی رد می‌شوید یا نه (و پیش از 14.0.89، `git pull` را اجرا می‌کرد و تازه‌ترین نسخه را بدون ادغام `config.env` راه‌اندازی می‌کرد)، پس نخست `git pull` را اجرا کنید تا بررسی نسخهٔ تازه به کار رود و هر بار فقط یک نسخهٔ اصلی ارتقا دهید.
 @tab Kubernetes
 ```bash
 helm repo update
@@ -392,7 +392,7 @@ Enterprise Edition اکنون پروانهٔ خود را بررسی می‌کن�
 
 ## ارتقا از OneUptime 18 → 19
 
-OneUptime 19 runs the server, probe, Runner, CLI and agents on Rust instead of Node.js, keeps background jobs in PostgreSQL, and runs synthetic monitor browsers in their own `browser-runner` container. Upgrade from 18 — if you are still on 17, do 17 → 18 first.
+OneUptime 19 سرور، پراب، Runner، CLI و عامل‌ها را به‌جای Node.js روی Rust اجرا می‌کند، کارهای پس‌زمینه را در PostgreSQL نگه می‌دارد، و مرورگرهای مانیتورهای سینتتیک را در کانتینر `browser-runner` جداگانهٔ خودشان اجرا می‌کند. از 18 ارتقا دهید — اگر هنوز روی 17 هستید، اول 17 ← 18 را انجام دهید.
 
 ### کاری که باید برای 19 بکنید
 

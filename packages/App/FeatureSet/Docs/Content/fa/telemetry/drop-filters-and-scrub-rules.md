@@ -186,8 +186,8 @@ Hash:   Payment failed for [HASHED:5e29db14e508e09a]
 الگوی آن خالی است، پس چیزی را پالایش نمی‌کند. قاعده را ویرایش کنید و الگویی به آن بدهید که دست‌کم با یک نویسه منطبق شود.
 :::
 
-:::details A custom scrub rule says Hides whole values
-Its pattern is not a valid regular expression, or cannot run, such as one with a back-reference like `\1`. The rule then hides every value it reads whole, so that nothing it was made for is stored. Edit the rule and give it a pattern that can run, or delete it. Values it has already hidden can't be brought back.
+:::details یک قاعدهٔ پالایش سفارشی می‌گوید مقدارها را کامل پنهان می‌کند
+الگوی آن عبارت باقاعدهٔ معتبری نیست، یا نمی‌تواند اجرا شود، مانند الگویی با ارجاع به عقب مثل `\1`. آن‌گاه قاعده هر مقداری را که می‌خواند کامل پنهان می‌کند، تا هیچ چیزی از آنچه برایش ساخته شده است ذخیره نشود. قاعده را ویرایش کنید و الگویی به آن بدهید که بتواند اجرا شود، یا حذفش کنید. مقدارهایی را که از پیش پنهان کرده است نمی‌توان برگرداند.
 :::
 
 :::details رکوردهای قدیمی هنوز داده‌ای را که قاعدهٔ تازه پالایش می‌کند نشان می‌دهند

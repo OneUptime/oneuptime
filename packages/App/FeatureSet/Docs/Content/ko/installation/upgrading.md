@@ -57,7 +57,7 @@ PostgreSQL을 백업하고, ClickHouse의 텔레메트리가 필요하면 ClickH
 git checkout release
 npm run update
 ```
-`npm run update` 는 기존 설정은 바꾸지 않고 새 설정을 `config.env` 에 추가합니다. 각 설정은 그것을 설명하는 `config.example.env` 의 주석 아래에 넣고, 그 이름을 출력합니다. 그런 다음 새 이미지를 가져오고 새 릴리스를 시작합니다. 실행 중인 릴리스는 새 릴리스가 준비될 때까지 계속 서비스합니다. 실행 중인 버전을 확인한 뒤에는 이 폴더의 파일도 업데이트합니다. 업데이트가 메이저 버전을 건너뛰게 되면, 아무것도 바꾸기 전에 멈추고 메이저 버전마다 차례로 실행할 명령을 출력합니다. 이미지를 받지 못하면 Docker의 오류 아래에 그렇다고 알려 줍니다. 실행되던 릴리스는 그대로 실행되고, 이 폴더의 파일과 `config.env`는 이미 새 릴리스의 것입니다. Docker가 이미지를 받을 수 있게 되면 `npm run update`를 다시 실행하십시오. On releases before 18.1.0, `npm run update` did not check for skipped major versions (and before 14.0.89 it ran `git pull` and started the newest release without merging `config.env`), so run `git pull` first to use the new release's check and upgrade one major version at a time.
+`npm run update` 는 기존 설정은 바꾸지 않고 새 설정을 `config.env` 에 추가합니다. 각 설정은 그것을 설명하는 `config.example.env` 의 주석 아래에 넣고, 그 이름을 출력합니다. 그런 다음 새 이미지를 가져오고 새 릴리스를 시작합니다. 실행 중인 릴리스는 새 릴리스가 준비될 때까지 계속 서비스합니다. 실행 중인 버전을 확인한 뒤에는 이 폴더의 파일도 업데이트합니다. 업데이트가 메이저 버전을 건너뛰게 되면, 아무것도 바꾸기 전에 멈추고 메이저 버전마다 차례로 실행할 명령을 출력합니다. 이미지를 받지 못하면 Docker의 오류 아래에 그렇다고 알려 줍니다. 실행되던 릴리스는 그대로 실행되고, 이 폴더의 파일과 `config.env`는 이미 새 릴리스의 것입니다. Docker가 이미지를 받을 수 있게 되면 `npm run update`를 다시 실행하십시오. 18.1.0 이전 릴리스에서는 `npm run update`가 메이저 버전을 건너뛰는지 확인하지 않았습니다(14.0.89 이전에는 `config.env`를 병합하지 않은 채 `git pull`을 실행하고 최신 릴리스를 시작했습니다). 그러므로 먼저 `git pull`을 실행해 새 릴리스의 확인 기능을 사용하고, 메이저 버전을 한 번에 하나씩 업그레이드하십시오.
 @tab Kubernetes
 ```bash
 helm repo update
@@ -392,7 +392,7 @@ OneUptime은 이제 애플리케이션을 두 가지 이미지로 제공합니�
 
 ## OneUptime 18 → 19 업그레이드
 
-OneUptime 19 runs the server, probe, Runner, CLI and agents on Rust instead of Node.js, keeps background jobs in PostgreSQL, and runs synthetic monitor browsers in their own `browser-runner` container. Upgrade from 18 — if you are still on 17, do 17 → 18 first.
+OneUptime 19는 서버, 프로브, Runner, CLI, 에이전트를 Node.js 대신 Rust로 실행하고, 백그라운드 작업을 PostgreSQL에 보관하며, 합성 모니터의 브라우저를 별도의 `browser-runner` 컨테이너에서 실행합니다. 18에서 업그레이드하십시오. 아직 17이라면 먼저 17 → 18을 하십시오.
 
 ### 19에서 해야 할 일
 

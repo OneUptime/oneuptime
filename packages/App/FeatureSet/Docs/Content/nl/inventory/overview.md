@@ -20,10 +20,10 @@ OneUptime bekijkt je omgeving al om die te monitoren, dus de catalogus wordt opg
 
 ```mermaid title="Drie wegen naar één lijst"
 flowchart TB
-    T["Je<br/>telemetrie"] -->|"Discovered"| I["Inventaris: één item<br/>per ding, met een<br/>stabiele<br/>identiteitssleutel"]
+    T["Je<br/>telemetrie"] -->|"Ontdekt"| I["Inventaris: één item<br/>per ding, met een<br/>stabiele<br/>identiteitssleutel"]
     R["De pollers<br/>van OneUptime"] -->|"Elke 15 minuten<br/>gespiegeld"| I
     Y["Dingen zonder<br/>telemetrie"] -->|"Door jou toegevoegd"| I
-    I --> L["All Items, Topologie<br/>en de itempagina's"]
+    I --> L["Alle items, Topologie<br/>en de itempagina's"]
     I --> X["Aangepaste velden,<br/>de CSV-export en de API"]
 ```
 

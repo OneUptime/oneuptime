@@ -270,7 +270,7 @@ val serialNumber = restrictions.getString("device_serial").orEmpty()
 
 그런 다음 `BuildConfig.ONEUPTIME_TOKEN` 대신 `token`을 `baseHeaders`에 넘기고, `deviceName`과 `serialNumber`를 위의 리소스에 넘기세요. Esper에서는 블루프린트에서 앱의 **Managed Configuration**에 아래 구성을 붙여 넣습니다. Esper Agent 8.00.0764 이상이면 Esper가 각 기기에서 자리 표시자를 채웁니다.
 
-```json title="Managed configuration"
+```json title="관리형 구성"
 {
   "oneuptime_token": "YOUR_TELEMETRY_INGESTION_TOKEN",
   "device_name": "${esper.deviceName}",

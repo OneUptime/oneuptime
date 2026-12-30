@@ -157,13 +157,13 @@ L'installation vérifie elle-même le jeton, avec les clés de signature de OneU
 > [!IMPORTANT]
 > **L'activation hors ligne nécessite une version qui fait confiance à la clé de signature des licences de OneUptime.** Si votre version n'inclut pas encore cette clé, l'activation échoue avec « this build does not trust the key that signed this token ». Dans ce cas, activez en ligne, ou passez à une version qui inclut la clé.
 
-### Declarative GitOps offline licensing
+### Licences hors ligne déclaratives avec GitOps
 
-Air-gapped deployments managed with ArgoCD, Flux, Sealed Secrets, or External Secrets Operator can supply a signed offline license token declaratively instead of pasting it in the Admin Dashboard. OneUptime verifies the token with the exact same Ed25519 signature and `instanceId` checks, takes precedence over any license stored in PostgreSQL, and disables conflicting manual updates on Settings > License.
+Les déploiements isolés (air-gapped) gérés avec ArgoCD, Flux, Sealed Secrets ou External Secrets Operator peuvent fournir de façon déclarative un jeton de licence hors ligne signé, au lieu de le coller dans l'Admin Dashboard. OneUptime vérifie ce jeton avec exactement les mêmes contrôles de signature Ed25519 et d'`instanceId`, lui donne la priorité sur toute licence stockée dans PostgreSQL et désactive les mises à jour manuelles qui entreraient en conflit avec lui dans Paramètres > Licence.
 
 :::tabs
 @tab Kubernetes
-Create a Secret holding the signed token and reference it in your `values.yaml`:
+Créez un Secret qui contient le jeton signé et référencez-le dans votre `values.yaml` :
 
 ```bash
 kubectl create secret generic oneuptime-offline-license \
@@ -179,22 +179,22 @@ enterpriseLicense:
       key: token
 ```
 
-The chart mounts the Secret read-only into runtime pods at `/etc/oneuptime/license/token` and sets `ENTERPRISE_LICENSE_TOKEN_FILE`. OneUptime re-reads the mounted file on its 60-second refresh cycle, so updating the Secret rotates or renews the license across every replica with zero downtime and no pod restarts.
+Le chart monte le Secret en lecture seule dans les pods d'exécution, sous `/etc/oneuptime/license/token`, et définit `ENTERPRISE_LICENSE_TOKEN_FILE`. OneUptime relit le fichier monté à chaque cycle de rafraîchissement de 60 secondes : mettre à jour le Secret remplace ou renouvelle donc la licence sur chaque réplica, sans interruption de service ni redémarrage de pod.
 @tab Docker Compose
-Mount the signed token file into the `app` container and set `ENTERPRISE_LICENSE_TOKEN_FILE` (recommended), or pass the token via `ENTERPRISE_LICENSE_TOKEN` in `config.env`:
+Montez le fichier du jeton signé dans le conteneur `app` et définissez `ENTERPRISE_LICENSE_TOKEN_FILE` (recommandé), ou passez le jeton via `ENTERPRISE_LICENSE_TOKEN` dans `config.env` :
 
 ```bash title="config.env"
 ENTERPRISE_LICENSE_TOKEN_FILE=/run/secrets/oneuptime_license_token
 ```
 
-If both variables are set, `ENTERPRISE_LICENSE_TOKEN_FILE` takes precedence over `ENTERPRISE_LICENSE_TOKEN`. If a configured file cannot be read or contains an invalid, expired, or mismatched token, OneUptime fails closed without writing the raw token to logs or HTTP responses.
+Si les deux variables sont définies, `ENTERPRISE_LICENSE_TOKEN_FILE` l'emporte sur `ENTERPRISE_LICENSE_TOKEN`. Si un fichier configuré ne peut pas être lu, ou contient un jeton invalide, expiré ou qui ne correspond pas à l'installation, OneUptime refuse la licence, et n'écrit le jeton brut ni dans les journaux ni dans les réponses HTTP.
 :::
 
-### Non-production, DR failover, and seat counting
+### Hors production, basculement après sinistre et décompte des sièges
 
-- Non-production environments (Dev and Staging): because every offline token is cryptographically bound to a single installation's `instanceId`, request a dedicated offline token for each air-gapped Dev or Staging installation. Tokens issued with the optional `non-production` environment claim display a non-production label on Settings > License.
-- Disaster recovery failover: an installation's `instanceId` is stored in PostgreSQL `GlobalConfig`. Restoring a PostgreSQL backup onto a replacement cluster preserves that `instanceId`, so the existing production offline token remains valid immediately after restore. A warm standby running an independent PostgreSQL database has its own `instanceId` and needs its own offline token until promoted from a production backup or replica. See [Disaster Recovery](/docs/installation/disaster-recovery#offline-enterprise-license-continuity-during-dr).
-- Seat counting: every OneUptime user account (`User`) counts as a licensed seat. Private status page readers (`StatusPagePrivateUser`) are never counted as seats.
+- Environnements hors production (Dev et Staging) : comme chaque jeton hors ligne est lié cryptographiquement à l'`instanceId` d'une seule installation, demandez un jeton hors ligne dédié pour chaque installation Dev ou Staging isolée du réseau. Les jetons émis avec le claim d'environnement facultatif `non-production` affichent une étiquette hors production dans Paramètres > Licence.
+- Basculement après sinistre : l'`instanceId` d'une installation est stocké dans le `GlobalConfig` de PostgreSQL. Restaurer une sauvegarde PostgreSQL sur un cluster de remplacement conserve cet `instanceId` : le jeton hors ligne de production existant reste donc valide dès la fin de la restauration. Une installation de secours tiède (warm standby), avec une base de données PostgreSQL indépendante, a son propre `instanceId` et a besoin de son propre jeton hors ligne tant qu'elle n'est pas promue à partir d'une sauvegarde ou d'un réplica de la production. Voir [Reprise après sinistre](/docs/installation/disaster-recovery#continuité-de-la-licence-enterprise-hors-ligne-lors-dune-reprise-après-sinistre).
+- Décompte des sièges : chaque compte utilisateur de OneUptime (`User`) compte comme un siège sous licence. Les lecteurs des pages de statut privées (`StatusPagePrivateUser`) ne sont jamais comptés comme des sièges.
 
 ### Ce qu'envoie la synchronisation quotidienne de la licence
 

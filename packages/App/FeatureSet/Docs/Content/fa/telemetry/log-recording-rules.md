@@ -73,7 +73,7 @@ flowchart TB
 
 یک قاعده می‌تواند حداکثر روی ۱۰ ویژگی و ۱۰۰ سرویس تله‌متری فیلتر کند.
 
-Two recording rules of a project cannot have the same output metric name, also when the other one reads metrics or traces: the name is refused where a rule is saved or turned on, with the rule that has it. Rules that shared a name before this was checked keep running, and their numbers mix in every chart. A notice above the rules list names them, so that you can give each one a name of its own.
+دو قاعدهٔ ضبط یک پروژه نمی‌توانند نام متریک خروجی یکسانی داشته باشند، حتی وقتی قاعدهٔ دیگر متریک‌ها یا ترِیس‌ها را می‌خواند: هنگام ذخیره یا روشن کردن یک قاعده، نام رد می‌شود و قاعده‌ای که آن را دارد نام برده می‌شود. قاعده‌هایی که پیش از افزوده شدن این بررسی هم‌نام بودند همچنان اجرا می‌شوند، و عددهایشان در هر نموداری با هم می‌آمیزند. یادداشتی بالای فهرست قاعده‌ها آن‌ها را نام می‌برد، تا بتوانید به هر کدام نام خودش را بدهید.
 
 ### تجمیع‌ها
 

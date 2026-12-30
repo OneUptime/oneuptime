@@ -53,7 +53,7 @@ Grafana में **Connections → Data sources → Add data source** खोल
 
 इसके बाद Explore, लाइनों के ऊपर का लॉग वॉल्यूम, लेबल ब्राउज़र और डैशबोर्ड OneUptime को वैसे ही पढ़ते हैं जैसे Loki को। logcli और कोई भी दूसरा Loki क्लाइंट इसी तरह काम करता है। curl से:
 
-```bash title="Query OneUptime's Loki API"
+```bash title="OneUptime के Loki API से क्वेरी करना"
 curl -G -H "Authorization: Bearer $ONEUPTIME_API_KEY" \
   "https://oneuptime.com/api/loki/loki/api/v1/query_range" \
   --data-urlencode 'query={service_name="checkout"} |= "error"'

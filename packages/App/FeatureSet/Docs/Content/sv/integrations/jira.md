@@ -445,7 +445,7 @@ Bygg först det mottagande arbetsflödet:
 Slå på det och låt sedan Jira anropa det, från en automatiseringsregel eller från en webhook:
 
 :::tabs
-@tab Automation rule
+@tab Automatiseringsregel
 1. Öppna projektets automatisering i Jira: **Space settings → Automation**, eller **Project settings → Automation** på äldre webbplatser. För flera projekt använder du **Settings → System → Global automation**.
 2. Skapa en regel med utlösaren **Work item transitioned** (**Issue transitioned** på äldre webbplatser), inställd att köras när statusen flyttas till **Done**. Utlösaren **Work item updated** utelämnar statusändringar.
 3. Lägg till åtgärden **Send web request**: **Web request URL** arbetsflödets URL, **HTTP method** `POST`, en `Content-Type: application/json`-rubrik och ett **Custom data**-innehåll:
@@ -465,7 +465,7 @@ Slå på det och låt sedan Jira anropa det, från en automatiseringsregel eller
 För att vara säker på att en begäran kommer från din regel lägger du till en andra rubrik, `X-OneUptime-Secret`, med ett värde du hittar på, och använder åtgärdens alternativ **Hide** på den. Placera ett **Om / Annars**-block före uppdateringen i arbetsflödet: **Värde att kontrollera** `{{local.components.webhook-1.returnValues.request-headers.x-oneuptime-secret}}`, **Jämförelse** **är lika med** och **Jämför med** samma värde, sparat i en hemlig global variabel.
 
 Send web request anropar bara portarna 80, 8080, 443, 6017, 8443, 8444, 7990, 8090, 8085, 8060, 8900 och 9900. Jira Cloud räknar regelkörningar mot en månatlig kvot som beror på ditt abonnemang, så en regel på varje övergång i ett livligt projekt blir snabbt många.
-@tab Jira webhook
+@tab Jira-webhook
 1. Gå som Jira-administratör till **Settings → System → WebHooks** (under **Advanced**) och klicka på **Create a WebHook**.
 2. Klistra in arbetsflödets URL, kryssa i **Issue updated** och ange ett JQL-filter, t.ex. `project = OPS AND labels = oneuptime`.
 3. Läs Jiras egen payload i arbetsflödet: `issue` innehåller ärendet, och `changelog.items` innehåller varje ändrat fält, före och efter. För en statusändring tar du elementet vars `field` är `status`. Ett **Kör egen JavaScript**-block är det enklaste sättet att läsa det.

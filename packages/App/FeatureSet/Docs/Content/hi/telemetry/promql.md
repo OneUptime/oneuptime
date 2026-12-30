@@ -123,7 +123,7 @@ Grafana में **Connections → Data sources → Add data source** खोल
 
 कोई भी दूसरा Prometheus क्लाइंट इसी तरह काम करता है। curl से:
 
-```bash title="Query OneUptime's Prometheus API"
+```bash title="OneUptime के Prometheus API से क्वेरी करना"
 curl -H "Authorization: Bearer $ONEUPTIME_API_KEY" \
   "https://oneuptime.com/api/prometheus/api/v1/query?query=up"
 ```

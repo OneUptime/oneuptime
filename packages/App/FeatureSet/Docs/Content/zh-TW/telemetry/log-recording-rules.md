@@ -73,7 +73,7 @@ flowchart TB
 
 一條規則最多可以依 10 個屬性與 100 個遙測服務篩選。
 
-Two recording rules of a project cannot have the same output metric name, also when the other one reads metrics or traces: the name is refused where a rule is saved or turned on, with the rule that has it. Rules that shared a name before this was checked keep running, and their numbers mix in every chart. A notice above the rules list names them, so that you can give each one a name of its own.
+同一個專案的兩條記錄規則不能使用相同的輸出指標名稱，即使另一條讀取的是指標或追蹤也一樣：儲存或開啟規則時，該名稱會被拒絕，並指出已使用該名稱的規則。在開始這項檢查之前就共用名稱的規則會繼續執行，它們的數字會在每張圖表中混在一起。規則清單上方的提示會列出這些規則，讓你可以為每一條取一個專屬的名稱。
 
 ### 彙總方式
 

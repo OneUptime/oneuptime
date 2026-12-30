@@ -225,7 +225,7 @@ In un campo di testo puoi ripetere un pezzo di testo per ogni elemento di una li
 
 Ad esempio, questo **Testo del messaggio** elenca ogni avviso inviato da un webhook:
 
-```text title="Message Text"
+```text title="Testo del messaggio"
 {{#each local.components.ci-webhook.returnValues.request-body.alerts}}
 - {{@index}}: {{name}} is {{status}}
 {{/each}}
@@ -269,7 +269,7 @@ Se la credenziale è un token di accesso OAuth 2.0, non devi costruire nulla. Un
 
 Invia `PUT /api/workflow-variable/<variable-id>` con un header `ApiKey` e — questa è la parte in cui si inciampa — i campi che vuoi modificare **racchiusi in un oggetto `data`**:
 
-```json title="Request Body"
+```json title="Corpo della Richiesta"
 {
   "data": {
     "content": "{{local.components.get-token.returnValues.response-body.access_token}}"

@@ -864,7 +864,7 @@ kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 チャートは各プローブの Pod で `browser-runner` を動かします。Pod にこのコンテナーがない場合、Helm の values で `probes.<name>.browserRunner.enabled` が `false` になっています。`true` に設定してから `helm upgrade` を実行します。自分で動かしているプローブには、それ専用のものが必要です。[合成モニターを実行する](/docs/probe/custom-probe#合成モニターを実行する) を参照してください。
 :::
 
-A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.
+18.8 より古いプローブは、自分でブラウザーを実行します。プローブを更新するか、Chromium と 512 MiB 以上の `/dev/shm` を用意してください。
 
 ### プローブレプリカのヘルス
 

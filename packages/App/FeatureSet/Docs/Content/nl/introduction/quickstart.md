@@ -6,7 +6,7 @@ Komt u van een andere tool? [Importeer dan eerst uw inrichting](/docs/introducti
 
 ```mermaid title="Wat u in deze handleiding inricht"
 flowchart TB
-    monitor["Websitemonitor"] -->|"site is down"| incident["Incident"]
+    monitor["Websitemonitor"] -->|"de site is down"| incident["Incident"]
     incident --> rule["Bereikbaarheidsregel"]
     incident --> page["Statuspagina"]
     rule --> policy["Bereikbaarheidsbeleid"]

@@ -26,7 +26,7 @@ Docker Compose は、各データストアをプロジェクトにちなんだ�
 | `oneuptime_valkey` | 何も保持しません。ただし、`COMPOSE_PROFILES` に `ha` があって Valkey が動き、`VALKEY_APPEND_ONLY=yes` の場合は、OneUptime のキャッシュを保持します。 | 失われるのは、レート制限などのカウンターだけです。実行を待つジョブも、失われてはならないその他のものも PostgreSQL にあります。 | 復元するものはありません。OneUptime がキャッシュを再び作ります。 | いいえ。Valkey が応答しない間は **Valkey** (`valkey`)。ボリュームに書き込めないときは **Valkey 永続化** (`valkey-persistence-failed`)。 |
 | `oneuptime_clamav` | `COMPOSE_PROFILES=clamav` で ClamAV を動かしているときの、ClamAV のマルウェアのシグネチャ。 | シグネチャの再ダウンロード。ClamAV が応答するまで、アップロードは拒否されます。 | 復元するものはありません。ClamAV は起動時にシグネチャをダウンロードします。 | いいえ。 |
 | `oneuptime_sip-voice-gateway-voices` | `COMPOSE_PROFILES=sip-voice-gateway` で SIP Voice Gateway を動かしているときに、そのために置いた Piper の音声。 | それらの音声。置き直すまで、ゲートウェイはイメージに含まれる eSpeak-NG で通話を読み上げます。 | Piper の `.onnx` ファイルと対応する `.onnx.json` ファイルを置き直します（[エアギャップ環境のSMSと通話](/docs/self-hosted/air-gapped-sms-and-calls) を参照）。 | いいえ。 |
-| `oneuptime_telemetry-wal` | The logs, metrics and traces the app accepted and has not yet written to ClickHouse, each app container's in a folder of its own. It is empty but for the time ClickHouse is away or busy. | That telemetry, though its senders were told it was received. While ClickHouse answers, nothing: the app writes what it accepts to ClickHouse within seconds. | Nothing to restore: Docker makes the volume again at the next `npm start`. A container that starts writes to ClickHouse what the containers that stopped left in it. | No. While ClickHouse does not answer: **ClickHouse** (`clickhouse`). |
+| `oneuptime_telemetry-wal` | アプリが受け取り、まだ ClickHouse に書き込んでいないログ、メトリクス、トレース。アプリのコンテナーごとに専用のフォルダーに入ります。ClickHouse が応答しないときや忙しいとき以外は空です。 | そのテレメトリ。送信元には、すでに受け取ったと伝えてあります。ClickHouse が応答している間は何も失いません。アプリは受け取ったものを数秒以内に ClickHouse に書き込みます。 | 復元するものはありません。Docker が次の `npm start` でボリュームを作り直します。起動したコンテナーは、停止したコンテナーがそこに残したものを ClickHouse に書き込みます。 | いいえ。ClickHouse が応答しない間は **ClickHouse** (`clickhouse`)。 |
 | `oneuptime_browser-runner-key` | `probe-1` と `browser-runner` が互いを確認するキー。起動のたびに新しく作られます。 | 何も失いません。 | 復元するものはありません。 | いいえ。 |
 
 Valkey がない場合、`app` は Valkey が保持するはずのものを自分のメモリーに保持します。停止するときにそれを PostgreSQL に書き込むので、OneUptime を再起動しても更新しても何も失われません。強制終了されたりサーバーが故障したりしても、呼び出そうとしていた人は全員呼び出されます。失われるのは一部の集計の最後の数秒だけで、その瞬間にサインインしていた人は最初からやり直します。後から OneUptime に Valkey を用意したり、それを再びオフにしたりすると、集計も一緒に移され、失われてはならないものは PostgreSQL に残ります。
@@ -42,16 +42,16 @@ Valkey がない場合、`app` は Valkey が保持するはずのものを自�
 
 | ボリューム | 保持するもの | 失ったときの損失 | 復旧の方法 | OneUptime は知らせるか |
 | --- | --- | --- | --- | --- |
-| `data-<release>-postgresql-0` | 組み込みの PostgreSQL。Docker Compose と同じく、設定したものすべて。 | すべて。OneUptime はアカウントのない新しいサーバーとして起動し直します。 | 最後のバックアップを復元します。クラウドのボリュームのスナップショット、ダンプ ( [Restore the built-in PostgreSQL from a dump](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump) を参照)、または Enterprise Edition のバックアップ ( [バックアップを復元する](/docs/installation/backups#バックアップを復元する) を参照) です。 | いいえ。Docker Compose と同じです。PostgreSQL が応答しない間は **PostgreSQL** (`postgres`)。 |
+| `data-<release>-postgresql-0` | 組み込みの PostgreSQL。Docker Compose と同じく、設定したものすべて。 | すべて。OneUptime はアカウントのない新しいサーバーとして起動し直します。 | 最後のバックアップを復元します。クラウドのボリュームのスナップショット、ダンプ ( [組み込みの PostgreSQL をダンプから復元する](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump) を参照)、または Enterprise Edition のバックアップ ( [バックアップを復元する](/docs/installation/backups#バックアップを復元する) を参照) です。 | いいえ。Docker Compose と同じです。PostgreSQL が応答しない間は **PostgreSQL** (`postgres`)。 |
 | `data-<release>-clickhouse-shard0-0` | 組み込みの ClickHouse。テレメトリと、その Keeper のテーブルの記録。 | テレメトリの履歴。 | ClickHouse のバックアップを復元します。Enterprise Edition のもの、または ClickHouse 自身のもの ( [Kubernetes で ClickHouse を復元する](/docs/installation/move#kubernetes-で-clickhouse-を復元する) を参照) です。または空のテーブルで始めます。空のテーブルは次の `helm upgrade` で migrate Job が作ります。 | いいえ。ClickHouse が応答しない間は **ClickHouse** (`clickhouse`)。ディスクがいっぱいになると **ClickHouseディスク** (`clickhouse-disk`)。 |
 | `data-<release>-valkey-0` | `valkey.master.persistence.enabled` の場合のみ: OneUptime のキャッシュ。 | 失われるのは、レート制限などのカウンターだけです。実行を待つジョブも、失われてはならないその他のものも PostgreSQL にあります。 | 復元するものはありません。 | いいえ。応答しない間は **Valkey** (`valkey`)。 |
-| `<release>-postgresql-cnpg-1`、`-2`、`-3` | CloudNativePG の場合、インスタンスごとの PostgreSQL のコピー。 | 一つなら何も失いません。ほかのインスタンスが同じデータを保持しているからです。プライマリのものを失うと、スタンバイがまだ受け取っていなかった最後の書き込みを失うことがあります。すべてなら、すべて。 | 一つなら、CloudNativePG がほかのインスタンスからそのインスタンスを作り直します。すべてなら、ボリュームのスナップショットを復元します ( [Restore the CloudNativePG cluster from a volume snapshot](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot) を参照)。 | いいえ。PostgreSQL が応答しない間は **PostgreSQL** (`postgres`)。 |
+| `<release>-postgresql-cnpg-1`、`-2`、`-3` | CloudNativePG の場合、インスタンスごとの PostgreSQL のコピー。 | 一つなら何も失いません。ほかのインスタンスが同じデータを保持しているからです。プライマリのものを失うと、スタンバイがまだ受け取っていなかった最後の書き込みを失うことがあります。すべてなら、すべて。 | 一つなら、CloudNativePG がほかのインスタンスからそのインスタンスを作り直します。すべてなら、ボリュームのスナップショットを復元します ( [CloudNativePG のクラスターをボリュームのスナップショットから復元する](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot) を参照)。 | いいえ。PostgreSQL が応答しない間は **PostgreSQL** (`postgres`)。 |
 | `data-volume-template-chi-…`、ClickHouse のレプリカごとに一つ | Altinity オペレーターの場合、レプリカごとのテレメトリのコピー。 | 一つなら、もう一方のレプリカが同じデータを保持している間は何も失いません。すべてなら、テレメトリの履歴。 | 一つなら、レプリカが新しいボリュームで動き始めたら、 **OneUptime のヘルス > ClickHouse** で追いついたことを確認します。すべてなら、組み込みの ClickHouse と同じです。 | **OneUptime のヘルス > ClickHouse** に、遅れているレプリカや見つからないレプリカが表示されます (Enterprise Edition)。 |
 | `data-<release>-clickhouse-keeper-0`、`-1`、`-2` | Altinity オペレーターの場合、レプリケートされたテーブルの記録を保持する ClickHouse Keeper。 | 一つなら、残りの二つがまだ合意しているので何も失いません。二つ以上なら、ClickHouse のテーブルが読み取り専用になることがあり、新しいテレメトリは保存されません。 | 一つなら、新しいものがほかの二つから追いつきます。二つ以上なら、Keeper が動き始めたら、読み取り専用になった各テーブルで [`SYSTEM RESTORE REPLICA`](https://clickhouse.com/docs/sql-reference/statements/system#restore-replica) を実行します。 | **OneUptime のヘルス > ClickHouse** に、読み取り専用のレプリカと Keeper への接続が表示されます (Enterprise Edition)。 |
 
 キーはボリュームにはありません。values で設定しない限り、チャートはキーを `<release>-secrets` Secret に保持します。`helm uninstall` はその Secret とボリュームを残しますが、namespace を削除すると両方とも削除されます。キーのコピーをクラスターの外に保管してください。 [キーを保管する](/docs/installation/kubernetes#キーを保管する) を参照してください。
 
-The telemetry the app's and the ingest's pods accepted and have not yet written to ClickHouse is on no volume either: a Deployment's pods keep no disk. As a pod stops while ClickHouse is away, it hands those rows to another pod of its Deployment, which keeps them in its own log and writes them to ClickHouse once it can. A pod that stops with no other running, or that is stopped before it is done, loses them.
+アプリと取り込みの Pod が受け取り、まだ ClickHouse に書き込んでいないテレメトリも、ボリュームにはありません。Deployment の Pod はディスクを持たないからです。ClickHouse が応答しない間に停止する Pod は、それらの行を同じ Deployment の別の Pod に渡します。受け取った Pod はそれを自分のログに保持し、書き込めるようになったら ClickHouse に書き込みます。ほかに動いている Pod がない状態で停止した Pod や、渡し終える前に停止させられた Pod は、それらの行を失います。
 
 ## バックアップで失われうる量
 
@@ -151,8 +151,8 @@ echo 'DROP DATABASE "oneuptimedb_rehearsal"' | sh Scripts/Install/WithConfig.sh 
 
 ### Kubernetes でリハーサルする
 
-- **組み込みの PostgreSQL:** 動き続ける OneUptime のデータベースの隣にある新しいデータベースにダンプを復元します。 [Restore the built-in PostgreSQL from a dump](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump) の手順 2 と 3 を実行し、行を確認してから、新しいデータベースを削除します。
-- **CloudNativePG:** OneUptime のクラスターの隣にある専用のクラスターに、ボリュームのスナップショットを復元します。 [Restore the CloudNativePG cluster from a volume snapshot](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot) の手順 1 と 2 を実行し、そのデータを OneUptime のものと比べてから、そのクラスターを削除します: `kubectl delete cluster <release>-postgresql-check -n <namespace>`。
+- **組み込みの PostgreSQL:** 動き続ける OneUptime のデータベースの隣にある新しいデータベースにダンプを復元します。 [組み込みの PostgreSQL をダンプから復元する](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump) の手順 2 と 3 を実行し、行を確認してから、新しいデータベースを削除します。
+- **CloudNativePG:** OneUptime のクラスターの隣にある専用のクラスターに、ボリュームのスナップショットを復元します。 [CloudNativePG のクラスターをボリュームのスナップショットから復元する](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot) の手順 1 と 2 を実行し、そのデータを OneUptime のものと比べてから、そのクラスターを削除します: `kubectl delete cluster <release>-postgresql-check -n <namespace>`。
 
 ## サーバーの外に保管するもの
 
@@ -163,13 +163,13 @@ echo 'DROP DATABASE "oneuptimedb_rehearsal"' | sh Scripts/Install/WithConfig.sh 
 - **バックアップの送信先。** Enterprise Edition では、バケット、そのリージョンまたはエンドポイント、それを読み取れるキーです。OneUptime はこれらを、バックアップが復元するデータベースに保存しているため、新しいインストールがバックアップを見つけるには、ほかの場所からこれらを得る必要があります。
 - **ライセンス。** ライセンスキーを保管してください。復元したデータベースはライセンスも戻しますが、新しい空のデータベースを有効化するにはキーが必要です。オフラインのライセンストークンは、発行されたインストールでしか使えません。 [ライセンス](/docs/self-hosted/enterprise#ライセンス) を参照してください。
 
-### Offline Enterprise license continuity during DR
+### 災害復旧時のオフライン Enterprise ライセンスの継続
 
-An Enterprise installation's `instanceId` lives in PostgreSQL (`GlobalConfig`), and every signed offline license token is bound to that `instanceId`:
+Enterprise Edition のインストールの `instanceId` は PostgreSQL (`GlobalConfig`) にあり、署名付きのオフラインライセンストークンはどれもその `instanceId` に結び付けられています:
 
-- Cold restore (PostgreSQL backup or snapshot): restoring PostgreSQL onto a replacement server or cluster restores the original `instanceId`. The production offline license token (whether restored in PostgreSQL or mounted via `enterpriseLicense.offlineToken.existingSecret` / `ENTERPRISE_LICENSE_TOKEN_FILE`) stays valid immediately after restore.
-- Warm standby (separate empty PostgreSQL database): a standby initialized from scratch generates a different `instanceId`. Give a warm standby its own offline token if it runs before failover, or point it at a replicated/restored copy of production PostgreSQL so it inherits production's `instanceId` on promotion.
-- See [Declarative GitOps offline licensing](/docs/self-hosted/enterprise#declarative-gitops-offline-licensing) for Kubernetes Secret rotation and non-production tokens.
+- コールドリストア (PostgreSQL のバックアップまたはスナップショット): 代わりのサーバーやクラスターに PostgreSQL を復元すると、元の `instanceId` も復元されます。本番のオフラインライセンストークンは、PostgreSQL とともに復元した場合も、`enterpriseLicense.offlineToken.existingSecret` / `ENTERPRISE_LICENSE_TOKEN_FILE` でマウントした場合も、復元の直後から引き続き有効です。
+- ウォームスタンバイ (別の空の PostgreSQL データベース): ゼロから初期化したスタンバイは、別の `instanceId` を生成します。フェイルオーバーの前から動かすウォームスタンバイには専用のオフライントークンを用意するか、本番の PostgreSQL をレプリケートまたは復元したコピーを使わせて、昇格時に本番の `instanceId` を引き継ぐようにしてください。
+- Kubernetes Secret のローテーションと本番以外のトークンについては、 [GitOps による宣言的なオフラインライセンス](/docs/self-hosted/enterprise#gitops-による宣言的なオフラインライセンス) を参照してください。
 
 ## VALKEY_APPEND_ONLY をオンにするとき
 

@@ -47,7 +47,7 @@ flowchart TB
 | `X-OneUptime-Signature` | `sha256=` के बाद बॉडी का HMAC-SHA256, hex में, साइनिंग सीक्रेट को कुंजी बनाकर |
 | `User-Agent` | `OneUptime-CallAndSmsGateway/1.0` |
 
-```json title="An on-call page by SMS"
+```json title="SMS से भेजा गया ऑन-कॉल पेज"
 {
   "version": 1,
   "event": "sms",
@@ -89,7 +89,7 @@ flowchart TB
 
 OneUptime किसी दूसरी भाषा में इस्तेमाल करने वाले व्यक्ति को की गई कॉल में उसके शब्द दो बार होते हैं: अंग्रेज़ी में, `message` में, जैसा हर कॉल में होता है, और उस व्यक्ति की भाषा में, `inLanguage` में। आवाज़ आपका गेटवे चुनता है, इसलिए OneUptime यह नहीं जान सकता कि वह कौन-सी भाषाएँ बोलता है। जब आपके गेटवे के पास `inLanguage.language` भाषा की कोई आवाज़ हो, तो `inLanguage.message` उसी आवाज़ में बोलें। जब उसके पास ऐसी कोई आवाज़ न हो, तो उसके बजाय `message` अंग्रेज़ी में बोलें। किसी एक भाषा के शब्द कभी किसी दूसरी भाषा की आवाज़ को न दें: वे समझ में नहीं आएँगे। जो गेटवे सिर्फ़ `message` पढ़ता है, वह पहले की तरह काम करता रहता है और अंग्रेज़ी बोलता है।
 
-```json title="A call to someone who reads German"
+```json title="जर्मन पढ़ने वाले व्यक्ति को कॉल"
 {
   "event": "call",
   "message": "This is a call from OneUptime. Your verification code is 4  8  2  9  1  3. …",
@@ -126,7 +126,7 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 
 जब व्यक्ति कॉल के दौरान या जवाब भेजकर प्रतिक्रिया देता है, तो आपका गेटवे `actions` में संबंधित लिंक पर `POST` अनुरोध भेजता है। ये लिंक कस्टम चैनल के लिंक की तरह ही काम करते हैं: इन्हें किसी API कुंजी की ज़रूरत नहीं होती, हर लिंक में सिर्फ़ उसी पेज के लिए एक टोकन होता है जो 7 दिनों तक मान्य रहता है, और कार्रवाई उसी व्यक्ति के नाम दर्ज होती है जिसे पेज किया गया था। हर कार्रवाई और जवाब के लिए [पेज पर कार्रवाई करना](/docs/self-hosted/custom-notification-channels#पेज-पर-कार्रवाई-करना) देखें।
 
-```bash title="Acknowledge a page"
+```bash title="पेज स्वीकार करना"
 curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/acknowledge?token=…"
 ```
 

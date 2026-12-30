@@ -225,7 +225,7 @@ sequenceDiagram
 
 برای نمونه، این **متن پیام** هر هشداری را که یک وب‌هوک فرستاد فهرست می‌کند:
 
-```text title="Message Text"
+```text title="متن پیام"
 {{#each local.components.ci-webhook.returnValues.request-body.alerts}}
 - {{@index}}: {{name}} is {{status}}
 {{/each}}
@@ -269,7 +269,7 @@ sequenceDiagram
 
 درخواست `PUT /api/workflow-variable/<variable-id>` را با یک هدر `ApiKey` بفرستید، و — این همان بخشی است که افراد را به اشتباه می‌اندازد — فیلدهایی را که می‌خواهید تغییر دهید **درون یک شیء `data` بپیچید**:
 
-```json title="Request Body"
+```json title="بدنه درخواست"
 {
   "data": {
     "content": "{{local.components.get-token.returnValues.response-body.access_token}}"

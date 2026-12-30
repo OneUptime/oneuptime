@@ -249,7 +249,7 @@ OpenStack-Helm Prometheus, Alertmanager और एक्सपोर्टर �
 
 अगर आप उसका prometheus-alertmanager चार्ट चलाते हैं, तो चार्ट की वैल्यू में `conf.alertmanager` के नीचे रिसीवर जोड़ें, और अपना रूट उसकी ओर भेजें:
 
-```yaml title="prometheus-alertmanager values"
+```yaml title="prometheus-alertmanager की वैल्यू"
 conf:
   alertmanager: |
     global:
@@ -270,7 +270,7 @@ conf:
 
 उन सेवाओं के लॉग इस क्लाउड के **लॉग** पेज पर भी पाने के लिए, हर स्टैक ट्रेस एक रिकॉर्ड, एजेंट की वैल्यू में क्लाउड का नाम दें, उन नेमस्पेस के साथ जिनमें उसकी सेवाएँ चलती हैं:
 
-```yaml title="Kubernetes agent values"
+```yaml title="Kubernetes एजेंट की वैल्यू"
 logs:
   openStack:
     cloudName: prod-eu
@@ -282,7 +282,7 @@ logs:
 
 Keystone का ऑडिट ट्रेल और हर API पर ऑडिट फ़िल्टर, [सुरक्षा इवेंट](/docs/telemetry/openstack#किसने-क्या-किया) में। हर एक सेवा के अपने लॉग में लिखता है, बस पर किसी उपभोक्ता के बिना। जब **अपने लॉग में सुरक्षा इवेंट खोजें** चालू हो, **सुरक्षा इवेंट → कनेक्शन** के अंतर्गत, तब OneUptime उन्हें वहीं से पढ़ता है। Kubernetes एजेंट दोनों को पॉड के लॉग से पढ़ता है, क्लाउड का नाम उसकी वैल्यू में देकर।
 
-```yaml title="keystone's values.yaml"
+```yaml title="keystone की values.yaml"
 conf:
   keystone:
     DEFAULT:
@@ -296,7 +296,7 @@ conf:
 
 चार्ट का `logging.conf` रूट लॉगर को `WARNING` पर रखता है, और log ड्राइवर अपने ही लॉगर के नीचे लिखता है, इसलिए उसके लिए लॉगर न हो तो कुछ नहीं लिखा जाता। वैल्यू में दी गई सूची चार्ट की सूची को बदल देती है, इसलिए `keys` में वह सब रखें जो चार्ट के पास है, और यह भी:
 
-```yaml title="keystone's values.yaml"
+```yaml title="keystone की values.yaml"
 conf:
   logging:
     loggers:
@@ -314,7 +314,7 @@ conf:
 
 Nova, Neutron और Cinder के ज़रिए किसने क्या किया, इसके लिए उनके चार्ट के `conf.paste` में हर पाइपलाइन में पहले से ऑडिट फ़िल्टर है, और उसे बताना होता है कि कहाँ लिखना है। हर एक को `conf.logging` में वही लॉगर चाहिए। Glance के चार्ट में मैप है, पर न फ़िल्टर है और न उसकी पाइपलाइन में उसके लिए जगह: दोनों उसके `conf.paste` में जोड़ें।
 
-```yaml title="nova's values.yaml"
+```yaml title="nova की values.yaml"
 conf:
   nova:
     audit_middleware_notifications:
@@ -329,7 +329,7 @@ Atmosphere अपने अलर्ट नियमों के साथ kube
 
 Atmosphere ऐसे अलर्ट नियम देता है जिन्होंने असली लोगों को पेज किया है, इसलिए यह पहले घंटे से काम करता है। रिसीवर को अपने Atmosphere कॉन्फ़िगरेशन में जोड़ें, उन रिसीवर के बगल में जो आपके पास पहले से हों, और उसे डिप्लॉय करें:
 
-```yaml title="Atmosphere configuration"
+```yaml title="Atmosphere का कॉन्फ़िगरेशन"
 kube_prometheus_stack_helm_values:
   alertmanager:
     config:
@@ -348,7 +348,7 @@ kube_prometheus_stack_helm_values:
 
 उन सेवाओं के लॉग इस क्लाउड के **लॉग** पेज पर भी पाने के लिए, हर स्टैक ट्रेस एक रिकॉर्ड, एजेंट की वैल्यू में क्लाउड का नाम दें, उन नेमस्पेस के साथ जिनमें उसकी सेवाएँ चलती हैं:
 
-```yaml title="Kubernetes agent values"
+```yaml title="Kubernetes एजेंट की वैल्यू"
 logs:
   openStack:
     cloudName: prod-eu
@@ -360,7 +360,7 @@ logs:
 
 Keystone का ऑडिट ट्रेल और हर API पर ऑडिट फ़िल्टर, [सुरक्षा इवेंट](/docs/telemetry/openstack#किसने-क्या-किया) में। हर एक सेवा के अपने लॉग में लिखता है, बस पर किसी उपभोक्ता के बिना। जब **अपने लॉग में सुरक्षा इवेंट खोजें** चालू हो, **सुरक्षा इवेंट → कनेक्शन** के अंतर्गत, तब OneUptime उन्हें वहीं से पढ़ता है। Kubernetes एजेंट दोनों को पॉड के लॉग से पढ़ता है, क्लाउड का नाम उसकी वैल्यू में देकर।
 
-```yaml title="your inventory's variables"
+```yaml title="आपकी इन्वेंटरी के वेरिएबल"
 keystone_helm_values:
   conf:
     keystone:
@@ -375,7 +375,7 @@ keystone_helm_values:
 
 Nova, Neutron और Cinder के ज़रिए किसने क्या किया, इसके लिए Atmosphere जो चार्ट डिप्लॉय करता है उनमें हर पाइपलाइन में पहले से ऑडिट फ़िल्टर है, और उसे बताना होता है कि कहाँ लिखना है, `nova_helm_values`, `neutron_helm_values` और `cinder_helm_values` में। Glance के चार्ट में न फ़िल्टर है और न उसकी पाइपलाइन में उसके लिए जगह: दोनों उसके `conf.paste` में जोड़ें, `glance_helm_values` में।
 
-```yaml title="your inventory's variables"
+```yaml title="आपकी इन्वेंटरी के वेरिएबल"
 nova_helm_values:
   conf:
     nova:
@@ -458,7 +458,7 @@ spec:
 
 उन सेवाओं के लॉग इस क्लाउड के **लॉग** पेज पर भी पाने के लिए, हर स्टैक ट्रेस एक रिकॉर्ड, एजेंट की वैल्यू में क्लाउड का नाम दें, उन नेमस्पेस के साथ जिनमें उसकी सेवाएँ चलती हैं:
 
-```yaml title="Kubernetes agent values"
+```yaml title="Kubernetes एजेंट की वैल्यू"
 logs:
   openStack:
     cloudName: prod-eu
@@ -474,7 +474,7 @@ logs:
 
 Keystone का ऑडिट ट्रेल और हर API पर ऑडिट फ़िल्टर, [सुरक्षा इवेंट](/docs/telemetry/openstack#किसने-क्या-किया) में। हर एक सेवा के अपने लॉग में लिखता है, बस पर किसी उपभोक्ता के बिना। जब **अपने लॉग में सुरक्षा इवेंट खोजें** चालू हो, **सुरक्षा इवेंट → कनेक्शन** के अंतर्गत, तब OneUptime उन्हें वहीं से पढ़ता है। Kubernetes एजेंट दोनों को पॉड के लॉग से पढ़ता है, क्लाउड का नाम उसकी वैल्यू में देकर।
 
-```yaml title="your OpenStackControlPlane"
+```yaml title="आपका OpenStackControlPlane संसाधन"
 spec:
   keystone:
     template:
@@ -491,7 +491,7 @@ spec:
 
 Nova और Neutron के ज़रिए किसने क्या किया, इसके लिए हर एक फ़िल्टर की सेटिंग अपने `customServiceConfig` में लेता है, और अपनी paste फ़ाइल `defaultConfigOverwrite` में। Cinder और Glance के ऑपरेटर कोई paste फ़ाइल नहीं लेते, इसलिए यहाँ कुछ उन तक नहीं पहुँचता।
 
-```yaml title="your OpenStackControlPlane"
+```yaml title="आपका OpenStackControlPlane संसाधन"
 spec:
   nova:
     template:
@@ -509,7 +509,7 @@ StackLight पहले से अपने अलर्ट नियमों �
 
 StackLight अलर्ट नियम देता है, इसलिए यह पहले घंटे से काम करता है। रिसीवर और उसका रूट अपनी StackLight वैल्यू में जोड़ें। Mirantis के डॉक्स वेबहुक नहीं बल्कि दूसरे रिसीवर दिखाते हैं, और इसे MOSK पर चलाया नहीं गया है:
 
-```yaml title="StackLight values"
+```yaml title="StackLight की वैल्यू"
 alertmanagerSimpleConfig:
   genericReceivers:
     - name: oneuptime
@@ -533,7 +533,7 @@ alertmanagerSimpleConfig:
 
 Nova, Neutron, Cinder और Glance के ज़रिए किसने क्या किया, इसके लिए MOSK की अपनी सेटिंग है, जिसमें ऑडिट फ़िल्टर पहले से लगा है। log ड्राइवर के साथ, हर सेवा अपने स्टैंडर्ड आउटपुट पर लिखती है, और Kubernetes एजेंट उसे पॉड के लॉग से पढ़ता है, क्लाउड का नाम उसकी वैल्यू में देकर। हर एक सेवा के अपने लॉग में लिखता है, बस पर किसी उपभोक्ता के बिना। जब **अपने लॉग में सुरक्षा इवेंट खोजें** चालू हो, **सुरक्षा इवेंट → कनेक्शन** के अंतर्गत, तब OneUptime उन्हें वहीं से पढ़ता है।
 
-```yaml title="your OpenStackDeployment"
+```yaml title="आपका OpenStackDeployment संसाधन"
 spec:
   features:
     logging:
@@ -544,7 +544,7 @@ spec:
 
 वह सेटिंग Keystone को कवर नहीं करती। उसका अपना ऑडिट ट्रेल `spec:services` लेता है, जिसे Mirantis सत्यापित नहीं करता और जिसकी कोई ज़िम्मेदारी नहीं लेता, इसलिए इसे अपने सपोर्ट अनुबंध के साथ तौलें:
 
-```yaml title="your OpenStackDeployment"
+```yaml title="आपका OpenStackDeployment संसाधन"
 spec:
   services:
     identity:

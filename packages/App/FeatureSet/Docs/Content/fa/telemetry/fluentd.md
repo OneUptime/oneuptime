@@ -190,7 +190,7 @@ Fluentd رکوردها را به‌صورت دسته‌های JSON می‌فرس
 
 با `bind 0.0.0.0` و بدون بخش `<security>`، هرکسی که به پورت `24224` برسد می‌تواند با کلید دریافت داده‌تان لاگ به OneUptime بفرستد. برای گرفتن رکورد از Fluentd یا Fluent Bit روی میزبان‌های دیگر، روی همهٔ نشانی‌ها گوش دهید، از هر فرستنده یک کلید مشترک بخواهید و از TLS استفاده کنید. بخش `<source>` نمونهٔ کامل را با این جایگزین کنید:
 
-```text title="fluentd.conf on this host"
+```text title="‏fluentd.conf روی این میزبان"
 <source>
   @type forward
   port 24224
@@ -208,7 +208,7 @@ Fluentd رکوردها را به‌صورت دسته‌های JSON می‌فرس
 
 `cert_path` و `private_key_path` یک گواهی برای نام همین میزبان، اینجا `fluentd.example.com`، و کلید آن هستند که کاربر Fluentd باید بتواند آن‌ها را بخواند. Fluentd وقتی کلید عبارت عبور نداشته باشد هشدار می‌دهد؛ `private_key_passphrase` یکی تعیین می‌کند. `YOUR_SHARED_KEY` را با یک راز طولانی و تصادفی جایگزین کنید، مثلاً یکی از `openssl rand -base64 32`، و همان را به هر فرستنده بدهید:
 
-```text title="fluentd.conf on each sender"
+```text title="‏fluentd.conf روی هر فرستنده"
 <match **>
   @type forward
   transport tls

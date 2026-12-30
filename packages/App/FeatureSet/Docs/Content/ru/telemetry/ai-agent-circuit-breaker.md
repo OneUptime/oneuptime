@@ -146,7 +146,7 @@ app.post("/circuit-breaker", (req, res) => {
 
 **Заголовки запроса** блока API:
 
-```json title="Request Headers"
+```json title="Заголовки запроса"
 {
   "Authorization": "Bearer {{global.variables.AGENT_KILL_TOKEN}}",
   "Content-Type": "application/json"
@@ -155,7 +155,7 @@ app.post("/circuit-breaker", (req, res) => {
 
 Его **Тело запроса**:
 
-```json title="Request Body"
+```json title="Тело запроса"
 {
   "source": "oneuptime-circuit-breaker",
   "alertId": "{{local.components.alert-on-create-1.returnValues.model._id}}",

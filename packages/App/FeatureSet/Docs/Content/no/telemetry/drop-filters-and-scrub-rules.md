@@ -186,8 +186,8 @@ Se på **Forkastet**-telleren og tidspunktet for **Last Dropped** for hvert drop
 Mønsteret er tomt, så den renser ingenting. Rediger regelen, og gi den et mønster som treffer minst ett tegn.
 :::
 
-:::details A custom scrub rule says Hides whole values
-Its pattern is not a valid regular expression, or cannot run, such as one with a back-reference like `\1`. The rule then hides every value it reads whole, so that nothing it was made for is stored. Edit the rule and give it a pattern that can run, or delete it. Values it has already hidden can't be brought back.
+:::details En egendefinert scrub-regel sier Skjuler hele verdier
+Mønsteret er ikke et gyldig regulært uttrykk eller kan ikke kjøres, for eksempel et med en tilbakereferanse som `\1`. Regelen skjuler da hver verdi den leser, i sin helhet, så ingenting av det den ble laget for å skjule, blir lagret. Rediger regelen og gi den et mønster som kan kjøres, eller slett den. Verdier den allerede har skjult, kan ikke hentes tilbake.
 :::
 
 :::details Gamle poster viser fortsatt dataene en ny regel renser

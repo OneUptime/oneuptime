@@ -55,13 +55,13 @@ Cliquez sur **Enregistrer les modifications**. Le prochain incident ou la procha
 
 Un espace réservé est le nom d'une variable entre doubles accolades. Lorsque l'incident est créé, OneUptime le remplace par la valeur de la variable, et laisse le texte qui l'entoure tel que vous l'avez écrit.
 
-```text title="Title template"
+```text title="Modèle de titre"
 {{monitorName}} returned {{responseStatusCode}} in {{responseTimeInMs}} ms
 ```
 
 Si le moniteur s'appelle `Checkout API`, que le code de statut de la réponse est `502` et que la réponse a pris `842` millisecondes, l'incident s'intitule :
 
-```text title="Title as created"
+```text title="Le titre obtenu"
 Checkout API returned 502 in 842 ms
 ```
 
@@ -103,7 +103,7 @@ Chaque canal rend le texte en un temps qui croît avec sa longueur. Une partie q
 
 `{{#each path}}` répète le texte jusqu'à `{{/each}}` une fois pour chaque élément de la liste située à `path` :
 
-```text title="Loop syntax"
+```text title="Syntaxe d'une boucle"
 {{#each arrayPath}}
   ...text with {{field}} placeholders for each item...
 {{/each}}
@@ -119,7 +119,7 @@ Dans la boucle :
 
 Par exemple, un [moniteur de requêtes entrantes](/docs/monitor/incoming-request-monitor) qui reçoit cette notification d'alerte :
 
-```json title="Request body"
+```json title="Corps de la requête"
 {
   "receiver": "payments",
   "alerts": [
@@ -131,7 +131,7 @@ Par exemple, un [moniteur de requêtes entrantes](/docs/monitor/incoming-request
 
 et qui a ce modèle de description :
 
-```text title="Description template"
+```text title="Modèle de description"
 Alerts for {{requestBody.receiver}}:
 {{#each requestBody.alerts}}
 - {{@index}}: {{labels.alertname}} ({{status}})
@@ -140,7 +140,7 @@ Alerts for {{requestBody.receiver}}:
 
 crée un incident dont la description se lit comme ci-dessous. Chaque élément garde les sauts de ligne qui l'entourent, donc une ligne vide sépare les éléments, et la description affiche toujours une seule liste :
 
-```text title="Description as created"
+```text title="La description obtenue"
 Alerts for payments:
 
 - 0: HighLatency (firing)
@@ -355,7 +355,7 @@ Un moniteur synthétique exécute son script une fois pour chaque navigateur et 
 
 Chaque entrée de `screenshots` est une capture d'écran prise par le script, sous le nom que le script lui a donné (`screenshots["login-page"] = await page.screenshot()`), en texte base64. Pour en afficher une dans la description ou les notes de remédiation d'un incident ou d'une alerte, écrivez une image autour :
 
-```text title="Description template"
+```text title="Modèle de description"
 {{syntheticResponses[0].scriptError}}
 
 ![Login page](data:image/png;base64,{{syntheticResponses[0].screenshots.login-page}})
@@ -373,7 +373,7 @@ La capture d'écran apparaît alors sur la page de l'incident ou de l'alerte, su
 
 Pour afficher la capture de chaque exécution en échec, placez l'image dans une boucle. Ici, le script enregistre chaque capture sous `screenshots["failure"]` :
 
-```text title="Description template"
+```text title="Modèle de description"
 ### What the page looked like
 {{#each syntheticResponses}}
 **{{browserType}} / {{screenSizeType}}**: {{scriptError}}
@@ -495,7 +495,7 @@ Les moniteurs Logs, Traces, Événements de sécurité, IA / LLM et Requête SQL
 
 ### Une API lente
 
-```text title="Title"
+```text title="Titre"
 {{monitorName}} is slow: {{responseTimeInMs}} ms
 ```
 
@@ -508,7 +508,7 @@ Message: `{{responseBody.error.message}}`
 
 ### Un certificat sur le point d'expirer
 
-```text title="Title"
+```text title="Titre"
 Certificate for {{commonName}} expires {{expiresAt}}
 ```
 
@@ -560,7 +560,7 @@ Last log line: {{logMessages[last]}}
 
 Ces exemples supposent que l'équipement a des identifiants SNMP : sur un équipement en ping seul, tout sauf `{{isOnline}}` reste tel qu'écrit.
 
-```text title="Title"
+```text title="Titre"
 {{sysName}}: {{interfacesDown}} interfaces down
 ```
 
@@ -576,7 +576,7 @@ SNMP walk: {{responseTimeInMs}} ms
 
 ### Des exceptions dans un service
 
-```text title="Title"
+```text title="Titre"
 {{exceptions[0].type}} in {{exceptions[0].serviceName}}: {{exceptions[0].message}}
 ```
 
@@ -589,7 +589,7 @@ SNMP walk: {{responseTimeInMs}} ms
 
 ### Alertes Alertmanager ou Grafana
 
-```text title="Title"
+```text title="Titre"
 [{{requestBody.status}}] {{requestBody.receiver}}
 ```
 

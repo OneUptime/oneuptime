@@ -69,7 +69,7 @@ pveum acl modify / --roles PVEAuditor --tokens 'monitoring@pam!oneuptime'
 ```
 
 فرمان نخست فقط وقتی شکست می‌خورد، بی‌آنکه آسیبی بزند، که `monitoring@pam` از پیش وجود داشته باشد: توکن‌های API راز خودشان را دارند، پس کاربر به گذرواژه یا حساب سیستمی نیاز ندارد. `pveum user token add` راز توکن را یک بار چاپ می‌کند؛ شناسه توکن `monitoring@pam!oneuptime` است.
-@tab Proxmox web UI
+@tab رابط وب Proxmox
 1. به *Datacenter → Permissions → API Tokens* بروید و روی **Add** کلیک کنید.
 2. یک کاربر را برگزینید (یا بسازید)، به توکن شناسه‌ای مانند `oneuptime` بدهید، و **Privilege Separation** را علامت‌خورده بگذارید.
 3. شناسه توکن (`user@realm!tokenname`) و راز را کپی کنید: راز فقط یک بار نشان داده می‌شود.

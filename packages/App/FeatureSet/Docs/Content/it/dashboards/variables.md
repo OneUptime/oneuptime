@@ -105,7 +105,7 @@ Il [widget SLO](/docs/dashboards/widgets#slo) può seguire una variabile Telemet
 
 Il link della pagina porta la scelta di ogni variabile come `?var-<name>=<value>`, con più valori separati da virgole, quindi un link che copi si apre con la stessa selezione, compreso un **Tutti** esplicito. Un link come questo si apre sul servizio payments:
 
-```text title="A dashboard link with a variable"
+```text title="Un link a una dashboard con una variabile"
 https://oneuptime.com/dashboard/<project-id>/dashboards/<dashboard-id>?var-service=payments
 ```
 

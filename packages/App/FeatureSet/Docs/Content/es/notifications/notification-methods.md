@@ -123,7 +123,7 @@ Haz clic en **Enviar prueba** en su fila. Tu endpoint recibe un evento cuyo `eve
 Un aviso es un `POST` JSON como el de abajo. Responde con cualquier estado `2xx` en menos de 10 segundos; las redirecciones no se siguen.
 :::
 
-```json title="A page, as your endpoint receives it"
+```json title="Un aviso, tal como lo recibe tu endpoint"
 {
   "eventType": "on-call.incident.created",
   "timestamp": "2026-10-15T09:30:00.000Z",
@@ -179,7 +179,7 @@ Mientras un canal está desactivado, nadie en el proyecto puede añadir un méto
 
 ## Elimina un método
 
-Haz clic en **Eliminar** en la fila del método. Eliminar un método elimina todas las reglas de guardia que lo usan, así que el diálogo cuenta primero esas reglas y nombra cualquier gravedad que la eliminación dejaría sin ninguna regla. It also says when no page would reach you any more: because no verified method is left, or because what is left is on channels that are switched off, or its last pages were not delivered.
+Haz clic en **Eliminar** en la fila del método. Eliminar un método elimina todas las reglas de guardia que lo usan, así que el diálogo cuenta primero esas reglas y nombra cualquier gravedad que la eliminación dejaría sin ninguna regla. También dice cuándo ya no te llegaría ningún aviso: porque no queda ningún método verificado, o porque lo que queda está en canales desactivados, o porque sus últimos avisos no se entregaron.
 
 ## Solución de problemas
 

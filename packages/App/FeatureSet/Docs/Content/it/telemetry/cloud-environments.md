@@ -71,7 +71,7 @@ Esiste un ambiente per ogni combinazione di tre attributi di risorsa:
 
 OneUptime unisce i tre con `|` nella **chiave dell'ambiente**, e dà all'ambiente un nome basato sugli stessi valori, ad esempio _AWS ECS · us-east-1 · 123456789012_:
 
-```text title="Environment keys"
+```text title="Chiavi dell'ambiente"
 aws_ecs|123456789012|us-east-1
 gcp_cloud_run|my-project|us-central1
 azure_container_apps|00000000-0000-0000-0000-000000000000|eastus

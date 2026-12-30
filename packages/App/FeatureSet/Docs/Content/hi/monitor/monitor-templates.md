@@ -187,7 +187,7 @@ flowchart TB
 
 हर टेम्पलेट चरण अपने `MonitorStep.value` ऑब्जेक्ट में एक `doNotSyncFields` ऐरे लेता है। किसी API मॉनिटर का डेस्टिनेशन और पूरा हेडर संग्रह इस तरह सुरक्षित करें:
 
-```json title="monitorSteps (excerpt)"
+```json title="monitorSteps (अंश)"
 {
   "_type": "MonitorSteps",
   "value": {

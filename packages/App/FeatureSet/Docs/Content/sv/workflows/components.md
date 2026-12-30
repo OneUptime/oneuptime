@@ -280,11 +280,11 @@ Kör några rader JavaScript när de andra blocken inte kan göra det du behöve
 | **JavaScript-kod** | Din kod. Det den returnerar med `return` blir blockets **Värde**. Den kan använda `await`.                                          |
 | **Argument**       | Ett JSON-objekt med värden till koden, som läser dem som `args`. Lägg variabler och värden från tidigare block här; själva koden kan inte läsa dem. |
 
-```json title="Arguments"
+```json title="Argument"
 { "title": "{{local.components.incident-on-create-1.returnValues.model.title}}" }
 ```
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript-kod"
 const words = args.title.split(" ");
 
 return {
@@ -308,7 +308,7 @@ Kör några rader JavaScript och ta sedan **Ja** eller **Nej** efter vad de retu
 | **JavaScript-kod** | Din kod. `return true` tar **Ja**. För att också lämna vidare värden returnerar du ett objekt med `proceed: true`, värdena och en `reason`. |
 | **Argument**       | Ett JSON-objekt med värden till koden, som läser dem som `args`, som i **Kör egen JavaScript**. |
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript-kod"
 if (args.environment !== "production") {
   return { proceed: false, reason: "Not production, so nothing was sent." };
 }
@@ -471,7 +471,7 @@ Lägg till **Hämta filer från Markdown** efter utlösaren. Ställ in **Posttyp
 
 Lägg till **Kör egen JavaScript** på dess utgång **Framgång**, med de här **Argument**:
 
-```json title="Arguments"
+```json title="Argument"
 {
   "subject": "{{local.components.incident-on-create-1.returnValues.model.title}}",
   "description": "{{local.components.incident-on-create-1.returnValues.model.description}}",
@@ -481,7 +481,7 @@ Lägg till **Kör egen JavaScript** på dess utgång **Framgång**, med de här 
 
 Koden låter varje adress till en bild peka på dess bilaga (`cid:` och dess `contentId`) och bifogar bilden inbäddad under samma ID:
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript-kod"
 const escapeHtml = (text) =>
   text
     .replace(/&/g, "&amp;")
@@ -584,7 +584,7 @@ Den kan inte lista filer eller läsa en via dess ID: den läser bara det som pos
 
 För att bifoga filerna i e-postmeddelandet via Microsoft Graph i [exemplet ovan](#exempel-inbäddade-bilder-i-ett-e-postmeddelande-via-microsoft-graph) lägger du till **Hämta bilagor från post** efter **Hämta filer från Markdown**, lägger till `"attachments": {{local.components.get-attachments-from-record-1.returnValues.files}}` i kodens **Argument** och lägger till var och en av dem med `isInline: false`:
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript-kod"
 for (const file of args.attachments) {
   attachments.push({
     "@odata.type": "#microsoft.graph.fileAttachment",

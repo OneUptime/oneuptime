@@ -864,7 +864,7 @@ kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 चार्ट हर प्रोब के pod में `browser-runner` चलाता है। जब pod में यह कंटेनर न हो, तो आपकी Helm values में `probes.<name>.browserRunner.enabled` `false` है: इसे `true` पर सेट करें, फिर `helm upgrade` चलाएँ। जो प्रोब आप खुद चलाते हैं, उसे अपना अलग चाहिए: [सिंथेटिक मॉनिटर चलाएँ](/docs/probe/custom-probe#सिंथेटिक-मॉनिटर-चलाएँ) देखें।
 :::
 
-A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.
+18.8 से पुराना प्रोब ब्राउज़र ख़ुद चलाता है। उसे अपडेट करें, या उसे Chromium और कम से कम 512 MiB का `/dev/shm` दें।
 
 ### प्रोब रेप्लिका स्वास्थ्य
 

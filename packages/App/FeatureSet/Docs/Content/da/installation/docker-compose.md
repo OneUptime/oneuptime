@@ -13,7 +13,7 @@ Kør en komplet, gratis OneUptime-instans på én Linux-server med Docker Compos
 
 Docker Compose kører hver del af OneUptime som en container på din server. Al trafik kommer ind gennem containeren `ingress`, som sender den videre til `app`. Appen gemmer sine data i PostgreSQL og ClickHouse. En medfølgende sonde kører dine monitorers tjek og melder tilbage gennem ingressen.
 
-```mermaid title="The Docker Compose deployment"
+```mermaid title="Installationen med Docker Compose"
 flowchart TB
     Users["Brugere og agenter"]
     Proxy["Din reverse<br/>proxy, valgfri"]

@@ -154,8 +154,8 @@ En ny metrik-monitor, der er oprettet via API'et eller Terraform, har kun de kri
 
 | Kriterium | Betingelse | Effekt |
 | --- | --- | --- |
-| Check if … is offline | **Lig med** `0` | Sætter monitoren offline og erklærer en hændelse, der løses automatisk |
-| Check if … is online | **Større end** `0` | Sætter monitoren online |
+| Tjek, om … er offline | **Lig med** `0` | Sætter monitoren offline og erklærer en hændelse, der løses automatisk |
+| Tjek, om … er online | **Større end** `0` | Sætter monitoren online |
 
 > [!NOTE]
 > Offline-kriteriet udløses af en rapporteret værdi på 0, ikke af stilhed. For at få en advarsel, når en metrik holder op med at komme, sætter du dens **Hvis ingen data** til **Trigger**.

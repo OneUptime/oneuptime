@@ -225,7 +225,7 @@ I et tekstfelt kan du gjenta et stykke tekst for hvert element i en liste med `{
 
 For eksempel viser denne **Meldingstekst** hvert varsel en webhook sendte:
 
-```text title="Message Text"
+```text title="Meldingstekst"
 {{#each local.components.ci-webhook.returnValues.request-body.alerts}}
 - {{@index}}: {{name}} is {{status}}
 {{/each}}
@@ -269,7 +269,7 @@ Er påloggingsinformasjonen et OAuth 2.0-tilgangstoken, trenger du ikke bygge de
 
 Send `PUT /api/workflow-variable/<variable-id>` med en `ApiKey`-header og — det er her folk går i fella — feltene du vil endre, **pakket inn i et `data`-objekt**:
 
-```json title="Request Body"
+```json title="Forespørselstekst"
 {
   "data": {
     "content": "{{local.components.get-token.returnValues.response-body.access_token}}"

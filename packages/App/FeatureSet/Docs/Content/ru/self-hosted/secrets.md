@@ -130,7 +130,7 @@ npm run rotate-encryption-secret -- --apply
 
 Перед началом команда просит подтверждения. Затем она копирует `config.env` рядом с ним, задаёт `ENCRYPTION_SECRET` новое случайное значение, а `ENCRYPTION_SECRET_PREVIOUS` — старое, перезапускает OneUptime с обоими и заново шифрует новым ключом каждое сохранённое значение.
 
-When `ENCRYPTION_SECRET` is read from a file (`ENCRYPTION_SECRET_FILE`), `npm run rotate-encryption-secret -- --apply` changes nothing and prints the steps to rotate it without putting either key in `config.env`: copy the current key into a second secret file, mount it for the app, set `ENCRYPTION_SECRET_PREVIOUS_FILE` in `config.env` to its path, put a new key (`openssl rand -hex 32`) in the file `ENCRYPTION_SECRET_FILE` names, then run `npm run rotate-encryption-secret -- --apply` again. When the rotation has no API keys or SCIM tokens left to hash again, remove `ENCRYPTION_SECRET_PREVIOUS_FILE` from `config.env`, remove the old key file, and run `npm start`.
+Когда `ENCRYPTION_SECRET` читается из файла (`ENCRYPTION_SECRET_FILE`), `npm run rotate-encryption-secret -- --apply` ничего не меняет и выводит шаги ротации, при которой ни один из ключей не попадает в `config.env`: скопируйте текущий ключ во второй секретный файл, смонтируйте его для приложения, укажите путь к нему в `ENCRYPTION_SECRET_PREVIOUS_FILE` в `config.env`, поместите новый ключ (`openssl rand -hex 32`) в файл, который называет `ENCRYPTION_SECRET_FILE`, затем снова выполните `npm run rotate-encryption-secret -- --apply`. Когда у ротации не останется ни одного ключа API или токена SCIM, которые нужно хешировать заново, уберите `ENCRYPTION_SECRET_PREVIOUS_FILE` из `config.env`, удалите файл со старым ключом и выполните `npm start`.
 
 ### Уберите старый ключ из config.env
 
@@ -147,7 +147,7 @@ kubectl create secret generic oneuptime-encryption-secret-previous -n <namespace
   --from-literal=encryption-secret="$(kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d)"
 ```
 
-With the key in a file that `ENCRYPTION_SECRET_FILE` names (for example, mounted from a Secrets Store CSI volume), you do not need to copy the old key into a Kubernetes Secret: store the old key in a second file in the same secret store (such as `/mnt/secrets/encryption-secret-previous`) and point `encryptionSecretRotation.previousSecret.file` at it in the next step.
+Если ключ лежит в файле, который называет `ENCRYPTION_SECRET_FILE` (например, смонтированном из тома Secrets Store CSI), копировать старый ключ в Secret Kubernetes не нужно: сохраните старый ключ во втором файле в том же хранилище секретов (например, `/mnt/secrets/encryption-secret-previous`) и на следующем шаге укажите этот файл в `encryptionSecretRotation.previousSecret.file`.
 
 ### Запустите поды с обоими ключами
 
@@ -164,7 +164,7 @@ encryptionSecretRotation:
 
 Дождитесь, пока все поды заработают на новом релизе: под, который всё ещё работает только со старым ключом, записывает значения, которые ротации придётся найти снова.
 
-With the key in a file, which wins over `encryptionSecret`, leave `encryptionSecret` as it is: point `encryptionSecretRotation.previousSecret.file` at the mounted file holding the old key (which sets `ENCRYPTION_SECRET_PREVIOUS_FILE`, keeping the old key out of Kubernetes Secrets), upgrade, and wait for every pod to run the new release. Then put the new key in the file's secret store, and restart the pods, which read the file only as they start: `kubectl rollout restart deployment -n <namespace>`. The rotation Job mounts the same chart-wide volumes and reads both files:
+Если ключ лежит в файле, который важнее `encryptionSecret`, оставьте `encryptionSecret` как есть: укажите в `encryptionSecretRotation.previousSecret.file` смонтированный файл со старым ключом (это задаёт `ENCRYPTION_SECRET_PREVIOUS_FILE`, и старый ключ не попадает в Secret Kubernetes), выполните обновление и дождитесь, пока все поды заработают на новом релизе. Затем поместите новый ключ в хранилище секретов этого файла и перезапустите поды, которые читают файл только при запуске: `kubectl rollout restart deployment -n <namespace>`. Job ротации монтирует те же общие для чарта тома и читает оба файла:
 
 ```yaml title="values.yaml"
 encryptionSecretRotation:

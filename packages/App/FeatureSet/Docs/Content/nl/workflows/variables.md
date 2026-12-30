@@ -225,7 +225,7 @@ In een tekstveld kun je een stuk tekst herhalen voor elk item van een lijst met 
 
 Deze **Berichttekst** somt bijvoorbeeld elke waarschuwing op die een webhook stuurde:
 
-```text title="Message Text"
+```text title="Berichttekst"
 {{#each local.components.ci-webhook.returnValues.request-body.alerts}}
 - {{@index}}: {{name}} is {{status}}
 {{/each}}
@@ -269,7 +269,7 @@ Is het inloggegeven een OAuth 2.0-toegangstoken, dan hoef je dit niet zelf te bo
 
 Stuur `PUT /api/workflow-variable/<variable-id>` met een `ApiKey`-header en — hier struikelen mensen over — de velden die je wilt wijzigen **verpakt in een `data`-object**:
 
-```json title="Request Body"
+```json title="Verzoeklichaam"
 {
   "data": {
     "content": "{{local.components.get-token.returnValues.response-body.access_token}}"

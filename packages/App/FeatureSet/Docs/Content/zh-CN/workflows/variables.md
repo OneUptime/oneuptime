@@ -225,7 +225,7 @@ OAuth 2.0 变量页面上的 **访问令牌** 卡片会显示以下状态之一�
 
 例如，这段 **消息文本** 会列出 Webhook 发送的每条警报：
 
-```text title="Message Text"
+```text title="消息文本"
 {{#each local.components.ci-webhook.returnValues.request-body.alerts}}
 - {{@index}}: {{name}} is {{status}}
 {{/each}}
@@ -269,7 +269,7 @@ OAuth 2.0 变量页面上的 **访问令牌** 卡片会显示以下状态之一�
 
 发送 `PUT /api/workflow-variable/<variable-id>`，带上 `ApiKey` 标头，并且——这正是人们容易出错的地方——把你要更改的字段 **包在一个 `data` 对象里**：
 
-```json title="Request Body"
+```json title="请求主体"
 {
   "data": {
     "content": "{{local.components.get-token.returnValues.response-body.access_token}}"

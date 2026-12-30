@@ -445,7 +445,7 @@ Costruisci prima il flusso di lavoro che riceve:
 Attivalo, poi fai in modo che Jira lo chiami, da una regola di automazione o da un webhook:
 
 :::tabs
-@tab Automation rule
+@tab Regola di automazione
 1. In Jira, apri l'automazione del progetto: **Space settings → Automation**, o **Project settings → Automation** sui siti più vecchi. Per più progetti, usa **Settings → System → Global automation**.
 2. Crea una regola con il trigger **Work item transitioned** (**Issue transitioned** sui siti più vecchi), impostata per partire quando lo stato passa a **Done**. Il trigger **Work item updated** esclude i cambi di stato.
 3. Aggiungi l'azione **Send web request**: **Web request URL** l'URL del flusso di lavoro, **HTTP method** `POST`, un'intestazione `Content-Type: application/json` e un corpo **Custom data**:
@@ -465,7 +465,7 @@ Attivalo, poi fai in modo che Jira lo chiami, da una regola di automazione o da 
 Per essere sicuro che una richiesta venga dalla tua regola, aggiungi una seconda intestazione, `X-OneUptime-Secret`, con un valore che inventi tu, e usa su di essa l'opzione **Hide** dell'azione. Nel flusso di lavoro, metti un blocco **Se / Altrimenti** prima dell'aggiornamento: **Valore da verificare** `{{local.components.webhook-1.returnValues.request-headers.x-oneuptime-secret}}`, **Confronto** **è uguale a** e **Confronta con** lo stesso valore, conservato in una variabile globale segreta.
 
 Send web request chiama solo le porte 80, 8080, 443, 6017, 8443, 8444, 7990, 8090, 8085, 8060, 8900 e 9900. Jira Cloud conta le esecuzioni delle regole su una quota mensile che dipende dal tuo piano, quindi una regola su ogni transizione di un progetto molto attivo pesa.
-@tab Jira webhook
+@tab Webhook Jira
 1. Come amministratore Jira, vai su **Settings → System → WebHooks** (in **Advanced**) e fai clic su **Create a WebHook**.
 2. Incolla l'URL del flusso di lavoro, spunta **Issue updated** e inserisci un filtro JQL, come `project = OPS AND labels = oneuptime`.
 3. Nel flusso di lavoro, leggi il payload proprio di Jira: `issue` contiene il ticket, e `changelog.items` contiene ogni campo modificato, prima e dopo. Per un cambio di stato, prendi l'elemento il cui `field` è `status`. Un blocco **Esegui JavaScript personalizzato** è il modo più semplice per leggerlo.

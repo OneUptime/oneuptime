@@ -38,7 +38,7 @@ platform:
 - **Никаких исходящих соединений по собственной инициативе.** Со значениями со страницы [Установка в изолированной сети](/docs/installation/air-gapped#установка-из-вашего-реестра) OneUptime не устанавливает ни одного соединения за пределы вашей сети, пока кто-то не настроит интеграцию. Каждое из них перечислено в разделе [Соединения за пределы вашей сети](/docs/self-hosted/architecture#соединения-за-пределы-вашей-сети).
 - **Сетевые политики.** Чарт не создаёт ни одной `NetworkPolicy`. Напишите свои: разрешите входящий трафик только во входной шлюз, разрешите сервисам обращаться друг к другу, к базам данных и к вашему DNS и запретите весь остальной исходящий трафик. Затем разрешите исходящий трафик для каждой интеграции, которую вы настраиваете, например для вашего почтового сервера.
 - **Частные адреса.** Решите, к чему внутри вашей сети могут обращаться мониторы, вебхуки и рабочие процессы. См. [Доступ к частной сети](/docs/self-hosted/private-network-access).
-- Air-gapped malware scanning: when using bundled ClamAV (`clamav.enabled: true` or `COMPOSE_PROFILES=clamav`), set `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR`) to an internal CVD signature mirror (with `ssl.trustedCaBundle` or `TRUSTED_CA_CERTIFICATES_FILE` for internal-CA HTTPS mirrors), or set `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) with preloaded signatures in `clamav.existingSignaturesPvc` so ClamAV never connects to `database.clamav.net`.
+- Проверка на вредоносное ПО в изолированной сети: если вы используете встроенный ClamAV (`clamav.enabled: true` или `COMPOSE_PROFILES=clamav`), укажите в `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR`) внутреннее зеркало сигнатур CVD (с `ssl.trustedCaBundle` или `TRUSTED_CA_CERTIFICATES_FILE` для HTTPS-зеркал с внутренним центром сертификации) или задайте `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) с заранее загруженными сигнатурами в `clamav.existingSignaturesPvc`, чтобы ClamAV никогда не подключался к `database.clamav.net`.
 
 ## Шифрование трафика при передаче
 
@@ -185,7 +185,7 @@ sh Scripts/Install/WithConfig.sh docker compose logs app | grep ENCRYPTION_SECRE
 
 Храните копию ключа вместе с резервными копиями: `npm run backup` сохраняет базу данных, а восстановленной базе данных нужен тот же `ENCRYPTION_SECRET`.
 
-To rotate a key kept in a file without putting the old key back in `config.env`, copy the old key into a second secret file, mount it for the app, and set `ENCRYPTION_SECRET_PREVIOUS_FILE` in `config.env` to its path while the rotation runs.
+Чтобы выполнить ротацию ключа, который хранится в файле, и не возвращать старый ключ в `config.env`, скопируйте старый ключ во второй секретный файл, смонтируйте его для приложения и на время ротации укажите путь к нему в `ENCRYPTION_SECRET_PREVIOUS_FILE` в `config.env`.
 
 `VAPID_PRIVATE_KEY`, `LETS_ENCRYPT_ACCOUNT_KEY`, `GLOBAL_TWILIO_AUTH_TOKEN` и секреты `GLOBAL_EMAIL_` переносятся так же, но без ingress: их читает только приложение. Оставьте `ONEUPTIME_SECRET`, `REGISTER_PROBE_KEY`, `CLICKHOUSE_PASSWORD` и `VALKEY_PASSWORD` в `config.env`: оттуда их читают также ingress, зонды, а ещё ClickHouse и Valkey, которые запускает Docker Compose.
 
@@ -214,7 +214,7 @@ extraEnv:
 
 `extraVolumes`, `extraVolumeMounts` и `extraEnv` верхнего уровня доходят до каждого сервиса, который читает эти секреты, поэтому все они читают один и тот же ключ. Чарт по-прежнему задаёт `ENCRYPTION_SECRET` из своего Secret: побеждает файл, и журнал каждого пода при запуске называет этот файл.
 
-To rotate a key mounted from your secret store without copying the old key into a Kubernetes Secret, mount the old key as a second file (such as `/mnt/secrets/encryption-secret-previous`) and set `encryptionSecretRotation.previousSecret.file` to its path. The chart sets `ENCRYPTION_SECRET_PREVIOUS_FILE` on every pod and on the rotation Job.
+Чтобы выполнить ротацию ключа, смонтированного из вашего хранилища секретов, и не копировать старый ключ в Secret Kubernetes, смонтируйте старый ключ как второй файл (например, `/mnt/secrets/encryption-secret-previous`) и укажите путь к нему в `encryptionSecretRotation.previousSecret.file`. Чарт задаёт `ENCRYPTION_SECRET_PREVIOUS_FILE` в каждом поде и в Job ротации.
 
 С `ONEUPTIME_SECRET_FILE` `helm test`, CronJob doctor и отчёт о резервных копиях CloudNativePG читают ключ кластера из того же файла, поэтому чарт монтирует том с ним и в их поды. Оба CronJob работают под собственными сервисными аккаунтами, `<release>-doctor` и `<release>-postgresql-cnpg-backup-report`: хранилище, которое пускает сервисные аккаунты по имени, должно пускать и их.
 
@@ -304,7 +304,7 @@ curl -s -o /dev/null -w '%{http_version}\n' --http2 https://oneuptime.example.co
 Когда ingress nginx в OneUptime завершает TLS (для страниц статуса на собственных доменах или для адреса вашей установки с `PROVISION_SSL=true` / `SSL_CERTIFICATE_FILE`), по умолчанию используется `TLSv1.2 TLSv1.3`, а гибридные постквантовые группы обмена ключами ML-KEM имеют приоритет над классическим резервным ECDHE:
 
 - **Гибридные группы по умолчанию:** `X25519MLKEM768`, `SecP256r1MLKEM768` и `SecP384r1MLKEM1024` (NIST FIPS 203 ML-KEM в сочетании с классическими X25519 / NIST P-256 / P-384), с автоматическим откатом к `X25519`, `prime256v1`, `secp384r1` и `secp521r1` для клиентов, не предлагающих гибридные группы.
-- **Строгий TLS 1.3 или собственные группы:** Задайте `NGINX_SSL_PROTOCOLS="TLSv1.3"` (`nginx.sslProtocols: "TLSv1.3"` в Helm), чтобы отключить TLS 1.2, или переопределите `NGINX_SSL_ECDH_CURVE` (`nginx.sslEcdhCurve` в Helm), чтобы настроить список групп OpenSSL. Устаревшие протоколы (`TLSv1`, `TLSv1.1`, `SSLv3`) никогда не принимаются. The ingress offers only the groups the OpenSSL its nginx links knows, in your order, and its log names any it left out, such as the ML-KEM groups before OpenSSL 3.5, or a typo: with none it knows, it offers `auto`, OpenSSL's own choice.
+- **Строгий TLS 1.3 или собственные группы:** Задайте `NGINX_SSL_PROTOCOLS="TLSv1.3"` (`nginx.sslProtocols: "TLSv1.3"` в Helm), чтобы отключить TLS 1.2, или переопределите `NGINX_SSL_ECDH_CURVE` (`nginx.sslEcdhCurve` в Helm), чтобы настроить список групп OpenSSL. Устаревшие протоколы (`TLSv1`, `TLSv1.1`, `SSLv3`) никогда не принимаются. Ingress предлагает только те группы, которые знает OpenSSL, с которым собран его nginx, в заданном вами порядке, а его журнал называет те, что он пропустил, например группы ML-KEM до OpenSSL 3.5 или опечатку; если он не знает ни одной, он предлагает `auto` — собственный выбор OpenSSL.
 - **Наблюдаемость и проверка:** Каждая HTTPS-запись в журнале доступа ingress фиксирует `tls_proto`, `tls_cipher` и `tls_group` (`$ssl_curve`), что позволяет отслеживать долю трафика, использующего гибридный ML-KEM вместо классического ECDHE. Вы также можете проверить работающую конечную точку с помощью OpenSSL 3.5+:
 
 ```bash

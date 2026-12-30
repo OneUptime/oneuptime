@@ -1,6 +1,6 @@
 # Mover o OneUptime
 
-Mova um OneUptime auto-hospedado, com os usuários, monitores, incidentes, credenciais guardadas e sondas dele, para um novo servidor Docker Compose, do Docker Compose para o Kubernetes, para um novo cluster Kubernetes, ou do PostgreSQL incluído para um que o seu provedor de nuvem roda. Each path on this page was run end to end on OneUptime 19.0.0, its scripts and its Helm chart.
+Mova um OneUptime auto-hospedado, com os usuários, monitores, incidentes, credenciais guardadas e sondas dele, para um novo servidor Docker Compose, do Docker Compose para o Kubernetes, para um novo cluster Kubernetes, ou do PostgreSQL incluído para um que o seu provedor de nuvem roda. Cada uma das mudanças descritas nesta página foi executada de ponta a ponta no OneUptime 19.0.0, com os scripts e o chart do Helm dele.
 
 :::cards
 - [Antes de mover](#antes-de-mover): A ordem que toda mudança segue, e por quê.

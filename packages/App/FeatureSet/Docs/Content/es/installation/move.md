@@ -1,6 +1,6 @@
 # Trasladar OneUptime
 
-Traslada un OneUptime autoalojado, con sus usuarios, monitores, incidentes, credenciales guardadas y sondas, a un servidor de Docker Compose nuevo, de Docker Compose a Kubernetes, a un clúster de Kubernetes nuevo, o del PostgreSQL incluido a uno que gestione tu proveedor de nube. Each path on this page was run end to end on OneUptime 19.0.0, its scripts and its Helm chart.
+Traslada un OneUptime autoalojado, con sus usuarios, monitores, incidentes, credenciales guardadas y sondas, a un servidor de Docker Compose nuevo, de Docker Compose a Kubernetes, a un clúster de Kubernetes nuevo, o del PostgreSQL incluido a uno que gestione tu proveedor de nube. Cada uno de los traslados de esta página se ejecutó de principio a fin en OneUptime 19.0.0, con sus scripts y su chart de Helm.
 
 :::cards
 - [Antes del traslado](#antes-del-traslado): El orden que sigue todo traslado, y por qué.

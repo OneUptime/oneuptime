@@ -190,7 +190,7 @@ Diese Konfiguration empfängt Datensätze über das Forward-Protokoll von Fluent
 
 Mit `bind 0.0.0.0` und ohne Abschnitt `<security>` kann jeder, der Port `24224` erreicht, Logs unter Ihrem Ingestion-Schlüssel an OneUptime senden. Um Datensätze von Fluentd oder Fluent Bit auf anderen Hosts anzunehmen, lauschen Sie auf jeder Adresse, verlangen von jedem Absender einen gemeinsamen Schlüssel und verwenden TLS. Ersetzen Sie den Abschnitt `<source>` des vollständigen Beispiels durch:
 
-```text title="fluentd.conf on this host"
+```text title="fluentd.conf auf diesem Host"
 <source>
   @type forward
   port 24224
@@ -208,7 +208,7 @@ Mit `bind 0.0.0.0` und ohne Abschnitt `<security>` kann jeder, der Port `24224` 
 
 `cert_path` und `private_key_path` sind ein Zertifikat für den Namen dieses Hosts, hier `fluentd.example.com`, und sein Schlüssel, die der Benutzer von Fluentd lesen können muss. Fluentd warnt, wenn der Schlüssel keine Passphrase hat; `private_key_passphrase` setzt eine. Ersetzen Sie `YOUR_SHARED_KEY` durch ein langes zufälliges Geheimnis, etwa eines aus `openssl rand -base64 32`, und geben Sie jedem Absender dasselbe:
 
-```text title="fluentd.conf on each sender"
+```text title="fluentd.conf auf jedem Absender"
 <match **>
   @type forward
   transport tls

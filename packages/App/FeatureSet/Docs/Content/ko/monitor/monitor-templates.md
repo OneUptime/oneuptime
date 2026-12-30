@@ -187,7 +187,7 @@ flowchart TB
 
 템플릿의 각 단계는 `MonitorStep.value` 객체 안에서 `doNotSyncFields` 배열을 받습니다. API 모니터의 대상과 헤더 컬렉션 전체를 보호하려면 다음과 같이 합니다.
 
-```json title="monitorSteps (excerpt)"
+```json title="monitorSteps(일부)"
 {
   "_type": "MonitorSteps",
   "value": {

@@ -160,8 +160,8 @@ Un moniteur d'exceptions créé via l'API ou Terraform n'a que les critères que
 
 | Critère | Filtre | Effet |
 | --- | --- | --- |
-| Check if … has exceptions | **Nombre d'exceptions** **Supérieur à** `0` | Passe le moniteur hors ligne et déclare un incident, résolu automatiquement |
-| Check if … has no exceptions | **Nombre d'exceptions** **Égal à** `0` | Passe le moniteur en ligne |
+| Vérifier si … a des exceptions | **Nombre d'exceptions** **Supérieur à** `0` | Passe le moniteur hors ligne et déclare un incident, résolu automatiquement |
+| Vérifier si … n'a aucune exception | **Nombre d'exceptions** **Égal à** `0` | Passe le moniteur en ligne |
 
 ## Exceptions nouvelles, revenues et en hausse
 

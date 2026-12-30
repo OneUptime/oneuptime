@@ -50,7 +50,7 @@ flowchart TB
 
 В blueprint откройте **Managed Configuration** агента и вставьте его настройки. Esper подставляет значения вместо заполнителей на каждом устройстве с Esper Agent 8.00.0764 или новее:
 
-```json title="Managed configuration"
+```json title="Управляемая конфигурация"
 {
   "oneuptime_url": "https://oneuptime.com",
   "oneuptime_token": "YOUR_TELEMETRY_INGESTION_TOKEN",

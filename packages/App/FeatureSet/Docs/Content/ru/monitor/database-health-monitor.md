@@ -268,18 +268,18 @@ ALTER SERVER ROLE ##MS_ServerStateReader## ADD MEMBER oneuptime_health;
 
 ## Собираемые метрики
 
-Сорок один ряд в восьми категориях. В столбце Engines перечислены СУБД, которые действительно могут выдавать ряд; на любой другой СУБД его просто нет. Group — группа сбора, к которой относится ряд: её вы включаете и выключаете, и её ряды выходят из строя вместе.
+Сорок один ряд в восьми категориях. В столбце «СУБД» перечислены те, которые действительно могут выдавать ряд; на любой другой СУБД его просто нет. В столбце «Группа» указана группа сбора, к которой относится ряд: её вы включаете и выключаете, и её ряды выходят из строя вместе.
 
 ### Доступность
 
-| Метрика | Ряд | Group | Engines |
+| Метрика | Ряд | Группа | СУБД |
 |---|---|---|---|
 | **Время работы** (s) | `oneuptime.monitor.database.uptime.seconds` | Подключения | PostgreSQL, MySQL, SQL Server |
 | **Сбойные группы метрик** | `oneuptime.monitor.database.metric.groups.failed` | Подключения | PostgreSQL, MySQL, SQL Server |
 
 ### Подключения
 
-| Метрика | Ряд | Group | Engines |
+| Метрика | Ряд | Группа | СУБД |
 |---|---|---|---|
 | **Подключения** | `oneuptime.monitor.database.connections.total` | Подключения | PostgreSQL, MySQL, SQL Server |
 | **Активные соединения** | `oneuptime.monitor.database.connections.active` | Подключения | PostgreSQL, MySQL, SQL Server |
@@ -290,7 +290,7 @@ ALTER SERVER ROLE ##MS_ServerStateReader## ADD MEMBER oneuptime_health;
 
 ### Пропускная способность
 
-| Метрика | Ряд | Group | Engines |
+| Метрика | Ряд | Группа | СУБД |
 |---|---|---|---|
 | **Транзакции** | `oneuptime.monitor.database.transactions.total` | Пропускная способность | PostgreSQL, SQL Server |
 | **Запросы** | `oneuptime.monitor.database.queries.total` | Пропускная способность | MySQL, SQL Server |
@@ -302,7 +302,7 @@ ALTER SERVER ROLE ##MS_ServerStateReader## ADD MEMBER oneuptime_health;
 
 ### Блокировки и ожидания
 
-| Метрика | Ряд | Group | Engines |
+| Метрика | Ряд | Группа | СУБД |
 |---|---|---|---|
 | **Заблокированные сеансы** | `oneuptime.monitor.database.sessions.blocked` | Блокировки и ожидания | PostgreSQL, MySQL, SQL Server |
 | **Ожидания блокировок** | `oneuptime.monitor.database.locks.waiting` | Блокировки и ожидания | PostgreSQL, MySQL, SQL Server |
@@ -313,7 +313,7 @@ ALTER SERVER ROLE ##MS_ServerStateReader## ADD MEMBER oneuptime_health;
 
 ### Кеш и I/O
 
-| Метрика | Ряд | Group | Engines |
+| Метрика | Ряд | Группа | СУБД |
 |---|---|---|---|
 | **Доля попаданий в кеш** (%) | `oneuptime.monitor.database.cache.hit.percent` | Пропускная способность | PostgreSQL, MySQL, SQL Server |
 | **Чтения с диска** | `oneuptime.monitor.database.disk.reads.total` | Пропускная способность | PostgreSQL, MySQL, SQL Server |
@@ -327,7 +327,7 @@ PostgreSQL измеряет время чтения и записи ввода-�
 
 ### Хранилище
 
-| Метрика | Ряд | Group | Engines |
+| Метрика | Ряд | Группа | СУБД |
 |---|---|---|---|
 | **Размер базы данных** (байты) | `oneuptime.monitor.database.size.bytes` | Хранилище | PostgreSQL, MySQL, SQL Server |
 | **Записано временных байтов** (байты) | `oneuptime.monitor.database.temp.bytes.total` | Хранилище | PostgreSQL |
@@ -337,7 +337,7 @@ PostgreSQL измеряет время чтения и записи ввода-�
 
 ### Репликация
 
-| Метрика | Ряд | Group | Engines |
+| Метрика | Ряд | Группа | СУБД |
 |---|---|---|---|
 | **Подключённые реплики** | `oneuptime.monitor.database.replica.count` | Репликация | PostgreSQL, SQL Server |
 | **Отставание репликации** (s) | `oneuptime.monitor.database.replication.lag.seconds` | Репликация | PostgreSQL, MySQL |
@@ -351,7 +351,7 @@ PostgreSQL измеряет время чтения и записи ввода-�
 
 ### Обслуживание
 
-| Метрика | Ряд | Group | Engines |
+| Метрика | Ряд | Группа | СУБД |
 |---|---|---|---|
 | **Использованные ID транзакций** (%) | `oneuptime.monitor.database.transaction.id.used.percent` | Обслуживание | PostgreSQL |
 | **Мёртвые кортежи** | `oneuptime.monitor.database.dead.tuples` | Обслуживание | PostgreSQL |

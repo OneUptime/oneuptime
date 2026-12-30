@@ -154,8 +154,8 @@ Un nuovo monitor metriche creato tramite l'API o Terraform ha solo i criteri che
 
 | Criterio | Condizione | Effetto |
 | --- | --- | --- |
-| Check if … is offline | **Uguale a** `0` | Mette il monitor offline e dichiara un incidente, risolto automaticamente |
-| Check if … is online | **Maggiore di** `0` | Mette il monitor online |
+| Verifica se … è offline | **Uguale a** `0` | Mette il monitor offline e dichiara un incidente, risolto automaticamente |
+| Verifica se … è online | **Maggiore di** `0` | Mette il monitor online |
 
 > [!NOTE]
 > Il criterio offline scatta su un valore riportato pari a 0, non sul silenzio. Per essere avvisati quando una metrica smette di arrivare, impostate il suo **Se nessun dato** su **Trigger**.

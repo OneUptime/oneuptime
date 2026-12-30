@@ -53,7 +53,7 @@ flowchart TB
 
 После этого Explore, объём журналов над строками, обозреватели меток и панели читают OneUptime так же, как Loki. logcli и любой другой клиент Loki работают так же. С curl:
 
-```bash title="Query OneUptime's Loki API"
+```bash title="Запрос к API Loki в OneUptime"
 curl -G -H "Authorization: Bearer $ONEUPTIME_API_KEY" \
   "https://oneuptime.com/api/loki/loki/api/v1/query_range" \
   --data-urlencode 'query={service_name="checkout"} |= "error"'

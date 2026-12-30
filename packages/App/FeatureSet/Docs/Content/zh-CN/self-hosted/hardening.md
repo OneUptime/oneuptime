@@ -38,7 +38,7 @@ chart 有意不设置 CPU 限制。达到限制的容器会在每十分之一秒
 - **不自行向外连接。** 使用[离线（气隙）安装](/docs/installation/air-gapped#从你的镜像仓库安装)中的 values 后，在有人设置集成之前，OneUptime 不会建立任何连出你网络的连接。[从你的网络向外的连接](/docs/self-hosted/architecture#从你的网络向外的连接)列出了每一个连接。
 - **网络策略。** chart 不创建任何 `NetworkPolicy`。请自己编写：只允许流量进入入口网关，允许各服务互相访问以及访问数据库和你的 DNS，并拒绝其他所有出站流量。然后为你设置的每个集成放行出站流量，例如你的邮件服务器。
 - **私有地址。** 决定监视器、Webhook 和工作流可以访问你网络内的哪些地址。请参阅[私有网络访问](/docs/self-hosted/private-network-access)。
-- Air-gapped malware scanning: when using bundled ClamAV (`clamav.enabled: true` or `COMPOSE_PROFILES=clamav`), set `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR`) to an internal CVD signature mirror (with `ssl.trustedCaBundle` or `TRUSTED_CA_CERTIFICATES_FILE` for internal-CA HTTPS mirrors), or set `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) with preloaded signatures in `clamav.existingSignaturesPvc` so ClamAV never connects to `database.clamav.net`.
+- 离线隔离环境中的恶意软件扫描：使用自带的 ClamAV（`clamav.enabled: true` 或 `COMPOSE_PROFILES=clamav`）时，把 `clamav.privateMirror`（`CLAMAV_PRIVATE_MIRROR`）设为内部的 CVD 特征库镜像站点（如果是使用内部 CA 的 HTTPS 镜像站点，还要设置 `ssl.trustedCaBundle` 或 `TRUSTED_CA_CERTIFICATES_FILE`）；或者设置 `clamav.disableFreshclam: true`（`CLAMAV_DISABLE_FRESHCLAM=true`），并在 `clamav.existingSignaturesPvc` 中预先放入特征库，这样 ClamAV 就从不连接 `database.clamav.net`。
 
 ## 加密传输中的流量
 
@@ -185,7 +185,7 @@ sh Scripts/Install/WithConfig.sh docker compose logs app | grep ENCRYPTION_SECRE
 
 请把密钥的副本和你的备份放在一起：`npm run backup` 保存的是数据库，而恢复后的数据库需要同一个 `ENCRYPTION_SECRET`。
 
-To rotate a key kept in a file without putting the old key back in `config.env`, copy the old key into a second secret file, mount it for the app, and set `ENCRYPTION_SECRET_PREVIOUS_FILE` in `config.env` to its path while the rotation runs.
+要轮换保存在文件中的密钥，而不把旧密钥放回 `config.env`，请把旧密钥复制到第二个密钥文件中，将其挂载给应用，并在轮换运行期间把 `config.env` 中的 `ENCRYPTION_SECRET_PREVIOUS_FILE` 设为它的路径。
 
 `VAPID_PRIVATE_KEY`、`LETS_ENCRYPT_ACCOUNT_KEY`、`GLOBAL_TWILIO_AUTH_TOKEN` 和以 `GLOBAL_EMAIL_` 开头的密钥也可以用同样的方式迁移，只是不需要 ingress：只有应用会读取它们。请把 `ONEUPTIME_SECRET`、`REGISTER_PROBE_KEY`、`CLICKHOUSE_PASSWORD` 和 `VALKEY_PASSWORD` 留在 `config.env` 中：ingress、探测器，以及 Docker Compose 运行的 ClickHouse 和 Valkey 也从那里读取它们。
 
@@ -214,7 +214,7 @@ extraEnv:
 
 顶层的 `extraVolumes`、`extraVolumeMounts` 和 `extraEnv` 会作用于读取这些密钥的每个服务，因此每个服务读取的都是同一个密钥。chart 仍会从它的 Secret 设置 `ENCRYPTION_SECRET`：以文件为准，每个 Pod 启动时，其日志都会指出该文件。
 
-To rotate a key mounted from your secret store without copying the old key into a Kubernetes Secret, mount the old key as a second file (such as `/mnt/secrets/encryption-secret-previous`) and set `encryptionSecretRotation.previousSecret.file` to its path. The chart sets `ENCRYPTION_SECRET_PREVIOUS_FILE` on every pod and on the rotation Job.
+要轮换从你的密钥存储挂载的密钥，而不把旧密钥复制到 Kubernetes Secret 中，请把旧密钥挂载为第二个文件（例如 `/mnt/secrets/encryption-secret-previous`），并把 `encryptionSecretRotation.previousSecret.file` 设为它的路径。chart 会在每个 Pod 和轮换 Job 上设置 `ENCRYPTION_SECRET_PREVIOUS_FILE`。
 
 使用 `ONEUPTIME_SECRET_FILE` 时，`helm test`、doctor CronJob 和 CloudNativePG 备份报告也从同一个文件读取集群密钥，因此 chart 也会把存放该文件的卷挂载到它们的 Pod 中。这两个 CronJob 以各自的服务账号运行：`<release>-doctor` 和 `<release>-postgresql-cnpg-backup-report`。按名称放行服务账号的存储也必须放行它们。
 
@@ -304,7 +304,7 @@ OneUptime 的镜像不是经过 FIPS 140 验证的构建。它的服务在构建
 当 OneUptime 的 nginx 入口终止 TLS 时（用于自定义域名状态页，或通过 `PROVISION_SSL=true` / `SSL_CERTIFICATE_FILE` 为你的安装地址提供 HTTPS），它默认使用 `TLSv1.2 TLSv1.3`，并将后量子混合 ML-KEM 密钥交换组置于经典 ECDHE 回退之前：
 
 - **默认混合组：** `X25519MLKEM768`、`SecP256r1MLKEM768` 和 `SecP384r1MLKEM1024`（NIST FIPS 203 ML-KEM 与经典 X25519 / NIST P-256 / P-384 结合），对未通告混合组的客户端自动回退到 `X25519`、`prime256v1`、`secp384r1` 和 `secp521r1`。
-- **严格 TLS 1.3 或自定义组：** 设置 `NGINX_SSL_PROTOCOLS="TLSv1.3"`（Helm 中为 `nginx.sslProtocols: "TLSv1.3"`）可禁用 TLS 1.2，或覆盖 `NGINX_SSL_ECDH_CURVE`（Helm 中为 `nginx.sslEcdhCurve`）以自定义 OpenSSL 组列表。绝不接受已弃用的协议（`TLSv1`、`TLSv1.1`、`SSLv3`）。 The ingress offers only the groups the OpenSSL its nginx links knows, in your order, and its log names any it left out, such as the ML-KEM groups before OpenSSL 3.5, or a typo: with none it knows, it offers `auto`, OpenSSL's own choice.
+- **严格 TLS 1.3 或自定义组：** 设置 `NGINX_SSL_PROTOCOLS="TLSv1.3"`（Helm 中为 `nginx.sslProtocols: "TLSv1.3"`）可禁用 TLS 1.2，或覆盖 `NGINX_SSL_ECDH_CURVE`（Helm 中为 `nginx.sslEcdhCurve`）以自定义 OpenSSL 组列表。绝不接受已弃用的协议（`TLSv1`、`TLSv1.1`、`SSLv3`）。入口只提供其 nginx 所链接的 OpenSSL 认识的组，并按你给出的顺序排列；它的日志会列出被略去的组，例如 OpenSSL 早于 3.5 时的 ML-KEM 组，或写错的名称。如果没有一个组是它认识的，它会提供 `auto`，即由 OpenSSL 自行选择。
 - **可观测性与验证：** 入口访问日志中的每条 HTTPS 记录都会写入 `tls_proto`、`tls_cipher` 和 `tls_group`（`$ssl_curve`），便于审计使用混合 ML-KEM 与经典 ECDHE 的流量占比。你也可以使用 OpenSSL 3.5+ 测试实时端点：
 
 ```bash

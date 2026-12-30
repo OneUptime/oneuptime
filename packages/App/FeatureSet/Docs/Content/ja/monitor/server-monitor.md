@@ -31,7 +31,7 @@ flowchart TB
 - プロジェクト内の サーバー / VM モニター。
 - モニターを編集する権限。シークレットキーと、それを含むセットアップコマンドは、モニターを編集できるユーザーにだけ表示されます。
 - サーバー上の root 権限（Linux、macOS）または管理者権限（Windows）。エージェントは自身をシステムサービスとしてインストールします。
-- Linux (systemd, OpenRC, or SysV init), FreeBSD (x86-64), macOS, or Windows on the server, on x86-64 or ARM64 ([Supported systems](#supported-systems)).
+- サーバー上の Linux（systemd、OpenRC、または SysV init）、FreeBSD（x86-64）、macOS、または Windows。CPU は x86-64 または ARM64 です（[対応システム](#対応システム)）。
 - サーバーから OneUptime の URL への送信方向の HTTPS（直接、または HTTP プロキシ経由）。
 
 ## エージェントを接続する
@@ -153,11 +153,11 @@ oneuptime-infrastructure-agent start
 
 ## エージェントリファレンス
 
-### Supported systems
+### 対応システム
 
-The agent runs as a service on Linux (systemd, OpenRC on Alpine/Gentoo/Artix, or SysV init), FreeBSD (`rc.d`), OpenBSD (`rc.d`/`rcctl` when built from source), macOS (`launchd`), and Windows (Windows service), on x86-64 and ARM64 (x86-64 for FreeBSD prebuilt archives). Releases also publish `.apk` packages for Alpine Linux alongside `.deb` and `.rpm`. On any other system (such as Termux/Android or a container without an init system), the install script stops before it downloads anything, and `configure` before it saves anything, each saying why the agent does not run there.
+エージェントは、Linux（systemd、Alpine/Gentoo/Artix の OpenRC、または SysV init）、FreeBSD（`rc.d`）、OpenBSD（ソースからビルドした場合は `rc.d`/`rcctl`）、macOS（`launchd`）、Windows（Windows サービス）で、サービスとして動作します。CPU は x86-64 と ARM64 です（FreeBSD のビルド済みアーカイブは x86-64）。リリースごとに、`.deb` と `.rpm` に加えて、Alpine Linux 用の `.apk` パッケージも公開しています。それ以外のシステム（Termux/Android や、init システムのないコンテナーなど）では、インストールスクリプトは何かをダウンロードする前に、`configure` は何かを保存する前に停止し、どちらもエージェントがそこで動作しない理由を示します。
 
-Prebuilt archives are published for Linux (x86-64 and ARM64, static musl binaries plus `.deb`, `.rpm`, and `.apk`), FreeBSD (x86-64), macOS (x86-64 and ARM64), and Windows (x86-64 and ARM64). OpenBSD hosts can build `oneuptime-agent` from source and manage it natively with `rcctl`, while Termux/Android hosts can keep the agent of 18.7.0 (which gets no further fixes): see [Upgrading](/docs/installation/upgrading).
+ビルド済みアーカイブは、Linux（x86-64 と ARM64。静的な musl バイナリと `.deb`、`.rpm`、`.apk`）、FreeBSD（x86-64）、macOS（x86-64 と ARM64）、Windows（x86-64 と ARM64）向けに公開しています。OpenBSD のホストでは、`oneuptime-agent` をソースからビルドし、`rcctl` でネイティブに管理できます。Termux/Android のホストでは 18.7.0 のエージェントを使い続けられますが、今後修正されることはありません。[アップグレード](/docs/installation/upgrading) を参照してください。
 
 ### コマンド
 

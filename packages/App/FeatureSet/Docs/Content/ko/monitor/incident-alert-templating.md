@@ -55,13 +55,13 @@ flowchart TB
 
 자리표시자는 이중 중괄호로 감싼 변수 이름입니다. 인시던트가 생성되면 OneUptime이 이를 변수의 값으로 바꾸고, 주변 텍스트는 작성한 그대로 둡니다.
 
-```text title="Title template"
+```text title="제목 템플릿"
 {{monitorName}} returned {{responseStatusCode}} in {{responseTimeInMs}} ms
 ```
 
 모니터 이름이 `Checkout API`, 응답 상태 코드가 `502`, 응답 시간이 `842` 밀리초라면 인시던트 제목은 다음과 같습니다.
 
-```text title="Title as created"
+```text title="만들어진 제목"
 Checkout API returned 502 in 842 ms
 ```
 
@@ -103,7 +103,7 @@ Checkout API returned 502 in 842 ms
 
 `{{#each path}}` 는 `{{/each}}` 까지의 텍스트를 `path` 에 있는 목록의 항목마다 한 번씩 반복합니다.
 
-```text title="Loop syntax"
+```text title="반복 구문"
 {{#each arrayPath}}
   ...text with {{field}} placeholders for each item...
 {{/each}}
@@ -119,7 +119,7 @@ Checkout API returned 502 in 842 ms
 
 예를 들어 다음 알림 통지를 받는 [수신 요청 모니터](/docs/monitor/incoming-request-monitor)가
 
-```json title="Request body"
+```json title="요청 본문"
 {
   "receiver": "payments",
   "alerts": [
@@ -131,7 +131,7 @@ Checkout API returned 502 in 842 ms
 
 다음 설명 템플릿을 가지고 있으면
 
-```text title="Description template"
+```text title="설명 템플릿"
 Alerts for {{requestBody.receiver}}:
 {{#each requestBody.alerts}}
 - {{@index}}: {{labels.alertname}} ({{status}})
@@ -140,7 +140,7 @@ Alerts for {{requestBody.receiver}}:
 
 생성되는 인시던트의 설명은 아래와 같습니다. 각 항목은 앞뒤 줄바꿈을 유지하므로 항목 사이에 빈 줄이 들어가지만, 설명은 여전히 하나의 목록으로 표시됩니다.
 
-```text title="Description as created"
+```text title="만들어진 설명"
 Alerts for payments:
 
 - 0: HighLatency (firing)
@@ -355,7 +355,7 @@ Alerts for payments:
 
 `screenshots` 의 각 항목은 스크립트가 찍은 스크린샷으로, 스크립트가 붙인 이름(`screenshots["login-page"] = await page.screenshot()`) 아래에 base64 텍스트로 들어 있습니다. 인시던트나 경고의 설명 또는 해결 노트에 표시하려면 이미지로 감싸세요.
 
-```text title="Description template"
+```text title="설명 템플릿"
 {{syntheticResponses[0].scriptError}}
 
 ![Login page](data:image/png;base64,{{syntheticResponses[0].screenshots.login-page}})
@@ -373,7 +373,7 @@ Alerts for payments:
 
 실패한 모든 실행의 스크린샷을 표시하려면 이미지를 반복 안에 넣으세요. 여기서 스크립트는 각 스크린샷을 `screenshots["failure"]` 로 저장합니다.
 
-```text title="Description template"
+```text title="설명 템플릿"
 ### What the page looked like
 {{#each syntheticResponses}}
 **{{browserType}} / {{screenSizeType}}**: {{scriptError}}
@@ -495,11 +495,11 @@ Logs, Traces, 보안 이벤트, AI / LLM, SQL 쿼리 모니터에는 고유한 �
 
 ### 느린 API
 
-```text title="Title"
+```text title="제목"
 {{monitorName}} is slow: {{responseTimeInMs}} ms
 ```
 
-```text title="Description"
+```text title="설명"
 ### API error
 Status: **{{responseStatusCode}}**
 Latency: **{{responseTimeInMs}} ms**
@@ -508,13 +508,13 @@ Message: `{{responseBody.error.message}}`
 
 ### 곧 만료되는 인증서
 
-```text title="Title"
+```text title="제목"
 Certificate for {{commonName}} expires {{expiresAt}}
 ```
 
 ### 공간이 부족해지는 서버
 
-```text title="Description"
+```text title="설명"
 ### {{hostname}}
 CPU: **{{cpuUsagePercent}}%**
 Memory: **{{memoryUsagePercent}}%**
@@ -532,7 +532,7 @@ Memory: **{{memoryUsagePercent}}%**
 
 ### 실패한 Ping, IP, 포트 검사
 
-```text title="Description"
+```text title="설명"
 {{monitorName}} could not be reached: {{failureCause}}
 Timed out: {{isTimeout}}
 Response time: {{responseTimeInMs}} ms
@@ -540,7 +540,7 @@ Response time: {{responseTimeInMs}} ms
 
 ### 합성 모니터의 모든 실행
 
-```text title="Description"
+```text title="설명"
 ### Synthetic monitor results
 {{#each syntheticResponses}}
 - **{{browserType}} / {{screenSizeType}}**: {{result}} in {{executionTimeInMs}} ms
@@ -551,7 +551,7 @@ Response time: {{responseTimeInMs}} ms
 
 ### 사용자 지정 코드 검사
 
-```text title="Description"
+```text title="설명"
 The script ran for {{executionTimeInMs}} ms and returned {{result}}.
 Last log line: {{logMessages[last]}}
 ```
@@ -560,11 +560,11 @@ Last log line: {{logMessages[last]}}
 
 이 예시는 장치에 SNMP 자격 증명이 있다고 가정합니다. ping만 되는 장치에서는 `{{isOnline}}` 을 제외한 모든 것이 작성한 그대로 남습니다.
 
-```text title="Title"
+```text title="제목"
 {{sysName}}: {{interfacesDown}} interfaces down
 ```
 
-```text title="Description"
+```text title="설명"
 ### {{sysName}} ({{sysLocation}})
 Online: {{isOnline}}
 SNMP walk: {{responseTimeInMs}} ms
@@ -576,11 +576,11 @@ SNMP walk: {{responseTimeInMs}} ms
 
 ### 서비스의 예외
 
-```text title="Title"
+```text title="제목"
 {{exceptions[0].type}} in {{exceptions[0].serviceName}}: {{exceptions[0].message}}
 ```
 
-```text title="Description"
+```text title="설명"
 {{exceptionCount}} exceptions in the window. The most frequent:
 {{#each exceptions}}
 - {{type}} in {{serviceName}} ({{environment}}), {{occurrenceCount}} times: {{message}} [Open in OneUptime]({{url}})
@@ -589,11 +589,11 @@ SNMP walk: {{responseTimeInMs}} ms
 
 ### Alertmanager 또는 Grafana 경고
 
-```text title="Title"
+```text title="제목"
 [{{requestBody.status}}] {{requestBody.receiver}}
 ```
 
-```text title="Description"
+```text title="설명"
 ### Alerts from {{requestBody.receiver}}
 {{#each requestBody.alerts}}
 **Alert {{@index}}**: {{labels.alertname}}

@@ -33,16 +33,16 @@ En privat side svarer en browser, der er logget ind på den eller har låst den 
 
 Et velformet ID, som ingen statusside har, går samme vej som en privat side og besvares med `401`. Svarer en offentlig side med `401`, så tjek ID'et.
 
-### Reading a private status page with an API key
+### Læs en privat statusside med en API-nøgle
 
-Server-side integrations and backend proxies can read a private status page by sending a project API key in the `ApiKey` header. The key must belong to the status page's project and have permission to read status pages (such as **Status Page Viewer**, **Viewer**, **Project Member**, **Project Admin**, **Project Owner**, or **Read Project Status Page**), including any label-scoped allow or block rules on the key. See [OneUptime API Reference](/docs/api-reference/api-reference).
+Integrationer på serversiden og backend-proxyer kan læse en privat statusside ved at sende en projekt-API-nøgle i `ApiKey`-headeren. Nøglen skal tilhøre statussidens projekt og have tilladelse til at læse statussider (for eksempel med **Statussideseer**, **Seer**, **Projektmedlem**, **Projektadministrator**, **Projektejer** eller **Read Project Status Page**). Regler på nøglen, der tillader eller blokerer efter etiket, gælder også. Se [OneUptime API-reference](/docs/api-reference/api-reference).
 
 ```bash
 curl -H "ApiKey: $ONEUPTIME_API_KEY" \
   https://oneuptime.com/status-page-api/summary/YOUR_STATUS_PAGE_ID
 ```
 
-Keep your API key on the server and never embed a project API key in client-side browser code. Private status page responses always carry `Cache-Control: no-store`.
+Behold din API-nøgle på serveren, og læg aldrig en projekt-API-nøgle i kode, der kører i browseren. Svar fra en privat statusside har altid `Cache-Control: no-store`.
 
 ## Før du begynder
 
@@ -420,10 +420,10 @@ En fejl svarer med en statuskode og JSON-indhold, der fortæller hvorfor:
 | ------ | ---- |
 | `400` | Requesten beder om noget, siden ikke viser, for eksempel en liste, der er slået fra, oppetidsintervallet er længere end 90 dage eller slutter, før det begynder, eller `ApiKey`-headeren er ugyldig, udløbet eller deaktiveret. |
 | `401` | Siden er privat, og requesten har hverken en logget-ind-session, en adgangskode eller en `ApiKey`-header til den. Et velformet ID, som ingen statusside har, besvares også med `401`. |
-| `402` | The `ApiKey` header belongs to a project whose plan does not include API keys. |
+| `402` | `ApiKey`-headeren tilhører et projekt, hvis plan ikke omfatter API-nøgler. |
 | `403` | Sidens IP-tilladelsesliste indeholder ikke kalderens adresse. |
 | `404` | ID'et er ikke velformet, intet verificeret brugerdefineret domæne passer, siden er arkiveret, eller `ApiKey`-headeren tilhører et andet projekt. En episode, hvis hændelser slet ikke er på siden, besvares også med `404`. |
-| `422` | The `ApiKey` header belongs to the page's project, but does not have permission to read this status page (or is excluded by label-scoped permissions or a block rule). |
+| `422` | `ApiKey`-headeren tilhører sidens projekt, men har ikke tilladelse til at læse denne statusside (eller er udelukket af tilladelser, der er begrænset til etiketter, eller af en blokeringsregel). |
 
 ## Andre måder at læse en statusside på
 

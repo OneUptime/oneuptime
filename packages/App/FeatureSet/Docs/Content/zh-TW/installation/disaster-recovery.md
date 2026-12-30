@@ -26,7 +26,7 @@ Docker Compose 把每個資料存放區保存在以專案命名的 Docker 磁碟
 | `oneuptime_valkey` | 什麼都沒有，除非 `COMPOSE_PROFILES` 中有 `ha` 而執行 Valkey，並且設定了 `VALKEY_APPEND_ONLY=yes`：此時是 OneUptime 的快取。 | 最多只有速率限制等計數器：等待執行的工作，以及其他一切不能遺失的內容，都存放在 PostgreSQL 中。 | 無需還原。OneUptime 會重新填滿快取。 | 不會。Valkey 沒有回應期間：**Valkey**（`valkey`）。它無法寫入磁碟區時：**Valkey 持久化**（`valkey-persistence-failed`）。 |
 | `oneuptime_clamav` | ClamAV 的惡意軟體特徵碼，在 `COMPOSE_PROFILES=clamav` 執行它時。 | 重新下載特徵碼。在 ClamAV 回應之前，上傳會被拒絕。 | 沒有需要還原的東西：ClamAV 啟動時會下載它們。 | 不會。 |
 | `oneuptime_sip-voice-gateway-voices` | 為 SIP 語音閘道放入其中的 Piper 語音，在 `COMPOSE_PROFILES=sip-voice-gateway` 執行它時。 | 這些語音。在重新放入之前，閘道會用其映像檔內建的 eSpeak-NG 播報通話。 | 重新放入 Piper 的 `.onnx` 檔案及對應的 `.onnx.json` 檔案（參見 [離線隔離網路簡訊與語音通話](/docs/self-hosted/air-gapped-sms-and-calls)）。 | 不會。 |
-| `oneuptime_telemetry-wal` | The logs, metrics and traces the app accepted and has not yet written to ClickHouse, each app container's in a folder of its own. It is empty but for the time ClickHouse is away or busy. | That telemetry, though its senders were told it was received. While ClickHouse answers, nothing: the app writes what it accepts to ClickHouse within seconds. | Nothing to restore: Docker makes the volume again at the next `npm start`. A container that starts writes to ClickHouse what the containers that stopped left in it. | No. While ClickHouse does not answer: **ClickHouse** (`clickhouse`). |
+| `oneuptime_telemetry-wal` | 應用程式已接受、但尚未寫入 ClickHouse 的日誌、指標和追蹤，每個應用程式容器各有自己的資料夾。除了 ClickHouse 無法使用或忙碌的期間，它都是空的。 | 這些遙測資料，儘管傳送端已被告知資料已收到。ClickHouse 有回應時，什麼都不會遺失：應用程式會在幾秒內把接受的內容寫入 ClickHouse。 | 沒有需要還原的東西：Docker 會在下次 `npm start` 時重新建立這個磁碟區。容器啟動時，會把已停止的容器留在其中的內容寫入 ClickHouse。 | 不會。ClickHouse 沒有回應期間：**ClickHouse**（`clickhouse`）。 |
 | `oneuptime_browser-runner-key` | `probe-1` 和 `browser-runner` 用來互相識別的金鑰，每次啟動時都會重新產生。 | 什麼都不會遺失。 | 沒有需要還原的東西。 | 不會。 |
 
 沒有 Valkey 時，`app` 會把本應由 Valkey 保存的內容放在自己的記憶體中。它在停止時把這些內容寫入 PostgreSQL，因此重新啟動或更新 OneUptime 不會遺失任何內容。如果它被強制終止，或其伺服器發生故障，它正要呼叫的每個人仍會被呼叫：遺失的只是少數計數的最後幾秒，而當時正在登入的人需要重新開始。日後為 OneUptime 配上 Valkey，或再把它關閉時，計數會一起移過去，而不能遺失的內容仍留在 PostgreSQL 中。
@@ -51,7 +51,7 @@ chart 把每個資料存放區保存在一個 PersistentVolumeClaim 上，其中
 
 金鑰不在磁碟區上：chart 把它們保存在 `<release>-secrets` Secret 中，除非你在 values 中設定了它們。`helm uninstall` 會保留該 Secret 和磁碟區，而刪除命名空間會把兩者都刪除。請在叢集之外保存一份金鑰：請參閱 [保管你的金鑰](/docs/installation/kubernetes#保管你的金鑰)。
 
-The telemetry the app's and the ingest's pods accepted and have not yet written to ClickHouse is on no volume either: a Deployment's pods keep no disk. As a pod stops while ClickHouse is away, it hands those rows to another pod of its Deployment, which keeps them in its own log and writes them to ClickHouse once it can. A pod that stops with no other running, or that is stopped before it is done, loses them.
+應用程式和 ingest 的 Pod 已接受、但尚未寫入 ClickHouse 的遙測資料，也不在任何磁碟區上：Deployment 的 Pod 不會保留磁碟。如果 Pod 在 ClickHouse 無法使用期間停止，它會把這些資料列交給其 Deployment 的另一個 Pod，由該 Pod 保存在自己的預寫式日誌中，並在能夠寫入時寫入 ClickHouse。如果 Pod 停止時沒有其他 Pod 正在執行，或在完成交接之前就被停止，這些資料就會遺失。
 
 ## 備份可能遺失多少
 
@@ -163,13 +163,13 @@ echo 'DROP DATABASE "oneuptimedb_rehearsal"' | sh Scripts/Install/WithConfig.sh 
 - **備份目的地。** 在 Enterprise Edition 上，是儲存貯體、它的區域或端點，以及能讀取它的金鑰。OneUptime 把它們儲存在備份所還原的資料庫中，因此新安裝需要從其他地方取得它們，才能找到備份。
 - **授權。** 請保存你的授權金鑰：還原的資料庫會帶回其授權，而新的空白資料庫需要金鑰才能啟用。離線授權權杖只在簽發它的安裝上有效。請參閱 [授權](/docs/self-hosted/enterprise#授權)。
 
-### Offline Enterprise license continuity during DR
+### 災難復原期間讓 Enterprise 離線授權持續有效
 
-An Enterprise installation's `instanceId` lives in PostgreSQL (`GlobalConfig`), and every signed offline license token is bound to that `instanceId`:
+Enterprise 安裝的 `instanceId` 保存在 PostgreSQL（`GlobalConfig`）中，每個已簽署的離線授權權杖都與該 `instanceId` 綁定：
 
-- Cold restore (PostgreSQL backup or snapshot): restoring PostgreSQL onto a replacement server or cluster restores the original `instanceId`. The production offline license token (whether restored in PostgreSQL or mounted via `enterpriseLicense.offlineToken.existingSecret` / `ENTERPRISE_LICENSE_TOKEN_FILE`) stays valid immediately after restore.
-- Warm standby (separate empty PostgreSQL database): a standby initialized from scratch generates a different `instanceId`. Give a warm standby its own offline token if it runs before failover, or point it at a replicated/restored copy of production PostgreSQL so it inherits production's `instanceId` on promotion.
-- See [Declarative GitOps offline licensing](/docs/self-hosted/enterprise#declarative-gitops-offline-licensing) for Kubernetes Secret rotation and non-production tokens.
+- 冷還原（PostgreSQL 備份或快照）：把 PostgreSQL 還原到替換用的伺服器或叢集，會還原原本的 `instanceId`。正式環境的離線授權權杖（無論是隨 PostgreSQL 一起還原，還是透過 `enterpriseLicense.offlineToken.existingSecret` / `ENTERPRISE_LICENSE_TOKEN_FILE` 掛載）在還原後仍然有效，可以立即使用。
+- 暖待命（warm standby，使用獨立的空白 PostgreSQL 資料庫）：從頭初始化的待命環境會產生不同的 `instanceId`。如果暖待命環境在容錯移轉之前就在執行，請為它提供專屬的離線權杖；或讓它指向正式環境 PostgreSQL 的複寫副本或還原副本，這樣它在被提升為正式環境時，就會繼承正式環境的 `instanceId`。
+- 關於 Kubernetes Secret 的輪替和非正式環境的權杖，請參閱 [宣告式 GitOps 離線授權](/docs/self-hosted/enterprise#宣告式-gitops-離線授權)。
 
 ## 何時開啟 VALKEY_APPEND_ONLY
 

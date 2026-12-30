@@ -61,7 +61,7 @@ sequenceDiagram
 
 스크립트는 `async` 함수의 본문입니다. 최상위에서 `await` 를 쓰고, `return` 으로 결과를 반환하고, `throw` 로 검사를 실패시킬 수 있습니다. 다음 예제는 로그인한 뒤 돌려받은 토큰으로 엔드포인트를 호출하고, 응답이 예상과 다르면 실패합니다.
 
-```javascript title="Custom code monitor script"
+```javascript title="사용자 지정 코드 모니터 스크립트"
 // 1. Log in. axios rejects a 4xx or 5xx response, which fails the check.
 const login = await axios.post("https://api.example.com/v1/login", {
   username: "monitoring@example.com",

@@ -137,8 +137,8 @@ Un monitor de trazas creado mediante la API o Terraform solo tiene los criterios
 
 | Criterio | Filtro | Efecto |
 | --- | --- | --- |
-| Check if … is offline | **Número de spans** **Igual a** `0` | Pone el monitor fuera de línea y declara un incidente que se resuelve solo |
-| Check if … is online | **Número de spans** **Mayor que** `0` | Pone el monitor en línea |
+| Comprobar si … está sin conexión | **Número de spans** **Igual a** `0` | Pone el monitor fuera de línea y declara un incidente que se resuelve solo |
+| Comprobar si … está en línea | **Número de spans** **Mayor que** `0` | Pone el monitor en línea |
 
 ## Ejemplo práctico: solicitudes de checkout fallidas
 

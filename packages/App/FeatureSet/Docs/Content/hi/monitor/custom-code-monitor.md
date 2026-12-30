@@ -61,7 +61,7 @@ sequenceDiagram
 
 स्क्रिप्ट एक `async` फ़ंक्शन की body है: आप सबसे ऊपरी स्तर पर `await` कर सकते हैं, `return` से परिणाम लौटा सकते हैं, और `throw` से जाँच को विफल कर सकते हैं। यह उदाहरण लॉग इन करता है, मिले हुए टोकन के साथ एक endpoint को कॉल करता है, और अपेक्षित response न मिलने पर विफल होता है:
 
-```javascript title="Custom code monitor script"
+```javascript title="कस्टम कोड मॉनिटर की स्क्रिप्ट"
 // 1. Log in. axios rejects a 4xx or 5xx response, which fails the check.
 const login = await axios.post("https://api.example.com/v1/login", {
   username: "monitoring@example.com",
