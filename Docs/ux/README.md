@@ -1232,9 +1232,12 @@ what was further down.
 
 - **A count goes through the plural forms of the reader's language** (`translatePlural`), and a
   second count beside it, joined by "/", " of " or ":", is written in the reader's digits too
-  (`translator.formatNumber`): "۵/۸" and "۳۹ از ۴۰" on a Persian page. Enforced by
+  (`translator.formatNumber`): "۵/۸" and "۳۹ از ۴۰" on a Persian page. A status page's own i18n
+  writes every count it puts into a sentence, so no page has to think of it: "همه ۱۲ سرویس"
+  (#22154). Enforced by
   [CountPairsInReadersDigitsGuard](../../packages/Common/Tests/UI/CountPairsInReadersDigitsGuard.test.ts),
-  whose list of " of " pairs still to write only shrinks.
+  whose list of " of " pairs still to write only shrinks, and
+  [StatusPageCountsInLanguage](../../packages/Common/Tests/App/StatusPage/StatusPageCountsInLanguage.test.ts).
 - **A figure on its own is written in the reader's digits, decimal sign and percent sign:** a tile's
   "97.5%" is "۹۷٫۵٪" in Persian and "97,5 %" in German, with `formatReaderFigure` (toFixed's
   decimals, English exactly as toFixed writes it) or `translator.formatNumber`; a figure inside a
@@ -1256,9 +1259,10 @@ what was further down.
   [DatabaseRuntimeChartsInReadersLanguage](../../packages/Common/Tests/App/Dashboard/DatabaseRuntimeChartsInReadersLanguage.test.tsx),
   [StorageArrayPageFiguresInReadersLanguage](../../packages/Common/Tests/App/Dashboard/StorageArrayPageFiguresInReadersLanguage.test.ts),
   [TelemetryOverviewTileFiguresInReadersLanguage](../../packages/Common/Tests/App/Dashboard/TelemetryOverviewTileFiguresInReadersLanguage.test.tsx),
-  [EngineMetricTileUnitsInReadersLanguage](../../packages/Common/Tests/App/Dashboard/EngineMetricTileUnitsInReadersLanguage.test.ts)
+  [EngineMetricTileUnitsInReadersLanguage](../../packages/Common/Tests/App/Dashboard/EngineMetricTileUnitsInReadersLanguage.test.ts),
+  [StatusPageUptimeFiguresInLanguage](../../packages/Common/Tests/App/StatusPage/StatusPageUptimeFiguresInLanguage.test.ts)
   and
-  [StatusPageUptimeFiguresInLanguage](../../packages/Common/Tests/App/StatusPage/StatusPageUptimeFiguresInLanguage.test.ts).
+  [UptimeDaySummaryFigure](../../packages/Common/Tests/UI/Components/Graphs/UptimeDaySummaryFigure.test.tsx).
 - **A chart's value axis, its legend and its tooltip write a figure as the tiles beside it do:** in
   the reader's digits, decimal sign and percent sign, as its time axis always has. A duration in
   milliseconds is `formatMilliseconds` with the reader's translator and a longer or shorter one

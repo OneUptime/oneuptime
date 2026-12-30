@@ -86,9 +86,9 @@ const hoursDivideEvenly: (n: number) => boolean = (n: number): boolean => {
 
 /*
  * Labels the dashboard dropdown offers, mirrored here because Common cannot
- * import from the App package. MonitoringIntervalLabelParity.test.ts fails
- * if MonitorIntervalDropdownOptions.ts and this list ever drift apart — that
- * test is the link, not this comment.
+ * import from the App package. The App's MonitorIntervalOptions.test.ts fails
+ * if MonitorIntervalDropdownOptions.ts offers one this file reads otherwise:
+ * that test is the link, not this comment.
  */
 const DASHBOARD_DROPDOWN_LABELS: Record<string, string> = {
   "every minute": "* * * * *",

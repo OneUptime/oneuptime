@@ -501,7 +501,7 @@ test.describe("the Incident State settings page", () => {
 });
 
 test.describe("a create form's pickers", () => {
-  test("Create Incident Template never offers an archived severity", async ({
+  test("Create Incident Template never offers an archived severity or state", async ({
     page,
   }: {
     page: Page;
@@ -535,27 +535,36 @@ test.describe("a create form's pickers", () => {
 
     await screenshot(page, "create-template-severity-1280-light");
 
-    const requests: Array<ListRequest> = await listRequests(page);
+    /*
+     * The page reads the states a second time, the archived ones too, to
+     * learn which are only for some labels: what counts is what is offered.
+     */
+    const severityReads: Array<ListRequest> = (await listRequests(page)).filter(
+      (request: ListRequest): boolean => {
+        return (
+          request.tableName === "IncidentSeverity" && !("_id" in request.query)
+        );
+      },
+    );
 
-    for (const tableName of ["IncidentSeverity", "IncidentState"]) {
-      const reads: Array<ListRequest> = requests.filter(
-        (request: ListRequest): boolean => {
-          return request.tableName === tableName && !("_id" in request.query);
-        },
-      );
+    expect(severityReads.length).toBeGreaterThan(0);
 
-      expect({ tableName, reads: reads.length > 0 }).toEqual({
-        tableName,
-        reads: true,
-      });
-
-      for (const read of reads) {
-        expect({ tableName, isArchived: read.query["isArchived"] }).toEqual({
-          tableName,
-          isArchived: false,
-        });
-      }
+    for (const read of severityReads) {
+      expect(read.query["isArchived"]).toBe(false);
     }
+
+    await page.keyboard.press("Escape");
+    await expect(options).toHaveCount(0);
+
+    // The state an incident starts in is one of the fields most people leave as they are.
+    await dialog(page).getByRole("button", { name: "More fields" }).click();
+    await page
+      .getByRole("combobox", { name: /Initial Incident State/ })
+      .click();
+
+    await expect(options.filter({ hasText: "Investigating" })).toHaveCount(1);
+    await expect(options.filter({ hasText: "Resolved" })).toHaveCount(1);
+    await expect(options.filter({ hasText: "Monitoring fix" })).toHaveCount(0);
   });
 });
 

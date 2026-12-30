@@ -553,24 +553,24 @@ describe("the tooltip is drawn outside the widget's card", () => {
     {
       where: "in the middle of the window",
       rect: { left: 600, top: 300, width: 40, height: 46 },
-      expected: { left: 500, top: 192 },
+      expected: { left: 500, top: 292, isAbove: true },
     },
     {
       where: "at the window's right edge",
       rect: { left: 1000, top: 300, width: 40, height: 46 },
       // 1024 wide, 240 across, 8 from the edge.
-      expected: { left: 776, top: 192 },
+      expected: { left: 776, top: 292, isAbove: true },
     },
     {
       where: "at the window's left edge",
       rect: { left: 0, top: 300, width: 40, height: 46 },
-      expected: { left: 8, top: 192 },
+      expected: { left: 8, top: 292, isAbove: true },
     },
     {
       where: "with no room above it",
       rect: { left: 600, top: 40, width: 40, height: 46 },
       // Below the tile: 40 + 46 + 8.
-      expected: { left: 500, top: 94 },
+      expected: { left: 500, top: 94, isAbove: false },
     },
   ])(
     "a tile $where: the tooltip sits where the tile is in the window",
@@ -579,7 +579,7 @@ describe("the tooltip is drawn outside the widget's card", () => {
       expected,
     }: {
       rect: { left: number; top: number; width: number; height: number };
-      expected: { left: number; top: number };
+      expected: { left: number; top: number; isAbove: boolean };
     }) => {
       await drawBoard();
 
@@ -601,7 +601,11 @@ describe("the tooltip is drawn outside the widget's card", () => {
 
       const tooltip: HTMLElement = openTooltip();
       expect(tooltip.style.left).toBe(`${expected.left}px`);
+      // Above the tile it hangs from its lower edge, whatever its height becomes.
       expect(tooltip.style.top).toBe(`${expected.top}px`);
+      expect(tooltip.style.transform).toBe(
+        expected.isAbove ? "translateY(-100%)" : "",
+      );
       expect(tooltip.style.width).toBe("240px");
     },
   );

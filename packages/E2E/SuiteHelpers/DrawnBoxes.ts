@@ -220,21 +220,21 @@ export type WaitForFramesFunction = (
 /*
  * Waits until the page has drawn this many more frames: time for what moves
  * after a moment - a transition of a quarter of a second is some 15 frames
- * at 60 a second - to be drawn and recorded.
+ * at 60 a second - to be drawn, and recorded where recordDrawnBoxes is on.
  */
 export const waitForFrames: WaitForFramesFunction = async (
   page: Page,
   frames: number,
 ): Promise<void> => {
-  const from: number = await page.evaluate((): number => {
-    return window.__drawnBoxes ? window.__drawnBoxes.frames : 0;
-  });
-
-  await page.waitForFunction((target: number): boolean => {
-    return (
-      Boolean(window.__drawnBoxes) && window.__drawnBoxes!.frames >= target
-    );
-  }, from + frames);
+  await page.evaluate(async (count: number): Promise<void> => {
+    for (let frame: number = 0; frame < count; frame++) {
+      await new Promise<void>((drawn: () => void) => {
+        window.requestAnimationFrame(() => {
+          drawn();
+        });
+      });
+    }
+  }, frames);
 };
 
 export type DrawnBoxAtFunction = (

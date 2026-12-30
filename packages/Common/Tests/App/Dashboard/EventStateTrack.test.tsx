@@ -1,3 +1,4 @@
+// UX rule: Docs/ux/README.md#a-records-overview
 import {
   EVENT_HEADER_QUIET_ACTION_CLASS_NAME,
   estimateTextWidthEm,
