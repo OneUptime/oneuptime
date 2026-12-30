@@ -53250,7 +53250,6 @@
   "They get updates from now on. Nothing is sent to them now.": "Ricevono gli aggiornamenti da adesso. Ora non viene inviato loro nulla.",
   "They go under each journald receiver that has none, and nothing else changes. Saved, it is a new version its hosts get within two minutes.": "Vanno sotto ogni receiver journald che non ne ha, e nient'altro cambia. Una volta salvata, è una nuova versione che i suoi host ricevono entro due minuti.",
   "They have no email address in {{tool}}, so they cannot be invited.": "Non ha un indirizzo email in {{tool}}, quindi non può essere invitato.",
-  "They haven't accepted their invitation to this project yet, so nobody is paged in place of the person away until they do.": "Non ha ancora accettato l'invito a questo progetto, quindi finché non lo fa nessuno viene avvisato al posto della persona assente.",
   "They hold riskier changes, so each runs once someone else approves it too.": "Contengono modifiche più rischiose, quindi ognuna viene eseguita quando anche un'altra persona la approva.",
   "They hold riskier changes, so each runs once someone else approves it too._one": "Contiene una modifica più rischiosa, quindi viene eseguita quando anche un'altra persona la approva.",
   "They join the projects attached to this provider. With none attached, they must be invited first.": "Entrano nei progetti collegati a questo provider. Se non ce n'è nessuno collegato, devono prima essere invitate.",
@@ -70957,5 +70956,7 @@
   "Past 6 Hours": "Ultime 6 ore",
   "Past 60 Days": "Ultimi 60 giorni",
   "Past 7 Days": "Ultimi 7 giorni",
-  "Past 90 Days": "Ultimi 90 giorni"
+  "Past 90 Days": "Ultimi 90 giorni",
+  "They haven't accepted their invitation to this project yet, so the pages still go to the person away until they do.": "Non ha ancora accettato l'invito a questo progetto, quindi finché non lo fa le chiamate continuano ad arrivare alla persona assente.",
+  "{{cover}} is not a member of the project, so the pages still go to {{name}}.": "{{cover}} non è membro del progetto, quindi le chiamate continuano ad arrivare a {{name}}."
 }

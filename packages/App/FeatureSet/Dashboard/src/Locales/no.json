@@ -53250,7 +53250,6 @@
   "They get updates from now on. Nothing is sent to them now.": "De får oppdateringer fra nå av. Ingenting sendes til dem nå.",
   "They go under each journald receiver that has none, and nothing else changes. Saved, it is a new version its hosts get within two minutes.": "De legges under hver journald-mottaker som ikke har noen, og ingenting annet endres. Lagret blir den en ny versjon, som vertene får innen to minutter.",
   "They have no email address in {{tool}}, so they cannot be invited.": "Har ingen e-postadresse i {{tool}}, så kan ikke inviteres.",
-  "They haven't accepted their invitation to this project yet, so nobody is paged in place of the person away until they do.": "Personen har ikke godtatt invitasjonen til dette prosjektet ennå, så inntil da varsles ingen i stedet for personen som er borte.",
   "They hold riskier changes, so each runs once someone else approves it too.": "De inneholder mer risikable endringer, så hver kjører først når noen andre også godkjenner den.",
   "They hold riskier changes, so each runs once someone else approves it too._one": "Den inneholder en mer risikabel endring, så den kjører først når noen andre også godkjenner den.",
   "They join the projects attached to this provider. With none attached, they must be invited first.": "De blir med i prosjektene som er knyttet til denne leverandøren. Er ingen knyttet til, må de inviteres først.",
@@ -70957,5 +70956,7 @@
   "Past 6 Hours": "Siste 6 timer",
   "Past 60 Days": "Siste 60 dager",
   "Past 7 Days": "Siste 7 dager",
-  "Past 90 Days": "Siste 90 dager"
+  "Past 90 Days": "Siste 90 dager",
+  "They haven't accepted their invitation to this project yet, so the pages still go to the person away until they do.": "Personen har ikke godtatt invitasjonen til dette prosjektet ennå, så inntil da går varslingene fortsatt til personen som er borte.",
+  "{{cover}} is not a member of the project, so the pages still go to {{name}}.": "{{cover}} er ikke medlem av prosjektet, så varslingene går fortsatt til {{name}}."
 }

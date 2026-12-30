@@ -53250,7 +53250,6 @@
   "They get updates from now on. Nothing is sent to them now.": "Reciben las actualizaciones desde ahora. Ahora no se les envía nada.",
   "They go under each journald receiver that has none, and nothing else changes. Saved, it is a new version its hosts get within two minutes.": "Van bajo cada receptor journald que no los tiene, y nada más cambia. Guardada, es una versión nueva que sus hosts reciben en menos de dos minutos.",
   "They have no email address in {{tool}}, so they cannot be invited.": "No tiene dirección de correo en {{tool}}, así que no se le puede invitar.",
-  "They haven't accepted their invitation to this project yet, so nobody is paged in place of the person away until they do.": "Aún no ha aceptado su invitación a este proyecto, así que hasta que lo haga no se avisa a nadie en lugar de la persona ausente.",
   "They hold riskier changes, so each runs once someone else approves it too.": "Contienen cambios más arriesgados, así que cada una se ejecuta cuando otra persona también la aprueba.",
   "They hold riskier changes, so each runs once someone else approves it too._one": "Contiene un cambio más arriesgado, así que se ejecuta cuando otra persona también la aprueba.",
   "They join the projects attached to this provider. With none attached, they must be invited first.": "Se unen a los proyectos adjuntos a este proveedor. Si no hay ninguno adjunto, primero deben ser invitadas.",
@@ -70957,5 +70956,7 @@
   "Past 6 Hours": "Últimas 6 horas",
   "Past 60 Days": "Últimos 60 días",
   "Past 7 Days": "Últimos 7 días",
-  "Past 90 Days": "Últimos 90 días"
+  "Past 90 Days": "Últimos 90 días",
+  "They haven't accepted their invitation to this project yet, so the pages still go to the person away until they do.": "Aún no ha aceptado su invitación a este proyecto, así que hasta que lo haga los avisos siguen llegando a la persona ausente.",
+  "{{cover}} is not a member of the project, so the pages still go to {{name}}.": "{{cover}} no es miembro del proyecto, así que los avisos siguen llegando a {{name}}."
 }

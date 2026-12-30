@@ -53250,7 +53250,6 @@
   "They get updates from now on. Nothing is sent to them now.": "他们从现在起接收更新。现在不会向他们发送任何内容。",
   "They go under each journald receiver that has none, and nothing else changes. Saved, it is a new version its hosts get within two minutes.": "它们会加到每个没有 operator 的 journald 接收器下，其他部分保持不变。保存后成为新版本，其主机会在两分钟内收到。",
   "They have no email address in {{tool}}, so they cannot be invited.": "在 {{tool}} 中没有电子邮件地址，因此无法邀请。",
-  "They haven't accepted their invitation to this project yet, so nobody is paged in place of the person away until they do.": "此人尚未接受此项目的邀请，因此在接受之前，不会呼叫任何人代替不在岗的人。",
   "They hold riskier changes, so each runs once someone else approves it too.": "它们包含风险较高的更改，因此在其他人也批准后，每个才会运行。",
   "They hold riskier changes, so each runs once someone else approves it too._one": "It holds a riskier change, so it runs once someone else approves it too.",
   "They join the projects attached to this provider. With none attached, they must be invited first.": "他们会加入附加到此提供商的项目。若没有附加的项目，则必须先被邀请。",
@@ -70957,5 +70956,7 @@
   "Past 6 Hours": "过去 6 小时",
   "Past 60 Days": "过去 60 天",
   "Past 7 Days": "过去 7 天",
-  "Past 90 Days": "过去 90 天"
+  "Past 90 Days": "过去 90 天",
+  "They haven't accepted their invitation to this project yet, so the pages still go to the person away until they do.": "此人尚未接受此项目的邀请，因此在接受之前，呼叫仍会发给不在岗的人。",
+  "{{cover}} is not a member of the project, so the pages still go to {{name}}.": "{{cover}} 不是该项目的成员，因此呼叫仍会发给 {{name}}。"
 }

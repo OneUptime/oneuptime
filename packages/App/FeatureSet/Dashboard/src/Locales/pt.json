@@ -53250,7 +53250,6 @@
   "They get updates from now on. Nothing is sent to them now.": "Recebem atualizações a partir de agora. Nada é enviado a eles agora.",
   "They go under each journald receiver that has none, and nothing else changes. Saved, it is a new version its hosts get within two minutes.": "Eles entram em cada receptor journald que não tem nenhum, e nada mais muda. Salva, ela é uma nova versão que os hosts dela recebem em até dois minutos.",
   "They have no email address in {{tool}}, so they cannot be invited.": "Não tem endereço de e-mail no {{tool}}, então não pode ser convidado.",
-  "They haven't accepted their invitation to this project yet, so nobody is paged in place of the person away until they do.": "Essa pessoa ainda não aceitou o convite para este projeto, então até lá ninguém é acionado no lugar da pessoa ausente.",
   "They hold riskier changes, so each runs once someone else approves it too.": "Contêm mudanças mais arriscadas, então cada uma roda quando outra pessoa também a aprova.",
   "They hold riskier changes, so each runs once someone else approves it too._one": "Contém uma mudança mais arriscada, então roda quando outra pessoa também a aprova.",
   "They join the projects attached to this provider. With none attached, they must be invited first.": "Elas entram nos projetos anexados a este provedor. Se não houver nenhum anexado, precisam ser convidadas primeiro.",
@@ -70957,5 +70956,7 @@
   "Past 6 Hours": "Últimas 6 horas",
   "Past 60 Days": "Últimos 60 dias",
   "Past 7 Days": "Últimos 7 dias",
-  "Past 90 Days": "Últimos 90 dias"
+  "Past 90 Days": "Últimos 90 dias",
+  "They haven't accepted their invitation to this project yet, so the pages still go to the person away until they do.": "Essa pessoa ainda não aceitou o convite para este projeto, então até lá os acionamentos continuam indo para a pessoa ausente.",
+  "{{cover}} is not a member of the project, so the pages still go to {{name}}.": "{{cover}} não é membro do projeto, então os acionamentos continuam indo para {{name}}."
 }

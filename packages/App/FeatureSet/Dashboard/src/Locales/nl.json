@@ -53250,7 +53250,6 @@
   "They get updates from now on. Nothing is sent to them now.": "Ze krijgen vanaf nu updates. Er wordt nu niets naar ze gestuurd.",
   "They go under each journald receiver that has none, and nothing else changes. Saved, it is a new version its hosts get within two minutes.": "Ze komen onder elke journald-receiver zonder operators, en verder verandert er niets. Opgeslagen is het een nieuwe versie die de hosts binnen twee minuten krijgen.",
   "They have no email address in {{tool}}, so they cannot be invited.": "Heeft geen e-mailadres in {{tool}} en kan dus niet worden uitgenodigd.",
-  "They haven't accepted their invitation to this project yet, so nobody is paged in place of the person away until they do.": "Diegene heeft de uitnodiging voor dit project nog niet geaccepteerd, dus tot dan wordt niemand opgeroepen in plaats van de afwezige persoon.",
   "They hold riskier changes, so each runs once someone else approves it too.": "Ze bevatten riskantere wijzigingen, dus elke oplossing draait pas als iemand anders hem ook goedkeurt.",
   "They hold riskier changes, so each runs once someone else approves it too._one": "Hij bevat een riskantere wijziging, dus hij draait pas als iemand anders hem ook goedkeurt.",
   "They join the projects attached to this provider. With none attached, they must be invited first.": "Ze worden lid van de projecten die aan deze provider zijn gekoppeld. Is er geen gekoppeld, dan moeten ze eerst worden uitgenodigd.",
@@ -70957,5 +70956,7 @@
   "Past 6 Hours": "Afgelopen 6 uur",
   "Past 60 Days": "Afgelopen 60 dagen",
   "Past 7 Days": "Afgelopen 7 dagen",
-  "Past 90 Days": "Afgelopen 90 dagen"
+  "Past 90 Days": "Afgelopen 90 dagen",
+  "They haven't accepted their invitation to this project yet, so the pages still go to the person away until they do.": "Diegene heeft de uitnodiging voor dit project nog niet geaccepteerd, dus tot dan gaan de oproepen nog naar de afwezige persoon.",
+  "{{cover}} is not a member of the project, so the pages still go to {{name}}.": "{{cover}} is geen lid van het project, dus de oproepen gaan nog naar {{name}}."
 }

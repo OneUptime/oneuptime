@@ -53250,7 +53250,6 @@
   "They get updates from now on. Nothing is sent to them now.": "Ils reçoivent les mises à jour dès maintenant. Rien ne leur est envoyé pour l'instant.",
   "They go under each journald receiver that has none, and nothing else changes. Saved, it is a new version its hosts get within two minutes.": "Ils se placent sous chaque récepteur journald qui n'en a pas, et rien d'autre ne change. Enregistrée, c'est une nouvelle version que ses hôtes reçoivent en moins de deux minutes.",
   "They have no email address in {{tool}}, so they cannot be invited.": "N'a pas d'adresse e-mail dans {{tool}} et ne peut donc pas être invité.",
-  "They haven't accepted their invitation to this project yet, so nobody is paged in place of the person away until they do.": "Cette personne n'a pas encore accepté son invitation à ce projet, donc d'ici là personne n'est alerté à la place de la personne absente.",
   "They hold riskier changes, so each runs once someone else approves it too.": "Ils contiennent des modifications plus risquées : chacun s'exécute une fois qu'une autre personne l'a aussi approuvé.",
   "They hold riskier changes, so each runs once someone else approves it too._one": "Il contient une modification plus risquée : il s'exécute une fois qu'une autre personne l'a aussi approuvé.",
   "They join the projects attached to this provider. With none attached, they must be invited first.": "Elles rejoignent les projets attachés à ce fournisseur. Si aucun n'est attaché, elles doivent d'abord être invitées.",
@@ -70957,5 +70956,7 @@
   "Past 6 Hours": "6 dernières heures",
   "Past 60 Days": "60 derniers jours",
   "Past 7 Days": "7 derniers jours",
-  "Past 90 Days": "90 derniers jours"
+  "Past 90 Days": "90 derniers jours",
+  "They haven't accepted their invitation to this project yet, so the pages still go to the person away until they do.": "Cette personne n'a pas encore accepté son invitation à ce projet, donc d'ici là les appels continuent d'arriver à la personne absente.",
+  "{{cover}} is not a member of the project, so the pages still go to {{name}}.": "{{cover}} n'est pas membre du projet, donc les appels continuent d'arriver à {{name}}."
 }

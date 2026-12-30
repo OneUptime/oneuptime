@@ -53250,7 +53250,6 @@
   "They get updates from now on. Nothing is sent to them now.": "يتلقون التحديثات من الآن فصاعدًا. لا يُرسل إليهم شيء الآن.",
   "They go under each journald receiver that has none, and nothing else changes. Saved, it is a new version its hosts get within two minutes.": "تُضاف تحت كل مستقبِل journald لا يحتوي عليها، ولا يتغير شيء آخر. وبعد الحفظ يصبح إصدارًا جديدًا يصل إلى مضيفيه خلال دقيقتين.",
   "They have no email address in {{tool}}, so they cannot be invited.": "ليس لديهم عنوان بريد إلكتروني في {{tool}}، لذا لا يمكن دعوتهم.",
-  "They haven't accepted their invitation to this project yet, so nobody is paged in place of the person away until they do.": "لم يقبل هذا الشخص الدعوة إلى هذا المشروع بعد، لذا لن يُستدعى أحد بدلًا من الشخص الغائب حتى يقبلها.",
   "They hold riskier changes, so each runs once someone else approves it too.": "فيها تغييرات أكثر خطورة، لذا يعمل كل منها بمجرد أن يوافق عليه شخص آخر أيضًا.",
   "They hold riskier changes, so each runs once someone else approves it too._one": "فيه تغيير أكثر خطورة، لذا يعمل بمجرد أن يوافق عليه شخص آخر أيضًا.",
   "They join the projects attached to this provider. With none attached, they must be invited first.": "ينضمون إلى المشاريع المرتبطة بهذا الموفّر. وإن لم يرتبط أي مشروع، فيجب دعوتهم أولًا.",
@@ -70957,5 +70956,7 @@
   "Past 6 Hours": "آخر 6 ساعات",
   "Past 60 Days": "آخر 60 يومًا",
   "Past 7 Days": "آخر 7 أيام",
-  "Past 90 Days": "آخر 90 يومًا"
+  "Past 90 Days": "آخر 90 يومًا",
+  "They haven't accepted their invitation to this project yet, so the pages still go to the person away until they do.": "لم يقبل هذا الشخص الدعوة إلى هذا المشروع بعد، لذا تظل الاستدعاءات تصل إلى الشخص الغائب حتى يقبلها.",
+  "{{cover}} is not a member of the project, so the pages still go to {{name}}.": "{{cover}} ليس عضوًا في المشروع، لذا تظل الاستدعاءات تصل إلى {{name}}."
 }

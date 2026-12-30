@@ -53250,7 +53250,6 @@
   "They get updates from now on. Nothing is sent to them now.": "از این پس به‌روزرسانی‌ها را دریافت می‌کنند. اکنون چیزی برایشان فرستاده نمی‌شود.",
   "They go under each journald receiver that has none, and nothing else changes. Saved, it is a new version its hosts get within two minutes.": "این عملگرها زیر هر گیرنده journald که عملگری ندارد قرار می‌گیرند و چیز دیگری تغییر نمی‌کند. با ذخیره، نسخه‌ای جدید ساخته می‌شود که ظرف دو دقیقه به میزبان‌های آن می‌رسد.",
   "They have no email address in {{tool}}, so they cannot be invited.": "در {{tool}} نشانی ایمیل ندارد، پس نمی‌توان دعوتش کرد.",
-  "They haven't accepted their invitation to this project yet, so nobody is paged in place of the person away until they do.": "این شخص هنوز دعوت به این پروژه را نپذیرفته است، پس تا آن زمان به جای شخص غایب کسی فراخوانده نمی‌شود.",
   "They hold riskier changes, so each runs once someone else approves it too.": "این‌ها تغییرهای پرخطرتری دارند، پس هر کدام وقتی اجرا می‌شود که کس دیگری هم آن را تأیید کند.",
   "They hold riskier changes, so each runs once someone else approves it too._one": "این اصلاح تغییری پرخطرتر دارد، پس وقتی اجرا می‌شود که کس دیگری هم آن را تأیید کند.",
   "They join the projects attached to this provider. With none attached, they must be invited first.": "آن‌ها به پروژه‌های متصل به این ارائه‌دهنده می‌پیوندند. اگر پروژه‌ای متصل نباشد، باید ابتدا دعوت شوند.",
@@ -70957,5 +70956,7 @@
   "Past 6 Hours": "۶ ساعت گذشته",
   "Past 60 Days": "۶۰ روز گذشته",
   "Past 7 Days": "۷ روز گذشته",
-  "Past 90 Days": "۹۰ روز گذشته"
+  "Past 90 Days": "۹۰ روز گذشته",
+  "They haven't accepted their invitation to this project yet, so the pages still go to the person away until they do.": "این شخص هنوز دعوت به این پروژه را نپذیرفته است، پس تا آن زمان تماس‌ها همچنان به شخص غایب می‌رسد.",
+  "{{cover}} is not a member of the project, so the pages still go to {{name}}.": "{{cover}} عضو پروژه نیست، پس تماس‌ها همچنان به {{name}} می‌رسد."
 }

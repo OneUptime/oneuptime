@@ -213,6 +213,7 @@ const LayerCard: FunctionComponent<ComponentProps> = (
         return [
           override.overrideUserId,
           override.routeAlertsToUserId,
+          override.isCoverNotAMember ? "not a member" : "",
           override.startsAt?.toString() || "",
           override.endsAt?.toString() || "",
           override.onCallDutyPolicyId || "",

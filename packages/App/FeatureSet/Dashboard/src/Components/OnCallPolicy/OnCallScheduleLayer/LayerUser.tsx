@@ -111,14 +111,18 @@ export interface ComponentProps {
  * "Away until Fri, Mar 6, 12:00 PM" beside a person's name while a user
  * override is in force for them - "Away from ..." when one is booked - so a
  * reader of the rotation knows why somebody else has their turn. Its tooltip
- * says who does: the next person in the rotation, or the person named.
+ * says who does: the next person in the rotation, or the person named - or
+ * the person away themselves, whose cover is not a member of the project.
  */
 const LayerUserAwayBadge: FunctionComponent<{
   away: LayerUserAway;
+  // The person away.
+  name: string;
   coverName: string | null;
   timezone?: string | undefined;
 }> = (props: {
   away: LayerUserAway;
+  name: string;
   coverName: string | null;
   timezone?: string | undefined;
 }): ReactElement => {
@@ -136,9 +140,18 @@ const LayerUserAwayBadge: FunctionComponent<{
     ? translator.translateTemplate(
         "Each of their turns goes to the next person in the rotation who is not away.",
       )
-    : translator.translateTemplate("{{name}} covers for them.", {
-        name: props.coverName || translator.translateTemplate("Someone else"),
-      });
+    : props.away.isCoverNotAMember
+      ? translator.translateTemplate(
+          "{{cover}} is not a member of the project, so the pages still go to {{name}}.",
+          {
+            cover:
+              props.coverName || translator.translateTemplate("Unknown user"),
+            name: props.name,
+          },
+        )
+      : translator.translateTemplate("{{name}} covers for them.", {
+          name: props.coverName || translator.translateTemplate("Someone else"),
+        });
 
   return (
     <Tooltip text={who} isTextTranslated={true}>
@@ -509,6 +522,7 @@ const LayerUser: FunctionComponent<ComponentProps> = (
             {away && (
               <LayerUserAwayBadge
                 away={away}
+                name={displayName}
                 coverName={
                   away.coverUserId
                     ? props.coverNameById?.[away.coverUserId] || null

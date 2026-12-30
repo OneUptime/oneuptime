@@ -53250,7 +53250,6 @@
   "They get updates from now on. Nothing is sent to them now.": "지금부터 업데이트를 받습니다. 지금은 아무것도 보내지 않습니다.",
   "They go under each journald receiver that has none, and nothing else changes. Saved, it is a new version its hosts get within two minutes.": "오퍼레이터가 없는 각 journald 수신기 아래에 추가되며 다른 부분은 바뀌지 않습니다. 저장하면 새 버전이 되고, 2분 안에 호스트에 전달됩니다.",
   "They have no email address in {{tool}}, so they cannot be invited.": "{{tool}}에 이메일 주소가 없어 초대할 수 없습니다.",
-  "They haven't accepted their invitation to this project yet, so nobody is paged in place of the person away until they do.": "이 사람은 아직 이 프로젝트 초대를 수락하지 않았으므로, 수락할 때까지 부재 중인 사람 대신 아무도 호출되지 않습니다.",
   "They hold riskier changes, so each runs once someone else approves it too.": "더 위험한 변경이 포함되어 있어, 다른 사람도 승인하면 각각 실행됩니다.",
   "They hold riskier changes, so each runs once someone else approves it too._one": "It holds a riskier change, so it runs once someone else approves it too.",
   "They join the projects attached to this provider. With none attached, they must be invited first.": "이 제공업체에 연결된 프로젝트에 참여합니다. 연결된 프로젝트가 없으면 먼저 초대받아야 합니다.",
@@ -70957,5 +70956,7 @@
   "Past 6 Hours": "지난 6시간",
   "Past 60 Days": "지난 60일",
   "Past 7 Days": "지난 7일",
-  "Past 90 Days": "지난 90일"
+  "Past 90 Days": "지난 90일",
+  "They haven't accepted their invitation to this project yet, so the pages still go to the person away until they do.": "이 사람은 아직 이 프로젝트 초대를 수락하지 않았으므로, 수락할 때까지 호출은 계속 부재 중인 사람에게 갑니다.",
+  "{{cover}} is not a member of the project, so the pages still go to {{name}}.": "{{cover}} 님은 프로젝트 멤버가 아니므로 호출은 계속 {{name}} 님에게 갑니다."
 }

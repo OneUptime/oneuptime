@@ -53250,7 +53250,6 @@
   "They get updates from now on. Nothing is sent to them now.": "Sie erhalten ab jetzt Updates. Ihnen wird jetzt nichts gesendet.",
   "They go under each journald receiver that has none, and nothing else changes. Saved, it is a new version its hosts get within two minutes.": "Sie kommen unter jeden journald-Receiver, der keine hat, und sonst ändert sich nichts. Gespeichert ist es eine neue Version, die ihre Hosts innerhalb von zwei Minuten erhalten.",
   "They have no email address in {{tool}}, so they cannot be invited.": "Hat in {{tool}} keine E-Mail-Adresse und kann daher nicht eingeladen werden.",
-  "They haven't accepted their invitation to this project yet, so nobody is paged in place of the person away until they do.": "Diese Person hat ihre Einladung zu diesem Projekt noch nicht angenommen, daher wird bis dahin niemand anstelle der abwesenden Person alarmiert.",
   "They hold riskier changes, so each runs once someone else approves it too.": "Sie enthalten riskantere Änderungen, daher läuft jede erst, wenn auch jemand anderes sie genehmigt.",
   "They hold riskier changes, so each runs once someone else approves it too._one": "Sie enthält eine riskantere Änderung, daher läuft sie erst, wenn auch jemand anderes sie genehmigt.",
   "They join the projects attached to this provider. With none attached, they must be invited first.": "Sie treten den diesem Anbieter zugewiesenen Projekten bei. Ist keines zugewiesen, müssen sie zuerst eingeladen werden.",
@@ -70957,5 +70956,7 @@
   "Past 6 Hours": "Letzte 6 Stunden",
   "Past 60 Days": "Letzte 60 Tage",
   "Past 7 Days": "Letzte 7 Tage",
-  "Past 90 Days": "Letzte 90 Tage"
+  "Past 90 Days": "Letzte 90 Tage",
+  "They haven't accepted their invitation to this project yet, so the pages still go to the person away until they do.": "Diese Person hat ihre Einladung zu diesem Projekt noch nicht angenommen, daher gehen die Alarmierungen bis dahin weiter an die abwesende Person.",
+  "{{cover}} is not a member of the project, so the pages still go to {{name}}.": "{{cover}} ist kein Mitglied des Projekts, daher gehen die Alarmierungen weiter an {{name}}."
 }

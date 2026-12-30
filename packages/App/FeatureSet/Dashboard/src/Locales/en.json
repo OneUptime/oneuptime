@@ -53250,7 +53250,6 @@
   "They get updates from now on. Nothing is sent to them now.": "They get updates from now on. Nothing is sent to them now.",
   "They go under each journald receiver that has none, and nothing else changes. Saved, it is a new version its hosts get within two minutes.": "They go under each journald receiver that has none, and nothing else changes. Saved, it is a new version its hosts get within two minutes.",
   "They have no email address in {{tool}}, so they cannot be invited.": "They have no email address in {{tool}}, so they cannot be invited.",
-  "They haven't accepted their invitation to this project yet, so nobody is paged in place of the person away until they do.": "They haven't accepted their invitation to this project yet, so nobody is paged in place of the person away until they do.",
   "They hold riskier changes, so each runs once someone else approves it too.": "They hold riskier changes, so each runs once someone else approves it too.",
   "They hold riskier changes, so each runs once someone else approves it too._one": "It holds a riskier change, so it runs once someone else approves it too.",
   "They join the projects attached to this provider. With none attached, they must be invited first.": "They join the projects attached to this provider. With none attached, they must be invited first.",
@@ -70957,5 +70956,7 @@
   "Past 6 Hours": "Past 6 Hours",
   "Past 60 Days": "Past 60 Days",
   "Past 7 Days": "Past 7 Days",
-  "Past 90 Days": "Past 90 Days"
+  "Past 90 Days": "Past 90 Days",
+  "They haven't accepted their invitation to this project yet, so the pages still go to the person away until they do.": "They haven't accepted their invitation to this project yet, so the pages still go to the person away until they do.",
+  "{{cover}} is not a member of the project, so the pages still go to {{name}}.": "{{cover}} is not a member of the project, so the pages still go to {{name}}."
 }

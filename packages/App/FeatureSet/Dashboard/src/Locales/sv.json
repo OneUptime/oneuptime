@@ -53250,7 +53250,6 @@
   "They get updates from now on. Nothing is sent to them now.": "De får uppdateringar från och med nu. Inget skickas till dem nu.",
   "They go under each journald receiver that has none, and nothing else changes. Saved, it is a new version its hosts get within two minutes.": "De hamnar under varje journald-mottagare som saknar dem, och inget annat ändras. Sparad blir den en ny version, som dess värdar får inom två minuter.",
   "They have no email address in {{tool}}, so they cannot be invited.": "Har ingen e-postadress i {{tool}}, så kan inte bjudas in.",
-  "They haven't accepted their invitation to this project yet, so nobody is paged in place of the person away until they do.": "Hen har inte accepterat inbjudan till det här projektet än, så tills dess larmas ingen i stället för den som är borta.",
   "They hold riskier changes, so each runs once someone else approves it too.": "De innehåller riskablare ändringar, så var och en körs först när någon annan också godkänner den.",
   "They hold riskier changes, so each runs once someone else approves it too._one": "Den innehåller en riskablare ändring, så den körs först när någon annan också godkänner den.",
   "They join the projects attached to this provider. With none attached, they must be invited first.": "De går med i projekten som är anslutna till den här leverantören. Är inget anslutet måste de först bjudas in.",
@@ -70957,5 +70956,7 @@
   "Past 6 Hours": "Senaste 6 timmarna",
   "Past 60 Days": "Senaste 60 dagarna",
   "Past 7 Days": "Senaste 7 dagarna",
-  "Past 90 Days": "Senaste 90 dagarna"
+  "Past 90 Days": "Senaste 90 dagarna",
+  "They haven't accepted their invitation to this project yet, so the pages still go to the person away until they do.": "Hen har inte accepterat inbjudan till det här projektet än, så tills dess går larmen fortfarande till den som är borta.",
+  "{{cover}} is not a member of the project, so the pages still go to {{name}}.": "{{cover}} är inte medlem i projektet, så larmen går fortfarande till {{name}}."
 }

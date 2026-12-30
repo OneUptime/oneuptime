@@ -53250,7 +53250,6 @@
   "They get updates from now on. Nothing is sent to them now.": "今後の更新を受け取ります。今は何も送信されません。",
   "They go under each journald receiver that has none, and nothing else changes. Saved, it is a new version its hosts get within two minutes.": "オペレーターのない各 journald レシーバーの下に追加され、ほかは変わりません。保存すると新しいバージョンになり、2 分以内にホストに届きます。",
   "They have no email address in {{tool}}, so they cannot be invited.": "{{tool}} にメールアドレスがないため、招待できません。",
-  "They haven't accepted their invitation to this project yet, so nobody is paged in place of the person away until they do.": "この人はまだこのプロジェクトへの招待を承諾していないため、承諾するまでは不在の人の代わりに誰も呼び出されません。",
   "They hold riskier changes, so each runs once someone else approves it too.": "より危険な変更を含むため、ほかの誰かも承認すると、それぞれ実行されます。",
   "They hold riskier changes, so each runs once someone else approves it too._one": "It holds a riskier change, so it runs once someone else approves it too.",
   "They join the projects attached to this provider. With none attached, they must be invited first.": "このプロバイダーに接続されたプロジェクトに参加します。接続されたプロジェクトがない場合は、先に招待が必要です。",
@@ -70957,5 +70956,7 @@
   "Past 6 Hours": "過去 6 時間",
   "Past 60 Days": "過去 60 日",
   "Past 7 Days": "過去 7 日",
-  "Past 90 Days": "過去 90 日"
+  "Past 90 Days": "過去 90 日",
+  "They haven't accepted their invitation to this project yet, so the pages still go to the person away until they do.": "この人はまだこのプロジェクトへの招待を承諾していないため、承諾するまでは引き続き不在の人が呼び出されます。",
+  "{{cover}} is not a member of the project, so the pages still go to {{name}}.": "{{cover}} はプロジェクトのメンバーではないため、引き続き {{name}} が呼び出されます。"
 }
