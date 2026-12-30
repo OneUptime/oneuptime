@@ -526,6 +526,47 @@ async fn a_step_finds_an_action_item_by_the_link_another_put_on_it() -> TestResu
     Ok(())
 }
 
+/// An action item is read with the incident whose postmortem it is from, whichever others the
+/// project has: the ticket that a template files for it says that one's number and title.
+#[tokio::test]
+async fn an_action_item_is_read_with_its_own_incident() -> TestResult {
+    let Some(store) = start().await? else {
+        return Ok(());
+    };
+    let (pool, project) = (&store.pool, store.project.as_str());
+    let mut items = Vec::new();
+    for (number, title) in [("INC-12", "Checkout is down"), ("INC-13", "Search is slow")] {
+        let incident = seed_incident(pool, project, title, false, false).await?;
+        let item = Uuid::new_v4();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            r#"UPDATE "Incident" SET "incidentNumberWithPrefix" = '{number}' WHERE "_id" = '{incident}';
+               INSERT INTO "IncidentPostmortemActionItem"
+                   ("_id", "version", "projectId", "incidentId", "title")
+               VALUES ('{item}', 1, '{project}', '{incident}', 'Make room on the disk')"#
+        )))
+        .execute(pool)
+        .await?;
+        items.push((item, number, title));
+    }
+    let asked = query(json!({ "incident": { "title": true, "incidentNumberWithPrefix": true } }));
+    for (item, number, title) in items {
+        let by_id = query(json!({ "_id": item }));
+        let read = (store.store)
+            .find_many(
+                "IncidentPostmortemActionItem",
+                &store.run,
+                &by_id,
+                Some(&asked),
+                1,
+            )
+            .await?;
+        let incident = &read[0]["incident"];
+        assert_eq!(incident["incidentNumberWithPrefix"], number, "{read:?}");
+        assert_eq!(incident["title"], title, "{read:?}");
+    }
+    Ok(())
+}
+
 /// A run never changes the project's sign-in settings; by default, neither who has access nor
 /// the project's secrets; and a workflow given more acts with nothing until its run's grant
 /// is checked.
