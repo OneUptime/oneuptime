@@ -69,7 +69,7 @@ Elke actie is een schakelaar onder **Acties**:
 | --- | --- |
 | **Wanneer filters overeenkomen, wijzig de monitorstatus.** | Zet de monitor in de status die onder **Monitorstatus wijzigen naar** is gekozen. |
 | **Wanneer filters overeenkomen, maak een waarschuwing aan.** | Maakt de waarschuwingen die onder **Waarschuwing maken** zijn ingesteld. Een waarschuwing informeert uw team en verschijnt nooit op een statuspagina. |
-| **Wanneer filters overeenkomen, verklaar een incident.** | Meldt de incidenten die onder **Incident maken** zijn ingesteld. Uw statuspagina's kunnen ze tonen. |
+| **Wanneer filters overeenkomen, meld een incident.** | Meldt de incidenten die onder **Incident maken** zijn ingesteld. Uw statuspagina's kunnen ze tonen. |
 
 Een incident of waarschuwing vraagt om een titel, een **Ernst** en, ingeklapt, een beschrijving, eigenaren, labels en bereikbaarheidsbeleid. Titels en beschrijvingen kunnen waarden uit de controle bevatten, zoals `{{monitorName}}`: zie [Incident- en waarschuwingstemplates](/docs/monitor/incident-alert-templating). Om iemand op te roepen als het criterium overeenkomt, kiest u een beleid onder **Bereikbaarheid**: zie [Bereikbaarheidsbeleid](/docs/on-call/policies).
 
@@ -377,7 +377,7 @@ Een criterium hoger in de lijst kwam eerst overeen. Open **Configuratie → Crit
 :::
 
 :::details Er werd geen incident geopend toen de monitor uitviel
-Controleer het criterium dat overeenkwam: **Wanneer filters overeenkomen, verklaar een incident.** moet aan staan. Er wordt geen incident gemeld zolang het incident van hetzelfde criterium nog open is, zolang een bovenliggende monitor uit **Afhankelijk van monitors** is uitgevallen, of zolang de monitor in gepland onderhoud is. De kaart **Monitorsamenvatting** in het **Overzicht** van de monitor vertelt welke het was.
+Controleer het criterium dat overeenkwam: **Wanneer filters overeenkomen, meld een incident.** moet aan staan. Er wordt geen incident gemeld zolang het incident van hetzelfde criterium nog open is, zolang een bovenliggende monitor uit **Afhankelijk van monitors** is uitgevallen, of zolang de monitor in gepland onderhoud is. De kaart **Monitorsamenvatting** in het **Overzicht** van de monitor vertelt welke het was.
 
 Een criterium erboven dat geen status wijzigt, zoals een waarschuwing bij trage antwoorden, kan als eerste overeenkomen: het maakt zijn waarschuwing, het criterium eronder zet de status en meldt zijn incident alleen bij een controle waarbij het de eerste overeenkomst is. Sleep de criteria die de status wijzigen boven de criteria die alleen waarschuwen.
 :::

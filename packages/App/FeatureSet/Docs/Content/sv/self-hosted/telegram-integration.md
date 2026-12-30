@@ -66,7 +66,7 @@ Teammedlemmar öppnar **Användarinställningar → Aviseringsmetoder → Telegr
 
 ### Välj händelser och jourregler
 
-När kontot verifieras läggs standardregler för jour till direkt. Jourpersonal väljer vilka uppdateringar som ska skickas i Telegram under **Användarinställningar → Aviseringsinställningar** och justerar sin eskaleringsordning under **Användarinställningar → Så når ni mig**.
+När kontot verifieras läggs standardregler för jour till direkt. Jourpersonal väljer vilka uppdateringar som ska skickas i Telegram under **Användarinställningar → Aviseringsinställningar** och justerar sin eskaleringsordning under **Användarinställningar → Så når man mig**.
 :::
 
 ## Polling jämfört med webhook

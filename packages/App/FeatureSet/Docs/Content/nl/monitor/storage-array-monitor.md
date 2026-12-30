@@ -755,7 +755,7 @@ Een monitor die je niet vanuit een template bouwt, begint met twee criteria:
 
 | Volgorde | Criterium | Komt overeen als | Dan |
 | --- | --- | --- | --- |
-| 1 | Controleer of _monitornaam_ offline is | De eerste query heeft in het hele venster geen gegevens | Markeert de monitor als **Offline** en verklaart het incident "_monitornaam_ is offline", dat vanzelf wordt opgelost als de monitor herstelt. |
+| 1 | Controleer of _monitornaam_ offline is | De eerste query heeft in het hele venster geen gegevens | Markeert de monitor als **Offline** en meldt het incident "_monitornaam_ is offline", dat vanzelf wordt opgelost als de monitor herstelt. |
 | 2 | Controleer of _monitornaam_ online is | De eerste query heeft gegevens | Markeert de monitor als **Operationeel**. |
 
 > [!IMPORTANT]
@@ -829,5 +829,5 @@ Groepeer de query op het label van het object: `name` voor volumes, pods, mappen
 - [Opslagarray-agent](/docs/telemetry/storage-arrays): De agent installeren die de metrieken stuurt.
 - [Ceph-monitor](/docs/monitor/ceph-monitor): Hetzelfde soort monitor voor Ceph-opslagclusters.
 - [Metrics-monitor](/docs/monitor/metrics-monitor): Waarschuwen op elke metriek, uit elke bron.
-- [Incidenten – Overzicht](/docs/incidents/index): Wat er gebeurt nadat een criterium een incident verklaart.
+- [Incidenten – Overzicht](/docs/incidents/index): Wat er gebeurt nadat een criterium een incident meldt.
 :::

@@ -24,7 +24,7 @@ flowchart TB
 
 Solange eine Überschreibung gilt, von ihrem Beginn bis zu ihrem Ende:
 
-- Steht jemand unter **Wer vertritt?**, bekommt diese Person alle Alarme der abwesenden Person, aus jedem Plan, jedem Team und jeder Regel, für die die Überschreibung gilt. Der Alarm erreicht sie über ihre eigenen persönlichen Bereitschaftsregeln.
+- Steht jemand unter **Wer vertritt?**, bekommt diese Person alle Alarme der abwesenden Person, aus jedem Plan, jedem Team und jeder Regel, für die die Überschreibung gilt. Der Alarm erreicht sie so, wie es bei ihr unter „Wie ich erreichbar bin“ steht.
 - Vertritt niemand, wird die Person übersprungen. In einem Bereitschaftsplan geht jede ihrer Schichten an die nächste Person in der Rotation, die nicht abwesend ist; sind alle in einer Ebene abwesend, übernehmen die Ebenen darunter. Auch eine Regel, die sie direkt oder über ein Team nennt, alarmiert sie nicht, außer die Überschreibung gilt nur für einen Plan, und der Lauf der Richtlinie sagt, dass sie abwesend ist, und bis wann.
 - Überschreibungen verketten sich nicht. Ist die Vertretung selbst abwesend, wird trotzdem sie für die Person alarmiert, die sie vertritt.
 - Jemand, der eingeladen, dem Projekt aber noch nicht beigetreten ist, kann unter **Wer vertritt?** gewählt werden, doch nichts alarmiert die Person, bis sie ihre Einladung annimmt, und bis dahin wird niemand an Stelle der abwesenden Person alarmiert, sondern weiterhin sie selbst. Das Formular sagt es, sobald Sie die Person wählen, und ebenso die Zeile, die die Kanäle und der Feed der Richtlinie bekommen: "🔁 Added an override on Payments: Ivy covers for @ana from Mon at 9:00 AM to Fri at 5:00 PM, but Ivy hasn't joined the project yet, so nobody is paged in place of @ana until they do."
@@ -152,7 +152,7 @@ Die Überschreibung war in einer Richtlinie oder global, und beide ändern jeden
 :::
 
 :::details Die Vertretung wurde auch nicht alarmiert
-Sie wird über ihre eigenen persönlichen Bereitschaftsregeln und verifizierten Methoden erreicht. Suchen Sie sie unter **Bereitschaft → Einsatzbereitschaft** und prüfen Sie den Lauf in den **Ausführungsprotokolle** der Richtlinie.
+Sie wird über ihr „Wie ich erreichbar bin“ und ihre verifizierten Methoden erreicht. Suchen Sie sie unter **Bereitschaft → Einsatzbereitschaft** und prüfen Sie den Lauf in den **Ausführungsprotokolle** der Richtlinie.
 :::
 
 :::details Ich kann keine Überschreibung hinzufügen

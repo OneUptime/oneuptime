@@ -33,7 +33,7 @@ flowchart TB
     SignIn["Accedi: password,<br/>Google, Microsoft,<br/>passkey o SSO"]
     Allow["Consenti le notifiche"]
     Register["L'app registra il<br/>dispositivo in ciascuno<br/>dei tuoi progetti"]
-    Rules["Ogni progetto elenca il<br/>dispositivo, con le regole<br/>di reperibilità predefinite"]
+    Rules["Ogni progetto aggiunge<br/>il dispositivo al tuo<br/>«Come contattarmi»"]
     Cloud --> Server --> SignIn --> Allow --> Register --> Rules
 ```
 
@@ -54,7 +54,7 @@ Con l'autenticazione a due fattori attiva, inserisci il codice a sei cifre della
 ### Consentire le notifiche
 Quando iOS chiede se OneUptime On-Call può inviarti notifiche, tocca **Consenti**.
 
-L'app registra poi l'iPhone o iPad in ciascuno dei tuoi progetti. Ogni progetto lo elenca tra i tuoi dispositivi push, con le regole di reperibilità predefinite, così da ora i tuoi avvisi gli arrivano.
+L'app registra poi l'iPhone o iPad in ciascuno dei tuoi progetti. Ogni progetto lo elenca tra i tuoi dispositivi push e lo aggiunge al tuo «Come contattarmi», così da ora i tuoi avvisi gli arrivano.
 :::
 
 L'app mostra un progetto alla volta: tocca il nome del progetto in cima a una schermata per cambiarlo. Un progetto che richiede il single sign-on risulta **SSO Required** in **Settings → Manage Projects** finché non tocchi lì **Authenticate with SSO**.
@@ -102,7 +102,7 @@ Quando iOS chiede se OneUptime On-Call può inviare avvisi critici, tocca **Cons
 Tocca **Alarm Sound** sotto l'interruttore. Oltre al suono di avviso critico del dispositivo, offre Klaxon, Siren, Digital alarm, Smoke alarm e Rising alarm, che parte piano e cresce. Tocca riproduci accanto a un suono per ascoltarlo. Poi scegli il volume a cui suona un avviso: 25%, 50%, 75% o 100%, il valore predefinito.
 :::
 
-Suonano comunque solo gli avvisi di reperibilità, e solo quelli delle regole di reperibilità impostate su **Avviso critico**, il valore predefinito. Una regola su **Standard** segue le impostazioni del dispositivo qualunque cosa dica l'interruttore, così puoi essere svegliato per un incidente critico e avvisato in silenzio per uno minore. Invia una **Notifica di test** con il dispositivo in silenzioso per sentire cosa farà un avviso. L'anteprima della schermata **Alarm Sound** suona al volume della suoneria, e per niente in silenzioso; un avviso vero suona nonostante la modalità silenziosa al volume che hai scelto.
+Suonano comunque solo gli avvisi di reperibilità, e solo quelli dei passaggi di «Come contattarmi» impostati su **Avviso critico**, il valore predefinito. Un passaggio su **Standard** segue le impostazioni del dispositivo qualunque cosa dica l'interruttore, così puoi essere svegliato per un incidente critico e avvisato in silenzio per uno minore. Invia una **Notifica di test** con il dispositivo in silenzioso per sentire cosa farà un avviso. L'anteprima della schermata **Alarm Sound** suona al volume della suoneria, e per niente in silenzioso; un avviso vero suona nonostante la modalità silenziosa al volume che hai scelto.
 
 > [!NOTE]
 > Gli avvisi critici richiedono OneUptime On-Call 1.5.0 o successivo dall'App Store. Le versioni precedenti sono state compilate senza il permesso di Apple per gli avvisi critici, quindi iOS non ha mai offerto loro l'interruttore.
@@ -122,7 +122,7 @@ Attiva **Biometric Unlock** in **Settings** nell'app, e a ogni avvio ti chieder�
 ## Aggiornare, uscire o eliminare l'app
 
 - **Aggiornare.** L'App Store aggiorna l'app; puoi anche aggiornarla dal tuo account nell'App Store. La versione dell'app è in fondo alla sua schermata **Settings**.
-- **Uscire.** **Settings → Sign Out** ti disconnette e rimuove il dispositivo dai tuoi dispositivi push in ogni progetto, insieme alle sue regole di reperibilità. Se accedi di nuovo, torna con le regole predefinite.
+- **Uscire.** **Settings → Sign Out** ti disconnette e rimuove il dispositivo dai tuoi dispositivi push in ogni progetto, insieme ai suoi passaggi in «Come contattarmi». Se accedi di nuovo, torna con i passaggi predefiniti.
 - **Eliminare.** Tocca e tieni premuta l'icona dell'app, poi tocca **Rimuovi app** e **Elimina app**. Se eri ancora connesso, il dispositivo resta nel tuo elenco finché un push verso di esso non fallisce: OneUptime lo segna allora come **Non riceve notifiche**. Se reinstalli l'app e accedi, quella voce di solito torna, con le sue regole; se non usi più il dispositivo, elimina la voce con **Elimina**.
 
 ## Risoluzione dei problemi

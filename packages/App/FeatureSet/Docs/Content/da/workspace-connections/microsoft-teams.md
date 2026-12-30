@@ -233,7 +233,7 @@ At skrive `incident` eller `maintenance` til OneUptime-botten åbner en formular
 
 ## Tilkald nogen fra Microsoft Teams
 
-I en kanal eller en gruppechat tilkalder `@OneUptime page @Nawaz Dhandala The checkout API is throwing 500s` Nawaz med det samme. Han får et opkald, en SMS, en push-notifikation eller en e-mail, som hans egne vagtregler siger, og hver af dem fortæller ham, hvem der tilkaldte ham, gennem hvilket team eller hvilken vagtplan, og din besked. Hvor du sender kommandoen, afgør, hvad tilkaldet handler om:
+I en kanal eller en gruppechat tilkalder `@OneUptime page @Nawaz Dhandala The checkout API is throwing 500s` Nawaz med det samme. Han får et opkald, en SMS, en push-notifikation eller en e-mail, som hans »Sådan når man mig« siger, og hver af dem fortæller ham, hvem der tilkaldte ham, gennem hvilket team eller hvilken vagtplan, og din besked. Hvor du sender kommandoen, afgør, hvad tilkaldet handler om:
 
 - **I en hændelses eller en advarsels egen kanal**, den OneUptime oprettede til den, handler tilkaldet om den hændelse eller advarsel, og intet nyt oprettes. En besked er valgfri der: `@OneUptime page @Nawaz Dhandala` er nok. De personer, du tilkalder, tilkaldes, indtil en af dem svarer, fra tilkaldet eller ved at kvittere for hændelsen eller advarslen; kvitterer en anden, stopper tilkaldet ikke, men løses den, stopper det.
 - **Alle andre steder**, som i en anden kanal, en gruppechat, en personlig chat med botten eller kanalen for en løst hændelse eller advarsel, opretter OneUptime en advarsel med din besked som titel og tilkalder, indtil nogen kvitterer for advarslen. Kortet siger det, og tilkaldet, der vises i samtalen, nævner advarslen.
@@ -309,7 +309,7 @@ Når projektets offentlige noter kræver godkendelse, og du slår Microsoft Team
 - **Uninstall OneUptime from Microsoft Teams**, på **Projektindstillinger** > **Arbejdsområde** > **Microsoft Teams**, afbryder projektets forbindelse. OneUptime holder op med at slå op i Microsoft Teams, og menuerne **Arbejdsområde** holder op med at vise det. Notifikationsreglerne og opsummeringerne bevares, til du forbinder igen.
 
 > [!WARNING]
-> At afinstallere fjerner også tilknytningen af hvert medlems egen Microsoft Teams-konto i projektet og fjerner Microsoft Teams-notifikationsmetoderne og de vagtregler, der brugte dem. Et projekt er forbundet med én Microsoft 365-organisation: for at flytte det til en anden skal du i stedet vælge **Connect a Different Organization** i samme menu. Det afinstallerer OneUptime på samme måde og beder derefter en Microsoft 365-administrator i den anden organisation om samtykke.
+> At afinstallere fjerner også tilknytningen af hvert medlems egen Microsoft Teams-konto i projektet og fjerner Microsoft Teams-notifikationsmetoderne og de trin i »Sådan når man mig«, der brugte dem. Et projekt er forbundet med én Microsoft 365-organisation: for at flytte det til en anden skal du i stedet vælge **Connect a Different Organization** i samme menu. Det afinstallerer OneUptime på samme måde og beder derefter en Microsoft 365-administrator i den anden organisation om samtykke.
 
 ## Fejlfinding
 

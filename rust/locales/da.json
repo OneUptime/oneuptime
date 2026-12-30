@@ -527,7 +527,7 @@
   "SNMP is failing on {{monitorName}}": "SNMP fejler på {{monitorName}}",
   "Same name as another label": "Samme navn som en anden etiket",
   "Same name as another policy": "Samme navn som en anden politik",
-  "Same name as another schedule": "Samme navn som en anden tidsplan",
+  "Same name as another schedule": "Samme navn som en anden vagtplan",
   "Same name as another team": "Samme navn som et andet team",
   "Savings waiting": "Ventende besparelser",
   "Scheduled": "Planlagt",

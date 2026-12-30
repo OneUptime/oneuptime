@@ -1,9 +1,9 @@
-# Partilha e segurança
+# Compartilhamento e segurança
 
-Um formulário está aberto a qualquer pessoa que tenha o link dele, e cada envio pode acionar a sua equipe de plantão ou colocar uma janela de manutenção no seu calendário. Esta página trata da página **Partilhar** do formulário — o link, desativar o formulário, a mensagem depois do envio e a lista de IPs permitidos — e de todas as outras verificações pelas quais uma solicitação passa no caminho. Ela também explica como servir o formulário no seu próprio domínio.
+Um formulário está aberto a qualquer pessoa que tenha o link dele, e cada envio pode acionar a sua equipe de plantão ou colocar uma janela de manutenção no seu calendário. Esta página trata da página **Compartilhar** do formulário — o link, desativar o formulário, a mensagem depois do envio e a lista de IPs permitidos — e de todas as outras verificações pelas quais uma solicitação passa no caminho. Ela também explica como servir o formulário no seu próprio domínio.
 
 :::cards
-- [Partilhar o link](#partilhar-o-link): Copie-o, abra-o e redefina-o quando ele se espalhar demais.
+- [Compartilhar o link](#compartilhar-o-link): Copie-o, abra-o e redefina-o quando ele se espalhar demais.
 - [Um link para cada modelo](#um-link-para-cada-modelo): Um favorito por caso, um único formulário por trás de todos.
 - [Apenas quem entra](#apenas-quem-entra): Convide as pessoas que podem abrir o formulário, ou deixe seu login único fazer a entrada delas.
 - [Domínios personalizados](#domínios-personalizados): Sirva o formulário no seu próprio domínio, com um certificado gratuito.
@@ -11,7 +11,7 @@ Um formulário está aberto a qualquer pessoa que tenha o link dele, e cada envi
 - [Solução de problemas](#solução-de-problemas): O que cada mensagem na página do formulário significa, e o que fazer.
 :::
 
-## A página Partilhar
+## A página Compartilhar
 
 | Cartão | O que ele contém |
 | --- | --- |
@@ -21,15 +21,15 @@ Um formulário está aberto a qualquer pessoa que tenha o link dele, e cada envi
 | **Depois de enviar** | A **Mensagem de agradecimento** que as pessoas veem depois de enviar, abaixo do número do que o formulário criou. |
 | **Mais configurações** | A **Lista de IPs permitidos**, recolhida até você abri-la. |
 
-## Partilhar o link
+## Compartilhar o link
 
 O cartão **Link de compartilhamento** lista cada endereço em que o formulário responde: primeiro os seus [domínios personalizados](#domínios-personalizados), depois o seu link no OneUptime, como `https://oneuptime.com/accounts/form/<share-key>`:
 
 - Cada endereço abre o formulário numa nova aba, do jeito que as pessoas o veem, e **Copiar link** ao lado o copia.
 - Um domínio personalizado que ainda não funciona é marcado como **Ainda não ativo**, com o motivo. Sem domínio personalizado, uma linha abaixo do link oferece **Adicionar um domínio personalizado**.
-- **Redefinir link** dá ao formulário um novo link, depois que você confirma. O link antigo para de funcionar na hora e mostra a mensagem de indisponível, então todos com quem você o partilhou precisam do novo. Use-o quando um link se espalhou mais do que devia. Os domínios personalizados do formulário não levam chave nenhuma, e continuam funcionando.
+- **Redefinir link** dá ao formulário um novo link, depois que você confirma. O link antigo para de funcionar na hora e mostra a mensagem de indisponível, então todos com quem você o compartilhou precisam do novo. Use-o quando um link se espalhou mais do que devia. Os domínios personalizados do formulário não levam chave nenhuma, e continuam funcionando.
 
-Qualquer pessoa com o link pode abrir o formulário e enviá-lo, sem uma conta do OneUptime e sem fazer login. Estar com a sessão iniciada não muda nada: o OneUptime só sabe quem enviou pelo nome e pelo e-mail digitados no formulário. Então trate o link como um número de telefone da sua equipe de plantão. Partilhe-o onde as pessoas que devem usá-lo vão encontrá-lo — uma página da intranet, um runbook de suporte, uma mensagem fixada em um chat — e não em um site público, a menos que você queira envios de qualquer pessoa.
+Qualquer pessoa com o link pode abrir o formulário e enviá-lo, sem uma conta do OneUptime e sem fazer login. Estar com a sessão iniciada não muda nada: o OneUptime só sabe quem enviou pelo nome e pelo e-mail digitados no formulário. Então trate o link como um número de telefone da sua equipe de plantão. Compartilhe-o onde as pessoas que devem usá-lo vão encontrá-lo — uma página da intranet, um runbook de suporte, uma mensagem fixada em um chat — e não em um site público, a menos que você queira envios de qualquer pessoa.
 
 Para que só as pessoas que você escolhe abram e enviem o formulário, ative **Apenas quem entra** — veja [Apenas quem entra](#apenas-quem-entra).
 
@@ -55,7 +55,7 @@ Uma imagem na descrição ou na mensagem de agradecimento do formulário é most
 
 ## Apenas quem entra
 
-Ative **Apenas quem entra**, em **Quem pode abrir este formulário** na página **Partilhar** do formulário, para que só as pessoas que você escolhe abram e enviem o formulário. Ao ativar, você precisa confirmar. A partir daí, cada visitante encontra primeiro uma página de entrada, no link do formulário e em cada domínio personalizado. Ela mostra o nome do formulário e nada mais: nem suas perguntas, nem seus modelos, nem seu logotipo, nem quem pode entrar. Depois de entrar, o formulário diz quem entrou, com **Sair** ao lado.
+Ative **Apenas quem entra**, em **Quem pode abrir este formulário** na página **Compartilhar** do formulário, para que só as pessoas que você escolhe abram e enviem o formulário. Ao ativar, você precisa confirmar. A partir daí, cada visitante encontra primeiro uma página de entrada, no link do formulário e em cada domínio personalizado. Ela mostra o nome do formulário e nada mais: nem suas perguntas, nem seus modelos, nem seu logotipo, nem quem pode entrar. Depois de entrar, o formulário diz quem entrou, com **Sair** ao lado.
 
 Abra **Usuários privados** no menu lateral do formulário para adicionar, por e-mail, as pessoas que podem entrar. Cada uma recebe por e-mail um convite cujo link permite escolher uma senha. O link funciona por 24 horas, e **Esqueceu a senha?** na página de entrada envia um novo. A tabela mostra quem está **Cadastrado**, qual convite está como **Convite enviado** e o **Último acesso** de cada um. Remover alguém, ou uma nova senha, encerra a sessão dessa pessoa em todo lugar na próxima solicitação.
 
@@ -69,7 +69,7 @@ No OneUptime Cloud, o login único e **Exigir SSO para entrar** requerem o plano
 
 ## Domínios personalizados
 
-Por padrão, um formulário é servido no seu link, no endereço do próprio OneUptime. Para servi-lo num domínio seu, como `report.acme.com`, abra a página **Domínios personalizados** do formulário, logo depois de **Partilhar** no seu menu lateral. Ela funciona como os [domínios personalizados de uma página de status](/docs/status-pages/branding-and-domains#domínios-personalizados).
+Por padrão, um formulário é servido no seu link, no endereço do próprio OneUptime. Para servi-lo num domínio seu, como `report.acme.com`, abra a página **Domínios personalizados** do formulário, logo depois de **Compartilhar** no seu menu lateral. Ela funciona como os [domínios personalizados de uma página de status](/docs/status-pages/branding-and-domains#domínios-personalizados).
 
 Colocar o formulário no seu próprio domínio leva três etapas, e só as duas primeiras são com você:
 
@@ -151,7 +151,7 @@ O logotipo e o favicon de um formulário fazem parte do formulário: eles são e
 Para limitar um formulário às suas próprias redes:
 
 :::steps
-1. Abra a página **Partilhar** do formulário.
+1. Abra a página **Compartilhar** do formulário.
 2. Abra **Mais configurações** e clique em **Editar lista de IPs permitidos**.
 3. Informe uma rede por linha e salve. O cartão então as lista sob **Lista de IPs permitidos**.
 :::
@@ -217,8 +217,8 @@ O ClamAV incluído no OneUptime baixa as suas assinaturas de `database.clamav.ne
 :::details O link diz que o formulário não está disponível
 "Este formulário não está disponível. Ele pode ter sido desativado ou o link pode estar desatualizado." A página dá a mesma resposta seja qual for o motivo, então nunca diz a um desconhecido se um formulário existe:
 
-- **Aceita envios** está desativado na página **Partilhar**.
-- O link foi substituído com **Redefinir link**. Partilhe o novo.
+- **Aceita envios** está desativado na página **Compartilhar**.
+- O link foi substituído com **Redefinir link**. Compartilhe o novo.
 - O formulário foi excluído.
 - No OneUptime Cloud, o projeto está abaixo do plano **Growth**, ou a assinatura dele não foi paga.
 - O link foi cortado quando foi copiado.

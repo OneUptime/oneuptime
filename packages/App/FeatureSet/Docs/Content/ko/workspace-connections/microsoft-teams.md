@@ -233,7 +233,7 @@ OneUptime 봇에게 `incident` 또는 `maintenance` 를 입력하면, 개인 채
 
 ## Microsoft Teams 에서 누군가 호출하기
 
-채널이나 그룹 채팅에서 `@OneUptime page @Nawaz Dhandala The checkout API is throwing 500s` 는 Nawaz 를 바로 호출합니다. Nawaz 는 자신의 온콜 규칙에 따라 전화, SMS, 푸시 알림 또는 이메일을 받고, 각각은 누가 어느 팀이나 스케줄을 통해 호출했는지와 당신의 메시지를 알려 줍니다. 호출이 무엇에 관한 것인지는 명령을 보내는 곳이 정합니다.
+채널이나 그룹 채팅에서 `@OneUptime page @Nawaz Dhandala The checkout API is throwing 500s` 는 Nawaz 를 바로 호출합니다. Nawaz 는 자신의 ‘나에게 연락하는 방법’에 따라 전화, SMS, 푸시 알림 또는 이메일을 받고, 각각은 누가 어느 팀이나 스케줄을 통해 호출했는지와 당신의 메시지를 알려 줍니다. 호출이 무엇에 관한 것인지는 명령을 보내는 곳이 정합니다.
 
 - **인시던트나 경고의 전용 채널에서는** (OneUptime 이 그것을 위해 만든 채널입니다) 호출이 그 인시던트나 경고에 관한 것이 되고, 새로 만들어지는 것은 없습니다. 그곳에서는 메시지가 선택 사항이라 `@OneUptime page @Nawaz Dhandala` 만으로 충분합니다. 호출한 사람들은 그중 누군가가 응답할 때까지 호출됩니다. 호출 자체에서 응답해도 되고, 인시던트나 경고를 확인해도 됩니다. 다른 사람이 확인해도 호출은 멈추지 않지만, 해결하면 멈춥니다.
 - **그 밖의 곳에서는**, 예를 들어 다른 채널, 그룹 채팅, 봇과의 개인 채팅, 이미 해결된 인시던트나 경고의 채널에서는 OneUptime 이 메시지를 제목으로 하는 경고를 만들고, 누군가 경고를 확인할 때까지 호출합니다. 카드가 그렇게 알려 주고, 대화에 표시되는 호출도 그 경고를 알려 줍니다.
@@ -309,7 +309,7 @@ OneUptime AI가 승인을 위해 제안한 수정은 그 변경과 세 개의 �
 - **프로젝트 설정** > **워크스페이스** > **Microsoft Teams** 의 **Uninstall OneUptime from Microsoft Teams** 는 프로젝트의 연결을 해제합니다. OneUptime 은 Microsoft Teams 에 게시를 멈추고, **워크스페이스** 메뉴에도 더 이상 표시되지 않습니다. 알림 규칙과 요약은 다시 연결할 때를 위해 유지됩니다.
 
 > [!WARNING]
-> 제거하면 프로젝트의 모든 멤버의 Microsoft Teams 계정 연결도 해제되고, Microsoft Teams 알림 방법과 그것을 사용하던 온콜 규칙도 제거됩니다. 프로젝트는 하나의 Microsoft 365 조직에만 연결됩니다. 다른 조직으로 옮기려면 대신 같은 메뉴에서 **Connect a Different Organization** 을 선택하세요. 같은 방식으로 제거한 뒤 다른 조직의 Microsoft 365 관리자에게 동의를 요청합니다.
+> 제거하면 프로젝트의 모든 멤버의 Microsoft Teams 계정 연결도 해제되고, Microsoft Teams 알림 방법과 ‘나에게 연락하는 방법’에서 그것을 사용하던 단계도 제거됩니다. 프로젝트는 하나의 Microsoft 365 조직에만 연결됩니다. 다른 조직으로 옮기려면 대신 같은 메뉴에서 **Connect a Different Organization** 을 선택하세요. 같은 방식으로 제거한 뒤 다른 조직의 Microsoft 365 관리자에게 동의를 요청합니다.
 
 ## 문제 해결
 

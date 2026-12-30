@@ -156,6 +156,17 @@ export const SOURCE_ROOTS: Array<SourceRoot> = [
    */
   { directory: "packages/Common/Types/Team/ComplianceRule.ts", kind: "keys" },
   /*
+   * The names of a monitor's rolling windows ("Past 10 Minutes"), drawn in
+   * the monitor form's picker and on the monitor's page (#22195). They were
+   * the enum's bare values, which no root here holds: the ones a time range
+   * names as well were translated, and the others stood between them in
+   * English.
+   */
+  {
+    directory: "packages/Common/Types/RollingTime/RollingTimeLabels.ts",
+    kind: "keys",
+  },
+  /*
    * What every status of every notification log means (#11138, #11416):
    * its word and its sentences, as each log, Who Was Told, a test page's
    * result and a person's On-Call Logs draw them. Who Was Told's server

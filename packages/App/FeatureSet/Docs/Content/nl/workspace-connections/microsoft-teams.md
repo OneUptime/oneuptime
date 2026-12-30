@@ -233,7 +233,7 @@ Als de app aan een team wordt toegevoegd, zegt de bot daar hallo: hoe je hem een
 
 ## Iemand oproepen vanuit Microsoft Teams
 
-In een kanaal of een groepschat roept `@OneUptime page @Nawaz Dhandala The checkout API is throwing 500s` Nawaz meteen op. Hij krijgt een telefoontje, een sms, een pushmelding of een e-mail, zoals zijn eigen bereikbaarheidsregels zeggen, en elk daarvan vertelt hem wie hem opriep, via welk team of schema, en je bericht. Waar je de opdracht stuurt, bepaalt waar de oproep over gaat:
+In een kanaal of een groepschat roept `@OneUptime page @Nawaz Dhandala The checkout API is throwing 500s` Nawaz meteen op. Hij krijgt een telefoontje, een sms, een pushmelding of een e-mail, zoals zijn "Hoe ik bereikbaar ben" zegt, en elk daarvan vertelt hem wie hem opriep, via welk team of schema, en je bericht. Waar je de opdracht stuurt, bepaalt waar de oproep over gaat:
 
 - **In het eigen kanaal van een incident of een waarschuwing**, het kanaal dat OneUptime ervoor aanmaakte, gaat de oproep over dat incident of die waarschuwing, en wordt er niets nieuws aangemaakt. Een bericht is daar optioneel: `@OneUptime page @Nawaz Dhandala` is genoeg. De mensen die je oproept, worden opgeroepen tot een van hen antwoordt, vanuit de oproep of door het incident of de waarschuwing te bevestigen; als iemand anders het bevestigt, stopt de oproep niet, en oplossen stopt hem wel.
 - **Overal elders**, zoals in een ander kanaal, een groepschat, een persoonlijke chat met de bot of het kanaal van een opgelost incident of een opgeloste waarschuwing, maakt OneUptime een waarschuwing aan met je bericht als titel, en roept op tot iemand de waarschuwing bevestigt. De kaart zegt dat, en de oproep in het gesprek noemt de waarschuwing.
@@ -309,7 +309,7 @@ Als de openbare notities van uw project goedgekeurd moeten worden en u Microsoft
 - **Uninstall OneUptime from Microsoft Teams**, op **Projectinstellingen** > **Werkruimte** > **Microsoft Teams**, ontkoppelt het project. OneUptime stopt met plaatsen in Microsoft Teams, en de **Werkruimte**-menu's tonen het niet meer. De meldingsregels en samenvattingen blijven bewaard voor als je opnieuw koppelt.
 
 > [!WARNING]
-> Verwijderen ontkoppelt ook het Microsoft Teams-account van elk lid van het project, en verwijdert de Microsoft Teams-meldingsmethoden en de bereikbaarheidsregels die ze gebruikten. Een project is gekoppeld aan één Microsoft 365-organisatie: kies om het naar een andere te verplaatsen in hetzelfde menu **Connect a Different Organization**. Dat verwijdert OneUptime op dezelfde manier en vraagt daarna een Microsoft 365-beheerder van de andere organisatie om toestemming.
+> Verwijderen ontkoppelt ook het Microsoft Teams-account van elk lid van het project, en verwijdert de Microsoft Teams-meldingsmethoden en de stappen in "Hoe ik bereikbaar ben" die ze gebruikten. Een project is gekoppeld aan één Microsoft 365-organisatie: kies om het naar een andere te verplaatsen in hetzelfde menu **Connect a Different Organization**. Dat verwijdert OneUptime op dezelfde manier en vraagt daarna een Microsoft 365-beheerder van de andere organisatie om toestemming.
 
 ## Problemen oplossen
 

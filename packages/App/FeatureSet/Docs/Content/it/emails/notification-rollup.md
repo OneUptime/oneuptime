@@ -64,7 +64,7 @@ Mai ritardate e mai conteggiate:
 | Chiamate di reperibilità | Ogni chiamata di una policy di escalation e ogni richiesta di riconoscimento |
 | Orari di reperibilità | «Sei reperibile ora», «sei il prossimo reperibile», «il tuo turno inizia a breve», «il tuo turno è stato riassegnato» |
 | Sicurezza dell'account | Reimpostazione della password, verifica dell'e-mail, password cambiata, codice di backup a due fattori usato o rigenerato |
-| Avvisi amministrativi sul tuo account | Un amministratore ha modificato i tuoi metodi di notifica o le tue regole di reperibilità |
+| Avvisi amministrativi sul tuo account | Un amministratore ha modificato i tuoi metodi di notifica o il tuo «Come contattarmi» |
 | Fatturazione e saldo | Fatture, abbonamento scaduto, «non siamo riusciti a chiamare nessuno perché la carta è stata rifiutata» |
 | Stato dell'istanza | Avvisi su Postgres, Valkey e ClickHouse agli amministratori dell'istanza |
 | Iscritti alle pagine di stato | Ogni e-mail che la tua pagina di stato invia ai tuoi iscritti |

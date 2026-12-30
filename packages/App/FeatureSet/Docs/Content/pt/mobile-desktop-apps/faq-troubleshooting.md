@@ -28,7 +28,7 @@ Sim. O aplicativo registra o celular em cada projeto de que você participa, par
 :::
 
 :::details Posso entrar em mais de um celular?
-Sim. Cada celular ou tablet é um dispositivo push próprio, com as suas próprias regras de plantão e a sua própria configuração de alertas críticos.
+Sim. Cada celular ou tablet é um dispositivo push próprio, com as suas próprias etapas em “Como me contatar” e a sua própria configuração de alertas críticos.
 :::
 
 :::details O que posso fazer no aplicativo?

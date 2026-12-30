@@ -24,7 +24,7 @@ flowchart TB
 
 Enquanto uma substituição está em vigor, do início ao fim:
 
-- Com alguém em **Quem cobre?**, essa pessoa recebe todos os acionamentos da pessoa ausente, de cada agendamento, equipe e regra a que a substituição se aplica. O acionamento chega a ela pelas suas próprias regras de plantão pessoais.
+- Com alguém em **Quem cobre?**, essa pessoa recebe todos os acionamentos da pessoa ausente, de cada agendamento, equipe e regra a que a substituição se aplica. O acionamento chega a ela como diz o “Como me contatar” dela.
 - Sem ninguém para cobrir, a pessoa é pulada. Em um agendamento de plantão, cada turno dela passa para a próxima pessoa da rotação que não esteja ausente; se todos de uma camada estiverem ausentes, as camadas abaixo assumem. Uma regra que a nomeia diretamente, ou por meio de uma equipe, também não a aciona, a menos que a substituição seja só para um agendamento, e a execução da política diz que ela está ausente, e até quando.
 - As substituições não se encadeiam. Se quem cobre também estiver ausente, ainda é essa pessoa que é acionada pela pessoa que ela cobre.
 - Alguém convidado que ainda não entrou no projeto pode ser escolhido em **Quem cobre?**, mas nada aciona essa pessoa até ela aceitar o convite, então até lá ninguém é acionado no lugar da pessoa ausente, e os acionamentos continuam indo para ela. O formulário avisa assim que você a escolhe, e a linha que os canais e o feed da política recebem também: "🔁 Added an override on Payments: Ivy covers for @ana from Mon at 9:00 AM to Fri at 5:00 PM, but Ivy hasn't joined the project yet, so nobody is paged in place of @ana until they do."
@@ -152,7 +152,7 @@ A substituição estava em uma política, ou era global: nos dois casos, ela mud
 :::
 
 :::details Quem cobria também não foi acionado
-Essa pessoa é contatada pelas suas próprias regras de plantão pessoais e métodos verificados. Procure-a em **Plantão → Prontidão** e confira a execução nos **Registros de execução** da política.
+Essa pessoa é contatada pelo “Como me contatar” e pelos métodos verificados dela. Procure-a em **Plantão → Prontidão** e confira a execução nos **Registros de execução** da política.
 :::
 
 :::details Não consigo adicionar uma substituição

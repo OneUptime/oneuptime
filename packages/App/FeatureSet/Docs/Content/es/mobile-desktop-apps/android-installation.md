@@ -45,7 +45,7 @@ flowchart TB
     SignIn["Usted inicia sesión:<br/>contraseña, Google,<br/>Microsoft, clave de<br/>acceso o SSO"]
     Allow["Usted permite<br/>las notificaciones"]
     Register["La aplicación registra el<br/>teléfono en cada uno<br/>de sus proyectos"]
-    Rules["Cada proyecto lista<br/>el teléfono, con las<br/>reglas de guardia<br/>predeterminadas"]
+    Rules["Cada proyecto añade<br/>el teléfono a su<br/>«Cómo contactarme»"]
     Cloud --> Server --> SignIn --> Allow --> Register --> Rules
 ```
 
@@ -66,7 +66,7 @@ Con la autenticación en dos factores activada, escriba el código de seis dígi
 ### Permitir las notificaciones
 Cuando Android pregunte si OneUptime On-Call puede enviar notificaciones, toque **Permitir**. Android 13 y posteriores lo preguntan; las versiones anteriores las permiten mientras usted no las desactive.
 
-Después, la aplicación registra el teléfono en cada uno de sus proyectos. Cada proyecto lo lista entre sus dispositivos push, con las reglas de guardia predeterminadas, para que sus avisos le lleguen a partir de ahora.
+Después, la aplicación registra el teléfono en cada uno de sus proyectos. Cada proyecto lo lista entre sus dispositivos push y lo añade a su «Cómo contactarme», para que sus avisos le lleguen a partir de ahora.
 :::
 
 La aplicación muestra un proyecto a la vez: toque el nombre del proyecto en la parte superior de una pantalla para cambiar. Un proyecto que exige inicio de sesión único aparece como **SSO Required** en **Settings → Manage Projects** hasta que toque allí **Authenticate with SSO**.
@@ -117,7 +117,7 @@ Toque **Alarm Sound** bajo el interruptor. Además del sonido propio del teléfo
 Un aviso reproduce su sonido una vez. Active **Ring Until Answered** bajo el sonido de alarma y seguirá sonando hasta que lo abra o lo descarte, durante 10 minutos como máximo.
 :::
 
-Solo suenan de todos modos los avisos de guardia, y solo los de reglas de guardia en **Alerta crítica**, el valor predeterminado. Una regla en **Estándar** sigue los ajustes del teléfono diga lo que diga el interruptor, así que puede despertarle un incidente crítico y avisarle en silencio de uno menor. Envíe una **Notificación de prueba** con el teléfono silenciado como lo silencia por la noche, para oír lo que hará un aviso.
+Solo suenan de todos modos los avisos de guardia, y solo los de pasos de «Cómo contactarme» en **Alerta crítica**, el valor predeterminado. Un paso en **Estándar** sigue los ajustes del teléfono diga lo que diga el interruptor, así que puede despertarle un incidente crítico y avisarle en silencio de uno menor. Envíe una **Notificación de prueba** con el teléfono silenciado como lo silencia por la noche, para oír lo que hará un aviso.
 
 En las versiones posteriores a la 1.8.0, un aviso crítico suena como una alarma, así que también lo oye en un teléfono en vibración o en silencio. Hasta la 1.8.0 solo suena a través de No molestar: actualice la aplicación.
 
@@ -141,7 +141,7 @@ Active **Biometric Unlock** en **Settings** dentro de la aplicación, y le pedir
 ## Actualizar, cerrar sesión o desinstalar
 
 - **Actualizar.** Google Play actualiza la aplicación. Con el APK, instale encima el más reciente. La versión de la aplicación aparece al final de su pantalla **Settings**.
-- **Cerrar sesión.** **Settings → Sign Out** cierra su sesión y quita el teléfono de sus dispositivos push en cada proyecto, junto con sus reglas de guardia. Si vuelve a iniciar sesión, vuelve con las reglas predeterminadas.
+- **Cerrar sesión.** **Settings → Sign Out** cierra su sesión y quita el teléfono de sus dispositivos push en cada proyecto, junto con sus pasos en «Cómo contactarme». Si vuelve a iniciar sesión, vuelve con los pasos predeterminados.
 - **Desinstalar.** Quite la aplicación como cualquier otra. Si seguía con la sesión iniciada, el teléfono sigue en su lista hasta que falla un push hacia él: OneUptime lo marca entonces como **No recibe notificaciones**. Elimine esa entrada con **Eliminar**: si reinstala la aplicación e inicia sesión, el teléfono se añade como una entrada nueva, con las reglas predeterminadas.
 
 ## Solución de problemas

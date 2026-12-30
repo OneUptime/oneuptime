@@ -28,7 +28,7 @@ flowchart TB
 1. Un incidente, una alerta o un episodio nuevo ejecuta en el acto sus políticas de guardia: las elegidas en él y las que añaden sus reglas de guardia. Cada política se ejecuta por su cuenta. Una regla de guardia configurada como **Solo en horario laboral** hace esperar las políticas que añade hasta que empieza ese horario.
 2. La primera regla de escalado de una política avisa de inmediato: a quien está de guardia ahora mismo en sus programaciones, a cada miembro de sus equipos y a las personas que nombra.
 3. Si alguna de ellas está ausente, una sustitución de usuario envía su aviso a la persona que la cubre, o la omite.
-4. Cada persona recibe el aviso según sus reglas de guardia personales: qué método se prueba y al cabo de cuánto tiempo. Un aviso sin regla le llega igualmente por los métodos que ha verificado.
+4. Cada persona recibe el aviso como dice su «Cómo contactarme»: qué método se prueba y al cabo de cuánto tiempo. Un aviso sin regla le llega igualmente por los métodos que ha verificado.
 5. Si nadie lo reconoce antes de que acabe la espera de la regla, avisa la regla siguiente. Tras la última, la política vuelve a empezar si se repite y, si no, se detiene.
 
 Reconocer o resolver el incidente, la alerta o el episodio detiene toda política que aún esté avisando por él. OneUptime hace avanzar las políticas en curso cada minuto y registra cada ejecución, regla a regla, en **Registros de ejecución**.
@@ -51,7 +51,7 @@ Las palabras que se usan en todo OneUptime están en el [Glosario](/docs/introdu
 | Cómo contactarme | Cómo se llega a una persona: por qué método y al cabo de cuánto tiempo | [Cómo contactarme](/docs/notifications/on-call-rules) |
 | Política de llamadas entrantes | Un número de teléfono que hace sonar a quien está de guardia | [Política de llamadas entrantes](/docs/on-call/incoming-call-policy) |
 
-Las políticas, las reglas de escalado, las programaciones y las sustituciones pertenecen al proyecto, en **Guardia**. Los métodos de notificación y las reglas de guardia personales pertenecen a cada persona, en **Ajustes de usuario**: un administrador puede ver la configuración de alguien, pero solo esa persona puede verificar su teléfono o su correo. Consulta [Cómo te contacta OneUptime](/docs/notifications/index).
+Las políticas, las reglas de escalado, las programaciones y las sustituciones pertenecen al proyecto, en **Guardia**. Los métodos de notificación y «Cómo contactarme» pertenecen a cada persona, en **Ajustes de usuario**: un administrador puede ver la configuración de alguien, pero solo esa persona puede verificar su teléfono o su correo. Consulta [Cómo te contacta OneUptime](/docs/notifications/index).
 
 ## Configurar las guardias
 

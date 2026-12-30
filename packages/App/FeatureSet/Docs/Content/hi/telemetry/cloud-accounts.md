@@ -359,7 +359,7 @@ Compute Engine VM की मेमोरी और डिस्क का इस
 
 ## बचत कार्रवाइयाँ
 
-यही कनेक्शन OneUptime को उसकी खोजी बचतें लागू करने दे सकता है: जिन्हें कोई मालिक स्वीकृत करता है, जिन्हें बचत का कोई AI नियम लागू करता है, और काम के घंटों के बाहर की अनुसूची के स्टॉप ([क्लाउड लागत और बचत](/docs/telemetry/cloud-costs#बचत-लागू-करना))। **और फ़ील्ड** में **बचत कार्रवाइयाँ** तब तक **बंद** रहती है जब तक आप कुछ और न चुनें, और फ़ॉर्म जो कमांड दिखाता है वह उसी के अनुसार बदलती है:
+यही कनेक्शन OneUptime को उसकी खोजी बचतें लागू करने दे सकता है: जिन्हें कोई स्वामी स्वीकृत करता है, जिन्हें बचत का कोई AI नियम लागू करता है, और काम के घंटों के बाहर के शेड्यूल के स्टॉप ([क्लाउड लागत और बचत](/docs/telemetry/cloud-costs#बचत-लागू-करना))। **और फ़ील्ड** में **बचत कार्रवाइयाँ** तब तक **बंद** रहती है जब तक आप कुछ और न चुनें, और फ़ॉर्म जो कमांड दिखाता है वह उसी के अनुसार बदलती है:
 
 | बचत कार्रवाइयाँ | OneUptime क्या बदल सकता है | कमांड क्या जोड़ती है |
 | --- | --- | --- |
@@ -375,7 +375,7 @@ Compute Engine VM की मेमोरी और डिस्क का इस
 | Azure | `Microsoft.Compute/virtualMachines/read`, `Microsoft.Compute/virtualMachines/deallocate/action`, `Microsoft.Compute/virtualMachines/start/action`, `Microsoft.Compute/disks/read`, `Microsoft.Compute/disks/write`, `Microsoft.Compute/disks/delete`, `Microsoft.Compute/snapshots/read`, `Microsoft.Compute/snapshots/write`, `Microsoft.Compute/snapshots/delete`, `Microsoft.Network/publicIPAddresses/read`, `Microsoft.Network/publicIPAddresses/delete` | `Microsoft.Compute/virtualMachines/write` |
 | Google Cloud | `compute.instances.get`, `compute.instances.stop`, `compute.instances.start`, `compute.disks.get`, `compute.disks.createSnapshot`, `compute.snapshots.create`, `compute.snapshots.get`, `compute.disks.delete`, `compute.disks.create`, `compute.snapshots.useReadOnly`, `compute.addresses.get`, `compute.addresses.delete`, `compute.globalAddresses.get`, `compute.globalAddresses.delete`, `compute.images.get`, `compute.images.delete` | `compute.instances.setMachineType` |
 
-AWS पर `ec2:CreateTags` सिर्फ़ स्नैपशॉट या वॉल्यूम बनाते समय अनुमत है, ताकि यह चिह्नित हो कि OneUptime ने किस परिवर्तन के लिए क्या बनाया। कुछ भी अपने आप नहीं बदलता: हर परिवर्तन किसी मालिक की स्वीकृति, बचत के AI नियम या अनुसूची की प्रतीक्षा करता है। पहुँच वापस लेने के लिए **बचत कार्रवाइयाँ** को **बंद** पर सेट करें और पॉलिसी या रोल हटाएँ; उसके बाद माँगा गया परिवर्तन विफल होता है, कारण बताता है और कुछ नहीं बदलता।
+AWS पर `ec2:CreateTags` सिर्फ़ स्नैपशॉट या वॉल्यूम बनाते समय अनुमत है, ताकि यह चिह्नित हो कि OneUptime ने किस परिवर्तन के लिए क्या बनाया। कुछ भी अपने आप नहीं बदलता: हर परिवर्तन किसी स्वामी की स्वीकृति, बचत के AI नियम या शेड्यूल की प्रतीक्षा करता है। पहुँच वापस लेने के लिए **बचत कार्रवाइयाँ** को **बंद** पर सेट करें और पॉलिसी या रोल हटाएँ; उसके बाद माँगा गया परिवर्तन विफल होता है, कारण बताता है और कुछ नहीं बदलता।
 
 ## AI को समस्याएँ ठीक करने दें
 

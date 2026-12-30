@@ -33,14 +33,14 @@ Lorsqu'une politique d'astreinte alerte quelqu'un et que sa règle d'astreinte u
 
 1. Dans l'Admin Dashboard, ouvrez **Paramètres**, puis **Notifications > Canaux personnalisés** dans le menu latéral (**Notifications** est replié au départ), et sélectionnez **Add**.
 2. À l'étape **Channel**, renseignez :
-   - **Nom** : ce que les personnes voient dans leurs méthodes de notification et leurs règles d'astreinte, par exemple `CorpoApp`.
+   - **Nom** : ce que les personnes voient dans leurs méthodes de notification et dans « Comment me joindre », par exemple `CorpoApp`.
    - **Webhook URL** : l'adresse où OneUptime envoie chaque alerte. Elle peut se trouver sur votre réseau privé.
    - **Secret de signature** : OneUptime en génère un pour vous. Copiez-le dans votre service, qui vérifie chaque requête avec ce secret. Vous pouvez le revoir en modifiant le canal.
 3. À l'étape **Delivery**, enregistrez, puis sélectionnez **Envoyer un test** pour envoyer à votre service une [requête de test](#requêtes-de-test).
 
-À l'étape **Delivery**, **Page everyone through this channel** est activé. OneUptime ajoute alors le canal aux règles d'astreinte de chacun dans chaque projet, ainsi qu'aux règles de tous ceux qui rejoignent un projet plus tard, et s'en sert pour joindre un intervenant qui n'a aucune règle pour ce qui s'est déclenché. Désactivez-le pour laisser chacun ajouter le canal à ses règles.
+À l'étape **Delivery**, **Page everyone through this channel** est activé. OneUptime ajoute alors le canal au « Comment me joindre » de chacun dans chaque projet, ainsi qu'à celui de toute personne qui rejoint un projet plus tard, et s'en sert pour joindre un intervenant qui n'a aucune étape pour ce qui s'est déclenché. Désactivez-le pour laisser chacun ajouter le canal à son « Comment me joindre ».
 
-Les personnes voient le canal sous **Paramètres utilisateur**, puis **Méthodes de notification**, puis **Canaux personnalisés**, avec un bouton **Envoyer un test**, et le choisissent dans leurs règles d'astreinte sous le nom `Custom Channel: CorpoApp`. Elles n'ont rien à configurer : votre service apprend à qui chaque alerte est destinée.
+Les personnes voient le canal sous **Paramètres utilisateur**, puis **Méthodes de notification**, puis **Canaux personnalisés**, avec un bouton **Envoyer un test**, et le choisissent dans « Comment me joindre » sous le nom `Custom Channel: CorpoApp`. Elles n'ont rien à configurer : votre service apprend à qui chaque alerte est destinée.
 
 Pour arrêter les envois sans modifier les règles de qui que ce soit, choisissez **Désactiver** dans le menu ⋯ du canal, ou modifiez le canal et désactivez **Activé** ; **Activer** dans le même menu le réactive. Les alertes qui lui auraient été envoyées sont enregistrées dans le journal d'astreinte comme non envoyées. Quand vous l'activez de nouveau, les personnes qui ont rejoint un projet pendant qu'il était désactivé reçoivent le canal, si **Page everyone through this channel** est activé ; les règles de tous les autres restent telles quelles. Supprimer un canal supprime toutes les règles d'astreinte qui l'utilisent.
 

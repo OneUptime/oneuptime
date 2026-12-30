@@ -15,7 +15,7 @@ OneUptime 以两种方式与 [GitHub](https://github.com) 配合使用。通过 
 flowchart TB
     app["GitHub App"] --> repos["导入的存储库"]
     repos --> pr["来自 OneUptime<br/>AI 的修复<br/>pull request"]
-    declared["事件已宣布"] --> workflow["工作流：<br/>创建事件时"]
+    declared["事件已声明"] --> workflow["工作流：<br/>创建事件时"]
     workflow -->|"POST issues"| issue["GitHub issue"]
 ```
 

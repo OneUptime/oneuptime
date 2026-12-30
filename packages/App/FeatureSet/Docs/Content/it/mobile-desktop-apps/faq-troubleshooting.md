@@ -28,7 +28,7 @@ Sì. L'app registra il telefono in ogni progetto di cui fai parte, così ogni pr
 :::
 
 :::details Posso accedere su più di un telefono?
-Sì. Ogni telefono o tablet è un dispositivo push a sé, con le sue regole di reperibilità e la sua impostazione degli avvisi critici.
+Sì. Ogni telefono o tablet è un dispositivo push a sé, con i suoi passaggi in «Come contattarmi» e la sua impostazione degli avvisi critici.
 :::
 
 :::details Cosa posso fare nell'app?

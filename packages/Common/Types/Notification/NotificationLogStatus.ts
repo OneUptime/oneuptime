@@ -179,7 +179,12 @@ const WARNING: string = translationKey("Warning");
 // Waiting for a summary: the bare Held is a figure's (Common/Types/MeaningKeys).
 export const HELD: string = translationKey("Held (message status)");
 export const SENT_IN_SUMMARY: string = translationKey("Sent in Summary");
-const SKIPPED: string = translationKey("Skipped");
+/*
+ * A message that did not go out, as nobody had to be told by it. The bare
+ * Skipped is a step's or a row's, "ignored" in French and Portuguese: beside a
+ * person it read as if they had ignored the message (Common/Types/MeaningKeys).
+ */
+export const SKIPPED: string = translationKey("Skipped (message status)");
 const DELETED: string = translationKey("Deleted");
 const NOT_VERIFIED: string = translationKey("Not Verified");
 const UNKNOWN: string = translationKey("Unknown");
