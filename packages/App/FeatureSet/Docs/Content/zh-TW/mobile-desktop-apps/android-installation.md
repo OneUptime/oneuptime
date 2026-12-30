@@ -32,6 +32,8 @@ Google Play 會讓應用程式保持最新。
 3. 從你的應用程式清單中開啟 OneUptime On-Call。
 
 APK 不會自動更新：請不時在其上覆蓋安裝最新的 APK。你的登入狀態和設定會保留。
+
+沒有 Google 推播服務的手機透過 [ntfy](https://docs.ntfy.sh/subscribe/phone/) 等推播應用程式接收呼叫：安裝一個並開啟一次，然後開啟 OneUptime On-Call。這需要高於 1.8.0 的版本。請參閱[呼叫沒有 Google 的手機](/docs/self-hosted/push-notifications#使用-unifiedpush-在隔離網路中推播)。
 :::
 
 ## 登入
@@ -151,6 +153,7 @@ OneUptime 以高優先順序傳送待命呼叫，Android 即使在手機閒置�
 :::details 收不到通知
 - 檢查 Android 設定中應用程式的通知是否已開啟，以及「零打擾」是否已關閉或重大警示是否已開啟。
 - 檢查這部手機是否列在 **使用者設定 → 通知方式** 的 **推播通知** 中，並向它傳送一則 **測試通知**。
+- 在沒有 Google 推播服務的手機上，開啟應用程式的 **Settings**：缺少 ntfy 等推播應用程式時，那裡會有提示。
 - 如果這部手機被標記為 **未收到通知**，請在登入狀態下開啟應用程式。它會重新註冊這部手機；請參閱 [手機需要重新註冊的情況](/docs/mobile-desktop-apps/faq-troubleshooting#手機需要重新註冊的情況)。
 - 在 **使用者設定 → 如何聯絡我** 下檢查你的待命規則。
 - 在自架的 OneUptime 上，檢查你的伺服器能否存取它的推播中繼：請參閱 [推播通知](/docs/self-hosted/push-notifications#網路存取)。

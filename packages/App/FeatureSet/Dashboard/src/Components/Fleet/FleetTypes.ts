@@ -1,5 +1,6 @@
 import { AgentKind } from "../AgentVersion/AgentKind";
 import type { AgentUpgradeGuideContext } from "../AgentVersion/AgentUpgradeGuides";
+import FleetShow from "./FleetShow";
 import Probe from "Common/Models/DatabaseModels/Probe";
 import Route from "Common/Types/API/Route";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -246,18 +247,6 @@ export interface FleetItem {
   lastSeenAt?: Date | null | undefined;
   resourceRoute: Route;
   setupGuideRoute?: Route | undefined;
-}
-
-/*
- * Which rows are shown, by how they are doing. The value is what the address
- * says (?show=needs-attention), so never rename one.
- */
-export enum FleetShow {
-  All = "all",
-  NeedsAttention = "needs-attention",
-  UpdateAvailable = "update-available",
-  Connected = "connected",
-  Paused = "paused",
 }
 
 export type FleetCounts = Readonly<Record<FleetShow, number>>;

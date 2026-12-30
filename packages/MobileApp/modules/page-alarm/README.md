@@ -21,13 +21,20 @@ neither while the app is closed:
    ordinary notification. A push has no field for the category, so this module
    draws the push. Firebase draws only what the module could not.
 
+It draws a push that arrives while the app is open too. Expo would ask
+JavaScript whether to show that one, and drops it when nobody answers within 3
+seconds: a page that came while the app was opening, or while its JavaScript was
+busy, was lost (#22156). Expo still tells JavaScript that the page has arrived,
+so that the lists on the screen show it.
+
 | File                                | What it does                                                                                                             |
 | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
 | `AlarmRules.kt`                     | The rules, in plain Kotlin: which sound a push means, when a page is posted as an alarm, and what would keep it quiet    |
 | `AlarmChannels.kt`                  | Makes the channels, keeps what the person had changed on the ones before them, and takes those away                      |
-| `PageMessagingService.kt`           | Stands before Expo's Firebase service: draws the pushes that arrive while the app is not open                            |
-| `PageNotificationsService.kt`       | Stands before Expo's notification service: draws the notifications the app posts itself (app open, UnifiedPush, preview) |
-| `PagePresentationDelegate.kt`       | Draws both: Expo's builder, on the alarm channel, with the category                                                      |
+| `PageMessagingService.kt`           | Stands before Expo's Firebase service: takes every push from Google's push service                                       |
+| `ArrivedPush.kt`                    | Shows a push as it arrives, and tells Expo of it while the app is open; `../unified-push` brings its pages here too      |
+| `PageNotificationsService.kt`       | Stands before Expo's notification service: draws the notifications the app posts itself (the preview of an alarm sound)  |
+| `PagePresentationDelegate.kt`       | Draws them all: Expo's builder, on the alarm channel, with the category                                                  |
 | `PageRinger.kt`                     | Keeps a critical page ringing until somebody answers it, for a person who turned that on                                 |
 | `PhoneReader.kt`, `PhoneWatcher.kt` | The phone's sound mode, Do Not Disturb and volumes, and when they change                                                 |
 | `PageAlarmModule.kt`                | What JavaScript can ask                                                                                                  |
@@ -150,11 +157,12 @@ the web build does not use the module.
   ./gradlew :page-alarm:compileReleaseKotlin :page-alarm:testReleaseUnitTest :expo:compileReleaseKotlin
   ```
 
-  `testReleaseUnitTest` runs `AlarmRulesTest`, plain Kotlin, and two suites
+  `testReleaseUnitTest` runs `AlarmRulesTest`, plain Kotlin, and three suites
   that Robolectric runs with Android's own notification code (it fetches 200 MB
-  the first time): `PagePresentationDelegateTest`, from a push to the
-  notification Android gets, and `PageRingerTest`. They ask Android whether it
-  would play the page. `:expo:compileReleaseKotlin` compiles the module list
+  the first time): `PageMessagingServiceTest`, a push that arrives with the app
+  closed, opening and open; `PagePresentationDelegateTest`, from a push to the
+  notification Android gets; and `PageRingerTest`. The last two ask Android
+  whether it would play the page. `:expo:compileReleaseKotlin` compiles the module list
   Expo generates, which names `PageAlarmModule`. The **MobileApp Android
   Modules** workflow runs them for every change here.
 
@@ -184,7 +192,8 @@ test notification from User Settings > Notification Methods):
 6. **The phone's settings**, Apps > OneUptime On-Call > Notifications: one
    channel per alarm sound, none twice.
 7. **The app open**: a page rings the same way, and so does the preview of
-   each sound under Settings > Alarm Sound.
+   each sound under Settings > Alarm Sound. A page that arrives while the app is
+   just opening rings too.
 8. **Ring Until Answered** on, the app closed, the phone locked: the page rings
    until you pick up the phone and swipe it away, tap it or press Acknowledge,
    and by itself for 10 minutes. After that it is still in the shade. Page

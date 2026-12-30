@@ -37,7 +37,7 @@ flowchart TB
     WebPush -->|"notificación"| Desktop
 ```
 
-La aplicación móvil inicia sesión en su OneUptime y registra el teléfono en cada proyecto del que usted es miembro. A partir de ahí, OneUptime envía las notificaciones push del teléfono, entre ellas los avisos de guardia, a través del servicio push de Expo, que las entrega a Apple o Google para su envío. De forma predeterminada, un OneUptime autoalojado las envía a través del relé push de OneUptime, así que no necesita cuenta propia de Apple, Google ni Expo: consulte [Notificaciones push](/docs/self-hosted/push-notifications).
+La aplicación móvil inicia sesión en su OneUptime y registra el teléfono en cada proyecto del que usted es miembro. A partir de ahí, OneUptime envía las notificaciones push del teléfono, entre ellas los avisos de guardia, a través del servicio push de Expo, que las entrega a Apple o Google para su envío. De forma predeterminada, un OneUptime autoalojado las envía a través del relé push de OneUptime, así que no necesita cuenta propia de Apple, Google ni Expo: consulte [Notificaciones push](/docs/self-hosted/push-notifications). Un teléfono Android sin el servicio push de Google las recibe a través de una aplicación de push: consulte [Avisa a teléfonos sin Google](/docs/self-hosted/push-notifications#push-en-redes-aisladas-con-unifiedpush).
 
 La aplicación de escritorio es el propio panel, en su propia ventana. Muestra notificaciones una vez que registra su navegador para las notificaciones push: las páginas de Windows, macOS y Linux muestran cómo.
 

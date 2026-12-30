@@ -423,7 +423,7 @@ test.describe("Create a workflow", () => {
     await expect(templateOptions(dialog)).toHaveCount(RECOMMENDED_COUNT);
   });
 
-  test("the category select: Jira lists its incident templates, then its alert templates, under their own headings", async ({
+  test("the category select: Jira lists its templates for incidents, alerts and action items, each under a heading of its own", async ({
     page,
   }: {
     page: Page;
@@ -438,14 +438,17 @@ test.describe("Create a workflow", () => {
 
     const listbox: Locator = dialog.getByRole("listbox");
 
-    await expect(listbox.getByRole("option")).toHaveCount(17);
-    await expect(listbox.getByRole("group")).toHaveCount(2);
+    await expect(listbox.getByRole("option")).toHaveCount(19);
+    await expect(listbox.getByRole("group")).toHaveCount(3);
     await expect(
       listbox.getByRole("group", { name: "Incidents" }).getByRole("option"),
     ).toHaveCount(9);
     await expect(
       listbox.getByRole("group", { name: "Alerts" }).getByRole("option"),
     ).toHaveCount(8);
+    await expect(
+      listbox.getByRole("group", { name: "Action Items" }).getByRole("option"),
+    ).toHaveCount(2);
     // Nothing is picked on a new list: no details, no Use this template.
     await expect(dialog.getByTestId("workflow-template-details")).toHaveCount(
       0,

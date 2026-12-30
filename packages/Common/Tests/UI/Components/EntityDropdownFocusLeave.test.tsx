@@ -99,6 +99,21 @@ const renderBetweenFields: (props?: Partial<EntityDropdownProps>) => void = (
   );
 };
 
+/*
+ * The browser's own outline is black, white in the dark theme, and the list
+ * cut it off at its edges: nothing else on the page has it (#22174).
+ */
+const expectProductsRing: (option: HTMLElement) => void = (
+  option: HTMLElement,
+): void => {
+  expect(option).toHaveClass(
+    "focus:outline-none",
+    "focus-visible:ring-2",
+    "focus-visible:ring-inset",
+    "focus-visible:ring-indigo-500",
+  );
+};
+
 beforeEach(() => {
   getListMock.mockReset();
   getListMock.mockImplementation((...args: Array<unknown>) => {
@@ -433,5 +448,24 @@ describe("a multi-select dropdown", () => {
     ]);
     // Applying closes the menu, as it always has.
     expect(queryMenu()).toBeNull();
+  });
+});
+
+describe("an option Tab is on", () => {
+  test("wears the product's ring, among the results and among the labels", async () => {
+    const user: UserEventController = userEvent.setup();
+    renderBetweenFields({
+      isMultiSelect: true,
+      modelType: Monitor,
+      labelField: "name",
+      valueField: "_id",
+      enableLabelsTab: true,
+    });
+
+    await user.click(getCombobox());
+    expectProductsRing(await screen.findByRole("option", { name: "Members" }));
+
+    await user.click(screen.getByRole("tab", { name: /Labels/ }));
+    expectProductsRing(await screen.findByRole("option", { name: LABEL_NAME }));
   });
 });

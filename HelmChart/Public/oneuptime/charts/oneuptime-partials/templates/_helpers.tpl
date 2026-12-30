@@ -4529,15 +4529,25 @@ project's owners about its custom domains' certificates (#12983).
 
 {{/*
   The heartbeat someone outside OneUptime watches: a URL the workers call
-  every minute while OneUptime is well. Empty: no call is made. The secret is
-  for a monitor that requires one (#16330): each call carries it. The nginx
-  gateway sends no heartbeat.
+  every minute while OneUptime is well. Empty: no call is made. It holds the
+  key of the monitor it calls, so the pods read it from a Secret (#22198), as
+  they read the secret of a monitor that requires one (#16330), which each call
+  carries. The nginx gateway sends no heartbeat.
 */}}
-- name: SELF_HEARTBEAT_URL
-  value: {{ default "" (($.Values.selfMonitoring).heartbeatUrl) | quote }}
 {{- if not $.WithoutIntegrations }}
+- name: SELF_HEARTBEAT_URL
+  {{- with include "oneuptime.integrations.existingSecretRef" (dict "Secret" ($.Values.selfMonitoring).existingSecret "KeyOf" "heartbeatUrlKey" "Key" "heartbeatUrl") }}
+  {{- . | nindent 2 }}
+  {{- else }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "SELF_HEARTBEAT_URL" "Optional" $.IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
+  value: ""
+  {{- end }}
+  {{- end }}
 - name: SELF_HEARTBEAT_SECRET
-  {{- with include "oneuptime.integrations.existingSecretRef" (dict "Secret" ($.Values.selfMonitoring).existingSecret "KeyOf" "heartbeatSecretKey" "Key" "heartbeatSecret") }}
+  {{- /* Optional: most monitors ask for no secret, so a Secret of yours may hold the URL alone. */}}
+  {{- with include "oneuptime.integrations.existingSecretRef" (dict "Secret" ($.Values.selfMonitoring).existingSecret "KeyOf" "heartbeatSecretKey" "Key" "heartbeatSecret" "Optional" true) }}
   {{- . | nindent 2 }}
   {{- else }}
   {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "SELF_HEARTBEAT_SECRET" "Optional" $.IntegrationsOptional) }}

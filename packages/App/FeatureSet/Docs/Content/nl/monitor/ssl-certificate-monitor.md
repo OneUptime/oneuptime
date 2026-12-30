@@ -157,7 +157,7 @@ De sonde kon geen TLS-verbinding met de host en poort openen. Controleer de poor
 :::details De intrekkingsstatus van het certificaat kon niet worden gecontroleerd
 Als de sonde geen ondertekend antwoord van de uitgever van het certificaat kan krijgen, toont de samenvatting van de monitor **Intrekkingsstatus** als **Kon niet worden gecontroleerd**, en **Probleem bij intrekkingscontrole**, onder **Meer details weergeven**, zegt waarom: het certificaat noemt geen OCSP-responder of CRL, de uitgever antwoordde niet op tijd, of zijn antwoord kon niet worden geverifieerd. Net als in een browser wordt zo'n certificaat niet als ingetrokken behandeld, en de sonde vraagt het na 5 minuten opnieuw.
 
-Een [aangepaste sonde](/docs/probe/custom-probe) zonder internettoegang kan geen enkele uitgever bereiken. Hij controleert certificaten toch: hij wacht enkele seconden op elke responder die hij niet bereikt, ongeveer eens per 5 minuten. Zet `PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED` op de sonde op `false` en start hem opnieuw om hem te laten stoppen met vragen.
+Een [aangepaste sonde](/docs/probe/custom-probe) zonder internettoegang kan geen enkele uitgever bereiken. Hij controleert certificaten toch: hij wacht enkele seconden op elke responder die hij niet bereikt, ongeveer eens per 5 minuten. Zet `PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED` op de sonde op `false` en start hem opnieuw om hem te laten stoppen met vragen. Voor de sondes die een zelf gehoste OneUptime draait, stelt u met Docker Compose `GLOBAL_PROBE_1_CERTIFICATE_REVOCATION_CHECK_ENABLED=false` in `config.env` in en voert u `npm start` uit, of u stelt `probes.<name>.certificateRevocationCheckEnabled: false` in de waarden van de Helm-chart in en voert `helm upgrade` uit.
 :::
 
 ## Volgende stappen

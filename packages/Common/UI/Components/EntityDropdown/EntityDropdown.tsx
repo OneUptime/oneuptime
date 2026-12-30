@@ -2622,7 +2622,7 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
                           // Enter or Space on an option reached with Tab.
                           addOption(opt, event.detail === 0);
                         }}
-                        className={`flex w-full items-center gap-2 px-3 py-2 text-left ${
+                        className={`flex w-full items-center gap-2 px-3 py-2 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 ${
                           isHighlighted
                             ? "bg-indigo-600 text-white"
                             : isCurrentSelection
@@ -2896,7 +2896,7 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
                             onClick={(): void => {
                               toggleLabelId(labelId);
                             }}
-                            className={`flex flex-1 items-center gap-2 rounded px-1 py-1 text-left ${
+                            className={`flex flex-1 items-center gap-2 rounded px-1 py-1 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 ${
                               isHighlighted
                                 ? "text-gray-900"
                                 : "text-gray-700 hover:bg-indigo-100/50"

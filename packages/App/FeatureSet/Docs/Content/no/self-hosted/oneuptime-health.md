@@ -1364,7 +1364,7 @@ OneUptime sjekker seg selv innenfra, så den kan ikke se en av sine egne contain
 
 ### Sett fra verten eller klyngen
 
-Hvert funn sier hva doctor-kjøringen fant, og løsningen. Kjør doctor-kommandoen for å se hvert av dem i sin helhet:
+Hvert funn sier hva doctor-kjøringen fant, og løsningen. Når doctor-kjøringen ikke kunne sjekke noe, er det funnet, med årsaken og det den trenger. Kjør doctor-kommandoen for å se hvert av dem i sin helhet:
 
 :::tabs
 @tab Docker Compose
@@ -1404,6 +1404,8 @@ Se de siste kjøringene til CronJob-en, og les loggen til én av dem:
 kubectl get cronjob,jobs -l app.kubernetes.io/component=doctor
 kubectl logs job/<job>
 ```
+
+En Job som mislyktes, sier hvorfor i loggen sin. Mens OneUptime installeres eller oppgraderes, avsluttes en kjøring som ikke finner den klar ennå, uten feil, og neste kjøring sjekker på nytt. Kubernetes sletter en mislykket Job et døgn etter at den ble ferdig.
 
 For å stoppe den setter du `doctor.schedule.enabled` til `false` i Helm-verdiene dine og kjører `helm upgrade`. OneUptime-tilstand slutter å vente på rapportene 7 dager etter den siste.
 :::

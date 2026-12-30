@@ -39,7 +39,8 @@ import {
  *     ones with no type taking the type the dialog asks for, and leaves the
  *     parent itself where it is;
  *   - Clear Parent Site asks first, counting the sites it moves;
- *   - Set and Clear Default Probe write every site's probe;
+ *   - Set and Clear Default Probe write every site's probe, picked from the
+ *     project's by whoever may change a site;
  *   - Add and Remove Labels keep each site's other labels;
  *   - Add and Remove Owner write the owner rows of every site selected;
  *   - for who may not change sites, the site actions are locked, saying
@@ -56,6 +57,9 @@ interface MockStore {
   ownerUsers: Array<Row>;
   ownerTeams: Array<Row>;
   labels: Array<Row>;
+  probes: Array<Row>;
+  // Where the probes were asked for: "" is the list of probes itself.
+  probesAskedAt: Array<string>;
   updates: Array<{ id: string; data: Row }>;
   creates: Array<{ table: string; row: Row }>;
   deletes: Array<{ table: string; id: string }>;
@@ -66,6 +70,8 @@ const mockStore: MockStore = {
   ownerUsers: [],
   ownerTeams: [],
   labels: [],
+  probes: [],
+  probesAskedAt: [],
   updates: [],
   creates: [],
   deletes: [],
@@ -234,6 +240,9 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
     if (table === "Label") {
       return mockStore.labels;
     }
+    if (table === "Probe") {
+      return mockStore.probes;
+    }
     return [];
   };
 
@@ -279,6 +288,12 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
         return {};
       },
       getList: async (data: any): Promise<any> => {
+        if (tableOf(data.modelType) === "Probe") {
+          mockStore.probesAskedAt.push(
+            data.requestOptions?.overrideRequestUrl?.toString() || "",
+          );
+        }
+
         const found: Array<Row> = rowsOf(tableOf(data.modelType)).filter(
           (row: Row): boolean => {
             return matches(row, data.query || {});
@@ -453,6 +468,7 @@ import {
   SET_PARENT_SITE_ACTION_TITLE,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/NetworkSite/BulkSiteActionWords";
 import Route from "../../../Types/API/Route";
+import Probe from "../../../Models/DatabaseModels/Probe";
 import PermissionScope from "../../../Types/Database/AccessControl/PermissionScope";
 import Permission, { UserPermission } from "../../../Types/Permission";
 import { BULK_CARD_SELECT_ALL_TEST_ID } from "../../../UI/Components/BulkUpdate/BulkUpdateForm";
@@ -694,6 +710,8 @@ beforeEach(() => {
     { _id: BRAND_LABEL, name: "Brand A" },
     { _id: LEGACY_LABEL, name: "Legacy" },
   ];
+  mockStore.probes = [{ _id: EDGE_PROBE, name: "Edge" }];
+  mockStore.probesAskedAt = [];
   mockStore.updates = [];
   mockStore.creates = [];
   mockStore.deletes = [];
@@ -856,6 +874,56 @@ describe("the Sites list's Bulk Actions, over 705 sites", () => {
     });
     expect(site(LEEDS)["probeId"]).toBeNull();
     expect(site(YORK)["probeId"]).toBeNull();
+  });
+
+  /*
+   * The list of probes is no product's (#22213): whoever may change sites by
+   * a Network role picks from the probes the server names for them.
+   */
+  test("Set Default Probe offers a Network Member the project's probes", async () => {
+    holding([Permission.NetworkMember]);
+    renderPage();
+    await selectRows(["Aab Leeds"]);
+    await chooseAction(SET_DEFAULT_PROBE_ACTION_TITLE);
+
+    const picker: Row = await waitFor((): Row => {
+      const dialog: CapturedModal | undefined =
+        mockModals[SET_DEFAULT_PROBE_ACTION_TITLE];
+      expect(dialog).toBeDefined();
+      return dialog!.formProps.fields[0]!;
+    });
+
+    expect(picker["dropdownModal"]).toBeUndefined();
+    expect(await picker["fetchDropdownOptions"]()).toEqual([
+      { value: EDGE_PROBE, label: "Edge", isUserContent: true },
+    ]);
+    expect(mockStore.probesAskedAt).toEqual([
+      expect.stringMatching(/\/probe\/probes-to-pick$/),
+    ]);
+
+    await submit(SET_DEFAULT_PROBE_ACTION_TITLE, { relationId: EDGE_PROBE });
+
+    await waitFor(() => {
+      expect(mockStore.updates).toEqual([
+        { id: LEEDS, data: { probeId: EDGE_PROBE } },
+      ]);
+    });
+  });
+
+  test("Set Default Probe searches the list of probes for who reads it", async () => {
+    holding([Permission.ProjectMember]);
+    renderPage();
+    await selectRows(["Aab Leeds"]);
+    await chooseAction(SET_DEFAULT_PROBE_ACTION_TITLE);
+
+    await waitFor(() => {
+      expect(
+        mockModals[SET_DEFAULT_PROBE_ACTION_TITLE]?.formProps.fields[0]![
+          "dropdownModal"
+        ],
+      ).toMatchObject({ type: Probe, labelField: "name", valueField: "_id" });
+    });
+    expect(mockStore.probesAskedAt).toEqual([]);
   });
 
   test("Select All, then Add Labels: every site gets the label and keeps the ones it had", async () => {

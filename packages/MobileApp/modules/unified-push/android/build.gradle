@@ -1,0 +1,28 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'com.oneuptime'
+version = '1.0.0'
+
+android {
+  namespace 'com.oneuptime.unifiedpush'
+  defaultConfig {
+    versionCode 1
+    versionName '1.0.0'
+  }
+}
+
+dependencies {
+  // UnifiedPush's own library: speaks to the push app, holds the phone's keys and decrypts the pages.
+  implementation 'org.unifiedpush.android:connector:3.3.6'
+  // Shows the pages.
+  implementation project(':page-alarm')
+
+  testImplementation 'junit:junit:4.13.2'
+  // Runs Android's own notification code in the tests, in page-alarm's version.
+  testImplementation 'org.robolectric:robolectric:4.16.1'
+  // Encrypts a page as the server does, in the version the library brings.
+  testImplementation 'com.google.crypto.tink:tink:1.24.0'
+}

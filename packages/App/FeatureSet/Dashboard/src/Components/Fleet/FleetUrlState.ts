@@ -1,8 +1,8 @@
+import FleetShow, { FLEET_SHOW_PARAM } from "./FleetShow";
 import {
   DEFAULT_FLEET_SORT,
   FleetFilters,
   FleetKind,
-  FleetShow,
   FleetSort,
   FleetSortColumn,
 } from "./FleetTypes";
@@ -26,7 +26,6 @@ export interface FleetView extends FleetFilters {
   page: number;
 }
 
-const FLEET_SHOW_PARAM: string = "show";
 const FLEET_KIND_PARAM: string = "type";
 const FLEET_SEARCH_PARAM: string = "search";
 const FLEET_SORT_PARAM: string = "sort";
@@ -46,11 +45,6 @@ const SORT_NAMES: Readonly<Record<FleetSortColumn, string>> = {
   status: "status",
   version: "version",
   lastSeenAt: "last-seen",
-};
-
-// What a link that promises the old agents opens Fleet with.
-export const FLEET_UPDATE_AVAILABLE_QUERY: Dictionary<string> = {
-  [FLEET_SHOW_PARAM]: FleetShow.UpdateAvailable,
 };
 
 export function getDefaultFleetView(): FleetView {

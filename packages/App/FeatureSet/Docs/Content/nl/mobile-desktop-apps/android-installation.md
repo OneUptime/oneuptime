@@ -32,6 +32,8 @@ Voor een telefoon zonder Google Play. De APK wordt voor elke OneUptime-release u
 3. Open OneUptime On-Call vanuit uw apps.
 
 Een APK werkt zichzelf niet bij: installeer af en toe de nieuwste eroverheen. Uw aanmelding en instellingen blijven behouden.
+
+Een telefoon zonder de pushdienst van Google krijgt zijn oproepen via een push-app, zoals [ntfy](https://docs.ntfy.sh/subscribe/phone/): installeer er een, open hem één keer en open dan OneUptime On-Call. Hiervoor hebt u een versie nodig die nieuwer is dan 1.8.0. Zie [Telefoons zonder Google oproepen](/docs/self-hosted/push-notifications#push-zonder-internettoegang-met-unifiedpush).
 :::
 
 ## Aanmelden
@@ -151,6 +153,7 @@ De app kon `https://<your-oneuptime>/api/status` niet bereiken. Controleer het a
 :::details Er komen geen meldingen aan
 - Controleer in de Android-instellingen of meldingen voor de app aanstaan, en of Niet storen uit is of kritieke meldingen aan zijn.
 - Controleer of de telefoon onder **Pushmeldingen** staat in **Gebruikersinstellingen → Meldingsmethoden**, en stuur hem een **Testmelding**.
+- Open op een telefoon zonder de pushdienst van Google de **Settings** van de app: daar staat het als een push-app, zoals ntfy, ontbreekt.
 - Is de telefoon gemarkeerd als **Ontvangt geen meldingen**, open dan de app terwijl u bent aangemeld. Die registreert de telefoon opnieuw; zie [Wanneer een telefoon zich opnieuw moet registreren](/docs/mobile-desktop-apps/faq-troubleshooting#wanneer-een-telefoon-zich-opnieuw-moet-registreren).
 - Controleer uw bereikbaarheidsregels onder **Gebruikersinstellingen → Hoe ik bereikbaar ben**.
 - Controleer bij een zelf gehost OneUptime of uw server zijn push-relay bereikt: zie [Pushmeldingen](/docs/self-hosted/push-notifications#netwerktoegang).

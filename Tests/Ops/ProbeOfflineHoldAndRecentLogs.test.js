@@ -2,9 +2,10 @@
 
 /**
  * Bundled global probes can configure PROBE_HOLD_RESULTS_WHEN_OFFLINE,
- * PROBE_INTERNET_ACCESS_CHECK_ENABLED (#16655) and PROBE_SEND_RECENT_LOGS
- * from config.env, compose.quickstart.yml, and `npm run export-helm-values`
- * (#13081).
+ * PROBE_INTERNET_ACCESS_CHECK_ENABLED (#16655),
+ * PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED (#22198) and
+ * PROBE_SEND_RECENT_LOGS from config.env, compose.quickstart.yml, and
+ * `npm run export-helm-values` (#13081).
  *
  * Previously, neither docker-compose.base.yml, compose.quickstart.yml, nor
  * config.example.env passed them to probe-1 or probe-2, so self-hosted
@@ -45,6 +46,12 @@ const SETTINGS = [
     suffix: "INTERNET_ACCESS_CHECK_ENABLED",
     helmPath: "probes.one.internetAccessCheckEnabled",
     helmKey: "internetAccessCheckEnabled",
+  },
+  {
+    env: "PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED",
+    suffix: "CERTIFICATE_REVOCATION_CHECK_ENABLED",
+    helmPath: "probes.one.certificateRevocationCheckEnabled",
+    helmKey: "certificateRevocationCheckEnabled",
   },
   {
     env: "PROBE_SEND_RECENT_LOGS",
@@ -96,7 +103,7 @@ function installedConfig(changes) {
   return settings;
 }
 
-describe("config.example.env and SettingRegistry for probe offline hold, internet check & recent logs (#13081, #16655)", () => {
+describe("config.example.env and SettingRegistry for probe offline hold, internet check, revocation check & recent logs (#13081, #16655, #22198)", () => {
   test("config.example.env lists every setting empty so the probe default (true) stays", () => {
     const settings = configExampleSettings();
 
@@ -135,6 +142,9 @@ describe("config.example.env and SettingRegistry for probe offline hold, interne
           templateValue: "",
         }),
       );
+      // On or off is no secret, a certificate in the name or not: the
+      // settings page says the default, and a support bundle holds the value.
+      expect([probe1.secret, probe2.secret]).toEqual([undefined, undefined]);
       expect(probe2).toEqual(
         expect.objectContaining({
           name: `GLOBAL_PROBE_2_${item.suffix}`,
@@ -153,9 +163,11 @@ describe("config.example.env and SettingRegistry for probe offline hold, interne
     const valid = installedConfig({
       GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE: "false",
       GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED: "false",
+      GLOBAL_PROBE_1_CERTIFICATE_REVOCATION_CHECK_ENABLED: "false",
       GLOBAL_PROBE_1_SEND_RECENT_LOGS: "true",
       GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE: "",
       GLOBAL_PROBE_2_INTERNET_ACCESS_CHECK_ENABLED: "true",
+      GLOBAL_PROBE_2_CERTIFICATE_REVOCATION_CHECK_ENABLED: "true",
       GLOBAL_PROBE_2_SEND_RECENT_LOGS: "false",
     });
 
@@ -168,6 +180,7 @@ describe("config.example.env and SettingRegistry for probe offline hold, interne
     const invalid = installedConfig({
       GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE: "no",
       GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED: "off",
+      GLOBAL_PROBE_1_CERTIFICATE_REVOCATION_CHECK_ENABLED: "0",
       GLOBAL_PROBE_2_SEND_RECENT_LOGS: "nope",
     });
     const findings = configCheckFindings(invalid, {
@@ -188,6 +201,11 @@ describe("config.example.env and SettingRegistry for probe offline hold, interne
         "invalid-environment-config",
         "GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED",
         "GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=off in config.env is not a value OneUptime reads (expected true or false), so it uses true instead.",
+      ],
+      [
+        "invalid-environment-config",
+        "GLOBAL_PROBE_1_CERTIFICATE_REVOCATION_CHECK_ENABLED",
+        "GLOBAL_PROBE_1_CERTIFICATE_REVOCATION_CHECK_ENABLED=0 in config.env is not a value OneUptime reads (expected true or false), so it uses true instead.",
       ],
       [
         "invalid-environment-config",
@@ -215,7 +233,7 @@ describe("docker-compose.base.yml and compose.quickstart.yml wiring (#13081)", (
   );
 });
 
-describe("npm run export-helm-values carries probe offline hold, internet check & recent logs (#13081, #16655)", () => {
+describe("npm run export-helm-values carries probe offline hold, internet check, revocation check & recent logs (#13081, #16655, #22198)", () => {
   test("leaves each unset in Helm values when config.env keeps them empty", () => {
     const result = exportHelmValues(installedConfig({}), TEMPLATE);
 
@@ -257,7 +275,7 @@ describe("npm run export-helm-values carries probe offline hold, internet check 
 });
 
 describeWithCompose(
-  "rendered Docker Compose config passes each setting through (#13081, #16655)",
+  "rendered Docker Compose config passes each setting through (#13081, #16655, #22198)",
   () => {
     test("full install passes GLOBAL_PROBE_1_*=false to probe-1 and leaves them empty by default", () => {
       const defaults = renderCompose(["docker-compose.yml"]);
@@ -265,6 +283,7 @@ describeWithCompose(
       expect(handedTo(defaults, "probe-1")).toEqual({
         PROBE_HOLD_RESULTS_WHEN_OFFLINE: "",
         PROBE_INTERNET_ACCESS_CHECK_ENABLED: "",
+        PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED: "",
         PROBE_SEND_RECENT_LOGS: "",
       });
 
@@ -276,6 +295,7 @@ describeWithCompose(
       expect(handedTo(disabled, "probe-1")).toEqual({
         PROBE_HOLD_RESULTS_WHEN_OFFLINE: "false",
         PROBE_INTERNET_ACCESS_CHECK_ENABLED: "false",
+        PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED: "false",
         PROBE_SEND_RECENT_LOGS: "false",
       });
     });
@@ -284,20 +304,24 @@ describeWithCompose(
       const rendered = renderCompose(["Scripts/Dev/docker-compose.dev.yml"], {
         GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE: "false",
         GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED: "true",
+        GLOBAL_PROBE_1_CERTIFICATE_REVOCATION_CHECK_ENABLED: "false",
         GLOBAL_PROBE_1_SEND_RECENT_LOGS: "true",
         GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE: "true",
         GLOBAL_PROBE_2_INTERNET_ACCESS_CHECK_ENABLED: "false",
+        GLOBAL_PROBE_2_CERTIFICATE_REVOCATION_CHECK_ENABLED: "true",
         GLOBAL_PROBE_2_SEND_RECENT_LOGS: "false",
       });
 
       expect(handedTo(rendered, "probe-1")).toEqual({
         PROBE_HOLD_RESULTS_WHEN_OFFLINE: "false",
         PROBE_INTERNET_ACCESS_CHECK_ENABLED: "true",
+        PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED: "false",
         PROBE_SEND_RECENT_LOGS: "true",
       });
       expect(handedTo(rendered, "probe-2")).toEqual({
         PROBE_HOLD_RESULTS_WHEN_OFFLINE: "true",
         PROBE_INTERNET_ACCESS_CHECK_ENABLED: "false",
+        PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED: "true",
         PROBE_SEND_RECENT_LOGS: "false",
       });
     });
@@ -311,6 +335,7 @@ describeWithCompose(
       expect(handedTo(rendered, "probe-1")).toEqual({
         PROBE_HOLD_RESULTS_WHEN_OFFLINE: "false",
         PROBE_INTERNET_ACCESS_CHECK_ENABLED: "false",
+        PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED: "false",
         PROBE_SEND_RECENT_LOGS: "false",
       });
     });

@@ -444,12 +444,12 @@ describe("Logs Insights: its scope picker", () => {
     await waitFor(() => {
       expect(optionTexts()).toEqual([
         "WB kiosk apiService",
-        "WB kiosk legacyArchivedService",
+        "WB kiosk legacyServiceArchived",
         "WB kiosk webService",
         // Found by its identifier, and named by it: it has no name.
         "wb-kiosk-edge-7Host",
         "WB kiosk hostHost",
-        "WB kiosk old hostArchivedHost",
+        "WB kiosk old hostHostArchived",
       ]);
     });
 
@@ -800,7 +800,7 @@ describe("Logs Insights: its scope picker", () => {
     await waitFor(() => {
       expect(optionTexts()).toEqual([
         "WB kiosk apiService",
-        "WB kiosk legacyArchivedService",
+        "WB kiosk legacyServiceArchived",
         "WB kiosk webService",
       ]);
     });
@@ -855,7 +855,7 @@ describe("Logs Insights: its scope picker", () => {
     await waitFor(() => {
       expect(optionTexts()).toEqual([
         "WB kiosk apiService",
-        "WB kiosk legacyArchivedService",
+        "WB kiosk legacyServiceArchived",
         "WB kiosk webService",
       ]);
     });

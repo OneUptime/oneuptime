@@ -5,8 +5,10 @@ import React, {
   ReactElement,
   ReactNode,
   RefObject,
+  useLayoutEffect,
 } from "react";
 import {
+  FACET_FILTER_BAR_FOLDED_SELECTOR,
   FILTER_CHIP_ACTIVE_CLASSES,
   FILTER_CHIP_BOX_CLASSES,
   FILTER_CHIP_CLEAR_CLASSES,
@@ -27,7 +29,9 @@ import {
  * HTML besides. Now the two are siblings in one pill, which looks and behaves
  * as before: the pill is drawn around both (FilterChipStyles), the clear
  * button sits where it always sat, Tab reaches the chip and then its clear
- * button, and Enter or Space on either does what a click does.
+ * button, and Enter or Space on either does what a click does. The clear
+ * button goes with the filter it clears: the focus of a key press on it stays
+ * on the chip.
  */
 
 export interface ComponentProps {
@@ -48,6 +52,25 @@ const FilterChipButton: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const canClear: boolean = Boolean(props.onClear);
+  const isSet: boolean = props.isActive || props.isExpanded;
+
+  /*
+   * A row folded on a phone takes a chip away with its last pick
+   * (FacetFilterBar), and would take the focus with it: after the clear
+   * button, an option picked again, or Escape out of a popover left empty.
+   * "Filter", the row's first button, which opens the chips again, has the
+   * focus then.
+   */
+  useLayoutEffect(() => {
+    const chip: HTMLButtonElement | null = props.buttonRef.current;
+
+    if (!isSet && chip && chip === document.activeElement) {
+      chip
+        .closest(FACET_FILTER_BAR_FOLDED_SELECTOR)
+        ?.querySelector("button")
+        ?.focus({ preventScroll: true });
+    }
+  }, [isSet]);
 
   return (
     <div
@@ -58,9 +81,7 @@ const FilterChipButton: FunctionComponent<ComponentProps> = (
        * and keeps these in sight: a chip whose last pick is taken away stays
        * where its popover hangs from until that is closed.
        */
-      data-filter-chip-set={
-        props.isActive || props.isExpanded ? "true" : "false"
-      }
+      data-filter-chip-set={isSet ? "true" : "false"}
       className={`${FILTER_CHIP_BOX_CLASSES} ${
         props.isActive
           ? FILTER_CHIP_ACTIVE_CLASSES
@@ -88,8 +109,13 @@ const FilterChipButton: FunctionComponent<ComponentProps> = (
         <button
           type="button"
           data-testid="filter-chip-clear"
-          onClick={() => {
+          onClick={(event: React.MouseEvent) => {
             props.onClear?.();
+
+            // Pressed with a key, which has no clicks to count.
+            if (event.detail === 0) {
+              props.buttonRef.current?.focus({ preventScroll: true });
+            }
           }}
           className={FILTER_CHIP_CLEAR_CLASSES}
           aria-label={props.clearLabel}

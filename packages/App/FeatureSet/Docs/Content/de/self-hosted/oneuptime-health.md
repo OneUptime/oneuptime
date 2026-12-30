@@ -1364,7 +1364,7 @@ OneUptime prüft sich von innen, daher kann es einen eigenen Container, der imme
 
 ### Vom Host oder vom Cluster aus gesehen
 
-Jeder Befund nennt, was der Doctor gefunden hat, und seine Lösung. Führen Sie den Doctor aus, um jeden vollständig zu sehen:
+Jeder Befund nennt, was der Doctor gefunden hat, und seine Lösung. Konnte der Doctor nichts prüfen, ist das der Befund, mit dem Grund und dem, was er braucht. Führen Sie den Doctor aus, um jeden vollständig zu sehen:
 
 :::tabs
 @tab Docker Compose
@@ -1404,6 +1404,8 @@ Sehen Sie sich die letzten Läufe des CronJobs an, und lesen Sie das Log eines L
 kubectl get cronjob,jobs -l app.kubernetes.io/component=doctor
 kubectl logs job/<job>
 ```
+
+Ein fehlgeschlagener Job nennt den Grund in seinem Log. Während OneUptime installiert oder aktualisiert wird, endet ein Lauf, der es noch nicht bereit vorfindet, ohne Fehler, und der nächste Lauf prüft erneut. Kubernetes löscht einen fehlgeschlagenen Job einen Tag nach seinem Ende.
 
 Um ihn zu stoppen, setzen Sie `doctor.schedule.enabled` in Ihren Helm-Werten auf `false` und führen Sie `helm upgrade` aus. „OneUptime-Zustand“ wartet 7 Tage nach dem letzten Bericht nicht mehr auf seine Berichte.
 :::

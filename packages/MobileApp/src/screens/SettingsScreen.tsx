@@ -526,6 +526,8 @@ export default function SettingsScreen(): React.JSX.Element {
         return notificationChannels.hasRegisteredPushToken === false
           ? "Allowed · Waiting for device registration"
           : "Allowed · Device ready for push pages";
+      case NotificationPermissionState.NoPushApp:
+        return "Allowed · Install a push app, such as ntfy, to get pages";
       case NotificationPermissionState.Denied:
         return "Off in device settings · Tap to open Settings";
       case NotificationPermissionState.NotAsked:
@@ -686,7 +688,10 @@ export default function SettingsScreen(): React.JSX.Element {
           subtitle={pushPermissionSummary}
           icon="notifications-outline"
           iconColor={
-            notificationPermission.state === NotificationPermissionState.Denied
+            notificationPermission.state ===
+              NotificationPermissionState.Denied ||
+            notificationPermission.state ===
+              NotificationPermissionState.NoPushApp
               ? theme.colors.statusWarning
               : notificationPermission.state ===
                   NotificationPermissionState.Granted

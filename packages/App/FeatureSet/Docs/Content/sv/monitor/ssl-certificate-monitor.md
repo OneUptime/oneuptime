@@ -157,7 +157,7 @@ Sonden kunde inte öppna en TLS-anslutning till värden och porten. Kontrollera 
 :::details Certifikatets återkallelsestatus kunde inte kontrolleras
 När sonden inte kan få ett signerat svar från certifikatets utfärdare visar monitorns sammanfattning **Återkallelsestatus** som **Kunde inte kontrolleras**, och **Problem med återkallelsekontrollen** under **Visa fler detaljer** säger varför: certifikatet anger ingen OCSP-responder eller CRL, utfärdaren svarade inte i tid, eller dess svar kunde inte verifieras. Precis som i en webbläsare behandlas ett sådant certifikat inte som återkallat, och sonden frågar igen efter 5 minuter.
 
-En [anpassad sond](/docs/probe/custom-probe) utan internetåtkomst kan inte nå någon utfärdare. Den kontrollerar ändå certifikat: den väntar några sekunder på varje responder den inte når, ungefär en gång var 5:e minut. Sätt `PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED` till `false` på sonden och starta om den för att få den att sluta fråga.
+En [anpassad sond](/docs/probe/custom-probe) utan internetåtkomst kan inte nå någon utfärdare. Den kontrollerar ändå certifikat: den väntar några sekunder på varje responder den inte når, ungefär en gång var 5:e minut. Sätt `PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED` till `false` på sonden och starta om den för att få den att sluta fråga. För de sonder som en självhostad OneUptime kör sätter du `GLOBAL_PROBE_1_CERTIFICATE_REVOCATION_CHECK_ENABLED=false` i `config.env` med Docker Compose och kör `npm start`, eller sätter `probes.<name>.certificateRevocationCheckEnabled: false` i Helm-chartets värden och kör `helm upgrade`.
 :::
 
 ## Nästa steg

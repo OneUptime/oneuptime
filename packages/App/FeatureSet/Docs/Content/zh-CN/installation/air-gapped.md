@@ -156,7 +156,7 @@ PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true
 ALLOW_PRIVATE_NETWORK_WEBHOOKS=true
 ```
 
-剩下的连接就是[仍会向外连接的内容](#仍会向外连接的内容)中列出的那些。它们的设置也在 `config.env` 中：MCP 登录用 `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true`，ClamAV 用 `CLAMAV_PRIVATE_MIRROR`、`CLAMAV_DISABLE_FRESHCLAM=true` 或 `CLAMAV_HOST`。
+剩下的连接就是[仍会向外连接的内容](#仍会向外连接的内容)中列出的那些。它们的设置也在 `config.env` 中：MCP 登录用 `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true`，证书吊销检查用 `GLOBAL_PROBE_1_CERTIFICATE_REVOCATION_CHECK_ENABLED=false`，ClamAV 用 `CLAMAV_PRIVATE_MIRROR`、`CLAMAV_DISABLE_FRESHCLAM=true` 或 `CLAMAV_HOST`。
 
 ### 从离线包更新
 
@@ -194,9 +194,10 @@ IMAGE_REGISTRY=registry.example.com
 
 | 连接 | 何时 | 在隔离网络内 |
 | --- | --- | --- |
-| 移动应用推送 | 有人在这台服务器上登录 OneUptime 移动应用：推送经由 OneUptime 位于 `oneuptime.com` 的推送中继，或使用你自己令牌的 Expo。 | 改为通过电子邮件、Webhook 或你网络内的聊天服务器呼叫人员。请参阅[推送通知](/docs/self-hosted/push-notifications)。要在离线隔离环境中不依赖 APNs/FCM 发送移动端警报，你还可以使用 Enterprise Edition 的[自定义通知渠道](/docs/self-hosted/custom-notification-channels#mqtt-代理传输)直接发布到内部 MQTT 代理。对于由 MDM 管理的 Android 设备上的警报，可搭配使用可审计、不含 GMS、纯 Kotlin 编写的 [Android MQTT On-Call Companion 模板](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion)。 |
+| 移动应用推送 | 有人在这台服务器上登录 OneUptime 移动应用：推送经由 OneUptime 位于 `oneuptime.com` 的推送中继，或使用你自己令牌的 Expo。 | 改为通过电子邮件、Webhook 或你网络内的聊天服务器呼叫人员。请参阅[推送通知](/docs/self-hosted/push-notifications)。Android 手机上的应用可以通过你自己运行的推送服务器接收呼叫：请参阅[呼叫没有 Google 的手机](/docs/self-hosted/push-notifications#使用-unifiedpush-的离线隔离推送)。要在离线隔离环境中不依赖 APNs/FCM 发送移动端警报，你还可以使用 Enterprise Edition 的[自定义通知渠道](/docs/self-hosted/custom-notification-channels#mqtt-代理传输)直接发布到内部 MQTT 代理。对于由 MDM 管理的 Android 设备上的警报，可搭配使用可审计、不含 GMS、纯 Kotlin 编写的 [Android MQTT On-Call Companion 模板](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion)。 |
 | DNS 监视器的 DNSSEC 检查 | 没有设置自己 DNS 服务器的 DNS 监视器会向 `8.8.8.8` 检查 DNSSEC。 | 为每个 DNS 监视器设置你自己的 DNS 服务器。 |
 | 域名监视器 | 它们从通过 IANA 找到的各注册局 RDAP 服务器读取注册数据。 | 不使用域名监视器。 |
+| 证书吊销检查 | 对于 `https` 地址的监视器，探测器会按证书中写明的地址，询问其颁发机构是否已吊销该证书。 | 对于你自己的证书颁发机构签发的证书，请保持开启：它会在隔离网络内作答。对于公共颁发机构签发的证书，请设置 `probes.one.certificateRevocationCheckEnabled: false`：否则探测器会为每个无法连接的颁发机构等待几秒。 |
 | MCP 登录 | 用地址指明其元数据的 MCP 客户端，会从该地址读取元数据。 | 设置 `mcpOAuth.disableClientIdMetadataDocuments: true`。 |
 | 证书 | 当你开启 `ssl.provision` 时，安装会为它自己的地址向 Let's Encrypt 申请证书；对于没有上传证书的状态页自有域名，也会如此。 | 用你自己的证书为它自己的地址提供服务，证书来自 `ssl.certificate.existingSecret`（参见[使用你自己的证书](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate)），并为每个状态页的域名上传证书。 要在不禁用 TLS 验证的情况下让 OneUptime、ClickHouse S3/Ceph/MinIO 备份和冷分层以及 SIP Voice Gateway 信任内部 PKI CA，请在 Helm 中设置 `ssl.trustedCaBundle` 或在 Docker Compose 中设置 `TRUSTED_CA_CERTIFICATES_FILE`。 |
 | 恶意软件扫描 | 开启 `clamav.enabled` 后，chart 的 ClamAV 在启动时从 `database.clamav.net` 下载特征库，并保持其更新。 | 把 `clamav.privateMirror` 指向内部的 CVD 特征库镜像站点（如果是使用内部 CA 的 HTTPS 镜像站点，还要设置 `ssl.trustedCaBundle`）；或者设置 `clamav.disableFreshclam: true`，并在 `clamav.existingSignaturesPvc` 中预先放入特征库；或者运行你自己的 ClamAV 守护进程，并把 `clamav.host` 设为它的地址。在 Docker Compose 上，设置 `CLAMAV_PRIVATE_MIRROR` 或 `CLAMAV_DISABLE_FRESHCLAM=true`。 |

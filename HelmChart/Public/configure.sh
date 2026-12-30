@@ -419,13 +419,17 @@ from_environment() {
 
 CLUSTER="unread"
 CONTEXT_NAME=""
+# How long a call may take. Empty in a pod, where kubectl has no context: there
+# it reads the pod's service account, but not when a flag changes its
+# configuration (#22198).
+KUBECTL_LIMIT="--request-timeout=15s"
 
 kc() {
   # shellcheck disable=SC2086
   if [ -n "$KUBE_CONTEXT" ]; then
-    $KUBECTL_COMMAND --context "$KUBE_CONTEXT" --request-timeout=15s "$@" </dev/null
+    $KUBECTL_COMMAND --context "$KUBE_CONTEXT" $KUBECTL_LIMIT "$@" </dev/null
   else
-    $KUBECTL_COMMAND --request-timeout=15s "$@" </dev/null
+    $KUBECTL_COMMAND $KUBECTL_LIMIT "$@" </dev/null
   fi
 }
 
@@ -666,13 +670,14 @@ read_cluster() {
     warn "kubectl is not on PATH, so nothing is checked against your cluster: the values follow your answers alone. Install kubectl and run this again to check them."
     return
   fi
+  CONTEXT_NAME="${KUBE_CONTEXT:-$(kc config current-context 2>/dev/null)}"
+  [ -n "$CONTEXT_NAME" ] || KUBECTL_LIMIT=""
   if ! kc get --raw /version >/dev/null 2>"$TMP_DIR/version.err"; then
     CLUSTER="unreachable"
     warn "kubectl cannot reach your cluster ($(head -n 1 "$TMP_DIR/version.err")), so nothing is checked against it: the values follow your answers alone."
     return
   fi
   CLUSTER="read"
-  CONTEXT_NAME="${KUBE_CONTEXT:-$(kc config current-context 2>/dev/null)}"
   done_line "kubectl context ${CONTEXT_NAME:-(none)}, namespace $NAMESPACE, release $RELEASE."
   read_nodes
   read_load_balancers

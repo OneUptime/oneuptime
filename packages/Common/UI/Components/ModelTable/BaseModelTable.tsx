@@ -242,7 +242,7 @@ import {
   readRecordCreator,
   withCreatorKindSort,
 } from "./RecordCreatorColumns";
-import RecordCreatorsAPI from "./RecordCreatorsAPI";
+import { getRecordCreatorsAPI } from "./LazyRecordCreators";
 import { RecordActivityActor } from "../Detail/DetailRecordActivity";
 import useRecordActorNames, {
   RecordActorNames,
@@ -2124,10 +2124,10 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
 
   // Who its Created By filter offers. One object, as tableModelAPI is.
   const recordCreatorsAPI: typeof ModelAPI = useMemo(() => {
-    return new RecordCreatorsAPI({
+    return getRecordCreatorsAPI({
       modelType: props.modelType as DatabaseBaseModelType,
       recordsAPI: tableModelAPI,
-    }).toModelAPI();
+    });
   }, []);
 
   // Whether the page lists what someone created, by its own query.

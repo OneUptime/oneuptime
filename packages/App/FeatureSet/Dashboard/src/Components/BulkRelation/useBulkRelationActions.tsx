@@ -19,6 +19,7 @@ import {
   BulkActionButtonSchema,
   BulkActionOnClickProps,
 } from "Common/UI/Components/BulkUpdate/BulkUpdateForm";
+import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 import BasicFormModal from "Common/UI/Components/FormModal/BasicFormModal";
 import Field, {
   FormFieldSideLink,
@@ -77,12 +78,14 @@ export interface BulkRelationConfig<T extends BaseModel> {
       title: string;
       description?: string | undefined;
       placeholder: string;
-      dropdownModal: {
+      // The records to pick one of: a model's, or a list of the field's own.
+      dropdownModal?: {
         type: DatabaseBaseModelType;
         labelField: string;
         valueField: string;
         sort?: { [columnName: string]: SortOrder } | undefined;
       };
+      fetchDropdownOptions?: (() => Promise<Array<DropdownOption>>) | undefined;
       sideLink?: FormFieldSideLink | undefined;
     };
     // Drawn under the picker: where the same thing happens automatically.
@@ -335,7 +338,10 @@ function useBulkRelationActions<T extends BaseModel>(
                   : {}),
                 fieldType: FormFieldSchemaType.Dropdown,
                 required: true,
-                dropdownModal: config.set.field.dropdownModal,
+                ...(config.set.field.dropdownModal
+                  ? { dropdownModal: config.set.field.dropdownModal }
+                  : {}),
+                fetchDropdownOptions: config.set.field.fetchDropdownOptions,
                 ...(config.set.field.sideLink
                   ? { sideLink: config.set.field.sideLink }
                   : {}),

@@ -173,10 +173,8 @@ import ProjectTeamView from "../../../../App/FeatureSet/AdminDashboard/src/Pages
 import UserProjects from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Users/View/Projects";
 import AdminModelAPI from "../../../../App/FeatureSet/AdminDashboard/src/Utils/ModelAPI";
 import { EMAIL_NOT_SENT_PILL_TEST_ID } from "../../../UI/Components/InvitationLink/InvitationEmailNotSentPill";
-import {
-  INVITATION_LINK_COPY,
-  INVITATION_LINK_ROUTE,
-} from "../../../UI/Components/InvitationLink/InvitationLinkModal";
+import { INVITATION_LINK_COPY } from "../../../UI/Components/InvitationLink/InvitationLinkCopy";
+import { INVITATION_LINK_ROUTE } from "../../../UI/Components/InvitationLink/InvitationLinkModal";
 import { RESEND_INVITATION_COPY } from "../../../UI/Components/InvitationLink/ResendInvitation";
 import API from "../../../UI/Utils/API/API";
 import Navigation from "../../../UI/Utils/Navigation";

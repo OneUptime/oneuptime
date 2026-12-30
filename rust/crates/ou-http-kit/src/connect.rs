@@ -14,10 +14,10 @@ use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::ClientBuilder;
 use std::future::Future;
 use std::io;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::net::TcpStream;
+use tokio::net::{TcpSocket, TcpStream};
 use tokio::time::Instant;
 use tower::timeout::TimeoutLayer;
 
@@ -47,7 +47,34 @@ pub trait Hosts: Send + Sync {
 /// the connection is sent at once: a small message does not wait until the server has confirmed
 /// the one before it, which can take 40 ms.
 pub async fn connect_to_one_of(addresses: &[SocketAddr]) -> io::Result<TcpStream> {
-    let connected = connect_in_turn(addresses, None).await;
+    first_to_answer(addresses, TcpStream::connect).await
+}
+
+/// The same, from a port that no other connection of this machine has, so that its owner can
+/// listen there as well. A connection may have to share its port with those to other servers.
+pub async fn connect_from_a_port_of_its_own(addresses: &[SocketAddr]) -> io::Result<TcpStream> {
+    first_to_answer(addresses, |address| async move {
+        let (socket, any): (_, IpAddr) = if address.is_ipv4() {
+            (TcpSocket::new_v4()?, Ipv4Addr::UNSPECIFIED.into())
+        } else {
+            (TcpSocket::new_v6()?, Ipv6Addr::UNSPECIFIED.into())
+        };
+        // Whoever listens there says the same.
+        socket.set_reuseaddr(true)?;
+        socket.bind(SocketAddr::new(any, 0))?;
+        socket.connect(address).await
+    })
+    .await
+}
+
+async fn first_to_answer<A>(
+    addresses: &[SocketAddr],
+    connect_to: impl FnMut(SocketAddr) -> A,
+) -> io::Result<TcpStream>
+where
+    A: Future<Output = io::Result<TcpStream>>,
+{
+    let connected = ou_connect::connect_in_turn(addresses, None, connect_to).await;
     let stream = connected.map_err(|unreached| {
         let no_address = || io::Error::new(io::ErrorKind::NotFound, "the name has no address");
         most_telling(unreached).map_or_else(no_address, |one| one.error)
@@ -117,7 +144,6 @@ impl Resolve for SystemResolver {
 mod tests {
     use super::*;
     use crate::testing::{SilentAddress, TestError};
-    use std::net::Ipv4Addr;
     use std::time::Instant;
     use tokio::net::TcpListener;
 
@@ -149,6 +175,32 @@ mod tests {
         let refused = refused.err().ok_or("connected")?;
         assert_eq!(refused.kind(), io::ErrorKind::ConnectionRefused);
         assert!(started.elapsed() < HEAD_START, "{:?}", started.elapsed());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_connection_can_be_listened_beside_that_has_a_port_of_its_own(
+    ) -> Result<(), TestError> {
+        for own in [
+            Ipv4Addr::LOCALHOST.into(),
+            IpAddr::from(Ipv6Addr::LOCALHOST),
+        ] {
+            let server = TcpListener::bind((own, 0)).await?;
+            let stream = connect_from_a_port_of_its_own(&[server.local_addr()?]).await?;
+            assert!(stream.nodelay()?);
+            let ours = stream.local_addr()?;
+            assert_eq!(ours.ip(), own);
+            let socket = if ours.is_ipv4() {
+                TcpSocket::new_v4()?
+            } else {
+                TcpSocket::new_v6()?
+            };
+            socket.set_reuseaddr(true)?;
+            socket.bind(ours)?;
+            let beside = socket.listen(1)?;
+            let (theirs, _) = tokio::join!(TcpStream::connect(ours), beside.accept());
+            assert_eq!(theirs?.peer_addr()?, ours);
+        }
         Ok(())
     }
 

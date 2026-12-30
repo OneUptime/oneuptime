@@ -37,7 +37,7 @@ flowchart TB
     WebPush -->|"notificação"| Desktop
 ```
 
-O aplicativo móvel faz login no seu OneUptime e registra o celular em cada projeto de que você participa. A partir daí, o OneUptime envia as notificações push do celular, entre elas os acionamentos de plantão, pelo serviço push da Expo, que as entrega à Apple ou ao Google. Por padrão, um OneUptime auto-hospedado as envia pelo relay push do OneUptime, então não precisa de conta própria na Apple, no Google ou na Expo: veja [Notificações push](/docs/self-hosted/push-notifications).
+O aplicativo móvel faz login no seu OneUptime e registra o celular em cada projeto de que você participa. A partir daí, o OneUptime envia as notificações push do celular, entre elas os acionamentos de plantão, pelo serviço push da Expo, que as entrega à Apple ou ao Google. Por padrão, um OneUptime auto-hospedado as envia pelo relay push do OneUptime, então não precisa de conta própria na Apple, no Google ou na Expo: veja [Notificações push](/docs/self-hosted/push-notifications). Um celular Android sem o serviço de push do Google as recebe por um aplicativo de push: veja [Alerte celulares sem Google](/docs/self-hosted/push-notifications#push-em-redes-isoladas-com-o-unifiedpush).
 
 O aplicativo de desktop é o próprio painel, numa janela própria. Ele mostra notificações depois que você registra o navegador dele para notificações push: as páginas do Windows, macOS e Linux mostram como.
 

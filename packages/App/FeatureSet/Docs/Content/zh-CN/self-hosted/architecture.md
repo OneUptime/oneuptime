@@ -187,11 +187,12 @@ Valkey 宕机时，该页面无法列出进程，OneUptime 健康状况会把它
 | --- | --- | --- |
 | 电子邮件（SMTP，或 SendGrid 的 API） | 通知和邀请 | [SMTP](/docs/emails/smtp) |
 | Twilio | 短信和电话 | [Twilio 集成](/docs/self-hosted/twilio-integration) |
-| OneUptime 的推送中继，或 Expo | 移动推送通知 | [推送通知](/docs/self-hosted/push-notifications) |
+| OneUptime 的推送中继、Expo，或没有 Google 的手机所用的推送服务器 | 移动推送通知 | [推送通知](/docs/self-hosted/push-notifications) |
 | Slack 和 Microsoft Teams | 工作区通知和操作 | [Slack 集成](/docs/self-hosted/slack-integration) |
 | LLM 提供商，例如 OpenAI、Anthropic、Microsoft Foundry，或你自己运行的模型 | OneUptime AI | [LLM 提供商](/docs/ai/llm-provider) |
 | `oneuptime.com` | 在线激活 Enterprise 许可证 | [企业版](/docs/self-hosted/enterprise) |
 | Let's Encrypt | OneUptime 自行申请的证书：`PROVISION_SSL=true`（Helm Chart 中为 `ssl.provision`）时为你的安装地址申请，以及为状态页的自有域名申请 | [状态页证书](/docs/status-pages/branding-and-domains#ssl-证书) |
+| 证书的颁发机构，地址由证书写明 | 询问它是否已吊销你的某个监视器所检查的 `https` 地址的证书 | [SSL 证书监控](/docs/monitor/ssl-certificate-monitor) |
 | ClamAV 的特征库更新，来自 `database.clamav.net` | 在你开启 OneUptime 自带的 ClamAV 后，对人们发送的文件进行恶意软件扫描 | [恶意软件扫描](/docs/forms/sharing-and-security#恶意软件扫描) |
 | 你设置的心跳 URL，例如 OneUptime Cloud 上某个入站请求监视器的 URL | 在 OneUptime、它的数据库或 worker 停止时告诉 OneUptime 之外的人 | [从外部监控 OneUptime](/docs/installation/docker-compose#从外部监控-oneuptime) |
 

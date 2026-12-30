@@ -61,6 +61,7 @@ Ping、Port、SSL 証明書、DNS、DNSSEC、SNMP / ネットワークデバイ�
 - ワークフローの **Custom JavaScript** コンポーネントが行う HTTP リクエスト
 - プロジェクトの Webhook 通知 (インシデント、アラート、モニター、オンコール、定期メンテナンス、ステータスページのイベント)
 - オンコールの**ユーザー Webhook**
+- [UnifiedPush](/docs/self-hosted/push-notifications#unifiedpush-によるエアギャップ環境のプッシュ) で呼び出しを受け取るスマートフォンのプッシュサーバー
 - チームがダッシュボード、API キー、またはワークフローで追加したステータスページの Webhook 購読者
 - フォームの **送信時** ページの Webhook
 

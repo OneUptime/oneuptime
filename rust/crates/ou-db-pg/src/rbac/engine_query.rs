@@ -1035,6 +1035,27 @@ impl RbacEngine {
         props: &InteractionProps,
         permissions: &[&str],
     ) -> Vec<ScopePredicate> {
+        Self::records_grants_reach(table, props, DatabaseRequestType::Update, permissions)
+    }
+
+    /// [`Self::reach_of_grants`], for an action that only picks one of `table`'s records: those a
+    /// read by such a grant would find. One scoped to Owned finds every record of a kind that
+    /// others are set up with, such as a probe.
+    pub fn choice_of_grants(
+        &self,
+        table: &PgTableDescriptor,
+        props: &InteractionProps,
+        permissions: &[&str],
+    ) -> Vec<ScopePredicate> {
+        Self::records_grants_reach(table, props, DatabaseRequestType::Read, permissions)
+    }
+
+    fn records_grants_reach(
+        table: &PgTableDescriptor,
+        props: &InteractionProps,
+        op: DatabaseRequestType,
+        permissions: &[&str],
+    ) -> Vec<ScopePredicate> {
         if props.is_root || props.is_master_admin {
             return Vec::new();
         }
@@ -1042,8 +1063,7 @@ impl RbacEngine {
         if held.matching_allow_rows(permissions, None).is_empty() {
             return vec![ScopePredicate::False];
         }
-        let update = DatabaseRequestType::Update;
-        Self::record_scope_predicates_by(table, props, update, &held, (permissions, None))
+        Self::record_scope_predicates_by(table, props, op, &held, (permissions, None))
     }
 
     /// [`Self::own_record_scope_predicates`], by the grants and blocks of `accepted` and of

@@ -37,7 +37,7 @@ flowchart TB
     WebPush -->|"notifica"| Desktop
 ```
 
-L'app mobile accede al tuo OneUptime e registra il telefono in ogni progetto di cui fai parte. Da quel momento OneUptime invia le notifiche push del telefono, compresi gli avvisi di reperibilità, tramite il servizio push di Expo, che le passa ad Apple o Google per la consegna. Per impostazione predefinita un OneUptime self-hosted le invia tramite il relay push di OneUptime, quindi non gli serve alcun account Apple, Google o Expo: vedi [Notifiche push](/docs/self-hosted/push-notifications).
+L'app mobile accede al tuo OneUptime e registra il telefono in ogni progetto di cui fai parte. Da quel momento OneUptime invia le notifiche push del telefono, compresi gli avvisi di reperibilità, tramite il servizio push di Expo, che le passa ad Apple o Google per la consegna. Per impostazione predefinita un OneUptime self-hosted le invia tramite il relay push di OneUptime, quindi non gli serve alcun account Apple, Google o Expo: vedi [Notifiche push](/docs/self-hosted/push-notifications). Un telefono Android senza il servizio push di Google le riceve invece tramite un'app di push: vedi [Avvisa i telefoni senza Google](/docs/self-hosted/push-notifications#push-nelle-reti-isolate-con-unifiedpush).
 
 L'app desktop è la dashboard stessa, in una finestra tutta sua. Mostra notifiche una volta che hai registrato il suo browser per le notifiche push: le pagine su Windows, macOS e Linux spiegano come.
 

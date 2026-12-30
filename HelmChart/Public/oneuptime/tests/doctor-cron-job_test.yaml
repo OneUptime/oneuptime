@@ -92,6 +92,10 @@ tests:
       - equal:
           path: spec.jobTemplate.spec.template.spec.restartPolicy
           value: Never
+      # A failed run is news for a day: kubectl get jobs then forgets it (#22198).
+      - equal:
+          path: spec.jobTemplate.spec.ttlSecondsAfterFinished
+          value: 86400
       - matchRegex:
           path: spec.jobTemplate.spec.template.spec.containers[0].image
           pattern: "/runner:"

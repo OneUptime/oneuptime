@@ -61,6 +61,7 @@ Ping、Port、SSL 憑證、DNS、DNSSEC、SNMP / 網路裝置、SQL 查詢、資
 - 工作流程 **Custom JavaScript** 元件發出的 HTTP 請求
 - 專案 Webhook 通知（事件、警示、監測器、待命、排定維護、狀態頁面事件）
 - 待命**使用者 Webhook**
+- 透過 [UnifiedPush](/docs/self-hosted/push-notifications#使用-unifiedpush-在隔離網路中推播) 接收呼叫的手機所用的推播伺服器
 - 你的團隊從儀表板、用 API 金鑰或由工作流程新增的狀態頁面 Webhook 訂閱者
 - 表單**提交時**頁面的 Webhook
 

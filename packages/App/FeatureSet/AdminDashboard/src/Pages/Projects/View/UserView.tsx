@@ -29,8 +29,8 @@ import API from "Common/UI/Utils/API/API";
 import { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";
 import { useServerCanSendEmail } from "Common/UI/Utils/ServerSending";
+import { INVITATION_LINK_COPY } from "Common/UI/Components/InvitationLink/InvitationLinkCopy";
 import InvitationLinkModal, {
-  INVITATION_LINK_COPY,
   getInvitationLinkRowAction,
 } from "Common/UI/Components/InvitationLink/InvitationLinkModal";
 import {

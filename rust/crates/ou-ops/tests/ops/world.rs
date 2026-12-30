@@ -77,12 +77,14 @@ pub fn failed(status: i32, stderr: &str) -> Finished {
     }
 }
 
-/// The file a dump command writes: its `--file=`, out of Docker's mount.
+/// The file a dump command writes: its `--file=`, out of Docker's mount. None for `-`, its own
+/// output.
 fn dump_file_of(command: &Command) -> Option<PathBuf> {
     let file = command
         .args
         .iter()
-        .find_map(|arg| arg.strip_prefix("--file="))?;
+        .find_map(|arg| arg.strip_prefix("--file="))
+        .filter(|file| *file != "-")?;
     let volume = command.args.iter().find_map(|arg| {
         arg.strip_prefix("--volume=")?
             .strip_suffix(":/var/lib/postgresql/data")

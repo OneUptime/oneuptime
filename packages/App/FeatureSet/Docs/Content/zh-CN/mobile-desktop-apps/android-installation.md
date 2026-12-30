@@ -32,6 +32,8 @@ Google Play 会让应用保持最新。
 3. 从你的应用列表中打开 OneUptime On-Call。
 
 APK 不会自动更新：请不时在其上覆盖安装最新的 APK。你的登录状态和设置会保留。
+
+没有 Google 推送服务的手机通过 [ntfy](https://docs.ntfy.sh/subscribe/phone/) 等推送应用接收呼叫：安装一个并打开一次，然后打开 OneUptime On-Call。这需要高于 1.8.0 的版本。参见[呼叫没有 Google 的手机](/docs/self-hosted/push-notifications#使用-unifiedpush-的离线隔离推送)。
 :::
 
 ## 登录
@@ -151,6 +153,7 @@ OneUptime 以高优先级发送值班呼叫，Android 即使在手机闲置了�
 :::details 收不到通知
 - 检查 Android 设置中应用的通知是否已开启，以及勿扰模式是否已关闭或关键提醒是否已开启。
 - 检查这部手机是否列在 **用户设置 → 通知方式** 的 **推送通知** 中，并向它发送一条 **测试通知**。
+- 在没有 Google 推送服务的手机上，打开应用的 **Settings**：缺少 ntfy 等推送应用时，那里会有提示。
 - 如果这部手机被标记为 **未收到通知**，请在登录状态下打开应用。它会重新注册这部手机；参见 [手机需要重新注册的情况](/docs/mobile-desktop-apps/faq-troubleshooting#手机需要重新注册的情况)。
 - 在 **用户设置 → 如何联系我** 下检查你的值班规则。
 - 在自托管的 OneUptime 上，检查你的服务器能否访问它的推送中继：参见 [推送通知](/docs/self-hosted/push-notifications#网络访问)。

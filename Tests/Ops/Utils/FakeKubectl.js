@@ -833,6 +833,19 @@ const writeExecutable = (file, lines) => {
   fs.writeFileSync(file, `${lines.join("\n")}\n`, { mode: 0o755 });
 };
 
+/*
+ * Puts a kubectl in the folder `bin` that answers from `cluster`, for
+ * diagnose.sh here and for the chart's other scripts that ask a cluster. It
+ * keeps the cluster and the calls it is asked (calls.log) in `folder`.
+ */
+const writeKubectl = (folder, bin, cluster) => {
+  fs.writeFileSync(path.join(folder, "cluster.json"), JSON.stringify(cluster));
+  writeExecutable(path.join(bin, "kubectl"), [
+    "#!/bin/sh",
+    `exec '${process.execPath}' '${BIN}' '${folder}' "$@"`,
+  ]);
+};
+
 const which = (tool) => {
   return spawnSync("bash", ["--norc", "-c", `command -v ${tool}`], {
     encoding: "utf8",
@@ -1004,7 +1017,6 @@ const runDiagnose = (cluster, args, options) => {
   const bin = path.join(folder, "bin");
 
   fs.mkdirSync(bin);
-  fs.writeFileSync(path.join(folder, "cluster.json"), JSON.stringify(cluster));
   if (given.scriptRelease) {
     const stamped = fs
       .readFileSync(DIAGNOSE, "utf8")
@@ -1042,10 +1054,7 @@ const runDiagnose = (cluster, args, options) => {
     }
 
     if (given.kubectl !== false) {
-      writeExecutable(path.join(bin, "kubectl"), [
-        "#!/bin/sh",
-        `exec '${process.execPath}' '${BIN}' '${folder}' "$@"`,
-      ]);
+      writeKubectl(folder, bin, cluster);
     }
     writeExecutable(path.join(bin, "curl"), fakeCurl(folder));
 
@@ -1193,4 +1202,5 @@ module.exports = {
   summaryOf,
   terminated,
   waiting,
+  writeKubectl,
 };

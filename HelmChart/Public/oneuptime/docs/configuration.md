@@ -1107,6 +1107,7 @@ Configured per probe under `probes.<key>`.
 | `probes.<key>.allowPrivateNetworkMonitors`        | Let API, Website, External Status Page, Custom JavaScript Code and Synthetic monitors on this probe reach private network addresses (RFC-1918, CGNAT, IPv6 unique-local). Chart probes register as global probes, so this opens those targets to monitors from **every project** on the instance. Loopback, link-local and cloud metadata addresses stay blocked either way. Ignored, with a startup warning, when `billing.enabled` is `true`; deploy a private probe there instead. | `false` |
 | `probes.<key>.holdResultsWhenOffline`             | Whether this probe holds the results of failed checks of public addresses while it has lost the internet access it had (`PROBE_HOLD_RESULTS_WHEN_OFFLINE`). Unset leaves the probe's own default (`true`); set to `false` to report every failed check as it is. Checks of private addresses and Test Monitor runs are reported either way, and an air-gapped probe that never reached the internet reports every check. | `nil` (probe default `true`) |
 | `probes.<key>.internetAccessCheckEnabled`         | Whether this probe checks that it reaches the internet (`PROBE_INTERNET_ACCESS_CHECK_ENABLED`): as it starts, every ten minutes and after a failed check of a public address, it asks `google.com` and four other well-known sites. Unset leaves the probe's own default (`true`); set to `false` on a network that is kept off the internet: the probe then asks none of them, and reports every failed check as it is, whatever `holdResultsWhenOffline` says. | `nil` (probe default `true`) |
+| `probes.<key>.certificateRevocationCheckEnabled`  | Whether this probe asks a certificate's issuer whether it has revoked the certificate (`PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED`), when a monitor checks an `https` address. Unset leaves the probe's own default (`true`); set to `false` where the probe reaches no issuer, as in a cluster that is kept off the internet: each one it cannot reach costs a check a few seconds. Leave it on for an authority of your own inside that network, which does answer. | `nil` (probe default `true`) |
 | `probes.<key>.sendRecentLogs`                     | Whether this probe sends its recent warnings, errors, connection failures and startup settings with its check-ins (`PROBE_SEND_RECENT_LOGS`), for OneUptime Health > Global Probes to show. Unset leaves the probe's own default (`true`); set to `false` to keep them in the probe's own log. | `nil` (probe default `true`) |
 | `probes.<key>.syntheticMonitorScriptTimeoutInMs`  | Timeout for synthetic monitor scripts in milliseconds (`1`–`2147363647`). The upper bound reserves 120 seconds for browser and worker startup within Node.js's safe timer range. | `60000` |
 | `probes.<key>.syntheticMonitorMaxConcurrency`     | Maximum isolated synthetic browser processes per Probe; extra executions queue FIFO. Unset, the browser runner runs as many at once as fit its own memory limit (`browserRunner.resources`) after 384 MiB for itself, at up to `syntheticMonitorMaxProcessTreeRssBytes` each, up to 4: one at a time in 2Gi (the `small` profile's), two in 4Gi (`medium`'s, and with no profile and nothing set), four from 7Gi (`large`'s and `petabyte`'s have 8Gi). With no memory limit, 4. The browser runner logs what it chose when it starts, and warns when values you set need more memory than its limit leaves. | `nil` (fitted) |
@@ -2311,9 +2312,9 @@ requests, and someone outside is told. See
 
 | Parameter                            | Description                                             | Default |
 |--------------------------------------|---------------------------------------------------------|---------|
-| `selfMonitoring.heartbeatUrl`        | The URL to call. Leave it empty to make no call at all. | `""`    |
+| `selfMonitoring.heartbeatUrl`        | The URL to call. Leave it empty to make no call at all. A monitor's URL holds its secret key, so it is kept in the Secret `<release>-integrations`. | `""`    |
 | `selfMonitoring.heartbeatSecret`     | The secret the monitor asks for, if it asks for one, as a OneUptime project that requires a secret on every request does. Each request carries it, as `Authorization: Bearer`; when the URL answers with a redirect to another address, that address is not sent it. Kept in the Secret `<release>-integrations`. | `""`    |
-| `selfMonitoring.existingSecret.name` | A Secret of yours that holds it instead, under `existingSecret.heartbeatSecretKey` (empty: `heartbeatSecret`). Takes the place of `heartbeatSecret`. See [Credentials set in the values](#credentials-set-in-the-values). | `""`    |
+| `selfMonitoring.existingSecret.name` | A Secret of yours that holds both instead: the URL under `existingSecret.heartbeatUrlKey` (empty: `heartbeatUrl`), and the secret, if the monitor asks for one, under `existingSecret.heartbeatSecretKey` (empty: `heartbeatSecret`). Takes the place of `heartbeatUrl` and `heartbeatSecret`. See [Integration credentials](#integration-credentials). | `""`    |
 
 ## Scheduled doctor
 
@@ -3071,7 +3072,8 @@ cannot read Secrets, `kubectl describe`, Argo CD's UI). They are:
 - `vapid.privateKey`, `letsEncrypt.accountKey`, `captcha.secretKey`,
   `analytics.googleAnalytics.measurementProtocolApiSecret`,
   `marketing.webhook.secret`, `inboundEmail.webhookSecret`,
-  `expo.accessToken`, `selfMonitoring.heartbeatSecret`, `queueDashboard.secret` and
+  `expo.accessToken`, `selfMonitoring.heartbeatUrl`, which holds its monitor's
+  key, `selfMonitoring.heartbeatSecret`, `queueDashboard.secret` and
   `cronJobs.e2e.registeredUserPassword`.
 
 The LLM's `vllm.apiKey` and `vllm.huggingFace.token` are kept in
@@ -3089,9 +3091,9 @@ The nginx gateway gets only the two it reads, from the Secret: the telemetry
 headers and the Let's Encrypt account key. It checks no CAPTCHA and sends no
 web push, mobile push or analytics, so it gets no CAPTCHA secret key, VAPID
 private key, Expo token or Google Analytics secret, nor any integration's
-settings, the Global LLM Provider, or the marketing, inbound email, heartbeat
-and queue dashboard secrets. The CAPTCHA site key and the VAPID public key,
-which every browser is given, stay plain values.
+settings, the Global LLM Provider, the heartbeat's URL, or the marketing,
+inbound email, heartbeat and queue dashboard secrets. The CAPTCHA site key and
+the VAPID public key, which every browser is given, stay plain values.
 
 Or keep any of them in a Secret of yours, in the release's namespace, and name
 it in the block's `existingSecret`: the pods read it there, and the chart
@@ -3118,7 +3120,7 @@ captcha:
 | `marketing.webhook`         | `secret` (`secretKey`)                                                           |
 | `inboundEmail`              | `webhookSecret` (`webhookSecretKey`)                                             |
 | `expo`                      | `accessToken` (`accessTokenKey`)                                                 |
-| `selfMonitoring`            | `heartbeatSecret` (`heartbeatSecretKey`)                                         |
+| `selfMonitoring`            | `heartbeatUrl`, `heartbeatSecret` (`heartbeatUrlKey`, `heartbeatSecretKey`): see [Heartbeat](#heartbeat) |
 | `queueDashboard`            | `secret` (`secretKey`)                                                           |
 | `cronJobs.e2e`              | `registeredUserPassword` (`registeredUserPasswordKey`)                           |
 | `vapid`                     | `privateKey` (`privateKeyKey`): see [Web push notifications](#web-push-notifications) |

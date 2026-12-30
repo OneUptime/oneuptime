@@ -14,7 +14,9 @@
  * namespace alone. `rules`, when given, are a Role's: what they do not
  * allow, in the namespace, is refused too. `contexts` names the contexts
  * --context may name, and `unreachable` is the error of a cluster that does
- * not answer.
+ * not answer. `inPod` runs kubectl as in a pod: with no context, and with the
+ * pod's service account, which it reads only while no flag changes its
+ * configuration.
  *
  * Every call is logged, its first line to <folder>/calls.log, and recorded
  * under <folder>/replay, its arguments' md5 naming its answer, so a kubectl
@@ -837,7 +839,9 @@ const main = () => {
   }
 
   const context = request.flags["--context"];
-  const contexts = cluster.contexts || [cluster.context || "fake-context"];
+  const contexts = cluster.inPod
+    ? []
+    : cluster.contexts || [cluster.context || "fake-context"];
 
   if (context !== undefined && !contexts.includes(context)) {
     return fail(`error: context "${context}" does not exist`);
@@ -845,6 +849,10 @@ const main = () => {
 
   if (verb === "config") {
     if (request.positional[1] === "current-context") {
+      if (cluster.inPod) {
+        return fail("error: current-context is not set");
+      }
+
       stdout += `${cluster.context || "fake-context"}\n`;
       return finish(0);
     }
@@ -859,6 +867,16 @@ const main = () => {
 
   if (cluster.unreachable) {
     return fail(cluster.unreachable);
+  }
+
+  // With a time limit its configuration is no longer the default one, and kubectl asks localhost rather than the pod's cluster (#22198).
+  if (
+    cluster.inPod &&
+    Number.parseInt(request.flags["--request-timeout"], 10)
+  ) {
+    return fail(
+      "The connection to the server localhost:8080 was refused - did you specify the right host or port?",
+    );
   }
 
   if (verb === "auth" && request.positional[1] === "can-i") {

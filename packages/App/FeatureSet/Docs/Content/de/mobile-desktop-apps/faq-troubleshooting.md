@@ -100,6 +100,8 @@ Die App registriert das Telefon bei jedem Start, wenn Sie sich anmelden, und wen
 
 Auch ein Browser kann aufhören, Benachrichtigungen zu bekommen, wenn sein Push-Abonnement abläuft. Das Dashboard erneuert es, wenn es kann; bleibt der Browser markiert, registrieren Sie ihn in diesem Browser mit **Gerät registrieren** neu.
 
+Ein Android-Telefon ohne Googles Push-Dienst bekommt seine Alarme stattdessen über eine Push-App, etwa ntfy. Wird die Push-App entfernt oder beendet sie die Registrierung des Telefons, zeigt das Telefon eine Benachrichtigung, dass Alarme es nicht mehr erreichen und was zu tun ist. Siehe [Telefone ohne Google alarmieren](/docs/self-hosted/push-notifications#push-ohne-internetzugang-mit-unifiedpush).
+
 ## Fehlerbehebung
 
 ### Anmelden
@@ -125,6 +127,7 @@ Passkeys brauchen eine Adresse Ihres OneUptime, die mit `https://` beginnt, und 
 :::details Keine Benachrichtigungen auf dem Telefon
 - Prüfen Sie, dass das Telefon Benachrichtigungen von OneUptime On-Call erlaubt und dass „Nicht stören“ oder ein Fokus sie nicht zurückhält.
 - Prüfen Sie unter **Benutzereinstellungen → Benachrichtigungsmethoden** auf dem Tab **Push-Benachrichtigungen**, dass das Telefon aufgeführt ist, und senden Sie ihm eine **Testbenachrichtigung**.
+- Öffnen Sie auf einem Android-Telefon ohne Googles Push-Dienst die **Settings** der App: Sie sagen, wenn eine Push-App wie ntfy fehlt.
 - Ist es mit **Keine Benachrichtigungen** markiert, öffnen Sie die App, während Sie angemeldet sind: siehe [Wenn sich ein Telefon neu registrieren muss](#wenn-sich-ein-telefon-neu-registrieren-muss).
 - Prüfen Sie Ihre Bereitschaftsregeln unter **Benutzereinstellungen → Wie ich erreichbar bin**: Sie entscheiden, welche Alarme welche Methode erreichen.
 - Prüfen Sie bei einem selbst gehosteten OneUptime, dass der Server sein Push-Relay erreicht: siehe [Push-Benachrichtigungen](/docs/self-hosted/push-notifications#netzwerkzugriff).

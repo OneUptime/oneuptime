@@ -32,6 +32,8 @@ Til en telefon uden Google Play. APK'en bygges fra den samme kode til hver OneUp
 3. Åbn OneUptime On-Call fra dine apps.
 
 En APK opdaterer ikke sig selv: installer den nyeste oven på den en gang imellem. Dit login og dine indstillinger bevares.
+
+En telefon uden Googles push-tjeneste får sine alarmer gennem en push-app, for eksempel [ntfy](https://docs.ntfy.sh/subscribe/phone/): Installer en, åbn den én gang, og åbn så OneUptime On-Call. Det kræver en version nyere end 1.8.0. Se [Nå telefoner uden Google](/docs/self-hosted/push-notifications#air-gapped-push-med-unifiedpush).
 :::
 
 ## Log ind
@@ -151,6 +153,7 @@ Appen kunne ikke nå `https://<your-oneuptime>/api/status`. Tjek adressen, inklu
 :::details Der kommer ingen notifikationer
 - Tjek i Androids indstillinger, at notifikationer er slået til for appen, og at Forstyr ikke er slået fra eller kritiske advarsler slået til.
 - Tjek, at telefonen står under **Push-notifikationer** i **Brugerindstillinger → Notifikationsmetoder**, og send den en **Testnotifikation**.
+- På en telefon uden Googles push-tjeneste skal du åbne appens **Settings**: De siger til, når der mangler en push-app, for eksempel ntfy.
 - Er telefonen markeret som **Modtager ikke notifikationer**, så åbn appen, mens du er logget ind. Den registrerer telefonen igen; se [Når en telefon skal registreres igen](/docs/mobile-desktop-apps/faq-troubleshooting#når-en-telefon-skal-registreres-igen).
 - Tjek dine vagtregler under **Brugerindstillinger → Sådan når man mig**.
 - På et selv-hostet OneUptime skal du tjekke, at din server kan nå sit push-relæ: se [Push-notifikationer](/docs/self-hosted/push-notifications#netværksadgang).

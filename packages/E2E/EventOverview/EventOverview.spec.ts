@@ -20940,8 +20940,11 @@ test.describe("at a glance: who is on it", () => {
               return {
                 text: input.placeholder,
                 width: context.measureText(input.placeholder).width,
+                // Not from clientWidth: Firefox and, from 161, Chromium count an input's without its padding.
                 room:
-                  input.clientWidth -
+                  input.offsetWidth -
+                  parseFloat(style.borderLeftWidth) -
+                  parseFloat(style.borderRightWidth) -
                   parseFloat(style.paddingLeft) -
                   parseFloat(style.paddingRight),
               };

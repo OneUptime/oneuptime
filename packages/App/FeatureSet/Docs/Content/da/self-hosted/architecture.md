@@ -187,11 +187,12 @@ Alt andet forbinder sig kun udad, når du slår det til, og hver har en side, de
 | --- | --- | --- |
 | E-mail (SMTP eller SendGrids API) | Notifikationer og invitationer | [SMTP](/docs/emails/smtp) |
 | Twilio | Sms og telefonopkald | [Twilio-integration](/docs/self-hosted/twilio-integration) |
-| OneUptimes push-relay eller Expo | Mobile push-notifikationer | [Push-notifikationer](/docs/self-hosted/push-notifications) |
+| OneUptimes push-relay, Expo eller push-serveren for en telefon uden Google | Mobile push-notifikationer | [Push-notifikationer](/docs/self-hosted/push-notifications) |
 | Slack og Microsoft Teams | Notifikationer og handlinger i arbejdsområdet | [Slack-integration](/docs/self-hosted/slack-integration) |
 | En LLM-udbyder som OpenAI, Anthropic, Microsoft Foundry eller en model, du selv kører | OneUptime AI | [LLM-udbydere](/docs/ai/llm-provider) |
 | `oneuptime.com` | Aktivering af en Enterprise-licens online | [Enterprise Edition](/docs/self-hosted/enterprise) |
 | Let's Encrypt | Certifikater, som OneUptime selv bestiller: til din installations adresse med `PROVISION_SSL=true` (`ssl.provision` i Helm-chartet) og til statussiders egne domæner | [Statussidecertifikater](/docs/status-pages/branding-and-domains#ssl-certifikater) |
+| Udstederen af et certifikat, på den adresse, certifikatet angiver | At spørge, om den har tilbagekaldt certifikatet for en `https`-adresse, som en af dine monitorer tjekker | [SSL-certifikat-monitor](/docs/monitor/ssl-certificate-monitor) |
 | ClamAV's signaturopdateringer, fra `database.clamav.net` | Malwarescanning af de filer, folk sender, når du slår den ClamAV til, der følger med OneUptime | [Malwarescanning](/docs/forms/sharing-and-security#malwarescanning) |
 | Den heartbeat-URL, du angiver, f.eks. den fra en Indgående anmodning-monitor på OneUptime Cloud | At fortælle nogen uden for OneUptime, når den, dens databaser eller dens workers stopper | [Hold øje med OneUptime udefra](/docs/installation/docker-compose#hold-øje-med-oneuptime-udefra) |
 

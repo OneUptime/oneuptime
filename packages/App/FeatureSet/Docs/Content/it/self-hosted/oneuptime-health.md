@@ -1364,7 +1364,7 @@ OneUptime si controlla dall'interno, quindi non può vedere un suo container che
 
 ### Visto dall'host o dal cluster
 
-Ogni rilevazione riporta ciò che ha trovato il doctor, e la sua soluzione. Esegui il doctor per vederle per intero:
+Ogni rilevazione riporta ciò che ha trovato il doctor, e la sua soluzione. Quando il doctor non ha potuto controllare nulla, la rilevazione è questa, con il motivo e ciò che gli serve. Esegui il doctor per vederle per intero:
 
 :::tabs
 @tab Docker Compose
@@ -1404,6 +1404,8 @@ Guarda le ultime esecuzioni del CronJob, e leggi il log di una di esse:
 kubectl get cronjob,jobs -l app.kubernetes.io/component=doctor
 kubectl logs job/<job>
 ```
+
+Un Job fallito dice perché nel suo log. Mentre OneUptime viene installato o aggiornato, un'esecuzione che non lo trova ancora pronto termina senza errore, e la successiva controlla di nuovo. Kubernetes elimina un Job fallito un giorno dopo la sua fine.
 
 Per fermarlo, imposta `doctor.schedule.enabled` a `false` nei tuoi valori Helm ed esegui `helm upgrade`. Integrità di OneUptime smette di attendere i suoi rapporti 7 giorni dopo l'ultimo.
 :::

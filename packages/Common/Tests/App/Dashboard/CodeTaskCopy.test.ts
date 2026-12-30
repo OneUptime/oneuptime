@@ -43,7 +43,7 @@ import {
   QUEUED_LABEL,
   getRecipeLabel,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Code/CodeTaskCopy";
-import { CodeRepositorySetting } from "../../../../App/FeatureSet/Dashboard/src/Components/Code/CodeRepositorySettingsCopy";
+import { CodeRepositorySetting } from "../../../Types/CodeRepository/CodeRepositorySetting";
 import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
 import RouteMap from "../../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
 

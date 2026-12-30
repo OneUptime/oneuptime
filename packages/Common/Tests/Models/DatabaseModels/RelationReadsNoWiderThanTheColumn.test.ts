@@ -526,14 +526,8 @@ const WIDER_ON_PURPOSE: Array<WiderOnPurpose> = [
         "name",
         "order",
       ],
-      MonitorStatus: [
-        "color",
-        "isArchived",
-        "isOfflineState",
-        "isOperationalState",
-        "name",
-        "priority",
-      ],
+      // Its name, color and place every member reads on the status itself (#22213).
+      MonitorStatus: ["isOfflineState", "isOperationalState"],
       NetworkDeviceRole: [
         "isCoreLayer",
         "isSnmpWalkable",

@@ -187,11 +187,12 @@ Al het andere maakt alleen verbinding naar buiten als u het inschakelt, en voor 
 | --- | --- | --- |
 | E-mail (SMTP, of de API van SendGrid) | Meldingen en uitnodigingen | [SMTP](/docs/emails/smtp) |
 | Twilio | Sms en telefoongesprekken | [Twilio-integratie](/docs/self-hosted/twilio-integration) |
-| De push-relay van OneUptime, of Expo | Mobiele pushmeldingen | [Pushmeldingen](/docs/self-hosted/push-notifications) |
+| De push-relay van OneUptime, Expo of de pushserver van een telefoon zonder Google | Mobiele pushmeldingen | [Pushmeldingen](/docs/self-hosted/push-notifications) |
 | Slack en Microsoft Teams | Meldingen en acties in de werkruimte | [Slack-integratie](/docs/self-hosted/slack-integration) |
 | Een LLM-provider, zoals OpenAI, Anthropic, Microsoft Foundry of een model dat u zelf draait | OneUptime AI | [LLM-providers](/docs/ai/llm-provider) |
 | `oneuptime.com` | Een Enterprise-licentie online activeren | [Enterprise Edition](/docs/self-hosted/enterprise) |
 | Let's Encrypt | Certificaten die OneUptime zelf aanvraagt: voor het adres van uw installatie met `PROVISION_SSL=true` (`ssl.provision` in de Helm-chart), en voor eigen domeinen van statuspagina's | [Certificaten van statuspagina's](/docs/status-pages/branding-and-domains#ssl-certificaten) |
+| De uitgever van een certificaat, op het adres dat het certificaat noemt | Vragen of die het certificaat heeft ingetrokken van een `https`-adres dat een van uw monitors controleert | [SSL-certificaat-monitor](/docs/monitor/ssl-certificate-monitor) |
 | Updates van ClamAV-handtekeningen, van `database.clamav.net` | Malwarescans van de bestanden die mensen sturen, zodra u de ClamAV inschakelt die bij OneUptime hoort | [Malwarescan](/docs/forms/sharing-and-security#malwarescan) |
 | De heartbeat-URL die u instelt, zoals die van een monitor voor inkomende verzoeken op OneUptime Cloud | Iemand buiten OneUptime laten weten wanneer OneUptime, de databases of de workers stoppen | [OneUptime van buitenaf bewaken](/docs/installation/docker-compose#oneuptime-van-buitenaf-bewaken) |
 

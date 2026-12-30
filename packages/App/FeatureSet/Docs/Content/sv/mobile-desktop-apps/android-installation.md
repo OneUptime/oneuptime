@@ -32,6 +32,8 @@ För en telefon utan Google Play. APK-filen byggs från samma kod för varje One
 3. Öppna OneUptime On-Call bland dina appar.
 
 En APK uppdaterar sig inte själv: installera den senaste ovanpå då och då. Din inloggning och dina inställningar finns kvar.
+
+En telefon utan Googles push-tjänst får sina larm via en push-app, till exempel [ntfy](https://docs.ntfy.sh/subscribe/phone/): installera en, öppna den en gång och öppna sedan OneUptime On-Call. Det kräver en version som är nyare än 1.8.0. Se [Larma telefoner utan Google](/docs/self-hosted/push-notifications#air-gapped-push-med-unifiedpush).
 :::
 
 ## Logga in
@@ -151,6 +153,7 @@ Appen nådde inte `https://<your-oneuptime>/api/status`. Kontrollera adressen, i
 :::details Inga aviseringar kommer fram
 - Kontrollera i Androids inställningar att aviseringar är på för appen, och att Stör ej är av eller kritiska larm på.
 - Kontrollera att telefonen står under **Push-aviseringar** i **Användarinställningar → Aviseringsmetoder**, och skicka en **Testavisering** till den.
+- Öppna appens **Settings** på en telefon utan Googles push-tjänst: där står det när en push-app, till exempel ntfy, saknas.
 - Är telefonen markerad som **Tar inte emot aviseringar**, öppnar du appen medan du är inloggad. Den registrerar telefonen igen; se [När en telefon måste registreras igen](/docs/mobile-desktop-apps/faq-troubleshooting#när-en-telefon-måste-registreras-igen).
 - Kontrollera dina jourregler under **Användarinställningar → Så når man mig**.
 - På ett OneUptime i egen drift kontrollerar du att servern når sitt push-relä: se [Push-aviseringar](/docs/self-hosted/push-notifications#nätverksåtkomst).

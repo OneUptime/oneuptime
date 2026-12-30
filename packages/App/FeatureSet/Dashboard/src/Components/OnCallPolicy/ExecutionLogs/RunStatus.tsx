@@ -1,5 +1,6 @@
 import Select from "Common/Types/BaseDatabase/Select";
 import { Blue, Green, Red, Yellow } from "Common/Types/BrandColors";
+import Color from "Common/Types/Color";
 import {
   ON_CALL_ACKNOWLEDGEMENT_TIMEOUT_MAX_PAGES_AGAIN,
   isOnCallPageAgainRun,
@@ -141,8 +142,35 @@ export const DIRECT_PAGE_PAGED_NOBODY_TOOLTIP: string = translationKey(
 );
 
 /*
- * A run's status, as a pill: green when it completed, amber while it pages
- * or when it paged nobody, blue while it waits, red when it failed.
+ * A run's status, as a pill. Where its column is narrow, its words go on to a
+ * second line and are never cut: "Execution Co..." could be a run that paged
+ * its people or one that reached nobody (#22174).
+ */
+type GetPillFunction = (data: {
+  status: OnCallDutyPolicyStatus;
+  color: Color;
+  tooltip?: string | undefined;
+}) => ReactElement;
+
+const getPill: GetPillFunction = (data: {
+  status: OnCallDutyPolicyStatus;
+  color: Color;
+  tooltip?: string | undefined;
+}): ReactElement => {
+  return (
+    <Pill
+      color={data.color}
+      text={ON_CALL_POLICY_RUN_STATUS_LABELS[data.status]}
+      tooltip={data.tooltip}
+      isWrapping={true}
+      isKeepingWordsWhole={true}
+    />
+  );
+};
+
+/*
+ * Green when it completed, amber while it pages or when it paged nobody, blue
+ * while it waits, red when it failed.
  */
 type GetStatusPillFunction = (
   item: OnCallDutyPolicyExecutionLog,
@@ -154,14 +182,7 @@ const getStatusPill: GetStatusPillFunction = (
   lineClassName: string,
 ): ReactElement => {
   if (item["status"] === OnCallDutyPolicyStatus.Completed) {
-    return (
-      <Pill
-        color={Green}
-        text={
-          ON_CALL_POLICY_RUN_STATUS_LABELS[OnCallDutyPolicyStatus.Completed]
-        }
-      />
-    );
+    return getPill({ status: OnCallDutyPolicyStatus.Completed, color: Green });
   } else if (
     item["status"] === OnCallDutyPolicyStatus.CompletedWithNoNotifications
   ) {
@@ -170,21 +191,13 @@ const getStatusPill: GetStatusPillFunction = (
      * it in the same green as a successful page is how a policy that
      * silently notified no one goes unnoticed for weeks.
      */
-    return (
-      <Pill
-        color={Yellow}
-        text={
-          ON_CALL_POLICY_RUN_STATUS_LABELS[
-            OnCallDutyPolicyStatus.CompletedWithNoNotifications
-          ]
-        }
-        tooltip={
-          isOnCallDirectPage(item)
-            ? DIRECT_PAGE_PAGED_NOBODY_TOOLTIP
-            : POLICY_PAGED_NOBODY_TOOLTIP
-        }
-      />
-    );
+    return getPill({
+      status: OnCallDutyPolicyStatus.CompletedWithNoNotifications,
+      color: Yellow,
+      tooltip: isOnCallDirectPage(item)
+        ? DIRECT_PAGE_PAGED_NOBODY_TOOLTIP
+        : POLICY_PAGED_NOBODY_TOOLTIP,
+    });
   } else if (item["status"] === OnCallDutyPolicyStatus.Waiting) {
     /*
      * Paging nobody yet, on purpose: an on-call rule held it until
@@ -195,12 +208,7 @@ const getStatusPill: GetStatusPillFunction = (
      */
     return (
       <div>
-        <Pill
-          color={Blue}
-          text={
-            ON_CALL_POLICY_RUN_STATUS_LABELS[OnCallDutyPolicyStatus.Waiting]
-          }
-        />
+        {getPill({ status: OnCallDutyPolicyStatus.Waiting, color: Blue })}
         {item.statusMessage ? (
           <WaitingRunLine
             run={item}
@@ -212,39 +220,15 @@ const getStatusPill: GetStatusPillFunction = (
         )}
       </div>
     );
-  } else if (item["status"] === OnCallDutyPolicyStatus.Started) {
-    return (
-      <Pill
-        color={Yellow}
-        text={ON_CALL_POLICY_RUN_STATUS_LABELS[OnCallDutyPolicyStatus.Started]}
-      />
-    );
-  } else if (item["status"] === OnCallDutyPolicyStatus.Scheduled) {
-    return (
-      <Pill
-        color={Yellow}
-        text={
-          ON_CALL_POLICY_RUN_STATUS_LABELS[OnCallDutyPolicyStatus.Scheduled]
-        }
-      />
-    );
-  } else if (item["status"] === OnCallDutyPolicyStatus.Executing) {
-    return (
-      <Pill
-        color={Yellow}
-        text={
-          ON_CALL_POLICY_RUN_STATUS_LABELS[OnCallDutyPolicyStatus.Executing]
-        }
-      />
-    );
+  } else if (
+    item["status"] === OnCallDutyPolicyStatus.Started ||
+    item["status"] === OnCallDutyPolicyStatus.Scheduled ||
+    item["status"] === OnCallDutyPolicyStatus.Executing
+  ) {
+    return getPill({ status: item["status"], color: Yellow });
   }
 
-  return (
-    <Pill
-      color={Red}
-      text={ON_CALL_POLICY_RUN_STATUS_LABELS[OnCallDutyPolicyStatus.Error]}
-    />
-  );
+  return getPill({ status: OnCallDutyPolicyStatus.Error, color: Red });
 };
 
 interface RunNote {
@@ -384,7 +368,7 @@ const RunStatus: FunctionComponent<ComponentProps> = (
   const notes: Array<RunNote> = getRunNotes(translator, props.run, isRunPage);
   const showsHowItEnded: boolean = isRunPage && saysHowItEnded(props.run);
 
-  // On its own, the pill keeps to its cell's width and cuts its text short.
+  // Nothing to say under it: the pill alone.
   if (notes.length === 0 && !showsHowItEnded) {
     return pill;
   }

@@ -100,6 +100,8 @@ La aplicación registra el teléfono cada vez que se inicia, cuando inicia sesi�
 
 Un navegador también puede dejar de recibir notificaciones, cuando caduca su suscripción push. El panel la renueva cuando puede; si el navegador sigue marcado, vuelva a registrarlo con **Registrar dispositivo** en ese navegador.
 
+Un teléfono Android sin el servicio push de Google recibe sus avisos a través de una aplicación de push, como ntfy. Si la aplicación de push se elimina o termina el registro del teléfono, el teléfono muestra una notificación que dice que los avisos ya no le llegan y qué hacer. Consulte [Avisa a teléfonos sin Google](/docs/self-hosted/push-notifications#push-en-redes-aisladas-con-unifiedpush).
+
 ## Solución de problemas
 
 ### Inicio de sesión
@@ -125,6 +127,7 @@ Las claves de acceso necesitan que la dirección de su OneUptime empiece por `ht
 :::details No hay notificaciones en el teléfono
 - Compruebe que el teléfono permite las notificaciones de OneUptime On-Call, y que No molestar o un modo de concentración no las retiene.
 - En **Ajustes de usuario → Métodos de notificación**, pestaña **Notificaciones push**, compruebe que el teléfono aparece, y envíele una **Notificación de prueba**.
+- En un teléfono Android sin el servicio push de Google, abra **Settings** en la aplicación: le dice si falta una aplicación de push, como ntfy.
 - Si está marcado como **No recibe notificaciones**, abra la aplicación con la sesión iniciada: consulte [Cuando un teléfono tiene que volver a registrarse](#cuando-un-teléfono-tiene-que-volver-a-registrarse).
 - Compruebe sus reglas de guardia en **Ajustes de usuario → Cómo contactarme**: deciden qué avisos llegan a qué método.
 - En un OneUptime autoalojado, compruebe que el servidor llega a su relé push: consulte [Notificaciones push](/docs/self-hosted/push-notifications#acceso-de-red).

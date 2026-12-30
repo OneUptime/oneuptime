@@ -18,7 +18,7 @@ import {
   JOIN_WITHOUT_INVITATION_COPY,
   useJoinsWithoutInvitation,
 } from "../../../UI/Components/InvitationLink/JoinWithoutInvitation";
-import { INVITATION_LINK_COPY } from "../../../UI/Components/InvitationLink/InvitationLinkModal";
+import { INVITATION_LINK_COPY } from "../../../UI/Components/InvitationLink/InvitationLinkCopy";
 import GlobalConfigUtil from "../../../UI/Utils/GlobalConfig";
 import API from "../../../Utils/API";
 

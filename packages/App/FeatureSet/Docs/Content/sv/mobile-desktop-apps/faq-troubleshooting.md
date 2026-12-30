@@ -100,6 +100,8 @@ Appen registrerar telefonen varje gång den startar, när du loggar in och när 
 
 En webbläsare kan också sluta få aviseringar när dess push-prenumeration löper ut. Instrumentpanelen förnyar den när den kan; förblir webbläsaren markerad registrerar du den igen med **Registrera enhet** i den webbläsaren.
 
+En Android-telefon utan Googles push-tjänst får i stället sina larm via en push-app, till exempel ntfy. Tas push-appen bort, eller avslutar den telefonens registrering, visar telefonen en avisering om att larm inte längre når den och vad som ska göras. Se [Larma telefoner utan Google](/docs/self-hosted/push-notifications#air-gapped-push-med-unifiedpush).
+
 ## Felsökning
 
 ### Inloggning
@@ -125,6 +127,7 @@ Passnycklar kräver att adressen till ditt OneUptime börjar med `https://`, och
 :::details Inga aviseringar på telefonen
 - Kontrollera att telefonen tillåter aviseringar från OneUptime On-Call, och att Stör ej eller ett Fokus inte håller tillbaka dem.
 - Kontrollera under **Användarinställningar → Aviseringsmetoder**, på fliken **Push-aviseringar**, att telefonen finns i listan, och skicka en **Testavisering** till den.
+- Öppna appens **Settings** på en Android-telefon utan Googles push-tjänst: där står det när en push-app, till exempel ntfy, saknas.
 - Är den markerad som **Tar inte emot aviseringar**, öppnar du appen medan du är inloggad: se [När en telefon måste registreras igen](#när-en-telefon-måste-registreras-igen).
 - Kontrollera dina jourregler under **Användarinställningar → Så når man mig**: de avgör vilka larm som når vilken metod.
 - På ett OneUptime i egen drift kontrollerar du att servern når sitt push-relä: se [Push-aviseringar](/docs/self-hosted/push-notifications#nätverksåtkomst).

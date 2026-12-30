@@ -19,6 +19,7 @@ mod network_controllers;
 mod network_devices;
 mod network_rules;
 mod openstack;
+mod probe_choice;
 mod probe_work;
 mod security_case_ai;
 mod storage_arrays;

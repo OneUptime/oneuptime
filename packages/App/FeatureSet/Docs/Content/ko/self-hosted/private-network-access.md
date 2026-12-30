@@ -61,6 +61,7 @@ Ping, Port, SSL 인증서, DNS, DNSSEC, SNMP / 네트워크 장치, SQL 쿼리, 
 - 워크플로 **Custom JavaScript** 구성 요소가 보내는 HTTP 요청
 - 프로젝트 웹후크 알림(인시던트, 알림, 모니터, 온콜, 예정된 유지 관리, 상태 페이지 이벤트)
 - 온콜 **사용자 웹후크**
+- [UnifiedPush](/docs/self-hosted/push-notifications#unifiedpush를-사용한-에어갭-푸시)로 호출을 받는 휴대폰의 푸시 서버
 - 팀이 대시보드에서, API 키로 또는 워크플로로 추가하는 상태 페이지 웹후크 구독자
 - 양식 **제출 시** 페이지의 웹후크
 

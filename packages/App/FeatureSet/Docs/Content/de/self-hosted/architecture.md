@@ -187,11 +187,12 @@ Alles andere baut nur dann Verbindungen nach außen auf, wenn Sie es einschalten
 | --- | --- | --- |
 | E-Mail (SMTP oder die API von SendGrid) | Benachrichtigungen und Einladungen | [SMTP](/docs/emails/smtp) |
 | Twilio | SMS und Telefonanrufe | [Twilio-Integration](/docs/self-hosted/twilio-integration) |
-| Das Push-Relay von OneUptime oder Expo | Mobile Push-Benachrichtigungen | [Push-Benachrichtigungen](/docs/self-hosted/push-notifications) |
+| Das Push-Relay von OneUptime, Expo oder der Push-Server eines Telefons ohne Google | Mobile Push-Benachrichtigungen | [Push-Benachrichtigungen](/docs/self-hosted/push-notifications) |
 | Slack und Microsoft Teams | Benachrichtigungen und Aktionen im Workspace | [Slack-Integration](/docs/self-hosted/slack-integration) |
 | Ein LLM-Anbieter, etwa OpenAI, Anthropic, Microsoft Foundry oder ein Modell, das Sie selbst betreiben | OneUptime AI | [LLM-Anbieter](/docs/ai/llm-provider) |
 | `oneuptime.com` | Eine Enterprise-Lizenz online aktivieren | [Enterprise Edition](/docs/self-hosted/enterprise) |
 | Let's Encrypt | Zertifikate, die OneUptime selbst bestellt: für die Adresse Ihrer Installation mit `PROVISION_SSL=true` (`ssl.provision` im Helm-Chart) und für eigene Domains von Statusseiten | [Zertifikate für Statusseiten](/docs/status-pages/branding-and-domains#ssl-zertifikate) |
+| Die ausstellende Stelle eines Zertifikats, unter der Adresse, die das Zertifikat nennt | Fragen, ob sie das Zertifikat einer `https`-Adresse widerrufen hat, die einer Ihrer Monitore prüft | [SSL-Zertifikat-Überwachung](/docs/monitor/ssl-certificate-monitor) |
 | Signatur-Updates von ClamAV, von `database.clamav.net` | Malware-Prüfung der Dateien, die Personen senden, sobald Sie das mit OneUptime gelieferte ClamAV einschalten | [Malware-Prüfung](/docs/forms/sharing-and-security#malware-prüfung) |
 | Die Heartbeat-URL, die Sie festlegen, etwa die eines Monitors vom Typ Eingehende Anfrage auf OneUptime Cloud | Jemandem außerhalb von OneUptime Bescheid geben, wenn OneUptime, seine Datenbanken oder seine Worker stoppen | [OneUptime von außen überwachen](/docs/installation/docker-compose#oneuptime-von-außen-überwachen) |
 

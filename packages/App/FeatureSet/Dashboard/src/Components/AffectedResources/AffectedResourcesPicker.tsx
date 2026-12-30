@@ -2678,7 +2678,7 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
                                   onClick={() => {
                                     addItem(item);
                                   }}
-                                  className={`flex w-full items-center gap-2 px-3 py-2 text-start ${
+                                  className={`flex w-full items-center gap-2 px-3 py-2 text-start focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 ${
                                     isHighlighted
                                       ? "bg-indigo-600 text-white"
                                       : "text-gray-700 hover:bg-indigo-50"
@@ -2971,7 +2971,7 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
                             onClick={(): void => {
                               toggleLabelId(labelId);
                             }}
-                            className={`flex flex-1 items-center gap-2 rounded px-1 py-1 text-start ${
+                            className={`flex flex-1 items-center gap-2 rounded px-1 py-1 text-start focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 ${
                               isHighlighted
                                 ? "text-gray-900"
                                 : "text-gray-700 hover:bg-indigo-100/50"

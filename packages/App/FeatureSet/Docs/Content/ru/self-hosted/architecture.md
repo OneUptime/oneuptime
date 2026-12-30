@@ -187,11 +187,12 @@ OneUptime выполняет в этих очередях около 240 зап�
 | --- | --- | --- |
 | Почта (SMTP или API SendGrid) | Уведомления и приглашения | [SMTP](/docs/emails/smtp) |
 | Twilio | SMS и телефонные звонки | [Интеграция с Twilio](/docs/self-hosted/twilio-integration) |
-| Push-ретранслятор OneUptime или Expo | Мобильные push-уведомления | [Push-уведомления](/docs/self-hosted/push-notifications) |
+| Push-ретранслятор OneUptime, Expo или push-сервер телефона без Google | Мобильные push-уведомления | [Push-уведомления](/docs/self-hosted/push-notifications) |
 | Slack и Microsoft Teams | Уведомления и действия в рабочем пространстве | [Интеграция со Slack](/docs/self-hosted/slack-integration) |
 | Поставщик LLM, например OpenAI, Anthropic, Microsoft Foundry или модель, которую вы запускаете сами | OneUptime AI | [Поставщики LLM](/docs/ai/llm-provider) |
 | `oneuptime.com` | Онлайн-активация лицензии Enterprise | [Редакция Enterprise](/docs/self-hosted/enterprise) |
 | Let's Encrypt | Сертификаты, которые OneUptime заказывает сам: для адреса вашей установки при `PROVISION_SSL=true` (`ssl.provision` в чарте Helm) и для собственных доменов страниц статуса | [Сертификаты страниц статуса](/docs/status-pages/branding-and-domains#ssl-сертификаты) |
+| Издатель сертификата, по адресу, указанному в сертификате | Узнать, не отозвал ли он сертификат адреса `https`, который проверяет один из ваших мониторов | [Мониторинг SSL-сертификатов](/docs/monitor/ssl-certificate-monitor) |
 | Обновления сигнатур ClamAV с `database.clamav.net` | Проверка присланных файлов на вредоносные программы, когда вы включите ClamAV, поставляемый с OneUptime | [Проверка на вредоносные программы](/docs/forms/sharing-and-security#проверка-на-вредоносные-программы) |
 | Заданный вами URL сигнала доступности, например URL монитора входящих запросов в OneUptime Cloud | Сообщить кому-то вне OneUptime, когда останавливаются он сам, его базы данных или его воркеры | [Наблюдение за OneUptime извне](/docs/installation/docker-compose#наблюдение-за-oneuptime-извне) |
 

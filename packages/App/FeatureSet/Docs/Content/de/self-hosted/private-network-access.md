@@ -61,6 +61,7 @@ Diese Ziele sind abgedeckt, weil das Ziel eine URL ist, die ein authentifizierte
 - HTTP-Anfragen der Workflow-Komponente **Custom JavaScript**
 - Projekt-Webhook-Benachrichtigungen (Incidents, Warnungen, Monitore, Bereitschaft, geplante Wartung, Statusseiten-Ereignisse)
 - **Benutzer-Webhooks** der Bereitschaft
+- Push-Server von Telefonen, die ihre Alarme über [UnifiedPush](/docs/self-hosted/push-notifications#push-ohne-internetzugang-mit-unifiedpush) bekommen
 - Webhook-Abonnenten von Statusseiten, die Ihr Team im Dashboard, mit einem API-Schlüssel oder per Workflow hinzufügt
 - Webhooks der Seite **Beim Absenden** eines Formulars
 

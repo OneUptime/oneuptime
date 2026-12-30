@@ -100,6 +100,8 @@ L'app registra il telefono a ogni avvio, quando accedi, e quando ci torni, al ma
 
 Anche un browser può smettere di ricevere notifiche, quando la sua sottoscrizione push scade. La dashboard la rinnova quando può; se il browser resta segnato, registralo di nuovo con **Registra dispositivo** in quel browser.
 
+Un telefono Android senza il servizio push di Google riceve invece i suoi avvisi tramite un'app di push, come ntfy. Se l'app di push viene rimossa o termina la registrazione del telefono, il telefono mostra una notifica che dice che gli avvisi non lo raggiungono più e cosa fare. Vedi [Avvisa i telefoni senza Google](/docs/self-hosted/push-notifications#push-nelle-reti-isolate-con-unifiedpush).
+
 ## Risoluzione dei problemi
 
 ### Accesso
@@ -125,6 +127,7 @@ Le passkey richiedono che l'indirizzo del tuo OneUptime inizi con `https://`, e 
 :::details Nessuna notifica sul telefono
 - Controlla che il telefono consenta le notifiche di OneUptime On-Call, e che Non disturbare o una modalità Full immersion non le trattengano.
 - In **Impostazioni utente → Metodi di notifica**, scheda **Notifiche push**, controlla che il telefono sia elencato, e inviagli una **Notifica di test**.
+- Su un telefono Android senza il servizio push di Google, apri **Settings** nell'app: dice se manca un'app di push, come ntfy.
 - Se è segnato **Non riceve notifiche**, apri l'app da connesso: vedi [Quando un telefono deve registrarsi di nuovo](#quando-un-telefono-deve-registrarsi-di-nuovo).
 - Controlla le tue regole di reperibilità in **Impostazioni utente → Come contattarmi**: decidono quali avvisi raggiungono quale metodo.
 - Su un OneUptime self-hosted, controlla che il server raggiunga il suo relay push: vedi [Notifiche push](/docs/self-hosted/push-notifications#accesso-di-rete).

@@ -39,7 +39,10 @@ import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
  *   - The chips survive a reload, and clearing them lists every schedule.
  *   - A chip opened with the keyboard is left with it: Escape closes it with
  *     the focus back on it and keeps what was picked, and Tab goes through it
- *     and on to the next chip (#22133).
+ *     and on to the next chip (#22133), the choice it is on ringed as the
+ *     product rings what has the focus.
+ *   - Cleared with the keyboard, the chips keep the focus, on a phone's
+ *     folded row too: nobody starts again at the top of the page (#22174).
  *   - At a 390px phone's width, the chips and their list fit the screen and
  *     still filter; in German and in dark mode they read. The header's
  *     buttons keep their words on one line once a chip brings Saved Views.
@@ -241,6 +244,11 @@ function chip(page: Page, label: string): Locator {
   });
 }
 
+// The ✕ on a chip that is set.
+function clearOf(page: Page, label: string): Locator {
+  return bar(page).getByRole("button", { name: `Clear ${label} filter` });
+}
+
 // The Owner chip's popover, opened.
 async function openChip(page: Page, label: string): Promise<Locator> {
   const button: Locator = chip(page, label);
@@ -292,6 +300,16 @@ async function setOperator(
     popover.getByRole("combobox"),
     OPERATOR_WORDS[operator]!,
   );
+}
+
+/*
+ * What the keyboard is on wears the product's ring, and not the browser's own
+ * outline over it, black here and white in the dark: that one is clear.
+ */
+async function expectRinged(locator: Locator): Promise<void> {
+  await expect(locator).toHaveCSS("outline-color", "rgba(0, 0, 0, 0)");
+  // indigo-500
+  await expect(locator).toHaveCSS("box-shadow", /rgb\(99, 102, 241\)/);
 }
 
 // Close a chip's popover by clicking away from it.
@@ -1098,6 +1116,7 @@ test.describe("On-Call Schedules, filtered by its owners", () => {
     for (let choice: number = 0; choice < OWNER_CHOICES; choice++) {
       await page.keyboard.press("Tab");
       await expect(offered(popover).nth(choice)).toBeFocused();
+      await expectRinged(offered(popover).nth(choice));
     }
 
     await page.keyboard.press("Tab");
@@ -1118,6 +1137,7 @@ test.describe("On-Call Schedules, filtered by its owners", () => {
     // Its own Clear goes once pressed, and the keyboard stays in the popover.
     await page.keyboard.press("Tab");
     await expect(popover.getByRole("button", { name: "Clear" })).toBeFocused();
+    await expectRinged(popover.getByRole("button", { name: "Clear" }));
     await page.keyboard.press("Enter");
     await expect(search).toBeFocused();
     await expect(owner).toHaveText("Owner");
@@ -1130,6 +1150,84 @@ test.describe("On-Call Schedules, filtered by its owners", () => {
     await expect(owner).toBeFocused();
     await expect(owner).toContainText("Payments");
     await expectListed(page, ["Payments Primary"]);
+  });
+
+  /*
+   * The button that clears a filter goes with it, and took the focus along:
+   * the next Tab was past the filters, or at the top of the page (#22174).
+   */
+  test("cleared with the keyboard, a filter keeps the focus, and Clear all leaves it on the first one", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openPage(page);
+
+    const owner: Locator = chip(page, "Owner");
+    const clearAll: Locator = bar(page).getByRole("button", {
+      name: "Clear all",
+    });
+
+    await pick(page, "Owner", "Payments");
+    await closePopover(page);
+    await expectListed(page, ["Payments Primary"]);
+
+    // Its own ✕ is the next stop after it.
+    await owner.focus();
+    await page.keyboard.press("Tab");
+    await expect(clearOf(page, "Owner")).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(owner).toHaveText("Owner");
+    await expect(owner).toBeFocused();
+    await expectListed(page, SCHEDULES);
+
+    await pick(page, "Owner", "Payments");
+    await closePopover(page);
+    await clearAll.focus();
+    await page.keyboard.press("Space");
+    await expect(clearAll).toHaveCount(0);
+    await expect(owner).toBeFocused();
+    await expectListed(page, SCHEDULES);
+
+    await page.keyboard.press("Tab");
+    await expect(chip(page, "Labels")).toBeFocused();
+  });
+
+  test("on a phone, where a cleared chip folds away, the focus is on Filter", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openPage(page, { width: 390 });
+
+    const filter: Locator = page.getByTestId("facet-filter-bar-toggle");
+    const owner: Locator = chip(page, "Owner");
+
+    // The chips folded away again, but for the one that is set.
+    const pickAndFold: () => Promise<void> = async (): Promise<void> => {
+      await pick(page, "Owner", "Payments");
+      await closePopover(page);
+      await filter.click();
+      await expect(chip(page, "Labels")).toBeHidden();
+      await expect(owner).toBeVisible();
+    };
+
+    await pickAndFold();
+    await owner.focus();
+    await page.keyboard.press("Tab");
+    await expect(clearOf(page, "Owner")).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(owner).toBeHidden();
+    await expect(filter).toBeFocused();
+    await expectListed(page, SCHEDULES);
+
+    await filter.click();
+    await pickAndFold();
+    await bar(page).getByRole("button", { name: "Clear all" }).focus();
+    await page.keyboard.press("Space");
+    await expect(owner).toBeHidden();
+    await expect(filter).toBeFocused();
+    await expectListed(page, SCHEDULES);
   });
 
   test("when the people and teams cannot be read, the chip says so, and Try again reads them", async ({

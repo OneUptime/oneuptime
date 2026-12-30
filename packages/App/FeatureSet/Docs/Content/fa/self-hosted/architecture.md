@@ -187,11 +187,12 @@ OneUptime حدود ۲۴۰ کار زمان‌بندی‌شده را روی این
 | --- | --- | --- |
 | ایمیل (SMTP، یا API سرویس SendGrid) | اعلان‌ها و دعوت‌نامه‌ها | [SMTP](/docs/emails/smtp) |
 | Twilio | پیامک و تماس تلفنی | [یکپارچه‌سازی Twilio](/docs/self-hosted/twilio-integration) |
-| رلهٔ پوش OneUptime، یا Expo | اعلان‌های پوش موبایل | [اعلان‌های پوش](/docs/self-hosted/push-notifications) |
+| رلهٔ پوش OneUptime، Expo یا سرور پوش گوشی بدون Google | اعلان‌های پوش موبایل | [اعلان‌های پوش](/docs/self-hosted/push-notifications) |
 | Slack و Microsoft Teams | اعلان‌ها و کنش‌های فضای کاری | [یکپارچه‌سازی Slack](/docs/self-hosted/slack-integration) |
 | یک ارائه‌دهندهٔ LLM، مانند OpenAI، Anthropic، Microsoft Foundry یا مدلی که خودتان اجرا می‌کنید | OneUptime AI | [ارائه‌دهندگان LLM](/docs/ai/llm-provider) |
 | `oneuptime.com` | فعال‌سازی آنلاین پروانهٔ Enterprise | [نسخه سازمانی](/docs/self-hosted/enterprise) |
 | Let's Encrypt | گواهی‌هایی که OneUptime خودش سفارش می‌دهد: برای نشانی نصب شما با `PROVISION_SSL=true` (`ssl.provision` در چارت Helm)، و برای دامنه‌های اختصاصی صفحه‌های وضعیت | [گواهی‌های صفحه وضعیت](/docs/status-pages/branding-and-domains#گواهیهای-ssl) |
+| صادرکنندهٔ یک گواهی، در نشانی‌ای که گواهی نام می‌برد | پرسیدن اینکه آیا گواهی یک نشانی `https` را که یکی از مانیتورهای شما بررسی می‌کند لغو کرده است | [مانیتور گواهی SSL](/docs/monitor/ssl-certificate-monitor) |
 | به‌روزرسانی امضاهای ClamAV، از `database.clamav.net` | بررسی بدافزار فایل‌هایی که افراد می‌فرستند، وقتی ClamAV همراه OneUptime را روشن کنید | [بررسی بدافزار](/docs/forms/sharing-and-security#بررسی-بدافزار) |
 | نشانی ضربانی که تنظیم می‌کنید، مانند نشانی یک مانیتور درخواست ورودی در OneUptime Cloud | خبر دادن به کسی بیرون از OneUptime وقتی خودش، پایگاه‌های داده‌اش یا کارگرهایش متوقف می‌شوند | [زیر نظر گرفتن OneUptime از بیرون](/docs/installation/docker-compose#oneuptime-را-از-بیرون-پایش-کنید) |
 

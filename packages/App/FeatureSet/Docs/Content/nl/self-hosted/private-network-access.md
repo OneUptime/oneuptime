@@ -61,6 +61,7 @@ Deze bestemmingen vallen eronder, omdat het doel een URL is die een geauthentice
 - HTTP-verzoeken van de workflowcomponent **Custom JavaScript**
 - Webhookmeldingen van projecten (incidenten, waarschuwingen, monitors, dienst, gepland onderhoud, gebeurtenissen van statuspagina's)
 - **Gebruikerswebhooks** voor de dienst
+- Pushservers van telefoons die hun oproepen via [UnifiedPush](/docs/self-hosted/push-notifications#push-zonder-internettoegang-met-unifiedpush) krijgen
 - Webhook-abonnees van statuspagina's die uw team toevoegt, vanuit het dashboard, met een API-sleutel of door een workflow
 - Webhooks op de pagina **Bij verzenden** van een formulier
 

@@ -874,17 +874,15 @@ function getSpelledLocale(locale, plan, parent = "") {
 const EMPTY_MODULE = "module.exports = {};\n";
 
 /**
- * Matches each of `paths`, and everything under one that is a directory: an
- * onLoad filter, so esbuild asks the plugin about no other file.
- * @param {Array<string>} paths - Absolute paths
- * @returns {RegExp}
+ * Whether a file is one of `places`, or in one that is a directory.
+ * @param {string} file - An absolute path
+ * @param {Array<string>} places - Absolute paths
+ * @returns {boolean}
  */
-function getPathsFilter(paths) {
-  const escaped = paths.map((file) => {
-    return file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function isIn(file, places) {
+  return places.some((place) => {
+    return file === place || file.startsWith(place + path.sep);
   });
-
-  return new RegExp(`^(?:${escaped.join("|")})(?:$|[/\\\\])`);
 }
 
 // Each plugin made with the areas option, to its handle (getLocaleAreasHandle).
@@ -1260,14 +1258,11 @@ function createRuntimeLocalesPlugin(options) {
           return fs.realpathSync(file);
         });
 
-        build.onLoad(
-          { filter: getPathsFilter(except), namespace: "file" },
-          () => {
-            return shipping.mode === "analysis"
-              ? { contents: EMPTY_MODULE, loader: "js" }
-              : undefined;
-          },
-        );
+        build.onLoad({ filter: /./, namespace: "file" }, (args) => {
+          return shipping.mode === "analysis" && isIn(args.path, except)
+            ? { contents: EMPTY_MODULE, loader: "js" }
+            : undefined;
+        });
       }
 
       if (!areas) {

@@ -135,10 +135,12 @@ import Email from "../../../Types/Email";
 import { JSONObject } from "../../../Types/JSON";
 import Name from "../../../Types/Name";
 import ObjectID from "../../../Types/ObjectID";
+import OnCallDutyExecutionLogTimelineStatus from "../../../Types/OnCallDutyPolicy/OnCalDutyExecutionLogTimelineStatus";
 import OnCallDutyPolicyStatus from "../../../Types/OnCallDutyPolicy/OnCallDutyPolicyStatus";
 import { getOnCallPolicyRunRecordHandledMessage } from "../../../Types/OnCallDutyPolicy/OnCallDutyPolicyRunEnding";
 import Permission from "../../../Types/Permission";
 import { CARD_MODEL_DETAIL_HEADERLESS_BODY_CLASS_NAME } from "../../../UI/Components/ModelDetail/CardModelDetail";
+import { WHOLE_WORDS_PILL_TEXT_CLASS_NAME } from "../../../UI/Components/Pill/Pill";
 import Navigation from "../../../UI/Utils/Navigation";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
 import {
@@ -277,6 +279,8 @@ interface RecordedColumn {
   hideBelowLargeScreen?: boolean;
   foldInto?: string;
   showTitleWhenFolded?: boolean;
+  wrapContent?: boolean;
+  getElement?: (item: OnCallDutyPolicyExecutionLogTimeline) => ReactElement;
 }
 
 interface RecordedTable {
@@ -438,6 +442,41 @@ describe("the timeline where its columns do not fit", () => {
       ["Schedule", "alertSentToUser", true],
       ["Acknowledged At", "status", true],
     ]);
+  });
+
+  /*
+   * A rule named for who it pages left whether anybody acknowledged less
+   * than its words: "Successfully Ac..." (#22174). Both go on to another
+   * line now.
+   */
+  test("the rule's name wraps, and no status is ever cut", async () => {
+    await openAndRead(EACH_PAGE[0]![1]);
+
+    const columnOf: (title: string) => RecordedColumn = (
+      title: string,
+    ): RecordedColumn => {
+      return timeline().columns.find((column: RecordedColumn): boolean => {
+        return column.title === title;
+      })!;
+    };
+    const status: RecordedColumn = columnOf("Status");
+
+    expect(columnOf("Escalation Rule").wrapContent).toBe(true);
+    cleanup();
+
+    for (const each of Object.values(OnCallDutyExecutionLogTimelineStatus)) {
+      const step: OnCallDutyPolicyExecutionLogTimeline =
+        new OnCallDutyPolicyExecutionLogTimeline();
+      step.status = each;
+
+      render(status.getElement!(step));
+
+      expect({
+        status: each,
+        words: screen.getByTestId("pill-text").className,
+      }).toEqual({ status: each, words: WHOLE_WORDS_PILL_TEXT_CLASS_NAME });
+      cleanup();
+    }
   });
 });
 

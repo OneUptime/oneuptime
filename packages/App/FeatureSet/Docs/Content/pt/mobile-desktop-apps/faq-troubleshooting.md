@@ -100,6 +100,8 @@ O aplicativo registra o celular sempre que abre, quando você entra, e quando vo
 
 Um navegador também pode parar de receber notificações, quando a inscrição push dele expira. O painel a renova quando pode; se o navegador continuar marcado, registre-o de novo com **Registrar Dispositivo** nesse navegador.
 
+Um celular Android sem o serviço de push do Google recebe os acionamentos por um aplicativo de push, como o ntfy. Se o aplicativo de push for removido ou encerrar o registro do celular, o celular mostra uma notificação dizendo que os acionamentos não chegam mais a ele e o que fazer. Veja [Alerte celulares sem Google](/docs/self-hosted/push-notifications#push-em-redes-isoladas-com-o-unifiedpush).
+
 ## Solução de problemas
 
 ### Login
@@ -125,6 +127,7 @@ As chaves de acesso precisam que o endereço do seu OneUptime comece com `https:
 :::details Nenhuma notificação no celular
 - Verifique se o celular permite as notificações do OneUptime On-Call, e se o Não Perturbe ou um Foco não as está retendo.
 - Em **Configurações do usuário → Métodos de notificação**, aba **Notificações push**, verifique se o celular aparece na lista, e envie a ele uma **Notificação de teste**.
+- Num celular Android sem o serviço de push do Google, abra **Settings** no aplicativo: ali aparece quando falta um aplicativo de push, como o ntfy.
 - Se ele está marcado como **Não está recebendo notificações**, abra o aplicativo estando conectado: veja [Quando um celular precisa se registrar de novo](#quando-um-celular-precisa-se-registrar-de-novo).
 - Verifique as suas regras de plantão em **Configurações do usuário → Como me contatar**: elas decidem quais acionamentos chegam a qual método.
 - Num OneUptime auto-hospedado, verifique se o servidor chega ao relay push dele: veja [Notificações push](/docs/self-hosted/push-notifications#acesso-de-rede).

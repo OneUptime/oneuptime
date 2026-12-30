@@ -1386,9 +1386,14 @@ async fn concurrent_header_links_private_users_and_api_key_permissions_respect_l
     while let Some(res) = set.join_next().await {
         match res? {
             Ok(_) => akp_ok += 1,
+            // Whoever is looked at once the first one is there is refused by the column's own rule,
+            // which comes before the key's.
             Err(DbError::ValueTaken { ref message, .. })
-                if message
-                    == ou_model_hooks::api_key_permission::PERMISSION_ALREADY_ASSIGNED_MESSAGE =>
+                if [
+                    ou_model_hooks::api_key_permission::PERMISSION_ALREADY_ASSIGNED_MESSAGE,
+                    "API Key Permission with the same permission already exists.",
+                ]
+                .contains(&message.as_str()) =>
             {
                 akp_refused += 1;
             }
