@@ -49,6 +49,17 @@ export const MONITOR_TEMPLATE_FACET_QUERY_FIELD: string = "monitorTemplateId";
 /** The relation this table also selects, and the other spelling of the column. */
 export const MONITOR_TEMPLATE_RELATION_FIELD: string = "monitorTemplate";
 
+/*
+ * The Network Site chip (issue #22009, MonitorSiteFacet), over the foreign
+ * key for the same two reasons: "is empty" lists the monitors nobody has put
+ * at a site, and a site's own Monitors page scopes itself by it.
+ */
+export const MONITOR_SITE_FACET_KEY: string = "monitorSite";
+
+export const MONITOR_SITE_FACET_QUERY_FIELD: string = "siteId";
+
+export const MONITOR_SITE_RELATION_FIELD: string = "site";
+
 export type BuildMonitorTemplateFacetQueryFunction = (
   values: Array<string>,
   operator: FilterOperator,
@@ -66,9 +77,27 @@ export const buildMonitorTemplateFacetQuery: BuildMonitorTemplateFacetQueryFunct
     return buildEntityFacetQuery(values, operator, true);
   };
 
-export type IsQueryScopedToMonitorTemplateFunction = (
+// Does this query name one of these fields, with a value?
+const isQueryScopedBy: (query: unknown, fields: Array<string>) => boolean = (
   query: unknown,
-) => boolean;
+  fields: Array<string>,
+): boolean => {
+  if (!query || typeof query !== "object") {
+    return false;
+  }
+
+  const record: Record<string, unknown> = query as Record<string, unknown>;
+
+  return fields.some((field: string): boolean => {
+    return (
+      Object.prototype.hasOwnProperty.call(record, field) &&
+      record[field] !== undefined &&
+      record[field] !== null
+    );
+  });
+};
+
+export type IsQueryScopedFunction = (query: unknown) => boolean;
 
 /**
  * Is this table already showing one template's monitors?
@@ -79,29 +108,27 @@ export type IsQueryScopedToMonitorTemplateFunction = (
  * carries on claiming — in its title, and in the URL — to be listing the
  * template the user is looking at.
  */
-export const isQueryScopedToMonitorTemplate: IsQueryScopedToMonitorTemplateFunction =
-  (query: unknown): boolean => {
-    if (!query || typeof query !== "object") {
-      return false;
-    }
+export const isQueryScopedToMonitorTemplate: IsQueryScopedFunction = (
+  query: unknown,
+): boolean => {
+  return isQueryScopedBy(query, [
+    MONITOR_TEMPLATE_FACET_QUERY_FIELD,
+    MONITOR_TEMPLATE_RELATION_FIELD,
+  ]);
+};
 
-    const record: Record<string, unknown> = query as Record<string, unknown>;
-
-    for (const field of [
-      MONITOR_TEMPLATE_FACET_QUERY_FIELD,
-      MONITOR_TEMPLATE_RELATION_FIELD,
-    ]) {
-      if (
-        Object.prototype.hasOwnProperty.call(record, field) &&
-        record[field] !== undefined &&
-        record[field] !== null
-      ) {
-        return true;
-      }
-    }
-
-    return false;
-  };
+/**
+ * Is this table already showing one site's monitors? There the Network Site
+ * chip would overwrite the page's scope the same way.
+ */
+export const isQueryScopedToNetworkSite: IsQueryScopedFunction = (
+  query: unknown,
+): boolean => {
+  return isQueryScopedBy(query, [
+    MONITOR_SITE_FACET_QUERY_FIELD,
+    MONITOR_SITE_RELATION_FIELD,
+  ]);
+};
 
 export type GetMonitorTemplateFacetSelectionFunction = (
   templateId: string,

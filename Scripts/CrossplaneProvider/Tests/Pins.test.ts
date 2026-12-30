@@ -8,7 +8,11 @@ import {
 } from "../Core/GoModule";
 import {
   compareVersions,
+  findHeldBackReleases,
   findStalePins,
+  HeldBackRelease,
+  heldBackReason,
+  newerPatches,
   newestRelease,
   parseGoMod,
   parseToolPins,
@@ -36,40 +40,45 @@ import { findOpenPinsIssue, keepPinsIssue } from "../CheckPins";
 
 const REPOSITORY_ROOT: string = path.resolve(__dirname, "..", "..", "..");
 
+const RUNTIME_MODULE: string = "github.com/crossplane/crossplane-runtime/v2";
+
 /*
- * The releases there were on 2026-11-19: Upjet v2.5.1 (its go.mod requires
+ * The releases there were on 2026-12-29: Upjet v2.5.1 (its go.mod requires
  * crossplane-runtime v2.4.0, Crossplane's apis v2.4.1, controller-runtime
  * v0.23.3, controller-tools v0.20.0 and the Kubernetes libraries v0.35.3),
- * with newer patches out, and newer minors that Upjet does not take.
+ * with newer patches out, and newer minors that Upjet does not take. One of
+ * the patches, crossplane-runtime v2.4.5, requires such a minor itself.
  */
-function releasesOf2026_11_19(): Releases {
+function releasesOf2026_12_29(): Releases {
   const k8s: Array<string> = [
     "v0.35.0",
     "v0.35.3",
-    "v0.35.9",
     "v0.35.10",
+    "v0.35.12",
     "v0.36.0-rc.1",
-    "v0.37.2",
+    "v0.38.0",
   ];
-
-  return {
+  const releases: Releases = {
     moduleVersions: {
       [UPJET_MODULE]: ["v2.4.2", "v2.5.0", "v2.5.1"],
-      "github.com/crossplane/crossplane-runtime/v2": [
+      [RUNTIME_MODULE]: [
         "v2.4.0",
-        "v2.4.2",
         "v2.4.3",
-        "v2.5.0-rc.1",
+        "v2.4.4",
+        "v2.4.5",
+        "v2.5.1",
+        "v2.6.0-rc.0",
       ],
       "github.com/crossplane/crossplane/apis/v2": [
         "v2.4.1",
-        "v2.4.2",
         "v2.4.3",
-        "v2.5.0-rc.1",
+        "v2.4.4",
+        "v2.5.0",
+        "v2.6.0-rc.0",
       ],
       "sigs.k8s.io/controller-runtime": ["v0.23.2", "v0.23.3", "v0.25.3"],
       "sigs.k8s.io/controller-tools": ["v0.20.0", "v0.20.1", "v0.23.0"],
-      "golang.org/x/tools": ["v0.52.0", "v0.53.0"],
+      "golang.org/x/tools": ["v0.52.0", "v0.53.0", "v0.54.0"],
       "github.com/alecthomas/kingpin/v2": ["v2.3.2", "v2.4.0"],
       "github.com/pkg/errors": ["v0.9.0", "v0.9.1"],
       "github.com/crossplane/crossplane-tools": [],
@@ -96,16 +105,34 @@ function releasesOf2026_11_19(): Releases {
         "k8s.io/client-go": "v0.35.3",
       },
     },
-    crossplaneChartVersions: ["2.5.0-rc.1", "2.4.3", "2.4.2", "2.3.7"],
-    crossplaneCliLatest: "v2.5.0",
+    patchRequires: {},
+    crossplaneChartVersions: ["2.5.0", "2.5.0-rc.1", "2.4.4", "2.3.8"],
+    crossplaneCliLatest: "v2.5.1",
     kindLatest: "v0.33.0",
   };
+
+  // Every release requires what Upjet is built for, but for the one.
+  for (const [module, versions] of Object.entries(releases.moduleVersions)) {
+    for (const version of versions) {
+      releases.patchRequires[`${module}@${version}`] = {
+        "k8s.io/api": "v0.35.0",
+        "sigs.k8s.io/controller-runtime": "v0.23.1",
+      };
+    }
+  }
+  releases.patchRequires[`${RUNTIME_MODULE}@v2.4.5`] = {
+    "k8s.io/api": "v0.37.0",
+    "sigs.k8s.io/controller-runtime": "v0.25.2",
+  };
+
+  return releases;
 }
 
 // The pins main had before #6616 moved them.
 function pinsBefore6616(): Pins {
   const pins: Pins = readPins(REPOSITORY_ROOT);
   const old: Record<string, string> = {
+    [RUNTIME_MODULE]: "v2.4.3",
     "github.com/crossplane/crossplane/apis/v2": "v2.4.1",
     "golang.org/x/tools": "v0.52.0",
     "sigs.k8s.io/controller-tools": "v0.20.0",
@@ -176,17 +203,119 @@ describe("the pins as the repository has them", () => {
   });
 });
 
+// The repository's pins with one module's moved.
+function pinsWith(module: string, version: string): Pins {
+  const pins: Pins = readPins(REPOSITORY_ROOT);
+
+  return {
+    ...pins,
+    modules: pins.modules.map((pin: Pins["modules"][number]) => {
+      return pin.module === module ? { ...pin, version } : pin;
+    }),
+  };
+}
+
 describe("what is behind", () => {
   test("stays quiet when every pin is at its newest compatible release", () => {
     expect(
-      findStalePins(readPins(REPOSITORY_ROOT), releasesOf2026_11_19()),
+      findStalePins(readPins(REPOSITORY_ROOT), releasesOf2026_12_29()),
     ).toEqual([]);
+  });
+
+  test("a patch release that requires a newer minor than Upjet does is not behind, and is said", () => {
+    const releases: Releases = releasesOf2026_12_29();
+
+    // The one before it is the newest the set can take.
+    expect(findStalePins(pinsWith(RUNTIME_MODULE, "v2.4.3"), releases)).toEqual(
+      [expect.objectContaining({ name: RUNTIME_MODULE, newest: "v2.4.4" })],
+    );
+
+    const heldBack: Array<HeldBackRelease> = findHeldBackReleases(
+      pinsWith(RUNTIME_MODULE, "v2.4.4"),
+      releases,
+    );
+
+    expect(heldBack).toEqual([
+      {
+        name: RUNTIME_MODULE,
+        release: "v2.4.5",
+        requires: "sigs.k8s.io/controller-runtime v0.25.2",
+      },
+    ]);
+    expect(heldBack.map(heldBackReason)).toEqual([
+      `${RUNTIME_MODULE} v2.4.5 requires sigs.k8s.io/controller-runtime v0.25.2, a newer minor than Upjet is built for.`,
+    ]);
+  });
+
+  test("and is behind once Upjet requires that minor too", () => {
+    const releases: Releases = releasesOf2026_12_29();
+    releases.upjetGoMod.require["sigs.k8s.io/controller-runtime"] = "v0.25.0";
+    for (const module of KUBERNETES_MODULES) {
+      releases.upjetGoMod.require[module] = "v0.37.0";
+    }
+
+    expect(
+      names(findStalePins(pinsWith(RUNTIME_MODULE, "v2.4.4"), releases)),
+    ).toContain(RUNTIME_MODULE);
+    expect(
+      findHeldBackReleases(pinsWith(RUNTIME_MODULE, "v2.4.4"), releases),
+    ).toEqual([]);
+  });
+
+  test("a newer Kubernetes library alone holds a patch release back too", () => {
+    const releases: Releases = releasesOf2026_12_29();
+    releases.patchRequires[`${RUNTIME_MODULE}@v2.4.5`] = {
+      "k8s.io/client-go": "v0.36.0",
+      "sigs.k8s.io/controller-runtime": "v0.23.3",
+    };
+
+    expect(
+      findHeldBackReleases(pinsWith(RUNTIME_MODULE, "v2.4.4"), releases),
+    ).toEqual([
+      expect.objectContaining({ requires: "k8s.io/client-go v0.36.0" }),
+    ]);
+  });
+
+  test("a patch release whose requirements were not read fails, rather than passing as current", () => {
+    const releases: Releases = releasesOf2026_12_29();
+    delete releases.patchRequires[`${RUNTIME_MODULE}@v2.4.5`];
+
+    expect(() => {
+      return findStalePins(pinsWith(RUNTIME_MODULE, "v2.4.4"), releases);
+    }).toThrow(`What ${RUNTIME_MODULE} v2.4.5 requires was not read.`);
+  });
+
+  test("reads what the newer patches of what moves with Upjet require, and nothing else's", () => {
+    const releases: Releases = releasesOf2026_12_29();
+    const newer: Record<string, Array<string>> = Object.fromEntries(
+      pinsBefore6616()
+        .modules.map(
+          (pin: Pins["modules"][number]): [string, Array<string>] => {
+            return [pin.module, newerPatches(pin, releases)];
+          },
+        )
+        .filter(([, versions]: [string, Array<string>]): boolean => {
+          return versions.length > 0;
+        }),
+    );
+
+    // Newest first; never the newest x/tools, which does not move with Upjet.
+    expect(newer).toEqual({
+      "github.com/crossplane/crossplane/apis/v2": ["v2.4.4", "v2.4.3"],
+      [RUNTIME_MODULE]: ["v2.4.5", "v2.4.4"],
+      "sigs.k8s.io/controller-tools": ["v0.20.1"],
+      ...Object.fromEntries(
+        KUBERNETES_MODULES.map((module: string): [string, Array<string>] => {
+          return [module, ["v0.35.12", "v0.35.10"]];
+        }),
+      ),
+    });
   });
 
   test("reports the pins main had before #6616, and nothing a newer minor would break", () => {
     const stale: Array<StalePin> = findStalePins(
       pinsBefore6616(),
-      releasesOf2026_11_19(),
+      releasesOf2026_12_29(),
     );
 
     expect(stale).toEqual(
@@ -194,14 +323,14 @@ describe("what is behind", () => {
         {
           name: "github.com/crossplane/crossplane/apis/v2",
           pinned: "v2.4.1",
-          newest: "v2.4.3",
+          newest: "v2.4.4",
           where:
             "Scripts/CrossplaneProvider/Core/GoModule.ts (moves with Upjet)",
         },
         {
           name: "k8s.io/api",
           pinned: "v0.35.3",
-          newest: "v0.35.10",
+          newest: "v0.35.12",
           where:
             "Scripts/CrossplaneProvider/Core/GoModule.ts (moves with Upjet)",
         },
@@ -216,6 +345,7 @@ describe("what is behind", () => {
     );
     expect(names(stale).sort()).toEqual(
       [
+        RUNTIME_MODULE,
         "github.com/crossplane/crossplane/apis/v2",
         "golang.org/x/tools",
         "sigs.k8s.io/controller-tools",
@@ -223,7 +353,7 @@ describe("what is behind", () => {
         "Go",
       ].sort(),
     );
-    // controller-runtime v0.25 and Kubernetes v0.37 are out, but Upjet takes neither.
+    // controller-runtime v0.25 and Kubernetes v0.38 are out, but Upjet takes neither.
     expect(
       stale.find((pin: StalePin): boolean => {
         return pin.name === "sigs.k8s.io/controller-tools";
@@ -233,12 +363,12 @@ describe("what is behind", () => {
   });
 
   test("a new Upjet is behind, and moves what its go.mod requires to that go.mod's minor", () => {
-    const releases: Releases = releasesOf2026_11_19();
+    const releases: Releases = releasesOf2026_12_29();
     releases.moduleVersions[UPJET_MODULE]!.push("v2.6.0");
-    releases.moduleVersions["sigs.k8s.io/controller-runtime"]!.push(
-      "v0.24.0",
-      "v0.24.2",
-    );
+    for (const version of ["v0.24.0", "v0.24.2"]) {
+      releases.moduleVersions["sigs.k8s.io/controller-runtime"]!.push(version);
+      releases.patchRequires[`sigs.k8s.io/controller-runtime@${version}`] = {};
+    }
     releases.upjetGoMod.require["sigs.k8s.io/controller-runtime"] = "v0.24.0";
 
     const stale: Array<StalePin> = findStalePins(
@@ -261,8 +391,8 @@ describe("what is behind", () => {
   });
 
   test("a newer Crossplane chart, CLI or kind is behind; a release candidate is not", () => {
-    const releases: Releases = releasesOf2026_11_19();
-    releases.crossplaneChartVersions.unshift("2.5.0", "2.6.0-rc.1");
+    const releases: Releases = releasesOf2026_12_29();
+    releases.crossplaneChartVersions.unshift("2.5.1", "2.6.0-rc.1");
     releases.crossplaneCliLatest = "v2.6.0";
     releases.kindLatest = "v0.34.0";
 
@@ -273,12 +403,12 @@ describe("what is behind", () => {
         },
       ),
     ).toEqual([
-      ["Crossplane Helm chart (end-to-end test)", "2.5.0"],
+      ["Crossplane Helm chart (end-to-end test)", "2.5.1"],
       ["crossplane CLI", "v2.6.0"],
       ["kind", "v0.34.0"],
     ]);
 
-    releases.crossplaneChartVersions = ["2.6.0-rc.1", "2.4.3"];
+    releases.crossplaneChartVersions = ["2.6.0-rc.1", "2.5.0"];
     releases.crossplaneCliLatest = "v2.6.0-rc.1";
     releases.kindLatest = "v0.34.0-alpha";
 
@@ -286,7 +416,7 @@ describe("what is behind", () => {
   });
 
   test("a newer commit of crossplane-tools, pinned by a pseudo-version, is behind", () => {
-    const releases: Releases = releasesOf2026_11_19();
+    const releases: Releases = releasesOf2026_12_29();
     releases.moduleLatest["github.com/crossplane/crossplane-tools"] =
       "v0.0.0-20261101120000-0123456789ab";
 
@@ -439,11 +569,30 @@ describe("the one issue", () => {
   });
 
   test("lists each pin behind, and says how to upgrade the set", () => {
-    const body: string = renderPinsIssue(STALE, "https://example.com/run/1");
+    const body: string = renderPinsIssue(
+      STALE,
+      [],
+      "https://example.com/run/1",
+    );
 
     expect(body).toContain("| `kind` | v0.33.0 | v0.34.0 | `action.yml` |");
+    expect(body).not.toContain("until Upjet moves");
     expect(body).toContain("Scripts/CrossplaneProvider/Core/GoModule.ts");
     expect(body).toContain("check-package.sh --run");
     expect(body).toContain("Checked by https://example.com/run/1.");
+  });
+
+  test("names a newer release the set cannot take, so nobody moves the pin to it", () => {
+    const body: string = renderPinsIssue(STALE, [
+      {
+        name: RUNTIME_MODULE,
+        release: "v2.4.5",
+        requires: "sigs.k8s.io/controller-runtime v0.25.2",
+      },
+    ]);
+
+    expect(body).toContain(
+      `Newer, but not to be taken until Upjet moves:\n\n- ${RUNTIME_MODULE} v2.4.5 requires sigs.k8s.io/controller-runtime v0.25.2, a newer minor than Upjet is built for.\n`,
+    );
   });
 });

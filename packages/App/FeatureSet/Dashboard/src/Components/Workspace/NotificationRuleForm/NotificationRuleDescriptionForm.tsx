@@ -106,7 +106,7 @@ const NotificationRuleDescriptionForm: FunctionComponent<ComponentProps> = (
   ];
 
   return (
-    <BasicForm<DescriptionValues>
+    <BasicForm
       initialValues={chosen}
       values={chosen}
       onChange={(values: FormValues<DescriptionValues>) => {

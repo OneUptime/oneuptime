@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 #
-# Cluster-backed tests for what the chart lets each container do (#17125, #12859).
+# Cluster-backed tests for what the chart lets each container do (#17125, #12859,
+# #16332).
 #
 # tests/container-hardening_test.yaml in the chart and
 # Tests/Ops/HelmPodSecurityPresets.test.js hold the manifests to rules written
 # down there. Whether Kubernetes reads them the same way, and whether the
 # databases run with the rights the chart leaves them, takes a cluster:
 #
-#   1. Kubernetes is asked, workload by workload, what Pod Security "restricted"
-#      refuses: nothing under platform.preset, and without a preset the
-#      databases, the global Runner and the probe, and nothing else, as
+#   1. Kubernetes is asked, workload by workload, what Pod Security refuses.
+#      "baseline": nothing. "restricted": nothing under platform.preset, and
+#      without a preset the databases and the global Runner, and nothing else, as
 #      docs/configuration.md and the install's notes say.
 #   2. An install from an earlier release, whose databases ran with every right a
 #      container runtime gives, is upgraded without a value changed: PostgreSQL
@@ -53,14 +54,18 @@ trap cleanup_work_dir EXIT
 
 # ---------------------------------------------------------------------------
 echo
-echo "=== 1. what Pod Security restricted refuses, by Kubernetes itself ==="
+echo "=== 1. what Pod Security refuses, by Kubernetes itself ==="
 # ---------------------------------------------------------------------------
 
 # A namespace that says what it would refuse. Pod Security refuses pods, and for
 # a workload it only warns, about the pods it would make.
 ASKED_NAMESPACE="${NAMESPACE}-asked"
 harness_namespace "$ASKED_NAMESPACE"
-kubectl label namespace "$ASKED_NAMESPACE" --overwrite pod-security.kubernetes.io/warn=restricted >/dev/null
+
+ask_about() {
+    # ask_about <Pod Security level>
+    kubectl label namespace "$ASKED_NAMESPACE" --overwrite "pod-security.kubernetes.io/warn=$1" >/dev/null
+}
 
 # A pod is refused without its service account, which Kubernetes makes a moment
 # after the namespace.
@@ -109,11 +114,19 @@ else
     fail "the chart renders ${workloads} workloads to ask about, fewer than 20"
 fi
 
-assert_eq "without a preset, restricted refuses the datastores that start as root, the global Runner and the probe, and nothing else" \
+ask_about baseline
+assert_eq "without a preset, baseline refuses nothing" "" "$(refused_workloads "${WORK_DIR}/default")"
+
+render "${WORK_DIR}/raw-sockets.yaml" "${EVERY_WORKLOAD[@]}" --set 'probes.one.containerSecurityContext.capabilities.add={NET_RAW}'
+split_workloads "${WORK_DIR}/raw-sockets.yaml" "${WORK_DIR}/raw-sockets"
+assert_eq "it refuses a probe that the values give raw sockets" "Deployment@oneuptime-probe-one" \
+    "$(refused_workloads "${WORK_DIR}/raw-sockets")"
+
+ask_about restricted
+assert_eq "without a preset, restricted refuses the datastores that start as root and the global Runner, and nothing else" \
     "$(printf '%s\n' \
         Deployment@oneuptime-clamav \
         Deployment@oneuptime-global-runner \
-        Deployment@oneuptime-probe-one \
         StatefulSet@oneuptime-clickhouse-shard0 \
         StatefulSet@oneuptime-postgresql)" \
     "$(refused_workloads "${WORK_DIR}/default" | sort)"

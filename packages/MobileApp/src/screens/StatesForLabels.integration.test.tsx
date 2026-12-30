@@ -1,5 +1,6 @@
 import React from "react";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -30,15 +31,20 @@ import type {
 } from "../api/types";
 
 /*
- * A STATE FOR SOME LABELS ALONE IS NOT IN THE CHANGE STATE SHEET OF A RECORD
- * WITHOUT THEM (issue #13775).
+ * CHANGE STATE OFFERS A RECORD THE STATES IT MAY GO TO, AND NO OTHER.
  *
- * The steps of a certificate's renewal are for the label "certificate": on a
- * phone too, a full disk's alert is moved into Created, Acknowledged or
- * Resolved, and a certificate's into any of them. The rule has its own suite
- * (utils/offeredStates.test.ts); here the screens, the reads and the cache
- * are real and only HTTP is replaced, so what is asked of the server and what
- * the sheet lists are held together, on all four records.
+ * It lists the state the record is in and the ones after it: the server
+ * refuses every move back up the list, so a resolved record is not offered
+ * Reopen, and one in its last state has no Change State (#22076). And a state
+ * for some labels alone is not in the sheet of a record without them
+ * (#13775): the steps of a certificate's renewal are for the label
+ * "certificate", so on a phone too an acknowledged full disk goes on to
+ * Resolved, and a certificate to CSR Sent to Customer first.
+ *
+ * The rule has its own suite (utils/offeredStates.test.ts); here the screens,
+ * the reads and the cache are real and only HTTP is replaced, so what is
+ * asked of the server and what the sheet lists are held together, on all four
+ * records.
  */
 jest.mock("../api/client", () => {
   return { __esModule: true, default: { post: jest.fn() } };
@@ -98,6 +104,12 @@ const RESOLVED: IncidentState = makeIncidentState({
   isCreatedState: false,
   isResolvedState: true,
   order: 5,
+});
+const CLOSED: IncidentState = makeIncidentState({
+  _id: "closed",
+  name: "Closed",
+  isCreatedState: false,
+  order: 6,
 });
 const STATES: Array<IncidentState> = [
   CREATED,
@@ -178,13 +190,27 @@ interface RequestBody {
 const postMock: jest.Mock = apiClient.post as unknown as jest.Mock;
 let client: QueryClient;
 
-// The server of one record, in `state`, with these labels: null, they cannot be read.
-function serve(
-  record: RecordCase,
-  data: { state: IncidentState; labels: Array<string> | null },
-): void {
+interface Served {
+  state: IncidentState;
+  // Null: they cannot be read.
+  labels: Array<string> | null;
+  // The project's states. STATES when it does not say.
+  states?: Array<IncidentState>;
+}
+
+// The server of one record. It moves the record into the state it is sent.
+function serve(record: RecordCase, data: Served): void {
+  const states: Array<IncidentState> = data.states ?? STATES;
+
   postMock.mockImplementation(async (url: string, body: RequestBody) => {
     const endpoint: string = url.split("/")[2]!;
+
+    if (endpoint === `${record.kind}-state-timeline` && body.data) {
+      data.state = states.find((state: IncidentState): boolean => {
+        return state._id === body.data![record.stateIdField];
+      })!;
+    }
+
     const isLabelRead: boolean =
       endpoint === record.kind &&
       Boolean(body.select?.["labels"]) &&
@@ -215,15 +241,15 @@ function serve(
         },
       ];
     } else if (endpoint === record.states) {
-      rows = STATES;
+      rows = states;
     }
 
     return { data: { data: rows, count: rows.length } };
   });
 }
 
-// Opens the record and its Change State sheet, once its labels are in.
-async function openStateSheet(record: RecordCase): Promise<void> {
+// Opens the record, and waits for its states and labels.
+async function openRecord(record: RecordCase): Promise<void> {
   const Component: React.ComponentType<DetailProps> = record.component;
 
   await render(
@@ -234,23 +260,50 @@ async function openStateSheet(record: RecordCase): Promise<void> {
     { wrapper: createQueryWrapper(client) },
   );
   await screen.findByText(TITLE);
-
-  const button: ReturnType<typeof screen.getByTestId> =
-    await screen.findByTestId(`${record.kind}-change-state-button`);
-
   await waitFor(() => {
     expect(client.isFetching()).toBe(0);
   });
-  await fireEvent.press(button);
+}
+
+function changeStateButton(
+  record: RecordCase,
+): ReturnType<typeof screen.queryByTestId> {
+  return screen.queryByTestId(`${record.kind}-change-state-button`);
+}
+
+// Opens the record and its Change State sheet.
+async function openStateSheet(record: RecordCase): Promise<void> {
+  await openRecord(record);
+  await fireEvent.press(changeStateButton(record)!);
   await screen.findByTestId("state-picker-sheet");
 }
 
-function offeredIds(): Array<string> {
-  return STATES.map((state: IncidentState): string => {
-    return state._id;
-  }).filter((id: string): boolean => {
-    return screen.queryByTestId(`state-option-${id}`) !== null;
-  });
+// What the sheet lists, from its top: the state the record is in, marked so.
+function listed(): Array<string> {
+  return screen
+    .getAllByTestId(/^state-option-/)
+    .map((row: ReturnType<typeof screen.getByTestId>): string => {
+      return String(row.props["accessibilityLabel"]);
+    });
+}
+
+async function pick(state: IncidentState): Promise<void> {
+  await fireEvent.press(screen.getByTestId(`state-option-${state._id}`));
+  await fireEvent.press(screen.getByTestId("state-picker-confirm"));
+}
+
+// The states the record was moved into, as the server was asked.
+function statesSent(record: RecordCase): Array<string | undefined> {
+  return (postMock.mock.calls as Array<[string, RequestBody]>)
+    .filter(([url, body]: [string, RequestBody]): boolean => {
+      return (
+        url.split("/")[2] === `${record.kind}-state-timeline` &&
+        Boolean(body.data)
+      );
+    })
+    .map(([, body]: [string, RequestBody]): string | undefined => {
+      return body.data![record.stateIdField];
+    });
 }
 
 beforeEach(() => {
@@ -263,6 +316,86 @@ afterEach(() => {
 });
 
 describe.each(CASES)(
+  "Change State on an $noun goes on down the list",
+  (record: RecordCase) => {
+    test("it lists the state it is in and the ones after it, and none before", async () => {
+      serve(record, {
+        state: ACKNOWLEDGED,
+        labels: [],
+        states: [CREATED, ACKNOWLEDGED, RESOLVED, CLOSED],
+      });
+
+      await openStateSheet(record);
+
+      expect(listed()).toEqual(["Acknowledged, Current", "Resolved", "Closed"]);
+    });
+
+    test("a resolved one may be closed, and is not offered to be reopened", async () => {
+      serve(record, {
+        state: RESOLVED,
+        labels: [],
+        states: [CREATED, ACKNOWLEDGED, RESOLVED, CLOSED],
+      });
+
+      await openStateSheet(record);
+
+      expect(listed()).toEqual(["Resolved, Current", "Closed"]);
+      expect(screen.queryByText(/reopen/i)).toBeNull();
+      expect(screen.queryByLabelText(/reopen/i)).toBeNull();
+
+      await pick(CLOSED);
+
+      await waitFor(() => {
+        expect(statesSent(record)).toEqual(["closed"]);
+      });
+    });
+
+    test("one in the last state is not offered it, and keeps its other actions", async () => {
+      serve(record, { state: RESOLVED, labels: [] });
+
+      await openRecord(record);
+
+      expect(changeStateButton(record)).toBeNull();
+      expect(screen.queryByLabelText(/reopen/i)).toBeNull();
+      expect(
+        screen.getByTestId(`${record.kind}-change-severity-button`),
+      ).toBeTruthy();
+    });
+
+    test("moved into the last state, it is not offered it any more", async () => {
+      serve(record, { state: ACKNOWLEDGED, labels: [] });
+
+      await openStateSheet(record);
+      await pick(RESOLVED);
+
+      await waitFor(() => {
+        expect(changeStateButton(record)).toBeNull();
+      });
+      expect(statesSent(record)).toEqual(["resolved"]);
+      expect(screen.queryByTestId("state-picker-sheet")).toBeNull();
+    });
+
+    test("the sheet closes when a teammate resolves it meanwhile", async () => {
+      const served: Served = { state: ACKNOWLEDGED, labels: [] };
+      serve(record, served);
+
+      await openStateSheet(record);
+
+      served.state = RESOLVED;
+      await act(async () => {
+        await client.invalidateQueries();
+      });
+
+      await waitFor(() => {
+        expect(screen.queryByTestId("state-picker-sheet")).toBeNull();
+      });
+      expect(changeStateButton(record)).toBeNull();
+      expect(statesSent(record)).toEqual([]);
+    });
+  },
+);
+
+describe.each(CASES)(
   "Change State on an $noun, where a state is for certificates alone",
   (record: RecordCase) => {
     test("a full disk is not offered it, nor an archived state", async () => {
@@ -270,7 +403,7 @@ describe.each(CASES)(
 
       await openStateSheet(record);
 
-      expect(offeredIds()).toEqual(["created", "acknowledged", "resolved"]);
+      expect(listed()).toEqual(["Acknowledged, Current", "Resolved"]);
     });
 
     test("a certificate is", async () => {
@@ -281,11 +414,10 @@ describe.each(CASES)(
 
       await openStateSheet(record);
 
-      expect(offeredIds()).toEqual([
-        "created",
-        "acknowledged",
-        "csr-sent",
-        "resolved",
+      expect(listed()).toEqual([
+        "Acknowledged, Current",
+        "CSR Sent to Customer",
+        "Resolved",
       ]);
     });
 
@@ -294,30 +426,12 @@ describe.each(CASES)(
 
       await openStateSheet(record);
 
-      expect(offeredIds()).toEqual([
-        "created",
-        "acknowledged",
-        "csr-sent",
-        "resolved",
-      ]);
+      expect(listed()).toEqual(["CSR Sent to Customer, Current", "Resolved"]);
 
-      await fireEvent.press(screen.getByTestId("state-option-resolved"));
-      await fireEvent.press(screen.getByTestId("state-picker-confirm"));
+      await pick(RESOLVED);
 
       await waitFor(() => {
-        const moves: Array<Record<string, string> | undefined> = (
-          postMock.mock.calls as Array<[string, RequestBody]>
-        )
-          .filter(([url]: [string, RequestBody]): boolean => {
-            return url.split("/")[2] === `${record.kind}-state-timeline`;
-          })
-          .map(([, body]: [string, RequestBody]) => {
-            return body.data;
-          })
-          .filter(Boolean);
-
-        expect(moves).toHaveLength(1);
-        expect(moves[0]![record.stateIdField]).toBe("resolved");
+        expect(statesSent(record)).toEqual(["resolved"]);
       });
     });
 
@@ -326,11 +440,10 @@ describe.each(CASES)(
 
       await openStateSheet(record);
 
-      expect(offeredIds()).toEqual([
-        "created",
-        "acknowledged",
-        "csr-sent",
-        "resolved",
+      expect(listed()).toEqual([
+        "Acknowledged, Current",
+        "CSR Sent to Customer",
+        "Resolved",
       ]);
     });
   },

@@ -42,7 +42,7 @@ const RESULT: DataSourceTableResult = {
     {
       key: "interface",
       title: "interface",
-      type: DataSourceTableColumnType.String,
+      type: DataSourceTableColumnType.Text,
     },
     { key: "value", title: "value", type: DataSourceTableColumnType.Number },
     { key: "seen", title: "seen", type: DataSourceTableColumnType.Date },

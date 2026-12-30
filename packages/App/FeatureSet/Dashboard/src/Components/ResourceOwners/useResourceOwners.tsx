@@ -466,6 +466,15 @@ const useResourceOwners: <TResource extends BaseModel>(
     initialFacetState.selectedLabelIds,
   );
 
+  /*
+   * The facets that filtered at some moment since the page was opened. One
+   * that is shown only when set (isShownOnlyWhenSet) stays from then on, so
+   * its chip does not go away while its last value is being changed.
+   */
+  const facetsSetOnceRef: React.MutableRefObject<Set<string>> = React.useRef<
+    Set<string>
+  >(new Set<string>());
+
   // Per-facet operator (defaults to "is" when missing).
   const [ownerOperator, setOwnerOperator] = useState<FilterOperator>(
     initialFacetState.ownerOperator,
@@ -1594,6 +1603,17 @@ const useResourceOwners: <TResource extends BaseModel>(
         )}
         {extraFacets.map((facet: ResourceFacet) => {
           const selected: Array<string> = facetSelections[facet.key] || [];
+
+          if (isFacetActive(facet, selected, facetOperators[facet.key])) {
+            facetsSetOnceRef.current.add(facet.key);
+          }
+
+          if (
+            facet.isShownOnlyWhenSet &&
+            !facetsSetOnceRef.current.has(facet.key)
+          ) {
+            return null;
+          }
 
           if (facet.type === "dateRange") {
             return (

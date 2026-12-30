@@ -39,6 +39,13 @@ export interface ResourceFacet {
   type?: FacetKind | undefined;
   /** Icon shown on the empty chip. */
   icon?: IconProp | undefined;
+  /**
+   * Leave the chip off the bar until it filters: for a list that would offer
+   * a product the project does not use. The facet is declared all the same,
+   * so an address, a saved view or remembered filters that set it still
+   * apply, and their chip is drawn to say so and to clear it.
+   */
+  isShownOnlyWhenSet?: boolean | undefined;
   /** Allow selecting multiple values. Defaults to false. */
   isMultiSelect?: boolean | undefined;
   /** Hint shown inside the popover search box. */

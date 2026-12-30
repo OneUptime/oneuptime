@@ -13,14 +13,13 @@ Er is geen DISA STIG voor OneUptime. Deze gids volgt wat STIG- en SRG-beoordelin
 
 ## De containers met minimale rechten draaien
 
-De Helm-chart geeft elke container wat hij nodig heeft en niet meer, zonder dat u iets instelt. De services van OneUptime draaien als UID 1000, de ingress-gateway als de eigen gebruiker van nginx en de sonde als UID 65532. Geen ervan draait als root, krijgt tijdens het draaien meer rechten of heeft een token voor de Kubernetes-API. Ze draaien onder het seccomp-profiel `RuntimeDefault`, op een root-bestandssysteem waarin ze niet kunnen schrijven.
+De Helm-chart geeft elke container wat hij nodig heeft en niet meer, zonder dat u iets instelt. De services van OneUptime draaien als UID 1000, de ingress-gateway als de eigen gebruiker van nginx en de sonde als UID 65532. Geen ervan draait als root, krijgt tijdens het draaien meer rechten of heeft een token voor de Kubernetes-API. Ze draaien onder het seccomp-profiel `RuntimeDefault`, op een root-bestandssysteem waarin ze niet kunnen schrijven. Een namespace die Pod Security `baseline` afdwingt, neemt elke pod van de chart aan.
 
 Sommige containers houden met opzet meer:
 
 | Container | Wat hij houdt | Waarom |
 | --- | --- | --- |
 | PostgreSQL en ClickHouse | Ze starten als root en worden daarna hun eigen gebruiker. | Om die gebruiker de gegevens te geven die een installatie al heeft. |
-| Sonde | De capabilities `NET_RAW` en `NET_BIND_SERVICE` | Om te pingen en te ontvangen op poorten onder 1024. |
 | Globale Runner | Het recht om van gebruiker te wisselen | Om elke stap als een eigen gebruiker uit te voeren. |
 
 Stel één waarde in om ook dit weg te nemen, zoals een namespace die Pod Security `restricted` afdwingt vereist. Elke stap draait dan als de eigen gebruiker van de Runner:
@@ -317,7 +316,7 @@ Dit beschermt TLS 1.3-sleutelovereenkomst tegen harvest-now, decrypt-later-verza
 
 | Eis | Waar eraan wordt voldaan |
 | --- | --- |
-| Containers draaien zonder root, zonder escalatie van rechten, met geschrapte capabilities | De standaardwaarden van de Helm-chart, en `platform.preset: restricted` voor de databases, de sonde en de globale Runner |
+| Containers draaien zonder root, zonder escalatie van rechten, met geschrapte capabilities | De standaardwaarden van de Helm-chart, en `platform.preset: restricted` voor de databases en de globale Runner |
 | Geen uitgaande verbindingen die niet nodig zijn | De air-gapped waarden, en uw netwerkbeleid |
 | Versleuteld transport | TLS bij uw load balancer of ingress |
 | Centrale aanmelding, meervoudige authenticatie | SSO met **SSO vereisen om aan te melden**, de factoren van uw identiteitsprovider |

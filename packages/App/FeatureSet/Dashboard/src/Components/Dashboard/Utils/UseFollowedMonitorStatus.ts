@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import Query from "Common/Types/BaseDatabase/Query";
 import BadDataException from "Common/Types/Exception/BadDataException";

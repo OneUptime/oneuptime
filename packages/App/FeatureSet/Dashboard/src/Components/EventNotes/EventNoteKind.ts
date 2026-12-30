@@ -94,11 +94,10 @@ export interface EventNotesResendConfig {
  * a public one reaches and what they are sent.
  *
  * Built in one place per event type (NoteKinds/), and read as it is by both
- * places a note is written: the event's Notes page (EventNotes) and the
- * "Add ... Note" dialog of the event's overview feed (EventNoteComposerDialog).
- * The two used to configure the same note twice - the feed's copy a
- * two-step modal form with none of the templates, AI or audience - so they
- * drifted apart.
+ * places a note is written: the event's Notes page (EventNotes) and the top
+ * of its feed (useFeedNoteComposer). The two used to configure the same note
+ * twice - the feed's copy a two-step modal form with none of the templates,
+ * AI or audience - so they drifted apart.
  */
 export interface EventNoteKind<TNote extends BaseModel> {
   modelType: { new (): TNote };
@@ -145,8 +144,8 @@ export interface EventNoteKind<TNote extends BaseModel> {
    * (Common/Types/StatusPage/PrivateRecordPublicNotes). Set on a public
    * note kind: its Notes page keeps the public notes the event already has
    * and says, where the composer was, why there are no new ones - with the
-   * way to its private notes - and the feed's "Add Public Note" is locked
-   * with the same words (PrivateEventNotesCopy).
+   * way to its private notes - and in the feed's composer "Public" is
+   * locked with the same words (PrivateEventNotesCopy).
    */
   isPrivateEvent?: boolean | undefined;
   // Public notes only: their approval, when the project asks for it.

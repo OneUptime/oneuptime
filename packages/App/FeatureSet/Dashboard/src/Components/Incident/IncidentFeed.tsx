@@ -52,27 +52,16 @@ import {
   FeedItemMarkdown,
   getFeedItemMarkdown,
 } from "../../Utils/AIRootCauseFeedItem";
-import useFeedNoteActions, {
-  FeedNoteActions,
-} from "../EventNotes/useFeedNoteActions";
-import {
-  getIncidentPrivateNoteKind,
-  getIncidentPublicNoteKind,
-} from "../EventNotes/NoteKinds/IncidentNoteKinds";
 
 export interface ComponentProps {
   incidentId: ObjectID;
   refreshToken?: number | undefined;
   /*
-   * Where "Notify status page subscribers" starts on a new public note.
-   * False when the incident was declared without notifying subscribers.
+   * Where a note about the incident is written, at the top of the feed
+   * (useFeedNoteComposer). The page holds it, for its header's button opens
+   * it too.
    */
-  notifyStatusPageSubscribersByDefault?: boolean | undefined;
-  /*
-   * The incident is private: it takes no public notes, so "Add Public Note"
-   * is locked with why (EventNoteKind.isPrivateEvent).
-   */
-  isPrivate?: boolean | undefined;
+  noteComposer?: ReactElement | null | undefined;
   /*
    * Where the incident stands now (getEventStanding). Resolved, "Execute
    * On-Call Policy" is locked with why; acknowledged, its form says each
@@ -173,8 +162,6 @@ const IncidentFeedElement: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const incidentIdString: string = props.incidentId.toString();
-  const notifySubscribersByDefault: boolean =
-    props.notifyStatusPageSubscribersByDefault ?? true;
   const [showOnCallPolicyModal, setShowOnCallPolicyModal] =
     React.useState<boolean>(false);
 
@@ -346,27 +333,6 @@ const IncidentFeedElement: FunctionComponent<ComponentProps> = (
     mapItems: getFeedItemsFromIncidentFeeds,
   });
 
-  /*
-   * "Add Public Note" and "Add Private Note": the incident's Notes page
-   * composer, in a dialog.
-   */
-  const noteActions: FeedNoteActions = useFeedNoteActions({
-    keyPrefix: "incident",
-    publicNoteKind: getIncidentPublicNoteKind({
-      incidentId: props.incidentId,
-      isNotifyingByDefault: notifySubscribersByDefault,
-      isPrivate: props.isPrivate,
-    }),
-    privateNoteKind: getIncidentPrivateNoteKind({
-      incidentId: props.incidentId,
-    }),
-    onPosted: () => {
-      feed.refresh().catch((err: unknown) => {
-        feed.setError(API.getFriendlyMessage(err as Exception));
-      });
-    },
-  });
-
   return (
     <FeedCard
       title={"Incident Feed"}
@@ -376,6 +342,7 @@ const IncidentFeedElement: FunctionComponent<ComponentProps> = (
       feedOptions={feedOptions}
       onRefresh={feed.refresh}
       isLive={isLiveFeed}
+      composer={props.noteComposer}
       actions={
         <FeedActionsMenu key="incident-feed-actions-menu">
           {[
@@ -399,7 +366,6 @@ const IncidentFeedElement: FunctionComponent<ComponentProps> = (
                 setShowOnCallPolicyModal(true);
               }}
             />,
-            ...noteActions.menuItems,
           ]}
         </FeedActionsMenu>
       }
@@ -429,8 +395,6 @@ const IncidentFeedElement: FunctionComponent<ComponentProps> = (
             }}
           />
         )}
-
-        {noteActions.dialog}
 
         <RunbookPicker
           isOpen={showRunbookPickerModal}

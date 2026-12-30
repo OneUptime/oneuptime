@@ -7,12 +7,14 @@ import { dashboardLabel, isDashboardLabel } from "./DocsDashboardLabels";
 /*
  * The incident notes docs against the composer they describe.
  *
- * A note is written in one composer: inline on an event's Notes page, and in
- * a dialog from "Add Public Note" / "Add Private Note" in the feed's Actions
- * menu. The docs used to describe the feed's own four-field modal and the
- * Notes page's old form (Public Incident Note, Posted At, Create from
- * Template, Generate with AI). These read the labels from the dashboard's
- * source and check every language's page tells the same story.
+ * A note is written in one composer: above the notes on an event's Notes
+ * page, and at the top of the feed on its own page, where it opens from the
+ * line "Write a private note…" and from "Add Public Note" beside it. What
+ * is written is kept as a draft. The docs used to describe the feed's own
+ * four-field modal, then the composer in a dialog, and the Notes page's old
+ * form (Public Incident Note, Posted At, Create from Template, Generate with
+ * AI). These read the labels from the dashboard's source and check every
+ * language's page tells the same story.
  */
 
 const REPO_ROOT: string = path.resolve(__dirname, "../../../..");
@@ -62,6 +64,26 @@ const CONTROLS: Array<{ label: string; file: string; source: string }> = [
   { label: "Attach", file: "NoteComposer.tsx", source: 'tx("Attach")' },
   { label: "Posted now", file: "NoteComposer.tsx", source: 'tx("Posted now")' },
   {
+    label: "Draft saved",
+    file: "NoteComposer.tsx",
+    source: 'tx("Draft saved")',
+  },
+  {
+    label: "Discard draft",
+    file: "NoteComposer.tsx",
+    source: 'tx("Discard draft")',
+  },
+  {
+    label: "Add Public Note",
+    file: "useFeedNoteComposer.tsx",
+    source: 'translateText("Add Public Note")',
+  },
+  {
+    label: "Write a private note…",
+    file: "EventNotesUtil.ts",
+    source: 'translationKey("Write a private note…")',
+  },
+  {
     label: "Notify status page subscribers",
     file: "EventNoteComposer.tsx",
     source: 'translationKey("Notify status page subscribers")',
@@ -79,11 +101,12 @@ const CONTROLS: Array<{ label: string; file: string; source: string }> = [
 ];
 
 /*
- * The feed's note actions and the composer's controls a feed bullet names,
- * in English: each language's page names them as its Dashboard draws them.
+ * The two ways into the feed's composer and the composer's controls a feed
+ * bullet names, in English: each language's page names them as its Dashboard
+ * draws them.
  */
 const PUBLIC_ACTION: string = "Add Public Note";
-const PRIVATE_ACTION: string = "Add Private Note";
+const PRIVATE_ACTION: string = "Write a private note…";
 const PUBLIC_BULLET_LABELS: Array<string> = [
   "Post update",
   "Posted now",
@@ -93,6 +116,18 @@ const PUBLIC_BULLET_LABELS: Array<string> = [
   "Preview",
 ];
 const PRIVATE_BULLET_LABELS: Array<string> = ["Add note"];
+
+// What the paragraph about the draft names.
+const DRAFT_LABELS: Array<string> = [
+  "Draft saved",
+  "Close",
+  "Discard draft",
+  "Attach",
+];
+
+// "Dialog" in every language's page: the composer opens in none.
+const DIALOG: RegExp =
+  /dialog|diálogo|dialoog|finestra|диалог|پنجره|डायलॉग|ダイアログ|대화 상자|对话框|對話方塊/i;
 
 type BoldFunction = (language: string, english: string) => string;
 
@@ -122,6 +157,7 @@ describe("the composer's controls are what the docs call them", () => {
       PRIVATE_ACTION,
       ...PUBLIC_BULLET_LABELS,
       ...PRIVATE_BULLET_LABELS,
+      ...DRAFT_LABELS,
     ]) {
       expect({ label, inDashboard: isDashboardLabel(label) }).toEqual({
         label,
@@ -137,7 +173,7 @@ describe("the composer's controls are what the docs call them", () => {
   });
 });
 
-describe.each(LANGUAGES)("%s: the feed's note actions", (language: string) => {
+describe.each(LANGUAGES)("%s: a note in the feed", (language: string) => {
   const page: string = readPage(language);
   const publicNote: string = bulletStartingWith(
     page,
@@ -161,7 +197,7 @@ describe.each(LANGUAGES)("%s: the feed's note actions", (language: string) => {
     expect(publicNote).not.toContain("**Preview notification**");
   });
 
-  test("Add Private Note is the composer: posted with Add note", () => {
+  test("the line for a private note is the composer: posted with Add note", () => {
     expect(privateNote).not.toBe("");
 
     for (const label of PRIVATE_BULLET_LABELS) {
@@ -172,12 +208,40 @@ describe.each(LANGUAGES)("%s: the feed's note actions", (language: string) => {
     }
   });
 
-  test("no longer describes the feed's old four-field form", () => {
+  test("a started note is kept, and what ends it is named", () => {
+    const draft: string =
+      page.split("\n").find((line: string): boolean => {
+        return line.includes(bold(language, "Draft saved"));
+      }) || "";
+
+    expect(draft).toMatch(/^\*\*/);
+
+    for (const label of DRAFT_LABELS) {
+      expect({ label, named: draft.includes(bold(language, label)) }).toEqual({
+        label,
+        named: true,
+      });
+    }
+  });
+
+  test("no longer describes a dialog, nor the feed's old four-field form", () => {
     for (const line of [publicNote, privateNote]) {
+      expect(line).not.toMatch(DIALOG);
       expect(line).not.toMatch(
         /four|vier|fire|quatre|cuatro|quattro|quatro|fyra|четыре|चार|4 つ|네 개|四个|四個|چهار/,
       );
     }
+  });
+});
+
+describe("how long a draft is kept", () => {
+  test("is seven days in the source, as the pages say", () => {
+    expect(readComposerSource("EventNoteDraftStorage.ts")).toContain(
+      "EVENT_NOTE_DRAFT_LIFETIME_IN_MS: number = 7 * 24 * 60 * 60 * 1000;",
+    );
+    expect(readPage("en")).toContain(
+      "by itself seven days after your last change",
+    );
   });
 });
 
@@ -213,7 +277,7 @@ describe.each(["en", "fa"])(
     test("says the same composer opens from the feed", () => {
       for (const label of [
         "Add Public Note",
-        "Add Private Note",
+        "Write a private note…",
         "Post update",
       ]) {
         expect(page).toContain(bold(language, label));

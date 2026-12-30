@@ -96,7 +96,7 @@ export default class DashboardDataSourceChartComponentUtil extends DashboardBase
         placeholder: "e.g. %, ms, Bytes, requests",
         section: DisplaySection,
       },
-      getStatusMonitorArgument({ sectionOrder: 2 }),
+      getStatusMonitorArgument({ sectionOrder: 4 }),
     ];
   }
 }

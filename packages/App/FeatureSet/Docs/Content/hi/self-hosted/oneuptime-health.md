@@ -827,7 +827,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- date -u
 
 प्रोब नेटिव ICMP पिंग नहीं भेज सकता, इसलिए पिंग मॉनिटर दूसरे तरीके पर लौट जाते हैं या विफल होते हैं। प्रोब को `NET_RAW` क्षमता चाहिए, या ऐसा `net.ipv4.ping_group_range` जिसमें उसका उपयोगकर्ता शामिल हो।
 
-See [What a probe needs to ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+[प्रोब को Ping करने के लिए क्या चाहिए](/docs/probe/custom-probe#प्रोब-को-ping-करने-के-लिए-क्या-चाहिए) देखें।
 
 :::tabs
 @tab Docker Compose
@@ -841,7 +841,7 @@ OneUptime के प्रोब `probe-1` और `probe-2` को `NET_RAW` द
 kubectl logs deploy/my-oneuptime-probe-one --tail=200
 ```
 
-चार्ट अपने प्रोब को `NET_RAW` देता है और उनके पॉड के लिए sysctl `net.ipv4.ping_group_range` को `0 2147483647` पर सेट करता है, ताकि वे वहाँ भी पिंग करें जहाँ कोई नीति यह क्षमता हटा देती है। अगर कोई प्रोब फिर भी पिंग नहीं कर पाता, तो अपनी Helm values में यह sysctl `probes.<name>.podSecurityContext.sysctls` में जोड़ें: वहाँ सेट की गई सूची चार्ट की सूची की जगह लेती है।
+चार्ट अपने प्रोब के पॉड के लिए sysctl `net.ipv4.ping_group_range` को `0 2147483647` पर सेट करता है, ताकि वे `NET_RAW` क्षमता के बिना पिंग करें। अगर कोई प्रोब फिर भी पिंग नहीं कर पाता, तो अपनी Helm values में यह sysctl `probes.<name>.podSecurityContext.sysctls` में जोड़ें: वहाँ सेट की गई सूची चार्ट की सूची की जगह लेती है।
 :::
 
 ### प्रोब सिंथेटिक ब्राउज़र

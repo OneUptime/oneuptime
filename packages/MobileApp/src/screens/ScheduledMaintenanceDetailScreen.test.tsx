@@ -94,6 +94,17 @@ const STATES: ScheduledMaintenanceStateItem[] = [
   },
 ];
 
+const ENDED: ScheduledMaintenanceStateItem = {
+  _id: "st-ended",
+  name: "Ended",
+  color: { r: 107, g: 114, b: 128 },
+  order: 2.5,
+  isEndedState: true,
+};
+
+const mockStates: { current: ScheduledMaintenanceStateItem[] } = {
+  current: [],
+};
 const mockDetailData: { current: ScheduledMaintenanceItem | null } = {
   current: null,
 };
@@ -117,7 +128,7 @@ jest.mock("../hooks/useScheduledMaintenance", () => {
     },
     useScheduledMaintenanceStates: () => {
       return {
-        data: STATES,
+        data: mockStates.current,
         isError: false,
         error: null,
         refetch: mockRefetch,
@@ -174,6 +185,27 @@ function makeMaintenance(
   };
 }
 
+// The event in `state`, its window over an hour ago.
+function makeEndedMaintenance(
+  state: ScheduledMaintenanceStateItem,
+): ScheduledMaintenanceItem {
+  return makeMaintenance({
+    startsAt: "2026-12-01T08:00:00.000Z",
+    endsAt: "2026-12-01T10:00:00.000Z",
+    currentScheduledMaintenanceStateId: state._id,
+    currentScheduledMaintenanceState: state,
+  });
+}
+
+// What the Change State sheet lists, from its top.
+function listedStates(): Array<string> {
+  return screen
+    .getAllByTestId(/^state-option-/)
+    .map((row: ReturnType<typeof screen.getByTestId>): string => {
+      return String(row.props["accessibilityLabel"]);
+    });
+}
+
 async function renderScreen(): Promise<void> {
   const client: QueryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
@@ -197,6 +229,7 @@ async function renderScreen(): Promise<void> {
 describe("ScheduledMaintenanceDetailScreen", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockStates.current = STATES;
     mockDetailData.current = makeMaintenance();
     mockPublicNotes.current = [
       {
@@ -303,7 +336,11 @@ describe("ScheduledMaintenanceDetailScreen", () => {
     await fireEvent.press(screen.getByTestId("maintenance-change-state"));
 
     expect(screen.getByTestId("state-picker-sheet")).toBeTruthy();
-    expect(screen.queryByTestId("state-option-st-archived")).toBeNull();
+    expect(listedStates()).toEqual([
+      "Scheduled, Current",
+      "Ongoing",
+      "Completed",
+    ]);
 
     await fireEvent.press(screen.getByTestId("state-option-st-completed"));
     await fireEvent.press(screen.getByTestId("state-picker-confirm"));
@@ -319,6 +356,47 @@ describe("ScheduledMaintenanceDetailScreen", () => {
       message: "Marked as Completed",
       tone: "success",
     });
+  });
+
+  test("Change State goes on down the list: an event in progress is not offered Scheduled", async () => {
+    mockDetailData.current = makeMaintenance({
+      startsAt: "2026-12-01T10:00:00.000Z",
+      currentScheduledMaintenanceStateId: "st-ongoing",
+      currentScheduledMaintenanceState: STATES[1],
+    });
+
+    await renderScreen();
+    await fireEvent.press(screen.getByTestId("maintenance-change-state"));
+
+    expect(listedStates()).toEqual(["Ongoing, Current", "Completed"]);
+  });
+
+  test("an event that has ended may still be moved to Completed, and says so", async () => {
+    mockStates.current = [...STATES, ENDED];
+    mockDetailData.current = makeEndedMaintenance(ENDED);
+
+    await renderScreen();
+
+    expect(
+      screen.getByText(/add follow-up notes or change state if needed\.$/),
+    ).toBeTruthy();
+
+    await fireEvent.press(screen.getByTestId("maintenance-change-state"));
+
+    expect(listedStates()).toEqual(["Ended, Current", "Completed"]);
+  });
+
+  test("an event in its last state is not offered Change State, nor told of it", async () => {
+    mockDetailData.current = makeEndedMaintenance(STATES[2]!);
+
+    await renderScreen();
+
+    expect(screen.queryByTestId("maintenance-change-state")).toBeNull();
+    expect(screen.queryByText(/change state/i)).toBeNull();
+    expect(
+      screen.getByText(/You can still add follow-up notes\.$/),
+    ).toBeTruthy();
+    expect(screen.getByTestId("maintenance-post-update")).toBeTruthy();
   });
 
   test("shows Alert when state update fails", async () => {

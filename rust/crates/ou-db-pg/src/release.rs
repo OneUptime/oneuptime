@@ -370,6 +370,13 @@ fn newest_migrations() -> Vec<SqlMigration> {
             non_transactional: true,
         },
         migration!(timestamp: 1_809_358_800_000, name: "EmptyVerifiedAuthenticatorSetupUrls"),
+        SqlMigration {
+            timestamp: 1_809_359_010_000,
+            name: "PutMonitorsAtNetworkSites".to_string(),
+            sql: include_str!("../migrations/1809359010000-PutMonitorsAtNetworkSites.sql")
+                .to_string(),
+            non_transactional: true,
+        },
         migration!(timestamp: 1_809_359_020_000, name: "KeepWhoAcknowledgedRecords"),
         SqlMigration {
             timestamp: 1_809_359_021_000,
@@ -385,7 +392,12 @@ fn newest_migrations() -> Vec<SqlMigration> {
                 .to_string(),
             non_transactional: true,
         },
-        migration!(timestamp: 1_809_359_050_000, name: "LimitStatesToLabels"),
+        SqlMigration {
+            timestamp: 1_809_359_050_000,
+            name: "LimitStatesToLabels".to_string(),
+            sql: include_str!("../migrations/1809359050000-LimitStatesToLabels.sql").to_string(),
+            non_transactional: true,
+        },
         migration!(timestamp: 1_809_359_051_000, name: "LabelByMonitorType"),
         migration!(timestamp: 1_809_359_060_000, name: "LetSubscribersChooseReports"),
         migration!(timestamp: 1_809_359_100_000, name: "KeepPriorityAndLinkOfActionItems"),

@@ -32,7 +32,7 @@ Ein Typ, dessen Prüfung einer Adresse gilt, fragt direkt nach dem Typ danach: d
 
 ### Den Monitor benennen
 
-Tragen Sie unter **Name** einen Namen ein. Nach einer Adresse füllt er sich von selbst aus, etwa mit `example.com`, bis Sie einen eigenen schreiben. Er wird in Warnungen und in den Titeln von Vorfällen verwendet. **Beschreibung** und **Beschriftungen** sind optional und warten unter **Weitere Felder**.
+Tragen Sie unter **Name** einen Namen ein. Nach einer Adresse füllt er sich von selbst aus, etwa mit `example.com`, bis Sie einen eigenen schreiben. Er wird in Warnungen und in den Titeln von Vorfällen verwendet. **Beschreibung** und **Beschriftungen** sind optional und warten unter **Weitere Felder**. In einem Projekt, das Netzwerk nutzt, steht dort auch **Netzwerkstandort**: Er sagt, wo der Monitor ist, und [die Integrität des Standorts zählt ihn mit](/docs/monitor/network-sites#monitore-an-einem-standort).
 
 Ein Monitor vom Typ **Manuell** braucht nichts weiter, deshalb steht **Monitor erstellen** schon auf diesem Schritt. Klicken Sie bei jedem anderen Typ auf **Weiter**.
 :::

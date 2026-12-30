@@ -841,7 +841,7 @@ OneUptime's probes `probe-1` and `probe-2` are given `NET_RAW`. If the finding n
 kubectl logs deploy/my-oneuptime-probe-one --tail=200
 ```
 
-The chart gives its probes `NET_RAW`, and sets the sysctl `net.ipv4.ping_group_range` to `0 2147483647` for their pods, so that they ping even where a policy takes the capability away. If a probe still cannot ping, add that sysctl to `probes.<name>.podSecurityContext.sysctls` in your Helm values: a list you set there replaces the chart's.
+The chart sets the sysctl `net.ipv4.ping_group_range` to `0 2147483647` for its probes' pods, so they ping without the `NET_RAW` capability. If a probe still cannot ping, add that sysctl to `probes.<name>.podSecurityContext.sysctls` in your Helm values: a list you set there replaces the chart's.
 :::
 
 ### Probe synthetic browser

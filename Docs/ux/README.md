@@ -324,8 +324,14 @@ next, and how to change it last.
 - **What is created from a record keeps the record.** A monitor's Declare Incident starts with that
   monitor filled in. Enforced by
   [CreateFromRecordGuard](../../packages/App/Tests/Dashboard/CreateFromRecordGuard.test.ts).
-- **One composer for notes.** Adding a note from an event's overview uses the same composer as its
-  Notes page. Enforced by
+- **One composer for notes, in the page.** Adding a note from an event's overview uses the same
+  composer as its Notes page. It opens where it is, from one line at the top of the feed, never in a
+  dialog over the record the note is about, and every button that adds a note opens it there: the
+  header's, the feed's own, the message that says it is acknowledged (#21625). What is written is
+  kept as it is typed, in this browser, for this person, this record and this kind of note: Close
+  asks nothing and loses nothing, and only Discard draft throws a note away, after asking (#21626).
+  Every way in says which kind of note it opens, and words change from a private note to a public one
+  only by the switch in front of the person who wrote them. Enforced by
   [FeedNotesUseNotesComposerGuard](../../packages/App/Tests/Dashboard/FeedNotesUseNotesComposerGuard.test.ts).
 - **An outdated agent says so where its version is shown,** with how to upgrade it one click away.
   So does a custom probe older than the OneUptime it reports to: Custom Probes says "Update

@@ -41,7 +41,9 @@ import {
  * (Server/Utils/StateMoveCheck); an episode moves each of its members
  * only where the member's own rule lets it (isMoveAllowed); and every picker
  * that offers a move - the Change state to menu of the dashboard's event
- * header, the Change State forms in Slack and Microsoft Teams - offers only
+ * header, the Change State forms in Slack and Microsoft Teams, and Change
+ * State in the mobile app, from its copy of the rule in
+ * MobileApp/src/utils/offeredStates (StateLabelsMobileParity) - offers only
  * the states getStatesToMoveTo leaves, so nobody is offered a move that would
  * be refused. OneStateMoveRuleGuard keeps every state timeline on it. Which
  * of those states are for the record at all - one may be only for certain

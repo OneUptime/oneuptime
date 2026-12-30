@@ -169,6 +169,9 @@ rust/crates/ou-domain-incidents/src/hooks/oncall/schedules_and_holidays.rs
   on_update_success: UPDATE OnCallDutyPolicySchedule - only that the roster is to be worked out again; store_roster writes it
   on_delete_success: DELETE {cascade_table} - Node: the cascade of a deleted schedule
 
+rust/crates/ou-domain-incidents/src/hooks/records/acknowledgements.rs
+  write_as_timelines_say: UPDATE {table} - part of the change of state it is written with, which starts them; what the job puts right later is old news
+
 rust/crates/ou-domain-incidents/src/hooks/records/helpers.rs
   release_created_notification: UPDATE {table} - Node: releaseCreatedNotificationHeldForOwners of both services, without hooks
 

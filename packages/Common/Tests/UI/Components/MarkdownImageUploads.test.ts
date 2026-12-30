@@ -11,6 +11,7 @@ import {
   IMAGE_UPLOADING_SENTENCE,
   MAX_IMAGE_SIZE_BYTES,
   nothingLeftOut,
+  removeUnfinishedUploads,
   removeUploadPlaceholder,
   replaceUploadPlaceholder,
   sortImagesGiven,
@@ -362,6 +363,59 @@ describe("an upload's placeholder", () => {
     expect(removeUploadPlaceholder(text, url).text).toBe(
       `${openers}${"![".repeat(LENGTH / 2)}`,
     );
+  });
+});
+
+/*
+ * A note kept to go on with later (EventNoteDraftStorage): the page that was
+ * uploading its picture is gone, so the placeholder would never be replaced.
+ */
+describe("the text without the uploads that did not finish", () => {
+  const FIRST: string = placeholderOf("shot.png", "oneuptime-uploading-1");
+  const SECOND: string = placeholderOf("b [1].png", "oneuptime-uploading-2");
+
+  test.each([
+    ["no picture", "Rolled back.", "Rolled back."],
+    ["one", `Look: ${FIRST} here`, "Look:  here"],
+    ["nothing but one", FIRST, ""],
+    ["two, one after the other", `${FIRST}${SECOND}`, ""],
+    ["two, with words between", `a ${FIRST} b ${SECOND} c`, "a  b  c"],
+  ])("%s", (_name: string, text: string, expected: string) => {
+    expect(removeUnfinishedUploads(text)).toBe(expected);
+  });
+
+  test("keeps the pictures that did arrive, and every other link", () => {
+    const text: string =
+      "![shot.png](https://oneuptime.example.com/shot) [docs](https://example.com)";
+
+    expect(removeUnfinishedUploads(text)).toBe(text);
+    expect(removeUnfinishedUploads(`${text} ${FIRST}`)).toBe(`${text} `);
+  });
+
+  test("leaves the address alone where somebody only wrote about it", () => {
+    for (const text of [
+      "It said ](oneuptime-uploading-1) in the note.",
+      "![shot.png](oneuptime-uploading-1",
+      "oneuptime-uploading-1",
+    ]) {
+      expect(removeUnfinishedUploads(text)).toBe(text);
+    }
+  });
+
+  test("is quick on a long text of openers and of placeholders", () => {
+    const LENGTH: number = 400000;
+
+    for (const piece of ["![", "](oneuptime-uploading-1)", FIRST]) {
+      const text: string = piece.repeat(LENGTH / piece.length);
+      const timed: { inMs: number } = fastestRun({
+        run: (): string => {
+          return removeUnfinishedUploads(`${text} `);
+        },
+        limitInMs: 2000,
+      });
+
+      expect(timed.inMs).toBeLessThan(2000);
+    }
   });
 });
 

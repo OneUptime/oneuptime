@@ -81,6 +81,9 @@
       "CreateNetworkSite",
       "EditNetworkSite",
       "ReadNetworkSite",
+      "NetworkAdmin",
+      "NetworkMember",
+      "NetworkViewer",
       "CreateVMwareVCenter",
       "EditVMwareVCenter",
       "ReadVMwareVCenter"
@@ -195,6 +198,9 @@
           "CreateNetworkSite",
           "EditNetworkSite",
           "ReadNetworkSite",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer",
           "CreateVMwareVCenter",
           "EditVMwareVCenter",
           "ReadVMwareVCenter"
@@ -260,6 +266,9 @@
           "CreateNetworkSite",
           "EditNetworkSite",
           "ReadNetworkSite",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer",
           "CreateVMwareVCenter",
           "EditVMwareVCenter",
           "ReadVMwareVCenter"
@@ -325,6 +334,9 @@
           "CreateNetworkSite",
           "EditNetworkSite",
           "ReadNetworkSite",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer",
           "CreateVMwareVCenter",
           "EditVMwareVCenter",
           "ReadVMwareVCenter"
@@ -389,6 +401,9 @@
           "CreateNetworkSite",
           "EditNetworkSite",
           "ReadNetworkSite",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer",
           "CreateVMwareVCenter",
           "EditVMwareVCenter",
           "ReadVMwareVCenter"
@@ -623,6 +638,9 @@
           "CreateNetworkSite",
           "EditNetworkSite",
           "ReadNetworkSite",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer",
           "CreateVMwareVCenter",
           "EditVMwareVCenter",
           "ReadVMwareVCenter"
@@ -694,6 +712,9 @@
           "CreateNetworkSite",
           "EditNetworkSite",
           "ReadNetworkSite",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer",
           "CreateVMwareVCenter",
           "EditVMwareVCenter",
           "ReadVMwareVCenter"
@@ -759,6 +780,9 @@
           "CreateNetworkSite",
           "EditNetworkSite",
           "ReadNetworkSite",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer",
           "CreateVMwareVCenter",
           "EditVMwareVCenter",
           "ReadVMwareVCenter"
@@ -824,6 +848,9 @@
           "CreateNetworkSite",
           "EditNetworkSite",
           "ReadNetworkSite",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer",
           "CreateVMwareVCenter",
           "EditVMwareVCenter",
           "ReadVMwareVCenter"
@@ -939,6 +966,9 @@
           "CreateNetworkSite",
           "EditNetworkSite",
           "ReadNetworkSite",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer",
           "CreateVMwareVCenter",
           "EditVMwareVCenter",
           "ReadVMwareVCenter"
@@ -1139,6 +1169,9 @@
           "CreateNetworkSite",
           "EditNetworkSite",
           "ReadNetworkSite",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer",
           "CreateVMwareVCenter",
           "EditVMwareVCenter",
           "ReadVMwareVCenter"
@@ -1386,6 +1419,9 @@
           "CreateNetworkSite",
           "EditNetworkSite",
           "ReadNetworkSite",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer",
           "CreateVMwareVCenter",
           "EditVMwareVCenter",
           "ReadVMwareVCenter"
@@ -1563,6 +1599,9 @@
           "CreateNetworkSite",
           "EditNetworkSite",
           "ReadNetworkSite",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer",
           "CreateVMwareVCenter",
           "EditVMwareVCenter",
           "ReadVMwareVCenter"
@@ -1677,6 +1716,9 @@
           "CreateNetworkSite",
           "EditNetworkSite",
           "ReadNetworkSite",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer",
           "CreateVMwareVCenter",
           "EditVMwareVCenter",
           "ReadVMwareVCenter"
@@ -1749,6 +1791,9 @@
           "CreateNetworkSite",
           "EditNetworkSite",
           "ReadNetworkSite",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer",
           "CreateVMwareVCenter",
           "EditVMwareVCenter",
           "ReadVMwareVCenter"
@@ -1926,6 +1971,9 @@
           "CreateNetworkSite",
           "EditNetworkSite",
           "ReadNetworkSite",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer",
           "CreateVMwareVCenter",
           "EditVMwareVCenter",
           "ReadVMwareVCenter"
@@ -2046,6 +2094,9 @@
           "CreateNetworkSite",
           "EditNetworkSite",
           "ReadNetworkSite",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer",
           "CreateVMwareVCenter",
           "EditVMwareVCenter",
           "ReadVMwareVCenter"

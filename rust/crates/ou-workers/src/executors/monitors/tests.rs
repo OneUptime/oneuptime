@@ -1697,6 +1697,10 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
         monitor_type: "API".to_string(),
         current_template_id: Some(tpl_b),
         current_steps: Some(crit_steps),
+        current_interval: None,
+        current_probe_agreement: None,
+        current_custom_fields: None,
+        current_label_ids: Vec::new(),
         auto_dev_id: None,
     };
     let (res_skip, _, _) = apply_unlink_template_from_monitor(

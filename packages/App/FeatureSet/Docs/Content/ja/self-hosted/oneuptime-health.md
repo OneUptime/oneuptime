@@ -827,7 +827,7 @@ Helm の values で `probes.<name>.monitorFetchLimit` を引き上げ (たとえ
 
 プローブがネイティブの ICMP ping を送れないため、ping モニターは代替手段に切り替わるか失敗します。プローブには `NET_RAW` ケーパビリティ、またはそのユーザーを含む `net.ipv4.ping_group_range` が必要です。
 
-See [What a probe needs to ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+[プローブが ping するために必要なもの](/docs/probe/custom-probe#プローブが-ping-するために必要なもの) を参照してください。
 
 :::tabs
 @tab Docker Compose
@@ -841,7 +841,7 @@ OneUptime のプローブ `probe-1` と `probe-2` には `NET_RAW` が与えら�
 kubectl logs deploy/my-oneuptime-probe-one --tail=200
 ```
 
-チャートはそのプローブに `NET_RAW` を与え、ポッドの sysctl `net.ipv4.ping_group_range` を `0 2147483647` に設定します。そのため、ポリシーがケーパビリティを外す環境でも ping を送れます。それでもプローブが ping を送れない場合は、Helm の値の `probes.<name>.podSecurityContext.sysctls` にこの sysctl を追加してください。そこに設定したリストはチャートのリストに置き換わります。
+チャートはプローブのポッドの sysctl `net.ipv4.ping_group_range` を `0 2147483647` に設定します。そのため、`NET_RAW` ケーパビリティがなくても ping を送れます。それでもプローブが ping を送れない場合は、Helm の値の `probes.<name>.podSecurityContext.sysctls` にこの sysctl を追加してください。そこに設定したリストはチャートのリストに置き換わります。
 :::
 
 ### プローブ シンセティックブラウザ

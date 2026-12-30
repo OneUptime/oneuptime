@@ -83,14 +83,23 @@ describe("incident view page", () => {
     );
   });
 
-  test("passes the default to the incident feed", () => {
+  /*
+   * A public note is written at the top of the incident's feed with the
+   * Public Notes tab's composer (useFeedNoteComposer), of the incident's own
+   * kind.
+   */
+  test("builds the note its feed writes from that default", () => {
+    expect(source).toContain(
+      "publicNoteKind: getIncidentPublicNoteKind({ incidentId: modelId, isNotifyingByDefault: notifyStatusPageSubscribersByDefault, isPrivate: isPrivate, }),",
+    );
+    expect(source).toContain(
+      "privateNoteKind: getIncidentPrivateNoteKind({ incidentId: modelId, }),",
+    );
+
     const feed: string = extract(source, /<IncidentFeedElement [\s\S]*?\/>/);
 
-    expect(feed).not.toBe("");
     expect(feed).toContain("incidentId={modelId}");
-    expect(feed).toMatch(
-      /notifyStatusPageSubscribersByDefault=\{ ?notifyStatusPageSubscribersByDefault ?\}/,
-    );
+    expect(feed).toContain("noteComposer={noteComposer.composer}");
   });
 });
 
@@ -167,11 +176,6 @@ describe("Incident change state", () => {
   });
 });
 
-/*
- * The feed's "Add Public Note" is the Public Notes tab's composer in a
- * dialog, given the incident's public note kind built from the default the
- * overview page loaded.
- */
 describe("incident feed public note", () => {
   const source: string = readSource(
     "Components",
@@ -179,21 +183,9 @@ describe("incident feed public note", () => {
     "IncidentFeed.tsx",
   );
 
-  test("accepts the default as an optional prop that falls back to notifying", () => {
-    expect(source).toContain(
-      "notifyStatusPageSubscribersByDefault?: boolean | undefined;",
-    );
-    expect(source).toContain(
-      "const notifySubscribersByDefault: boolean = props.notifyStatusPageSubscribersByDefault ?? true;",
-    );
-  });
-
-  test("builds the dialog's public note from the incident's kind, with that default", () => {
-    expect(source).toContain(
-      'const noteActions: FeedNoteActions = useFeedNoteActions({ keyPrefix: "incident", publicNoteKind: getIncidentPublicNoteKind({ incidentId: props.incidentId, isNotifyingByDefault: notifySubscribersByDefault, isPrivate: props.isPrivate, }), privateNoteKind: getIncidentPrivateNoteKind({ incidentId: props.incidentId, }),',
-    );
-    expect(source).toContain("{noteActions.dialog}");
-    expect(source).toContain("...noteActions.menuItems,");
+  test("draws the page's composer, and asks nothing of the default itself", () => {
+    expect(source).toContain("composer={props.noteComposer}");
+    expect(source).not.toContain("notifyStatusPageSubscribersByDefault");
   });
 
   test("no longer builds its own note form", () => {
@@ -251,7 +243,7 @@ describe("the notify checkbox descriptions are translated", () => {
     "Notify Status Page Subscribers",
     "Should status page subscribers be notified?",
     "Notify subscribers of this state change.",
-    // The composer's, on the Public Notes tab and in the feed's dialog.
+    // The composer's, on the Public Notes tab and at the top of the feed.
     "Notify status page subscribers",
     "Subscribers will be notified about this update as soon as you post it.",
     "The update will appear on your status page without notifying subscribers.",

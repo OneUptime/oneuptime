@@ -142,9 +142,9 @@ import {
 } from "Common/Types/Workspace/WorkspaceChannelLink";
 import ErrorSentence from "Common/UI/Components/ErrorMessage/ErrorSentence";
 import EmptyValue from "Common/UI/Components/Detail/EmptyValue";
-import useHeroPostUpdate, {
-  HeroPostUpdateControls,
-} from "../../../Components/EventNotes/useHeroPostUpdate";
+import useFeedNoteComposer, {
+  FeedNoteComposerControls,
+} from "../../../Components/EventNotes/useFeedNoteComposer";
 import {
   getScheduledMaintenancePrivateNoteKind,
   getScheduledMaintenancePublicNoteKind,
@@ -749,19 +749,21 @@ const ScheduledMaintenanceView: FunctionComponent<
 
   /*
    * Off when the event was created without notifying status page
-   * subscribers; the feed's public note form and hero composer then start
-   * with "Notify Status Page Subscribers" unticked.
+   * subscribers; a new public note then starts with "Notify Status Page
+   * Subscribers" unticked.
    */
   const notifyStatusPageSubscribersByDefault: boolean =
     PublicNoteSubscriberNotificationDefault.shouldNotifyForScheduledMaintenance(
       isCurrentEventLoaded ? loadedEvent?.item : undefined,
     );
 
-  // Hero "Post Update" action: opens the shared note composer in 1 click.
-  const heroPostUpdate: HeroPostUpdateControls = useHeroPostUpdate({
+  /*
+   * Where a note about the event is written, at the top of its feed, and
+   * the header's "Post Update" that opens it there (#21625).
+   */
+  const noteComposer: FeedNoteComposerControls = useFeedNoteComposer({
     actionId: "scheduled-maintenance-post-update-btn",
     actionLabel: "Post Update",
-    dialogTitle: "Post Update",
     publicNoteKind: getScheduledMaintenancePublicNoteKind({
       scheduledMaintenanceId: modelId,
       isNotifyingByDefault: notifyStatusPageSubscribersByDefault,
@@ -943,7 +945,7 @@ const ScheduledMaintenanceView: FunctionComponent<
           ) : undefined
         }
         secondaryActions={[
-          ...heroPostUpdate.actions,
+          ...noteComposer.actions,
           ...getOpenInChatActions(channelLinks),
         ]}
         onActionComplete={() => {
@@ -954,8 +956,6 @@ const ScheduledMaintenanceView: FunctionComponent<
           });
         }}
       />
-
-      {heroPostUpdate.dialog}
 
       {eventStartsAt && eventEndsAt && (
         <ScheduledMaintenanceWindowStats
@@ -972,9 +972,7 @@ const ScheduledMaintenanceView: FunctionComponent<
           <ScheduledMaintenanceFeedElement
             scheduledMaintenanceId={modelId}
             refreshToken={feedRefreshToken}
-            notifyStatusPageSubscribersByDefault={
-              notifyStatusPageSubscribersByDefault
-            }
+            noteComposer={noteComposer.composer}
           />
         </div>
 

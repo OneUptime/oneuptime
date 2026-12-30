@@ -215,10 +215,10 @@ function describeList(list: ListOfModel): string {
 }
 
 /*
- * The tables of no product a level is on anyway, by their own model's list
- * (withProductLevelsOf), each with why and the only operation it reads for.
+ * The tables a level is on although they are not its product's, by their own
+ * model's list, each with why and the only operation it is there for.
  */
-const LEVELS_ON_TABLES_OF_NO_PRODUCT: Readonly<
+const LEVELS_ON_OTHER_TABLES: Readonly<
   Record<string, { operation: Operation; products: Array<ProductKey> }>
 > = {
   /*
@@ -242,6 +242,22 @@ const LEVELS_ON_TABLES_OF_NO_PRODUCT: Readonly<
       // An XCP-ng pool's AI agent (#11246).
       ProductKey.XcpNg,
     ],
+  },
+  /*
+   * A network site and a network device are in one of the project's monitor
+   * statuses: without them no page of Network can be drawn (#22103).
+   */
+  MonitorStatus: {
+    operation: "read",
+    products: [ProductKey.Network],
+  },
+  /*
+   * A probe polls a network device, so whoever adds a device or a site picks
+   * one, as Create Network Device does (#22103).
+   */
+  Probe: {
+    operation: "read",
+    products: [ProductKey.Network],
   },
 };
 
@@ -581,11 +597,8 @@ describe("the rule, on every list of every model", () => {
     const wrong: Array<string> = [];
 
     for (const list of LISTS) {
-      const exemption:
-        | { operation: Operation; products: Array<ProductKey> }
-        | undefined = LEVELS_ON_TABLES_OF_NO_PRODUCT[list.tableName];
-
-      if (exemption) {
+      // Held to what each of these names, below.
+      if (LEVELS_ON_OTHER_TABLES[list.tableName]) {
         continue;
       }
 
@@ -602,11 +615,12 @@ describe("the rule, on every list of every model", () => {
     expect(wrong).toEqual([]);
   });
 
-  test("no level is on a table of no product, but the reads each exemption names", () => {
+  test("no level is on a table that is not its product's, but the reads each exemption names", () => {
     const wrong: Array<string> = [];
 
     for (const list of LISTS) {
       if (
+        !LEVELS_ON_OTHER_TABLES[list.tableName] &&
         !Object.prototype.hasOwnProperty.call(
           TABLES_OF_NO_PRODUCT,
           list.tableName,
@@ -623,7 +637,7 @@ describe("the rule, on every list of every model", () => {
 
       const exemption:
         | { operation: Operation; products: Array<ProductKey> }
-        | undefined = LEVELS_ON_TABLES_OF_NO_PRODUCT[list.tableName];
+        | undefined = LEVELS_ON_OTHER_TABLES[list.tableName];
 
       const isExempt: boolean = Boolean(
         exemption &&
@@ -661,7 +675,6 @@ describe("the rule, on every list of every model", () => {
       "ProjectSCIM",
       "BillingPaymentMethod",
       "BillingInvoice",
-      "Probe",
       "TelemetryIngestionKey",
       "AutoRemediationRule",
       "LlmProvider",
@@ -679,9 +692,88 @@ describe("the rule, on every list of every model", () => {
     }
   });
 
+  test("a Network level reads what a status and a probe are called, and nothing that is kept from others", () => {
+    const levels: Array<Permission> = [
+      Permission.NetworkAdmin,
+      Permission.NetworkMember,
+      Permission.NetworkViewer,
+    ].sort();
+    const readBy: (tableName: string) => Array<string> = (
+      tableName: string,
+    ): Array<string> => {
+      return LISTS.filter((list: ListOfModel): boolean => {
+        return list.tableName === tableName && levelsOn(list).length > 0;
+      }).map((list: ListOfModel): string => {
+        // All three on each, as each page is for all three.
+        expect({ list: describeList(list), levels: levelsOn(list) }).toEqual({
+          list: describeList(list),
+          levels: levels,
+        });
+
+        return `${list.where} (${list.operation})`;
+      });
+    };
+
+    // What the Network pages show of a status or weigh it by.
+    expect(readBy("MonitorStatus").sort()).toEqual(
+      [
+        "table (read)",
+        "projectId (read)",
+        "name (read)",
+        "color (read)",
+        "isOperationalState (read)",
+        "isOfflineState (read)",
+        "priority (read)",
+        "isArchived (read)",
+        // Who archived it and when, which are read like the switch.
+        "archivedAt (read)",
+        "archivedByUser (read)",
+        "archivedByUserId (read)",
+        // What every record has, which who reads the table reads.
+        "_id (read)",
+        "createdAt (read)",
+        "updatedAt (read)",
+        "deletedAt (read)",
+      ].sort(),
+    );
+
+    // What a picker shows of a probe: what Create Network Device reads.
+    const probe: Array<string> = readBy("Probe");
+
+    expect(probe).toEqual(
+      LISTS.filter((list: ListOfModel): boolean => {
+        return (
+          list.tableName === "Probe" &&
+          list.permissions.includes(Permission.CreateNetworkDevice)
+        );
+      }).map((list: ListOfModel): string => {
+        return `${list.where} (${list.operation})`;
+      }),
+    );
+    expect(probe).toEqual(
+      expect.arrayContaining(["table (read)", "name (read)"]),
+    );
+
+    // Its key, its labels and what it says of the host it runs on.
+    for (const column of [
+      "key",
+      "labels",
+      "egressIpAddress",
+      "interfaceIpAddresses",
+      "snmpTrapReceiver",
+    ]) {
+      expect(
+        LISTS.some((list: ListOfModel): boolean => {
+          return list.tableName === "Probe" && list.where === column;
+        }),
+      ).toBe(true);
+      expect(probe).not.toContain(`${column} (read)`);
+    }
+  });
+
   test("every level on a list is its own product's, on that product's table", () => {
     for (const list of LISTS) {
-      if (LEVELS_ON_TABLES_OF_NO_PRODUCT[list.tableName]) {
+      if (LEVELS_ON_OTHER_TABLES[list.tableName]) {
         continue;
       }
 

@@ -187,20 +187,33 @@ beforeEach(() => {
 
   /*
    * The page asks which change of the template's monitors still runs
-   * (#11260, #11266: MonitorTemplateChangeAPI); none does. Any other read
-   * goes on to the real client, which Tests/jest.setup.ts refuses.
+   * (#11260, #11266: MonitorTemplateChangeAPI), and none does; and which of
+   * its monitors differ from it (#16490), and it has none linked. Any other
+   * read goes on to the real client, which Tests/jest.setup.ts refuses.
    */
+  const answers: Record<string, JSONObject> = {
+    [MONITOR_TEMPLATE_CHANGE_ROUTES.activeOfTemplate(TEMPLATE_ID)]: {
+      changes: [],
+    },
+    [MONITOR_TEMPLATE_CHANGE_ROUTES.differences(TEMPLATE_ID)]: {
+      linkedMonitors: 0,
+      criteria: { count: 0, monitors: [] },
+      interval: { count: 0, monitors: [] },
+    },
+  };
   const get: typeof API.get = API.get;
   jest.spyOn(API, "get").mockImplementation(((args: {
     url: { toString: () => string };
   }): Promise<HTTPResponse<JSONObject> | HTTPErrorResponse> => {
-    if (
-      args.url
-        .toString()
-        .endsWith(MONITOR_TEMPLATE_CHANGE_ROUTES.activeOfTemplate(TEMPLATE_ID))
-    ) {
+    const route: string | undefined = Object.keys(answers).find(
+      (candidate: string): boolean => {
+        return args.url.toString().endsWith(candidate);
+      },
+    );
+
+    if (route) {
       return Promise.resolve(
-        new HTTPResponse<JSONObject>(200, { changes: [] }, {}),
+        new HTTPResponse<JSONObject>(200, answers[route]!, {}),
       );
     }
 

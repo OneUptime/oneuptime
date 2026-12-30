@@ -16,17 +16,21 @@ image runs every other kind of monitor.
 
 ## How it is built
 
-The Dockerfile copies four things out of the release's image, which
+The Dockerfile copies these out of the release's image, which
 `hardening_manifest.yaml` pins by digest:
 - the probe, `/usr/local/bin/oneuptime`, one Rust binary;
 - its health check, `/usr/local/bin/oneuptime-healthcheck`;
 - `/usr/local/bin/oneuptime-network-rights`, which starts the probe with the
   rights to ping and to open ports below 1024;
+- `fping`, for network scans, which the release builds from its source: Debian's
+  hears no reply in a container without raw sockets;
+- Data Security's names-and-addresses model, `/usr/src/DataSecurityModel`;
 - the CA certificates the release trusts, `/usr/local/share/ca-certificates`.
 
 These go onto Iron Bank's Debian 12 image, the Debian the release is built on.
 The Dockerfile then installs the Debian packages the release keeps:
-- `dnsutils`, `fping`, `iputils-ping` and `traceroute`, for the network checks;
+- `dnsutils`, `iputils-ping` and `traceroute`, for the network checks;
+- `tcpdump`, for the packet captures started from the dashboard;
 - `krb5-user` and `libgssapi-krb5-2`, which SQL Server monitors use to sign in
   with Windows Integrated Authentication (Kerberos);
 - `ca-certificates`, `libcap2-bin`.

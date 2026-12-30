@@ -96,9 +96,31 @@ function composeRuntimeFlags() {
   ];
 }
 
-// How the Helm chart runs one, but for the seccomp profile, which is the
-// container runtime's own.
-function chartRuntimeFlags() {
+// The sysctls of the chart's probe pod, which open pings and the ports below
+// 1024 to a user other than root.
+function chartSysctls() {
+  const template = fs.readFileSync(
+    path.join(
+      REPO_ROOT,
+      "HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_security-context.tpl",
+    ),
+    "utf8",
+  );
+  const [, list = ""] =
+    /define "oneuptime\.securityContext\.probeSysctls" -}}([\s\S]*?){{- end -}}/.exec(
+      template,
+    ) || [];
+  return [...list.matchAll(/- name: (\S+)\n\s+value: "([^"]+)"/g)].map(
+    ([, name, value]) => {
+      return `${name}=${value}`;
+    },
+  );
+}
+
+// How the Helm chart runs one, with what a person's values add to its
+// capabilities, but for the seccomp profile, which is the container runtime's
+// own.
+function chartRuntimeFlags(...added) {
   const { allowPrivilegeEscalation, capabilities } = yaml.load(
     fs.readFileSync(
       path.join(REPO_ROOT, "HelmChart/Public/oneuptime/values.yaml"),
@@ -109,12 +131,15 @@ function chartRuntimeFlags() {
     ...capabilities.drop.flatMap((capability) => {
       return ["--cap-drop", capability];
     }),
-    ...capabilities.add.flatMap((capability) => {
+    ...[...capabilities.add, ...added].flatMap((capability) => {
       return ["--cap-add", capability];
     }),
     ...(allowPrivilegeEscalation === false
       ? ["--security-opt", "no-new-privileges:true"]
       : []),
+    ...chartSysctls().flatMap((sysctl) => {
+      return ["--sysctl", sysctl];
+    }),
   ];
 }
 
@@ -174,6 +199,14 @@ describe("the Build workflow runs these checks, on the probe as Docker Compose r
       ).toBe("true");
     }
     expect(fs.existsSync(SECCOMP_PROFILE)).toBe(true);
+  });
+
+  test("the Helm chart's flags have its probe pod's sysctls, and no raw sockets (#16332)", () => {
+    expect(chartSysctls()).toEqual([
+      "net.ipv4.ping_group_range=0 2147483647",
+      "net.ipv4.ip_unprivileged_port_start=0",
+    ]);
+    expect(chartRuntimeFlags()).not.toContain("NET_RAW");
   });
 });
 
@@ -571,13 +604,17 @@ describeRuntime("the probe image, where pings and low ports are root's", () => {
 describeRuntime("the probe image, what the probe starts", () => {
   const TOOLS = {
     ping: "ping -n -c 1 -W 5 127.0.0.1",
-    fping: "fping -a -q -r 2 127.0.0.1",
+    // As a network scan and the polls of network devices start it.
+    fping:
+      "echo 127.0.0.1 | fping -a -q -r 1 -B 1 -t 1000 -i 1 -f - && fping -4 -C 2 -p 1000 -t 1000 -i 1 127.0.0.1",
     traceroute: "traceroute -I -n -m 1 127.0.0.1",
     // With something to capture.
     tcpdump:
       "ping -n -c 5 127.0.0.1 >/dev/null & timeout 10 tcpdump -n -i lo -c 1 icmp",
   };
   const ALL = Object.keys(TOOLS);
+  // Only a packet capture needs them (#16332).
+  const WITHOUT_RAW_SOCKETS = ["ping", "fping", "traceroute"];
 
   // The exit codes of the tools, run one after another.
   function exitCodes(flags, tools) {
@@ -622,7 +659,12 @@ describeRuntime("the probe image, what the probe starts", () => {
   test.each([
     ["docker run without flags", [], ALL],
     ["Docker Compose", composeRuntimeFlags(), ALL],
-    ["the Helm chart", chartRuntimeFlags(), ALL],
+    ["the Helm chart", chartRuntimeFlags(), WITHOUT_RAW_SOCKETS],
+    [
+      "the Helm chart, where the values add NET_RAW,",
+      chartRuntimeFlags("NET_RAW"),
+      ALL,
+    ],
     // Docker 26 and later: older ones give a probe with these flags no rights.
     [
       "a Docker Compose file of an earlier release",
@@ -647,7 +689,7 @@ describeRuntime("the probe image, what the probe starts", () => {
         "--sysctl",
         "net.ipv4.ping_group_range=0 2147483647",
       ],
-      ["ping", "traceroute"],
+      WITHOUT_RAW_SOCKETS,
     ],
   ])("as %s runs it, they work", (_name, flags, tools) => {
     expect(exitCodes(flags, tools)).toEqual({

@@ -90,6 +90,7 @@ function site(input: CardInput): SiteChildView {
     childSiteCount: input.isUnitLevel ? 0 : 12,
     deviceCount: deviceStats.total,
     deviceStats: deviceStats,
+    monitorStats: emptyDeviceHealthCounts(),
     unitStats: input.units || units(0, 0, 0, 0),
     uptimePercent: 99.5,
     dailyUptimePercent: null,

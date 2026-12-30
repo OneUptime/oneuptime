@@ -32,7 +32,7 @@ En typ vars kontroll gäller en adress frågar efter den direkt efter typen: **W
 
 ### Namnge monitorn
 
-Fyll i **Namn**. Efter en adress fylls det i av sig självt, till exempel med `example.com`, tills du skriver ett eget. Det används i larm och i incidenternas rubriker. **Beskrivning** och **Etiketter** är valfria och väntar under **Fler fält**.
+Fyll i **Namn**. Efter en adress fylls det i av sig självt, till exempel med `example.com`, tills du skriver ett eget. Det används i larm och i incidenternas rubriker. **Beskrivning** och **Etiketter** är valfria och väntar under **Fler fält**. I ett projekt som använder Nätverk finns även **Nätverksplats** där: den säger var monitorn är, och [platsens hälsa räknar med den](/docs/monitor/network-sites#monitorer-på-en-plats).
 
 En **Manuell**-monitor behöver inget mer, så **Skapa monitor** finns på det här steget. För alla andra typer klickar du på **Nästa**.
 :::

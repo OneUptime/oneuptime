@@ -1085,6 +1085,30 @@ async fn what_a_project_uses_is_said_in_the_dashboards_words() -> TestResult {
     Ok(())
 }
 
+/// Whoever made a site works with Network, whatever stands there yet (#22009). Once the last
+/// site and the last device are gone, there is something to set up again.
+#[tokio::test]
+async fn a_network_site_with_no_device_says_network_is_in_use() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = seed_and_build(&pool, None).await?;
+    let network = async || -> Result<Value, Box<dyn std::error::Error>> {
+        Ok(usage_for(&h, &h.owner_jwt).await?["network"].clone())
+    };
+    assert_eq!(network().await?, "not_set_up");
+    add_record(&pool, "NetworkSite", &[]).await?;
+    assert_eq!(network().await?, "in_use");
+    add_record(&pool, "NetworkDevice", &[]).await?;
+    for (deleted, then) in [("NetworkSite", "in_use"), ("NetworkDevice", "not_set_up")] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"UPDATE "{deleted}" SET "deletedAt" = now()"#
+        )))
+        .execute(&pool)
+        .await?;
+        assert_eq!(network().await?, then, "the last {deleted} is gone");
+    }
+    Ok(())
+}
+
 /// Home offers to show a hidden product that got data, but not one the server has switched off,
 /// which nobody in the project could show.
 #[tokio::test]

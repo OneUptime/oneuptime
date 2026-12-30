@@ -44,10 +44,6 @@ import {
   FeedEntryKind,
   getFeedEntryColor,
 } from "Common/UI/Components/Feed/FeedEntryKind";
-import useFeedNoteActions, {
-  FeedNoteActions,
-} from "../EventNotes/useFeedNoteActions";
-import { getAlertEpisodePrivateNoteKind } from "../EventNotes/NoteKinds/AlertEpisodeNoteKinds";
 
 export interface ComponentProps {
   alertEpisodeId: ObjectID;
@@ -56,6 +52,12 @@ export interface ComponentProps {
    * on the overview. The loaded items stay on screen while it reloads.
    */
   refreshToken?: number | undefined;
+  /*
+   * Where a note about the episode is written, at the top of the feed
+   * (useFeedNoteComposer). The page holds it, for its header's button opens
+   * it too.
+   */
+  noteComposer?: ReactElement | null | undefined;
   /*
    * Where the episode stands now (EpisodeTiming.standing). Resolved,
    * "Execute On-Call Policy" is locked with why; acknowledged, its form says
@@ -216,19 +218,6 @@ const AlertEpisodeFeedElement: FunctionComponent<ComponentProps> = (
     },
   });
 
-  // "Add Private Note": the episode's Notes page composer, in a dialog.
-  const noteActions: FeedNoteActions = useFeedNoteActions({
-    keyPrefix: "alert-episode",
-    privateNoteKind: getAlertEpisodePrivateNoteKind({
-      alertEpisodeId: props.alertEpisodeId,
-    }),
-    onPosted: () => {
-      feed.refresh().catch((err: unknown) => {
-        feed.setError(API.getFriendlyMessage(err as Exception));
-      });
-    },
-  });
-
   return (
     <FeedCard
       title={"Episode Feed"}
@@ -238,6 +227,7 @@ const AlertEpisodeFeedElement: FunctionComponent<ComponentProps> = (
       feedOptions={feedOptions}
       onRefresh={feed.refresh}
       isLive={isLiveFeed}
+      composer={props.noteComposer}
       actions={
         <FeedActionsMenu key="alert-episode-feed-actions-menu">
           {[
@@ -251,7 +241,6 @@ const AlertEpisodeFeedElement: FunctionComponent<ComponentProps> = (
                 setShowOnCallPolicyModal(true);
               }}
             />,
-            ...noteActions.menuItems,
           ]}
         </FeedActionsMenu>
       }
@@ -281,8 +270,6 @@ const AlertEpisodeFeedElement: FunctionComponent<ComponentProps> = (
             }}
           />
         )}
-
-        {noteActions.dialog}
       </div>
     </FeedCard>
   );

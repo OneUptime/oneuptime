@@ -22,7 +22,7 @@ import {
   readMonitorStatusReason,
 } from "Common/Utils/Monitor/MonitorStatusReason";
 import { StateListType } from "Common/Utils/StateOrder";
-import { ResourceAttentionDialogRead } from "../ResourcePart/ResourceAttentionDialog";
+import { ResourceAttentionDialogRead } from "../ResourcePart/ResourceAttentionDialogProps";
 import {
   ResourceAttentionItem,
   ResourceAttentionSeverity,
@@ -182,13 +182,58 @@ export function getMonitorGroupStatusItems(data: {
 }
 
 /*
+ * The open status events of these monitors, the newest first: since when each
+ * is as it is, and what set it. A failed read answers none: why is a
+ * supplement, and the monitors and their statuses are listed without it.
+ */
+export async function readOpenStatusEvents(
+  monitorIds: Array<string>,
+): Promise<Array<MonitorGroupStatusEvent>> {
+  if (monitorIds.length === 0) {
+    return [];
+  }
+
+  try {
+    const rows: ListResult<MonitorStatusTimeline> =
+      await ModelAPI.getList<MonitorStatusTimeline>({
+        modelType: MonitorStatusTimeline,
+        query: {
+          monitorId: new Includes(monitorIds),
+          endsAt: new IsNull(),
+        },
+        limit: Math.min(monitorIds.length * 2, LIMIT_PER_PROJECT),
+        skip: 0,
+        select: {
+          monitorId: true,
+          startsAt: true,
+          rootCause: true,
+        },
+        sort: { startsAt: SortOrder.Descending },
+      });
+
+    return rows.data.map(
+      (row: MonitorStatusTimeline): MonitorGroupStatusEvent => {
+        return {
+          monitorId: row.monitorId?.toString() || "",
+          startsAt: row.startsAt
+            ? OneUptimeDate.fromString(row.startsAt)
+            : undefined,
+          rootCause: row.rootCause?.toString() || undefined,
+        };
+      },
+    );
+  } catch {
+    return [];
+  }
+}
+
+/*
  * The group's monitors, the statuses they are in, then the open status
  * events of those that are not operational - one read each. A monitor's
  * status is read by its id: the group's monitors are read through the
  * group, and a read through a relation goes one step, never on to the
  * monitor's status (QueryPermission.checkRelationQueryPermission refuses
- * the whole read). A failed read of the events still lists the monitors
- * and their statuses: why is a supplement.
+ * the whole read).
  */
 export async function loadMonitorGroupStatusReason(data: {
   monitorGroupId: ObjectID;
@@ -287,47 +332,10 @@ export async function loadMonitorGroupStatusReason(data: {
       return monitor.monitorId;
     });
 
-  let events: Array<MonitorGroupStatusEvent> = [];
-
-  if (notOperationalIds.length > 0) {
-    try {
-      const rows: ListResult<MonitorStatusTimeline> =
-        await ModelAPI.getList<MonitorStatusTimeline>({
-          modelType: MonitorStatusTimeline,
-          query: {
-            monitorId: new Includes(notOperationalIds),
-            endsAt: new IsNull(),
-          },
-          limit: Math.min(notOperationalIds.length * 2, LIMIT_PER_PROJECT),
-          skip: 0,
-          select: {
-            monitorId: true,
-            startsAt: true,
-            rootCause: true,
-          },
-          sort: { startsAt: SortOrder.Descending },
-        });
-
-      events = rows.data.map(
-        (row: MonitorStatusTimeline): MonitorGroupStatusEvent => {
-          return {
-            monitorId: row.monitorId?.toString() || "",
-            startsAt: row.startsAt
-              ? OneUptimeDate.fromString(row.startsAt)
-              : undefined,
-            rootCause: row.rootCause?.toString() || undefined,
-          };
-        },
-      );
-    } catch {
-      events = [];
-    }
-  }
-
   return {
     items: getMonitorGroupStatusItems({
       monitors: monitors,
-      events: events,
+      events: await readOpenStatusEvents(notOperationalIds),
       translator: data.translator,
       getMonitorRoute: data.getMonitorRoute,
     }),

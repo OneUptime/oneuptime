@@ -32,13 +32,6 @@ import {
   getFeedNoItemsMessage,
 } from "Common/UI/Components/Feed/FeedOptions";
 import RunbookPicker from "../Runbook/RunbookPicker";
-import useFeedNoteActions, {
-  FeedNoteActions,
-} from "../EventNotes/useFeedNoteActions";
-import {
-  getScheduledMaintenancePrivateNoteKind,
-  getScheduledMaintenancePublicNoteKind,
-} from "../EventNotes/NoteKinds/ScheduledMaintenanceNoteKinds";
 
 export interface ComponentProps {
   scheduledMaintenanceId: ObjectID;
@@ -48,10 +41,11 @@ export interface ComponentProps {
    */
   refreshToken?: number | undefined;
   /*
-   * Where "Notify status page subscribers" starts on a new public note.
-   * False when the event was created without notifying subscribers.
+   * Where a note about the event is written, at the top of the feed
+   * (useFeedNoteComposer). The page holds it, for its header's button opens
+   * it too.
    */
-  notifyStatusPageSubscribersByDefault?: boolean | undefined;
+  noteComposer?: ReactElement | null | undefined;
 }
 
 /*
@@ -145,9 +139,6 @@ export const getScheduledMaintenanceFeedEventIcon: (
 const ScheduledMaintenanceFeedElement: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
-  const notifySubscribersByDefault: boolean =
-    props.notifyStatusPageSubscribersByDefault ?? true;
-
   const [showRunbookPickerModal, setShowRunbookPickerModal] =
     React.useState<boolean>(false);
 
@@ -253,26 +244,6 @@ const ScheduledMaintenanceFeedElement: FunctionComponent<ComponentProps> = (
     mapItems: getFeedItemsFromScheduledMaintenanceFeeds,
   });
 
-  /*
-   * "Add Public Note" and "Add Private Note": the event's Notes page
-   * composer, in a dialog.
-   */
-  const noteActions: FeedNoteActions = useFeedNoteActions({
-    keyPrefix: "scheduled-maintenance",
-    publicNoteKind: getScheduledMaintenancePublicNoteKind({
-      scheduledMaintenanceId: props.scheduledMaintenanceId,
-      isNotifyingByDefault: notifySubscribersByDefault,
-    }),
-    privateNoteKind: getScheduledMaintenancePrivateNoteKind({
-      scheduledMaintenanceId: props.scheduledMaintenanceId,
-    }),
-    onPosted: () => {
-      feed.refresh().catch((err: unknown) => {
-        feed.setError(API.getFriendlyMessage(err as Exception));
-      });
-    },
-  });
-
   return (
     <FeedCard
       title={"Scheduled Maintenance Feed"}
@@ -281,6 +252,7 @@ const ScheduledMaintenanceFeedElement: FunctionComponent<ComponentProps> = (
       }
       feedOptions={feedOptions}
       onRefresh={feed.refresh}
+      composer={props.noteComposer}
       actions={
         <FeedActionsMenu key="scheduled-maintenance-feed-actions-menu">
           {[
@@ -292,7 +264,6 @@ const ScheduledMaintenanceFeedElement: FunctionComponent<ComponentProps> = (
                 setShowRunbookPickerModal(true);
               }}
             />,
-            ...noteActions.menuItems,
           ]}
         </FeedActionsMenu>
       }
@@ -307,8 +278,6 @@ const ScheduledMaintenanceFeedElement: FunctionComponent<ComponentProps> = (
           })}
           sortOrder={feedOptions.options.sortOrder}
         />
-
-        {noteActions.dialog}
 
         <RunbookPicker
           isOpen={showRunbookPickerModal}

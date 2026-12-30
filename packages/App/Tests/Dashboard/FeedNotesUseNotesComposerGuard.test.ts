@@ -5,7 +5,8 @@ import path from "path";
 
 /*
  * "Adding a note from an event's overview uses the same composer as its Notes
- * page: one step, with templates, AI and who it reaches."
+ * page. It opens where it is, from one line at the top of the feed, never in
+ * a dialog over the record the note is about."
  *
  * The incident, alert, scheduled maintenance and both episode feeds each drew
  * their own "Add Public Note" / "Add Private Note" ModelFormModal - eight of
@@ -15,11 +16,16 @@ import path from "path";
  * templates, Draft with AI, or who the note reaches; and the incident's was
  * named "create-incident-state-timeline" and described "this state change".
  *
- * Now a note is written in one place, EventNoteComposer: inline on the Notes
- * pages (EventNotes) and in a dialog from the feeds (EventNoteComposerDialog,
- * through useFeedNoteActions). What makes each kind of note what it is lives
- * once per event type, in Components/EventNotes/NoteKinds, and both places
- * read it. This keeps it that way for every page written later.
+ * Then the feeds and the header's Post Update opened that composer in dialogs
+ * of their own: they covered the alert the note was about (#21625), and the
+ * feed's lost what was written when they closed (#21626).
+ *
+ * Now a note is written in one place, EventNoteComposer, which opens in the
+ * page: above the notes on the Notes pages (EventNotes), and at the top of
+ * the feed on the event's own page (useFeedNoteComposer), where every button
+ * that adds a note leads. What makes each kind of note what it is lives once
+ * per event type, in Components/EventNotes/NoteKinds, and both places read
+ * it. This keeps it that way for every page written later.
  */
 
 const DASHBOARD_SRC: string = path.join(
@@ -39,8 +45,10 @@ interface NoteKindCase {
   // The function in the event's NoteKinds module that builds it.
   kindFunction: string;
   kindFile: string;
-  // The Notes page and the feed that write it.
+  // The Notes page that writes it.
   page: string;
+  // The event's own page, which writes it at the top of its feed.
+  eventPage: string;
   feed: string;
 }
 
@@ -50,6 +58,7 @@ const NOTE_KINDS: Array<NoteKindCase> = [
     kindFunction: "getIncidentPublicNoteKind",
     kindFile: `${NOTE_KINDS_DIR}/IncidentNoteKinds.tsx`,
     page: "Pages/Incidents/View/PublicNote.tsx",
+    eventPage: "Pages/Incidents/View/Index.tsx",
     feed: "Components/Incident/IncidentFeed.tsx",
   },
   {
@@ -57,6 +66,7 @@ const NOTE_KINDS: Array<NoteKindCase> = [
     kindFunction: "getIncidentPrivateNoteKind",
     kindFile: `${NOTE_KINDS_DIR}/IncidentNoteKinds.tsx`,
     page: "Pages/Incidents/View/InternalNote.tsx",
+    eventPage: "Pages/Incidents/View/Index.tsx",
     feed: "Components/Incident/IncidentFeed.tsx",
   },
   {
@@ -64,6 +74,7 @@ const NOTE_KINDS: Array<NoteKindCase> = [
     kindFunction: "getAlertPrivateNoteKind",
     kindFile: `${NOTE_KINDS_DIR}/AlertNoteKinds.ts`,
     page: "Pages/Alerts/View/InternalNote.tsx",
+    eventPage: "Pages/Alerts/View/Index.tsx",
     feed: "Components/Alert/AlertFeed.tsx",
   },
   {
@@ -71,6 +82,7 @@ const NOTE_KINDS: Array<NoteKindCase> = [
     kindFunction: "getScheduledMaintenancePublicNoteKind",
     kindFile: `${NOTE_KINDS_DIR}/ScheduledMaintenanceNoteKinds.ts`,
     page: "Pages/ScheduledMaintenanceEvents/View/PublicNote.tsx",
+    eventPage: "Pages/ScheduledMaintenanceEvents/View/Index.tsx",
     feed: "Components/ScheduledMaintenance/ScheduledMaintenanceFeed.tsx",
   },
   {
@@ -78,6 +90,7 @@ const NOTE_KINDS: Array<NoteKindCase> = [
     kindFunction: "getScheduledMaintenancePrivateNoteKind",
     kindFile: `${NOTE_KINDS_DIR}/ScheduledMaintenanceNoteKinds.ts`,
     page: "Pages/ScheduledMaintenanceEvents/View/InternalNote.tsx",
+    eventPage: "Pages/ScheduledMaintenanceEvents/View/Index.tsx",
     feed: "Components/ScheduledMaintenance/ScheduledMaintenanceFeed.tsx",
   },
   {
@@ -85,6 +98,7 @@ const NOTE_KINDS: Array<NoteKindCase> = [
     kindFunction: "getIncidentEpisodePublicNoteKind",
     kindFile: `${NOTE_KINDS_DIR}/IncidentEpisodeNoteKinds.ts`,
     page: "Pages/Incidents/EpisodeView/PublicNote.tsx",
+    eventPage: "Pages/Incidents/EpisodeView/Index.tsx",
     feed: "Components/IncidentEpisode/IncidentEpisodeFeed.tsx",
   },
   {
@@ -92,6 +106,7 @@ const NOTE_KINDS: Array<NoteKindCase> = [
     kindFunction: "getIncidentEpisodePrivateNoteKind",
     kindFile: `${NOTE_KINDS_DIR}/IncidentEpisodeNoteKinds.ts`,
     page: "Pages/Incidents/EpisodeView/InternalNote.tsx",
+    eventPage: "Pages/Incidents/EpisodeView/Index.tsx",
     feed: "Components/IncidentEpisode/IncidentEpisodeFeed.tsx",
   },
   {
@@ -99,6 +114,7 @@ const NOTE_KINDS: Array<NoteKindCase> = [
     kindFunction: "getAlertEpisodePrivateNoteKind",
     kindFile: `${NOTE_KINDS_DIR}/AlertEpisodeNoteKinds.ts`,
     page: "Pages/Alerts/EpisodeView/InternalNote.tsx",
+    eventPage: "Pages/Alerts/EpisodeView/Index.tsx",
     feed: "Components/AlertEpisode/AlertEpisodeFeed.tsx",
   },
 ];
@@ -127,6 +143,8 @@ const NOTE_READERS: Record<string, string> = {
 };
 
 const SOURCE_FILE: RegExp = /\.tsx?$/;
+const DRAWS_THE_COMPOSER: RegExp = /<EventNoteComposer[<\s]/;
+const DRAWS_A_DIALOG: RegExp = /<Modal[<\s]/;
 
 // The forms a note could be written through.
 const FORM_HOSTS: Array<string> = [
@@ -179,6 +197,17 @@ const SOURCES: Array<{ file: string; source: string }> = listSources().map(
     return { file, source: read(file) };
   },
 );
+
+// What an event's own page hands the composer at the top of its feed.
+function getComposerOptions(source: string): string {
+  const start: number = source.indexOf(
+    "const noteComposer: FeedNoteComposerControls = useFeedNoteComposer({",
+  );
+
+  expect(start).toBeGreaterThan(-1);
+
+  return source.slice(start, source.indexOf(" }); ", start));
+}
 
 // The feed components: everything drawn in a FeedCard.
 const FEEDS: Array<{ file: string; source: string }> = SOURCES.filter(
@@ -294,7 +323,57 @@ describe("no note form outside the composer", () => {
   });
 });
 
-describe("feeds write notes with the Notes page composer", () => {
+const EVENT_PAGES: Array<{ eventPage: string; feed: string }> = Array.from(
+  new Map(
+    NOTE_KINDS.map(
+      (kind: NoteKindCase): [string, { eventPage: string; feed: string }] => {
+        return [kind.eventPage, { eventPage: kind.eventPage, feed: kind.feed }];
+      },
+    ),
+  ).values(),
+);
+
+describe("an event's own page writes notes at the top of its feed", () => {
+  test("every event that has notes is looked at", () => {
+    expect(EVENT_PAGES).toHaveLength(5);
+  });
+
+  test.each(NOTE_KINDS)(
+    "$eventPage writes $model with the composer",
+    (kind: NoteKindCase) => {
+      const source: string = read(kind.eventPage);
+      const options: string = getComposerOptions(source);
+
+      expect(options).toContain(
+        kind.model.endsWith("PublicNote")
+          ? `publicNoteKind: ${kind.kindFunction}({`
+          : `privateNoteKind: ${kind.kindFunction}({`,
+      );
+    },
+  );
+
+  test.each(EVENT_PAGES)(
+    "$eventPage hands the one composer to its feed, its header and its message",
+    (entry: { eventPage: string; feed: string }) => {
+      const source: string = read(entry.eventPage);
+
+      expect(source).toContain(
+        'import useFeedNoteComposer, { FeedNoteComposerControls, } from "../../../Components/EventNotes/useFeedNoteComposer";',
+      );
+      expect(source).toContain("noteComposer={noteComposer.composer}");
+      expect(source).toContain("...noteComposer.actions,");
+      expect(read(entry.feed)).toContain("composer={props.noteComposer}");
+    },
+  );
+
+  test("a posted note is in the feed at once: each page asks its feed again", () => {
+    for (const { eventPage } of EVENT_PAGES) {
+      expect(getComposerOptions(read(eventPage))).toMatch(
+        /onPosted: (refreshFeed,|\(\) => \{ set\w+Token\()/,
+      );
+    }
+  });
+
   test.each(FEEDS)(
     "$file draws no form summary step",
     (entry: { file: string; source: string }) => {
@@ -304,9 +383,8 @@ describe("feeds write notes with the Notes page composer", () => {
   );
 
   test.each(FEEDS)(
-    "$file never spells out a note action of its own",
+    "$file spells out no way to add a note of its own",
     (entry: { file: string; source: string }) => {
-      // The note actions and their dialog come from useFeedNoteActions.
       expect(entry.source).not.toContain('"Add Public Note"');
       expect(entry.source).not.toContain('"Add Private Note"');
       expect(entry.source).not.toContain('title: "Posted At"');
@@ -314,35 +392,6 @@ describe("feeds write notes with the Notes page composer", () => {
       expect(entry.source).not.toContain("showPrivateNoteModal");
     },
   );
-
-  test.each(NOTE_KINDS)(
-    "$feed offers $model through the composer dialog",
-    (kind: NoteKindCase) => {
-      const source: string = read(kind.feed);
-
-      expect(source).toContain(
-        "const noteActions: FeedNoteActions = useFeedNoteActions({",
-      );
-      expect(source).toContain(`${kind.kindFunction}({`);
-      expect(source).toContain("...noteActions.menuItems,");
-      expect(source).toContain("{noteActions.dialog}");
-      expect(source).toContain(
-        'import useFeedNoteActions, { FeedNoteActions, } from "../EventNotes/useFeedNoteActions";',
-      );
-    },
-  );
-
-  test("every feed with note actions refreshes itself after a note is posted", () => {
-    for (const feed of new Set(
-      NOTE_KINDS.map((kind: NoteKindCase): string => {
-        return kind.feed;
-      }),
-    )) {
-      expect(read(feed)).toContain(
-        "onPosted: () => { feed.refresh().catch((err: unknown) => { feed.setError(API.getFriendlyMessage(err as Exception)); }); },",
-      );
-    }
-  });
 });
 
 describe("the Notes pages read the same kinds", () => {
@@ -381,26 +430,58 @@ describe("the Notes pages read the same kinds", () => {
   });
 });
 
-describe("the dialog is the composer, in one step", () => {
-  const dialog: string = read(
-    "Components/EventNotes/EventNoteComposerDialog.tsx",
-  );
+describe("the composer opens in the page, and keeps what is written", () => {
   const composer: string = read("Components/EventNotes/EventNoteComposer.tsx");
-  const hook: string = read("Components/EventNotes/useFeedNoteActions.tsx");
+  const hook: string = read("Components/EventNotes/useFeedNoteComposer.tsx");
 
-  test("the dialog renders the Notes page's composer, in its dialog presentation", () => {
-    expect(dialog).toContain("<EventNoteComposer<TNote> kind={props.kind}");
-    expect(dialog).toContain('presentation={{ type: "dialog",');
-    expect(dialog).toContain("projectId={ProjectUtil.getCurrentProjectId()}");
+  const EVENT_NOTES: Array<{ file: string; source: string }> = SOURCES.filter(
+    (entry: { file: string }): boolean => {
+      return entry.file.startsWith("Components/EventNotes/");
+    },
+  );
+
+  test("only the composer and its two hosts draw it", () => {
+    const drawing: Array<string> = SOURCES.filter(
+      (entry: { file: string; source: string }): boolean => {
+        return DRAWS_THE_COMPOSER.test(entry.source);
+      },
+    ).map((entry: { file: string }): string => {
+      return entry.file;
+    });
+
+    expect(drawing.sort()).toEqual([
+      "Components/EventNotes/EventNotes.tsx",
+      "Components/EventNotes/useFeedNoteComposer.tsx",
+    ]);
   });
 
-  test("the composer's dialog is a plain wide dialog, not a stepped form", () => {
-    expect(composer).toContain(
-      "<Modal title={title} modalWidth={ModalWidth.Large}",
-    );
+  test("no dialog holds it: the only ones here ask a question or draft with AI", () => {
+    for (const { file, source } of EVENT_NOTES) {
+      expect({ file, hasDialog: DRAWS_A_DIALOG.test(source) }).toEqual({
+        file,
+        hasDialog: false,
+      });
+    }
+
     expect(composer).not.toContain("ModelFormModal");
     expect(composer).not.toContain("BasicForm");
-    expect(composer).not.toContain("summary");
+    expect(composer).not.toContain("summary:");
+  });
+
+  test("what is written is kept as it is typed, and only Discard asks", () => {
+    expect(composer).toContain(
+      "const written: EventNoteDraftHandle = useEventNoteDraft({",
+    );
+    // Close folds it, asking nothing.
+    expect(composer).toContain(
+      "const close: () => void = (): void => { shouldFocusPrompt.current = true; props.onOpenChange(false); };",
+    );
+    expect(composer).toContain("onCancel={close}");
+    // Both ways into throwing a draft away are behind the question.
+    expect(composer.split("written.discard()").length - 1).toBe(1);
+    expect(composer).toContain(
+      "onSubmit={() => { setIsDiscardConfirmOpen(false); setPostError(null); written.discard(); close(); }}",
+    );
   });
 
   test("the posting time stays behind the composer's own control, closed until asked", () => {
@@ -414,21 +495,21 @@ describe("the dialog is the composer, in one step", () => {
     );
   });
 
-  test("the feed's note actions are gated like the Notes page's composer", () => {
+  test("the feed's composer is gated like the Notes page's", () => {
     /*
      * On a private event's page, asked with what the reader holds on it: a
      * note goes on it only through a team of theirs that owns it
      * (PrivateRecordScope).
      */
     expect(hook).toContain(
-      "const gate: NoteCreateGate = getNoteKindCreateGate( entry.kind, translator, privateRecordGate(new entry.kind.modelType()), isPrivateNoteOffered, );",
+      "const privateGate: NoteCreateGate = getNoteKindCreateGate( options.privateNoteKind, translator, privateRecordGate(new options.privateNoteKind.modelType()), );",
     );
     /*
      * And a private event's locked public note points to a private note
      * unless the private note is refused them too, asked the same way.
      */
     expect(hook).toContain(
-      "const isPrivateNoteOffered: boolean = !isNoteCreateRefused( getNoteKindCreateGate( options.privateNoteKind, translator, privateRecordGate(new options.privateNoteKind.modelType()), ), );",
+      "getNoteKindCreateGate( options.publicNoteKind, translator, privateRecordGate(new options.publicNoteKind.modelType()), !isNoteCreateRefused(privateGate), )",
     );
     /*
      * The kind's gate is the composer's own, and locks a private event's
@@ -437,7 +518,26 @@ describe("the dialog is the composer, in one step", () => {
     expect(composer).toContain(
       'if (kind.isPrivateEvent && kind.visibility === "public") { return { isShown: true, isDisabled: true, tooltip: getPrivateEventPublicNoteRefusal( kind.eventNoun, translator, isPrivateNoteOffered !== false, ), }; } return getNoteCreateGate(kind.modelType, options);',
     );
-    expect(hook).toContain("isDisabled={gate.isDisabled}");
-    expect(hook).toContain("tooltip={gate.tooltip}");
+  });
+
+  test("an internal remark reaches a public note only by the switch, and only where no public draft waits", () => {
+    expect(hook.split("moveEventNoteDraft(").length - 1).toBe(1);
+    expect(hook).toContain(
+      "const switchAudience: () => void = (): void => { if (!hasOtherDraft) { moveEventNoteDraft(",
+    );
+    expect(hook).toContain("onSwitch={switchAudience}");
+    // Nobody else moves a draft from one kind to the other.
+    expect(
+      SOURCES.filter((entry: { source: string }): boolean => {
+        return entry.source.includes("moveEventNoteDraft(");
+      })
+        .map((entry: { file: string }): string => {
+          return entry.file;
+        })
+        .sort(),
+    ).toEqual([
+      "Components/EventNotes/EventNoteDraftStorage.ts",
+      "Components/EventNotes/useFeedNoteComposer.tsx",
+    ]);
   });
 });

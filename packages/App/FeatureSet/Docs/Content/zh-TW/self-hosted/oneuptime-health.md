@@ -827,7 +827,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- date -u
 
 探測器無法傳送原生 ICMP ping，因此 Ping 監測器會改用備援方式或失敗。探測器需要 `NET_RAW` 功能，或包含其使用者的 `net.ipv4.ping_group_range`。
 
-See [What a probe needs to ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+參閱 [探測器執行 Ping 需要什麼](/docs/probe/custom-probe#探測器執行-ping-需要什麼)。
 
 :::tabs
 @tab Docker Compose
@@ -841,7 +841,7 @@ OneUptime 的探測器 `probe-1` 和 `probe-2` 已獲得 `NET_RAW`。如果該�
 kubectl logs deploy/my-oneuptime-probe-one --tail=200
 ```
 
-chart 會給它的探測器 `NET_RAW`，並把其 Pod 的 sysctl `net.ipv4.ping_group_range` 設為 `0 2147483647`，因此即使原則移除了該功能，它們也能傳送 ping。如果探測器仍然無法傳送 ping，請在 Helm 值的 `probes.<name>.podSecurityContext.sysctls` 中加入這個 sysctl：在那裡設定的清單會取代 chart 的清單。
+chart 會把其探測器 Pod 的 sysctl `net.ipv4.ping_group_range` 設為 `0 2147483647`，因此它們不需要 `NET_RAW` 功能也能傳送 ping。如果探測器仍然無法傳送 ping，請在 Helm 值的 `probes.<name>.podSecurityContext.sysctls` 中加入這個 sysctl：在那裡設定的清單會取代 chart 的清單。
 :::
 
 ### 探測器合成瀏覽器

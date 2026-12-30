@@ -3103,7 +3103,7 @@
   "Deleting an alert episode also deletes its notes and state timeline. Its alerts stay.": "Når du sletter en advarselsepisode, slettes dens noter og tilstandstidslinje også. Dens advarsler bevares.",
   "Deleting a monitor group takes it off status pages. Its monitors stay.": "Når du sletter en monitorgruppe, fjernes den fra statussider. Dens monitorer bevares.",
   "Deleting an on-call policy also deletes its escalation rules and user overrides, so nobody is paged through it any more.": "Når du sletter en vagtpolitik, slettes dens eskaleringsregler og brugertilsidesættelser også, så ingen længere tilkaldes gennem den.",
-  "Deleting an on-call schedule also deletes its layers and takes it out of every escalation rule that pages it.": "Når du sletter en vagtplan, slettes dens lag også, og den fjernes fra alle eskaleringsregler, der tilkalder den.",
+  "Deleting an on-call schedule also deletes its layers and overrides, and takes it out of every escalation rule that pages it.": "Når du sletter en vagtplan, slettes dens lag og tilsidesættelser også, og den fjernes fra alle eskaleringsregler, der tilkalder den.",
   "Deleting an incoming call policy also releases its phone numbers, so they can no longer be called, and deletes its escalation rules and call logs.": "Når du sletter en politik for indgående opkald, frigives dens telefonnumre også, så de ikke længere kan ringes op, og dens eskaleringsregler og opkaldslogge slettes.",
   "Deleting a workflow also deletes its variables and run logs.": "Når du sletter en arbejdsgang, slettes dens variabler og kørselslogfiler også.",
   "Deleting a dashboard also deletes its custom domains.": "Når du sletter et dashboard, slettes dets brugerdefinerede domæner også.",

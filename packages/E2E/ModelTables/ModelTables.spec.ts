@@ -6461,11 +6461,12 @@ test.describe("a list's Acknowledged By column", () => {
     expect(Math.round((await box(line)).height)).toBe(24);
 
     // As wide as the state's own pill needs, and the cell's padding (2 x 24px).
-    const pill: Box = await box(
+    const [pill, column] = (await boxesInOneFrame([
       state.locator("[data-table-folded-main] > *").first(),
-    );
+      state,
+    ])) as [FrameBox, FrameBox];
 
-    expect((await box(state)).width).toBeLessThanOrEqual(pill.width + 48 + 2);
+    expect(column.width).toBeLessThanOrEqual(pill.width + 48 + 2);
     await screenshot(page, "alerts-acknowledged-by-folded-german-1280");
   });
 

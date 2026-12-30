@@ -15,10 +15,11 @@ import ActivationMilestone from "../Analytics/ActivationMilestone";
  *
  *   - its records exist (a monitor, a status page, a host, a dashboard -
  *     archived ones too), for the products in PRODUCTS_USED_BY_RECORDS;
- *     a few count only the records their first page counts (#7325): the
- *     inventory's items, App Platforms' environments, the databases and
- *     buckets Data Observability watches, the data stores Data Security
- *     scans - none archived - and the sources Security Events reads, on;
+ *     Network's are its devices and its sites (#22009); a few count only
+ *     the records their first page counts (#7325): the inventory's items,
+ *     App Platforms' environments, the databases and buckets Data
+ *     Observability watches, the data stores Data Security scans - none
+ *     archived - and the sources Security Events reads, on;
  *   - its first data arrived, by the project's activation milestones
  *     (#6830), for the telemetry products in PRODUCT_USAGE_MILESTONES - and
  *     AI / LLM, once its first AI call arrived.

@@ -284,7 +284,7 @@ describe("the dashboard renders the shared strings", () => {
   test("the incident public note composer shows the audience", () => {
     /*
      * The incident's public note kind, read by its Public Notes page and the
-     * Incident Feed's "Add Public Note" dialog alike.
+     * composer at the top of the Incident Feed alike.
      */
     const source: string = readSource(
       "Components",

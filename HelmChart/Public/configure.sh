@@ -1476,16 +1476,13 @@ decide_platform() {
   fi
   if [ "$OPENSHIFT" = "yes" ]; then
     PRESET="openshift"
-    PRESET_NOTE="This is OpenShift, whose restricted-v2 SCC refuses the capabilities the probe adds for ping and runs each pod as a user it picks."
+    PRESET_NOTE="This is OpenShift, whose restricted-v2 SCC runs each pod as a user and a group it picks, and refuses the group the probe's pod names."
   elif [ "$AUTOPILOT" = "yes" ]; then
     PRESET="gke-autopilot"
     PRESET_NOTE="This is GKE Autopilot, which refuses pods that run as root or add capabilities."
   elif [ "$PSA_LEVEL" = "restricted" ]; then
     PRESET="restricted"
-    PRESET_NOTE="Namespace $NAMESPACE enforces Pod Security restricted, which refuses every pod that runs as root or adds a capability."
-  elif [ "$PSA_LEVEL" = "baseline" ]; then
-    PRESET="restricted"
-    PRESET_NOTE="Namespace $NAMESPACE enforces Pod Security baseline, which refuses the NET_RAW capability the probe adds for ping."
+    PRESET_NOTE="Namespace $NAMESPACE enforces Pod Security restricted, which refuses every pod that starts as root or changes users."
   fi
   if [ -n "$PRESET" ]; then
     done_line "platform.preset: $PRESET. $PRESET_NOTE"
@@ -1504,7 +1501,7 @@ decide_platform() {
   if [ -z "$found" ]; then
     case "$NAMESPACE_EXISTS" in
       yes) done_line "Nothing to set: namespace $NAMESPACE enforces ${PSA_LEVEL:-no Pod Security level}, and neither KEDA nor CloudNativePG runs here." ;;
-      unknown) warn "Could not read namespace $NAMESPACE's Pod Security level: if it enforces restricted or baseline, set platform.preset: restricted." ;;
+      unknown) warn "Could not read namespace $NAMESPACE's Pod Security level: if it enforces restricted, set platform.preset: restricted." ;;
     esac
   fi
 }

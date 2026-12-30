@@ -827,7 +827,7 @@ En sonde kjører mange overvåkingsworkere som hver henter få monitorer om gang
 
 Sonden kan ikke sende native ICMP-ping, så ping-monitorer faller tilbake eller feiler. En sonde trenger capabilityen `NET_RAW`, eller en `net.ipv4.ping_group_range` som omfatter brukeren dens.
 
-See [What a probe needs to ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+Se [Hva en sonde trenger for å pinge](/docs/probe/custom-probe#hva-en-sonde-trenger-for-å-pinge).
 
 :::tabs
 @tab Docker Compose
@@ -841,7 +841,7 @@ OneUptimes sonder `probe-1` og `probe-2` får `NET_RAW`. Nevner funnet `no-new-p
 kubectl logs deploy/my-oneuptime-probe-one --tail=200
 ```
 
-Chartet gir sondene sine `NET_RAW` og setter sysctl-en `net.ipv4.ping_group_range` til `0 2147483647` for podene deres, slik at de pinger også der en policy fjerner kapabiliteten. Hvis en sonde fortsatt ikke kan pinge, legger du til denne sysctl-en i `probes.<name>.podSecurityContext.sysctls` i Helm-verdiene dine: En liste du setter der, erstatter chartets.
+Chartet setter sysctl-en `net.ipv4.ping_group_range` til `0 2147483647` for podene til sondene sine, slik at de pinger uten kapabiliteten `NET_RAW`. Hvis en sonde fortsatt ikke kan pinge, legger du til denne sysctl-en i `probes.<name>.podSecurityContext.sysctls` i Helm-verdiene dine: En liste du setter der, erstatter chartets.
 :::
 
 ### Syntetisk nettleser på sonde
@@ -930,7 +930,7 @@ Slå på tidssynkronisering på noden der klokken går feil.
 
 En global sonde nådde internett og mistet så tilgangen. Når den starter, og hvert tiende minutt, spør den velkjente nettsteder over HTTPS, gjennom sine egne proxyinnstillinger, og siden tidspunktet funnet nevner, har den ikke nådd noen av dem. Til den når dem igjen, holder den tilbake resultatene av de mislykkede sjekkene sine av offentlige adresser, så monitorene beholder statusen sin i stedet for at hver av dem åpner en hendelse, og den rapporterer fortsatt sjekkene sine av private adresser. En kjøring av **Test monitor** holdes aldri tilbake. Gjenopprett sondens vei ut til internett: brannmurreglene, proxyen (`HTTP_PROXY`, `HTTPS_PROXY`), DNS-resolveren og NAT-gatewayen. En sonde som ikke har nådd nettstedene siden den startet, regnes som luftisolert og rapporterer de mislykkede sjekkene sine som før. En sonde du kjører selv, rapporterer alle med `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false`.
 
-Vil du at hver mislykket sjekk av en offentlig adresse skal rapporteres i stedet for å holdes tilbake mens en global sonde er frakoblet, setter du `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` i `config.env` (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for `probe-2`) og kjører `npm start` på Docker Compose, eller setter `probes.<name>.holdResultsWhenOffline: false` i Helm-verdiene dine og kjører `helm upgrade` på Kubernetes. I et nettverk som med vilje holdes unna internett, slår du av selve sjekken på de samme stedene, med `GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false` eller `probes.<name>.internetAccessCheckEnabled: false`: Da spør sonden ingen av disse nettstedene, og dette funnet vises ikke for den.
+Vil du at hver mislykket sjekk av en offentlig adresse skal rapporteres i stedet for å holdes tilbake mens en global sonde er offline, setter du `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` i `config.env` (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for `probe-2`) og kjører `npm start` på Docker Compose, eller setter `probes.<name>.holdResultsWhenOffline: false` i Helm-verdiene dine og kjører `helm upgrade` på Kubernetes. I et nettverk som med vilje holdes unna internett, slår du av selve sjekken på de samme stedene, med `GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false` eller `probes.<name>.internetAccessCheckEnabled: false`: Da spør sonden ingen av disse nettstedene, og dette funnet vises ikke for den.
 
 Loggen til sonden sier når den mistet tilgangen, hvorfor, og når den nådde internett igjen:
 

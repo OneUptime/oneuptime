@@ -13,14 +13,13 @@ Der findes ingen DISA STIG for OneUptime. Denne vejledning følger det, som STIG
 
 ## Kør containerne med mindst mulige rettigheder
 
-Helm-chartet giver hver container det, den har brug for, og ikke mere, uden at du skal indstille noget. OneUptimes tjenester kører som UID 1000, ingress-gatewayen som nginx' egen bruger og sonden som UID 65532. Ingen af dem kører som root, får flere rettigheder, mens den kører, eller har et token til Kubernetes-API'et. De kører under seccomp-profilen `RuntimeDefault` på et rodfilsystem, de ikke kan skrive til.
+Helm-chartet giver hver container det, den har brug for, og ikke mere, uden at du skal indstille noget. OneUptimes tjenester kører som UID 1000, ingress-gatewayen som nginx' egen bruger og sonden som UID 65532. Ingen af dem kører som root, får flere rettigheder, mens den kører, eller har et token til Kubernetes-API'et. De kører under seccomp-profilen `RuntimeDefault` på et rodfilsystem, de ikke kan skrive til. Et namespace, der håndhæver Pod Security `baseline`, tager imod alle chartets pods.
 
 Nogle containere beholder mere, med vilje:
 
 | Container | Hvad den beholder | Hvorfor |
 | --- | --- | --- |
 | PostgreSQL og ClickHouse | De starter som root og skifter derefter til deres egen bruger. | For at give den bruger de data, en installation allerede har. |
-| Sonde | Capabilities `NET_RAW` og `NET_BIND_SERVICE` | For at pinge og modtage på porte under 1024. |
 | Global Runner | Retten til at skifte bruger | For at køre hvert trin som sin egen bruger. |
 
 Sæt én værdi for også at fjerne det, som et namespace, der håndhæver Pod Security `restricted`, kræver. Hvert trin kører så som Runnerens egen bruger:
@@ -317,7 +316,7 @@ Dette beskytter TLS 1.3-nøgleudveksling mod harvest-now, decrypt-later-indsamli
 
 | Krav | Hvor det opfyldes |
 | --- | --- |
-| Containere kører uden root, uden eskalering af rettigheder, med capabilities fjernet | Helm-chartets standardværdier, og `platform.preset: restricted` for databaserne, sonden og den globale Runner |
+| Containere kører uden root, uden eskalering af rettigheder, med capabilities fjernet | Helm-chartets standardværdier, og `platform.preset: restricted` for databaserne og den globale Runner |
 | Ingen udgående forbindelser, der ikke er brug for | Værdierne til air-gapped installation og dine netværkspolitikker |
 | Krypteret transport | TLS i din load balancer eller ingress |
 | Centralt login, multifaktorgodkendelse | SSO med **Kræv SSO for at logge ind**, din identitetsudbyders faktorer |

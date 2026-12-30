@@ -2,11 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { View } from "react-native";
 import { useTheme } from "../theme";
 import { getReadableIndicatorColor, rgbToHex } from "../utils/color";
-import { isResolvedStateId } from "../utils/resolvedState";
-import CaseSheet, {
-  CaseSheetOption,
-  type CaseSheetOptionTag,
-} from "./security/CaseSheet";
+import CaseSheet, { CaseSheetOption } from "./security/CaseSheet";
 import GradientButton from "./GradientButton";
 import type { ColorField } from "../api/types";
 
@@ -14,17 +10,16 @@ export interface StatePickerItem {
   _id: string;
   name: string;
   color: ColorField | string | null;
-  order: number;
-  isCreatedState?: boolean;
-  isAcknowledgedState?: boolean;
-  isResolvedState?: boolean;
+  order?: number;
 }
 
 interface StatePickerSheetProps {
   visible: boolean;
   recordLabel: string;
+  // The states the record may be moved into (utils/offeredStates).
   states: StatePickerItem[];
-  currentStateId?: string;
+  // The one it is in, listed first to show where it moves from.
+  currentState?: StatePickerItem;
   isSubmitting: boolean;
   onSelectState: (stateId: string, stateName: string) => void;
   onClose: () => void;
@@ -34,53 +29,54 @@ export default function StatePickerSheet({
   visible,
   recordLabel,
   states,
-  currentStateId,
+  currentState,
   isSubmitting,
   onSelectState,
   onClose,
 }: StatePickerSheetProps): React.JSX.Element {
   const { theme } = useTheme();
-  const sortedStates: StatePickerItem[] = useMemo(() => {
-    return [...states].sort((a: StatePickerItem, b: StatePickerItem) => {
-      return (a.order ?? 0) - (b.order ?? 0);
-    });
-  }, [states]);
+  const rows: StatePickerItem[] = useMemo(() => {
+    const sortedStates: StatePickerItem[] = [...states].sort(
+      (a: StatePickerItem, b: StatePickerItem) => {
+        return (a.order ?? 0) - (b.order ?? 0);
+      },
+    );
+    return currentState ? [currentState, ...sortedStates] : sortedStates;
+  }, [states, currentState]);
 
-  const [selectedId, setSelectedId] = useState<string>(currentStateId ?? "");
+  const [pickedId, setPickedId] = useState<string | null>(null);
 
+  // Every opening starts on the state the record is in.
   useEffect(() => {
     if (visible) {
-      setSelectedId(currentStateId ?? sortedStates[0]?._id ?? "");
+      setPickedId(null);
     }
-  }, [visible, currentStateId, sortedStates]);
+  }, [visible]);
 
-  const currentlyResolved: boolean = isResolvedStateId(states, currentStateId);
-  const targetIsResolved: boolean = isResolvedStateId(states, selectedId);
-  const isReopenAction: boolean =
-    currentlyResolved && Boolean(selectedId) && !targetIsResolved;
+  /*
+   * A teammate moved the record into its last state while the sheet was
+   * open: there is nothing left to pick, so it closes.
+   */
+  const hasNothingToPick: boolean = states.length === 0;
+  useEffect(() => {
+    if (visible && hasNothingToPick) {
+      onClose();
+    }
+  }, [visible, hasNothingToPick, onClose]);
 
-  const selectedState: StatePickerItem | undefined = sortedStates.find(
-    (s: StatePickerItem) => {
-      return s._id === selectedId;
+  const pickedState: StatePickerItem | undefined = states.find(
+    (state: StatePickerItem) => {
+      return state._id === pickedId;
     },
   );
-  const canSubmit: boolean =
-    Boolean(selectedState) && selectedId !== currentStateId && !isSubmitting;
-
-  const title: string = currentlyResolved
-    ? `Reopen or change ${recordLabel} state`
-    : `Change ${recordLabel} state`;
-
-  const description: string = currentlyResolved
-    ? `Select any active state to reopen this ${recordLabel}, or move it to another workflow state.`
-    : `Move this ${recordLabel} to any state in your project's workflow.`;
+  const selectedId: string | undefined = (pickedState ?? currentState)?._id;
 
   return (
     <CaseSheet
       visible={visible}
-      title={title}
-      description={description}
-      icon={currentlyResolved ? "refresh-outline" : "swap-horizontal-outline"}
+      title={`Change ${recordLabel} state`}
+      description={`Move this ${recordLabel} to a later state.`}
+      icon="swap-horizontal-outline"
       iconColor={theme.colors.actionPrimary}
       dismissible={!isSubmitting}
       onClose={onClose}
@@ -97,13 +93,13 @@ export default function StatePickerSheet({
           />
           <GradientButton
             testID="state-picker-confirm"
-            label={isReopenAction ? "Reopen" : "Update State"}
-            icon={isReopenAction ? "refresh-outline" : "checkmark-outline"}
+            label="Update State"
+            icon="checkmark-outline"
             loading={isSubmitting}
-            disabled={!canSubmit}
+            disabled={!pickedState || isSubmitting}
             onPress={() => {
-              if (selectedState && canSubmit) {
-                onSelectState(selectedState._id, selectedState.name);
+              if (pickedState && !isSubmitting) {
+                onSelectState(pickedState._id, pickedState.name);
               }
             }}
             style={{ flex: 1, minHeight: 50 }}
@@ -112,13 +108,7 @@ export default function StatePickerSheet({
       }
     >
       <View>
-        {sortedStates.map((state: StatePickerItem) => {
-          const isCurrent: boolean = state._id === currentStateId;
-          const tags: CaseSheetOptionTag[] = [];
-          if (isCurrent) {
-            tags.push({ label: "Current", tone: "neutral" });
-          }
-
+        {rows.map((state: StatePickerItem) => {
           return (
             <CaseSheetOption
               key={state._id}
@@ -129,11 +119,15 @@ export default function StatePickerSheet({
                 theme.colors.backgroundElevated,
                 theme.dark,
               )}
-              tags={tags}
-              selected={selectedId === state._id}
+              tags={
+                state === currentState
+                  ? [{ label: "Current", tone: "neutral" }]
+                  : []
+              }
+              selected={state._id === selectedId}
               disabled={isSubmitting}
               onPress={() => {
-                setSelectedId(state._id);
+                setPickedId(state._id);
               }}
             />
           );

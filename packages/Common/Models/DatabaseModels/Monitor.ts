@@ -20,6 +20,7 @@ import MonitorTemplate from "./MonitorTemplate";
 import NetworkDevice from "./NetworkDevice";
 import NetworkDeviceTieSource from "../../Types/NetworkDevice/NetworkDeviceTieSource";
 import NetworkAlertPolicy from "./NetworkAlertPolicy";
+import NetworkSite from "./NetworkSite";
 import Project from "./Project";
 import User from "./User";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
@@ -144,6 +145,12 @@ import NotificationRuleWorkspaceChannel from "../../Types/Workspace/Notification
  * device, and the device delete, whose foreign key unties them (SET NULL)
  * and would otherwise read the whole table to find them. Partial, so it
  * holds - and costs a write for - only the monitors that are tied.
+ */
+/*
+ * The monitors at a network site (siteId, issue #22009): the site's Monitors
+ * tab, its health rollup and those of the sites above it, and the site
+ * delete, whose foreign key takes the monitors off the site (SET NULL).
+ * Partial, so it holds only the monitors that are at one.
  */
 /*
  * A type's monitors in id order: the heartbeat and server sweeps
@@ -1618,6 +1625,89 @@ export default class Monitor extends BaseModel {
     allowedValues: Object.values(NetworkDeviceTieSource),
   })
   public networkDeviceTieSource?: NetworkDeviceTieSource | null = undefined;
+
+  /*
+   * THE NETWORK SITE THIS MONITOR IS AT (issue #22009): where the server, the
+   * website or the job it watches is. Its status counts towards the health of
+   * that site and of the sites above it, as the status of a device there does,
+   * unless it stands for a network device that is counted there already. A
+   * person's to set, from the monitor's form or the Monitors list; deleting
+   * the site only takes the monitor off it (SET NULL).
+   */
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.MonitorAdmin,
+      Permission.MonitorMember,
+      Permission.CreateProjectMonitor,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.MonitorAdmin,
+      Permission.MonitorMember,
+      Permission.MonitorViewer,
+      Permission.ReadProjectMonitor,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.MonitorAdmin,
+      Permission.MonitorMember,
+      Permission.EditProjectMonitor,
+    ],
+  })
+  @TableColumn({
+    manyToOneRelationColumn: "siteId",
+    type: TableColumnType.Entity,
+    modelType: NetworkSite,
+    title: "Network Site",
+    description:
+      "The network site this monitor is at. The monitor's status counts towards the health of that site and of every site above it, unless the monitor stands for a network device that is counted there already.",
+  })
+  public site?: NetworkSite = undefined;
+
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.MonitorAdmin,
+      Permission.MonitorMember,
+      Permission.CreateProjectMonitor,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.MonitorAdmin,
+      Permission.MonitorMember,
+      Permission.MonitorViewer,
+      Permission.ReadProjectMonitor,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.MonitorAdmin,
+      Permission.MonitorMember,
+      Permission.EditProjectMonitor,
+    ],
+  })
+  @TableColumn({
+    type: TableColumnType.ObjectID,
+    required: false,
+    title: "Network Site ID",
+    description:
+      "ID of the network site this monitor is at. Null for a monitor that is at no site.",
+  })
+  public siteId?: ObjectID = undefined;
 
   @ColumnAccessControl({
     create: [],

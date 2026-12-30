@@ -310,15 +310,16 @@ impl Shop {
         Ok((status, reason))
     }
 
-    /// The points written under the application, the minutes in hand too: name,
-    /// kind, attributes, value (a number, as ClickHouse writes a whole one
-    /// without its fraction) and the days they are kept.
+    /// What is written under the application, the minutes in hand too, a series
+    /// at a time: name, kind, attributes, value (what its minutes add up to; a
+    /// number, as ClickHouse writes a whole one without its fraction) and the
+    /// days it is kept.
     async fn points(&self) -> Result<Vec<Value>, AnyError> {
         self.metrics.write_all().await;
         let mut points = self
             .ch
             .query_json_rows::<Value>(&format!(
-                "SELECT name, metricPointType AS kind, toString(attributes) AS attributes, value, dateDiff('day', time, retentionDate) AS days FROM MetricItemV3 WHERE projectId = '{}' AND primaryEntityId = '{}' AND primaryEntityType = 'RealUserMonitor' ORDER BY name, attributes",
+                "SELECT name, metricPointType AS kind, toString(attributes) AS attributes, sum(p.value) AS value, dateDiff('day', time, retentionDate) AS days FROM MetricItemV3 AS p WHERE projectId = '{}' AND primaryEntityId = '{}' AND primaryEntityType = 'RealUserMonitor' GROUP BY name, kind, attributes, days ORDER BY name, attributes",
                 self.project, self.application
             ))
             .await?;

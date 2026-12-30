@@ -33,13 +33,14 @@ whose SCC gives each pod its user and its seccomp profile, there are none.
 
 PLATFORM.PRESET (#12859). A namespace that enforces Pod Security "restricted"
 refuses a pod unless it runs as a user other than root, with a seccomp
-profile, no privilege escalation and every capability dropped. "baseline", the
-level many platforms apply by default, refuses the NET_RAW capability the
-probe adds for ping and traceroute. OpenShift's default SCC, restricted-v2,
-also refuses a fixed user ID outside the namespace's range, and assigns one
-itself. platform.preset gives every pod the chart renders those fields, the
-datastores too: the services, the init containers, the hook Jobs, the CronJobs
-and the `helm test` pod.
+profile, no privilege escalation and every capability dropped: without a
+preset, the datastores that start as root and the global Runner. "baseline",
+the level many platforms apply by default, takes every pod of the defaults
+above (#16332). OpenShift's default SCC, restricted-v2, also refuses a fixed
+user ID outside the namespace's range, and assigns one itself. platform.preset
+gives every pod the chart renders those fields, the datastores too: the
+services, the init containers, the hook Jobs, the CronJobs and the `helm test`
+pod.
 
   restricted     Pod Security restricted. Each pod runs as the user its
                  image's own processes run as (oneuptime.securityContext.users),
@@ -48,11 +49,9 @@ and the `helm test` pod.
   openshift      The same without a user, group or fsGroup: OpenShift's
                  restricted-v2 SCC assigns them from the namespace's range.
 
-The probe then has none of the capabilities probeContainerSecurityContext adds:
-it pings over unprivileged ICMP sockets, which the sysctls of its pod open to
-it (oneuptime.securityContext.probeSysctls), and it cannot capture packets.
-Where ICMP still fails, the Admin Dashboard's ProbeIcmpUnavailable finding says
-so.
+The probe pings over unprivileged ICMP sockets, which the sysctls of its pod open
+to it (oneuptime.securityContext.probeSysctls), with a preset and without. Where
+ICMP still fails, the Admin Dashboard's ProbeIcmpUnavailable finding says so.
 
 Each pod spec takes its securityContext from one include of
 oneuptime.securityContext.pod, and each container from one of
@@ -109,11 +108,11 @@ user that cannot read its volume.
 {{- /*
 The user and group each image's processes run as, from the image itself:
 
-  node        OneUptime's Rust App (rust/Dockerfile.app) and SIP Voice Gateway
-              (rust/Dockerfile.sip-voice-gateway), which keep the uid and gid
-              their Node.js images ran as, 1000, the Home, test and
-              test-server images (USER node), and the E2E image, which starts
-              as root and has the same node user.
+  node        OneUptime's Rust App (rust/Dockerfile.app), SIP Voice Gateway
+              (rust/Dockerfile.sip-voice-gateway), test and test-server
+              images, which keep the uid and gid their Node.js images ran as,
+              1000, the Home image (USER node), and the E2E image, which
+              starts as root and has the same node user.
   runner      the global Runner (rust/Dockerfile.runner), as 1000 too.
   probe       the Rust Probe (rust/Dockerfile.probe), as 65532.
   kubectl     the image the chart's kubectl Jobs run (_kubectl.tpl): the
@@ -386,7 +385,36 @@ capabilities:
 {{- if $base -}}
 {{- $context = include "oneuptime.securityContext.merge" (dict "Base" $base "Over" $context) | fromYaml -}}
 {{- end -}}
+{{- include "oneuptime.platformPreset.validateCapabilities" (dict "Values" .Values "Context" $context) -}}
 {{- include "oneuptime.securityContext.block" (dict "Context" $context "Indent" .Indent) -}}
+{{- end -}}
+
+{{- /*
+The probe's container's context, as YAML: probeContainerSecurityContext, or the
+preset's in its place, with the chart-wide containerSecurityContext and the
+probe's own laid over it, on what every container gets. Root is the chart's
+root context, Probe the probe's values.
+*/}}
+{{- define "oneuptime.probe.containerSecurityContext" -}}
+{{- $values := .Root.Values -}}
+{{- $probe := .Probe -}}
+{{- $context := deepCopy ($values.probeContainerSecurityContext | default dict) -}}
+{{- if include "oneuptime.platformPreset" .Root -}}
+{{- $context = include "oneuptime.securityContext.presetContainer" . | fromYaml -}}
+{{- end -}}
+{{- /* An image from before release 19 starts as root, changes users with five more, and its ping does not start without NET_RAW. */ -}}
+{{- $runsNodeJs := include "oneuptime.imageRunsNodeJs" (include "oneuptime.image" (dict "Values" $values "ServiceName" "probe")) -}}
+{{- if and $runsNodeJs (eq (join " " ((($context.capabilities) | default dict).add | default list)) "NET_BIND_SERVICE") -}}
+{{- $_ := set $context.capabilities "add" (list "CHOWN" "DAC_OVERRIDE" "KILL" "NET_BIND_SERVICE" "NET_RAW" "SETGID" "SETUID") -}}
+{{- end -}}
+{{- range $over := list $values.containerSecurityContext $probe.containerSecurityContext -}}
+{{- $context = include "oneuptime.securityContext.merge" (dict "Base" $context "Over" $over) | fromYaml -}}
+{{- end -}}
+{{- /* As its image's user, on a read-only root file system. */ -}}
+{{- if not $runsNodeJs -}}
+{{- $context = (include "oneuptime.securityContext.container" (dict "Values" $values "Capabilities" .Root.Capabilities "Own" $context "Pod" $probe.podSecurityContext "User" "probe" "ReadOnly" true "Indent" 0) | fromYaml).securityContext -}}
+{{- end -}}
+{{- toYaml $context -}}
 {{- end -}}
 
 {{- /*
@@ -444,6 +472,47 @@ the values mount at /tmp themselves wins.
 {{- end -}}
 
 {{- /*
+Pod Security restricted takes no added capability but NET_BIND_SERVICE, and what
+the values add is laid over the preset's own context: Kubernetes would make no
+pod of it, and say so in an event alone. So a container (Context) with another
+one is refused while rendering, with the value that adds it (#16332). Not under
+openshift, where an SCC of your own may allow it, nor under gke-autopilot, which
+refuses it itself as the chart is installed.
+*/}}
+{{- define "oneuptime.platformPreset.validateCapabilities" -}}
+{{- if eq (include "oneuptime.platformPreset" .) "restricted" -}}
+{{- with without ((((.Context).capabilities) | default dict).add | default list) "NET_BIND_SERVICE" -}}
+{{- $paths := include "oneuptime.securityContext.pathsAdding" (dict "Under" $.Values "Path" list "Capabilities" .) | trim | splitList "\n" -}}
+{{- fail (printf "%s %s %s, and platform.preset=restricted runs every pod under Pod Security restricted, which takes no added capability but NET_BIND_SERVICE: Kubernetes would create no pod with it. Take it out of capabilities.add. If the namespace takes such a pod, leave platform.preset empty: every container then gets no more than it needs, and what you add is kept." (join " and " $paths) (ternary "adds" "add" (eq (len $paths) 1)) (join ", " .)) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- /* The values that add one of Capabilities to a container, by path (nginx.containerSecurityContext), a line each. */}}
+{{- define "oneuptime.securityContext.pathsAdding" -}}
+{{- $capabilities := .Capabilities -}}
+{{- $path := .Path -}}
+{{- range $key, $value := .Under -}}
+{{- if kindIs "map" $value -}}
+{{- $here := append $path $key -}}
+{{- if eq $key "containerSecurityContext" -}}
+{{- $found := false -}}
+{{- range ((($value.capabilities) | default dict).add | default list) -}}
+{{- if has . $capabilities -}}
+{{- $found = true -}}
+{{- end -}}
+{{- end -}}
+{{- if $found }}
+{{ join "." $here }}
+{{- end -}}
+{{- else -}}
+{{- include "oneuptime.securityContext.pathsAdding" (dict "Under" $value "Path" $here "Capabilities" $capabilities) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- /*
 What a preset cannot give a pod by itself, refused while rendering, with what
 to set instead (templates/platform-preset-guard.yaml).
 */}}
@@ -488,21 +557,24 @@ Read against the cluster: helm template says nothing.
 {{- $level := get ((($namespace).metadata).labels | default dict) "pod-security.kubernetes.io/enforce" -}}
 {{- $openshift := .Capabilities.APIVersions.Has "security.openshift.io/v1" -}}
 {{- $preset := ternary "openshift" "restricted" $openshift -}}
-{{- $probes := list -}}
+{{- $raw := list -}}
 {{- range $key, $probe := .Values.probes -}}
 {{- if or (not (hasKey $probe "enabled")) $probe.enabled -}}
-{{- $probes = append $probes $key -}}
+{{- $context := include "oneuptime.probe.containerSecurityContext" (dict "Root" $ "Probe" $probe) | fromYaml -}}
+{{- if has "NET_RAW" ((($context.capabilities) | default dict).add | default list) -}}
+{{- $raw = append $raw (printf "%s-probe-%s" $.Release.Name $key) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- if eq $level "restricted" }}
 
-WARNING: namespace {{ .Release.Namespace }} enforces Pod Security restricted, which refuses a pod unless it runs as a user other than root, with a seccomp profile, no privilege escalation and every capability dropped. {{ if include "oneuptime.securityContext.byDefault" . }}Without a preset in platform.preset the datastores' pods start as root, the global Runner's switches users and the probes' add capabilities, so Kubernetes creates none of these{{ else }}Without a preset in platform.preset the pods this chart runs set none of that, and the probe adds the NET_RAW capability for ping, so Kubernetes creates none of them{{ end }}: the only trace is a FailedCreate event on each ReplicaSet and StatefulSet. Set platform.preset: {{ $preset }} and run helm upgrade again.
-{{- else if and (eq $level "baseline") $probes }}
+WARNING: namespace {{ .Release.Namespace }} enforces Pod Security restricted, which refuses a pod unless it runs as a user other than root, with a seccomp profile, no privilege escalation and every capability dropped. {{ if include "oneuptime.securityContext.byDefault" . }}Without a preset in platform.preset the datastores' pods start as root and the global Runner's switches users, so Kubernetes creates none of these{{ else }}Without a preset in platform.preset the pods this chart runs set none of that, so Kubernetes creates none of them{{ end }}: the only trace is a FailedCreate event on each ReplicaSet and StatefulSet. Set platform.preset: {{ $preset }} and run helm upgrade again.
+{{- else if and (eq $level "baseline") $raw }}
 
-WARNING: namespace {{ .Release.Namespace }} enforces Pod Security baseline, which refuses the NET_RAW capability the probe adds for ping and traceroute, so Kubernetes creates no probe pod and no monitor is checked. Set platform.preset: {{ $preset }} and run helm upgrade again: the probe then runs as a user other than root, with no added capability, and pings over unprivileged ICMP sockets.
+WARNING: namespace {{ .Release.Namespace }} enforces Pod Security baseline, which refuses the NET_RAW capability that {{ join ", " $raw }} has in these values, so Kubernetes creates none of its pods and none of its monitors is checked. The probe pings without it: take NET_RAW out of capabilities.add, or a probe image from before release 19 out of image.overrides, and run helm upgrade again.
 {{- else if $openshift }}
 
-Note: this is an OpenShift cluster. Its default SCC, restricted-v2, refuses the capabilities the probe adds for ping, NET_RAW among them, so no probe pod starts, and runs the other pods as users it picks from the namespace's range. Set platform.preset: openshift and run helm upgrade again; docs/configuration.md says, under "Pod Security", how to keep the probe's root supervisor with an SCC of its own.
+Note: this is an OpenShift cluster. Its default SCC, restricted-v2, runs each pod as a user and a group it picks from the namespace's range: it refuses the group the probe's pod names, so no probe pod starts, and the datastores' images expect a user of their own. Set platform.preset: openshift and run helm upgrade again; docs/configuration.md says, under "Pod Security", what each pod then runs as.
 {{- end -}}
 {{- end -}}
 {{- end -}}

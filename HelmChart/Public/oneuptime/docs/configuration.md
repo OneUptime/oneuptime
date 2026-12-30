@@ -1100,6 +1100,7 @@ Configured per probe under `probes.<key>`.
 | `probes.<key>.key`                                | Probe key. Set to a long random string to secure your probes.         | `nil`   |
 | `probes.<key>.existingSecret.name`                | Read this probe's `PROBE_KEY` from a Secret you manage instead. See [Probe and Runner identity keys](#probe-and-runner-identity-keys). | `nil`   |
 | `probes.<key>.existingSecret.passwordKey`         | Key inside that Secret.                                               | `nil`   |
+| `probes.<key>.oneuptimeUrl`                       | The address the probe reaches OneUptime at. Empty: this release's app, by its name in the cluster. For a probe in a release of its own, see [A probe in a namespace of its own](#a-probe-in-a-namespace-of-its-own). | `""`    |
 | `probes.<key>.monitoringWorkers`                  | Number of parallel processes used to monitor resources.               | `3`     |
 | `probes.<key>.monitorFetchLimit`                  | Monitors each worker asks for at a time: the probe checks up to `monitoringWorkers` × this many at once. For tens of thousands of monitors, 50: see [Running many monitors](production-checklist.md#running-many-monitors). | `10`    |
 | `probes.<key>.automountServiceAccountToken`       | Mount a Kubernetes service-account token into Probe pods. Disabled by default because Probes do not require Kubernetes API credentials. | `false` |
@@ -1231,7 +1232,7 @@ the chart's own settings, key by key, and win. A service's own
 | `podSecurityContext`       | Pod security context.      | `{}`    |
 | `containerSecurityContext` | Container security context.| `{}`    |
 | `automountServiceAccountToken` | Whether the pods that ask the Kubernetes API nothing get their service account's token: OneUptime's services, nginx, PgBouncer and the datastores. Empty: they do not, except for the services that run as a service account you name (`serviceAccount`), whose token stays as that account has it. Set it to `true` where something you add to the pods reads the token, such as a service mesh's sidecar. | `null` |
-| `probeContainerSecurityContext` | Probe-only container security defaults, merged beneath chart-wide and per-probe overrides: `allowPrivilegeEscalation: false`, `RuntimeDefault` seccomp and two capabilities. The probe runs as its image's user, `65532`, and uses `NET_RAW` to ping, and `NET_BIND_SERVICE` for receivers on ports below 1024. Not used under `platform.preset`. Its pod's `fsGroup` is that user's group, unless you set another, so the probe reads the files of a Secret whatever their `defaultMode`. | see `values.yaml` |
+| `probeContainerSecurityContext` | Probe-only container security defaults, merged beneath chart-wide and per-probe overrides: `allowPrivilegeEscalation: false`, `RuntimeDefault` seccomp and one capability, `NET_BIND_SERVICE`, for receivers on ports below 1024. The probe runs as its image's user, `65532`, and pings without raw sockets: see [What each container may do](#what-each-container-may-do). Not used under `platform.preset`. Its pod's `fsGroup` is that user's group, unless you set another, so the probe reads the files of a Secret whatever their `defaultMode`. | see `values.yaml` |
 | `probes.<key>.serviceAccountName` | The service account a probe's pods run as. Empty: the namespace's default. | `""` |
 | `nodeSelector`             | Node selector.             | `{}`    |
 | `tolerations`              | Tolerations.               | `[]`    |
@@ -1256,7 +1257,7 @@ Without any value, every container the chart runs has no privilege escalation
 | OneUptime's services, the migrate Job, the doctor CronJob, the `helm test` pod | `1000` | none | read-only |
 | nginx | `101` | none | read-only |
 | PgBouncer | `70` | none | read-only |
-| The probe | `65532` | `NET_RAW` and `NET_BIND_SERVICE` (`probeContainerSecurityContext`) | read-only |
+| The probe | `65532` | `NET_BIND_SERVICE` (`probeContainerSecurityContext`) | read-only |
 | The probe's browser runner | `65532` | none | writable |
 | The chart's kubectl Jobs, Home, the SIP voice gateway | `1000` | none | writable |
 | Valkey | `999` | none | writable |
@@ -1283,6 +1284,14 @@ what a GPU's libraries ask of the kernel differs by vendor.
 
   [Pod Security](#pod-security) lists the users, and `platform.preset: restricted`
   sets them all.
+- **The probe has no raw sockets**, the `NET_RAW` capability, which Pod Security
+  `baseline` refuses. Two sysctls of its pod let its user ping
+  (`net.ipv4.ping_group_range`) and open ports below 1024
+  (`net.ipv4.ip_unprivileged_port_start`, from Kubernetes 1.24), so every monitor,
+  traceroute and network scan works without. Only packet captures need raw
+  sockets, and those run on a
+  [custom probe](https://oneuptime.com/docs/probe/packet-capture), never on the
+  chart's.
 - **A read-only root file system** comes with a `/tmp` of the pod's own, an
   `emptyDir` on the node's disk, unless your `extraVolumeMounts` mount one there.
 - **No token.** The pods that ask the Kubernetes API nothing get no service
@@ -1306,14 +1315,14 @@ requires it.
 
 ### Pod Security
 
-A namespace that enforces Pod Security `restricted` refuses the datastores' pods
-and the global Runner's by default, and the probe's. `baseline`, the level many
-platforms apply by default, refuses the probe, which adds the `NET_RAW` capability
-for ping. Kubernetes then creates no pod, and the only trace is a `FailedCreate`
-event on the ReplicaSet. When the install's notes find such a namespace, they say
-so.
+A namespace that enforces Pod Security `baseline`, the level many platforms apply
+by default, takes every pod of the chart as it is, but for nginx's with
+`nginx.sysctlTuning`, whose init container is privileged. One that enforces
+`restricted` refuses the datastores' pods and the global Runner's. Kubernetes then
+creates no pod, and the only trace is a `FailedCreate` event on the ReplicaSet.
+When the install's notes find such a namespace, they say so.
 
-`platform.preset` gives every pod the chart renders the fields those levels ask
+`platform.preset` gives every pod the chart renders the fields `restricted` asks
 for: the services, the datastores, the init containers, the hook Jobs, the
 CronJobs and the `helm test` pod.
 
@@ -1354,20 +1363,19 @@ of your own.
 What changes under a preset:
 
 - **The probe** runs without any capability (`probeContainerSecurityContext` is
-  not used). It still pings, and still opens ports below 1024: two sysctls of its
-  pod, `net.ipv4.ping_group_range` and `net.ipv4.ip_unprivileged_port_start`, let
-  its user do both. They are safe sysctls, which every level allows, the second
-  one from Kubernetes 1.24. The probe cannot capture packets, and network
-  discovery starts one `ping` for each address, which costs it more CPU. Where
-  ICMP still fails, the Admin Dashboard's OneUptime Health shows that the probe
-  cannot ping.
+  not used), and works as it does without a preset: the two sysctls of its pod,
+  safe ones that every level allows, let its user ping and open ports below 1024.
+  Where ICMP still fails, the Admin Dashboard's OneUptime Health shows that the
+  probe cannot ping.
 - **The global Runner** runs each step as the Runner's own user: switching users
   needs the `SETUID` and `SETGID` capabilities. The Runner's log says so.
 - **ClamAV** starts with its image's entrypoint for a user other than root,
   `/init-unprivileged`.
 - **What it cannot run is refused** when the chart renders, with what to set
   instead: `nginx.sysctlTuning` (a privileged init container), vLLM without a
-  `vllm.podSecurityContext` (its image runs as root) and `cronJobs.e2e`.
+  `vllm.podSecurityContext` (its image runs as root) and `cronJobs.e2e`. Under
+  `restricted`, so is a capability your values add to a container, other than
+  `NET_BIND_SERVICE`: Pod Security takes no pod with it.
 
 **With `highAvailability`.** The operators it installs bring their own security
 contexts. KEDA's and CloudNativePG's meet `restricted`. Altinity's ClickHouse
@@ -1413,57 +1421,66 @@ cloudnative-pg:
     runAsGroup: null
 ```
 
-**Giving the probe its capabilities on OpenShift.** Under
-`platform.preset: openshift` the probe pings without them. To let it capture
-packets and scan large networks with less CPU as well, give it a service account
-with an SCC that allows its user and its two capabilities, and nothing else:
+### A probe in a namespace of its own
+
+You may want a probe apart from OneUptime's own pods: in a namespace with other
+network policies, or in another cluster. Install the chart a second time there,
+with the probe alone:
 
 ```yaml
-apiVersion: security.openshift.io/v1
-kind: SecurityContextConstraints
-metadata:
-  name: oneuptime-probe
-allowPrivilegedContainer: false
-allowPrivilegeEscalation: false
-allowHostDirVolumePlugin: false
-allowHostIPC: false
-allowHostNetwork: false
-allowHostPID: false
-allowHostPorts: false
-readOnlyRootFilesystem: false
-requiredDropCapabilities: ["ALL"]
-allowedCapabilities: ["NET_BIND_SERVICE", "NET_RAW"]
-runAsUser:
-  type: MustRunAs
-  uid: 65532
-seLinuxContext:
-  type: MustRunAs
-fsGroup:
-  type: RunAsAny
-supplementalGroups:
-  type: RunAsAny
-seccompProfiles: ["runtime/default"]
-volumes: ["configMap", "csi", "downwardAPI", "emptyDir", "ephemeral", "persistentVolumeClaim", "projected", "secret"]
+# probe-values.yaml
+probes:
+  one:
+    name: "Branch office"
+    # OneUptime's app by its name in the cluster, or, from another cluster, the
+    # address people open OneUptime at.
+    oneuptimeUrl: http://oneuptime-app.oneuptime.svc.cluster.local:3002
+
+# The key a new probe registers with: OneUptime's own.
+externalSecrets:
+  registerProbeKey:
+    existingSecret:
+      name: oneuptime-register-probe-key
+      passwordKey: register-probe-key
+
+# Everything else runs in OneUptime's own release.
+app:
+  enabled: false
+nginx:
+  enabled: false
+globalRunner:
+  enabled: false
+postgresql:
+  enabled: false
+clickhouse:
+  enabled: false
+valkey:
+  enabled: false
+migrate:
+  enabled: false
+doctor:
+  schedule:
+    enabled: false
+testHook:
+  enabled: false
 ```
 
 ```bash
-oc apply -f oneuptime-probe-scc.yaml
-oc create serviceaccount oneuptime-probe --namespace oneuptime
-oc adm policy add-scc-to-user oneuptime-probe --serviceaccount oneuptime-probe --namespace oneuptime
+kubectl create namespace oneuptime-probes
+kubectl create secret generic oneuptime-register-probe-key --namespace oneuptime-probes \
+  --from-literal=register-probe-key="$(kubectl get secret oneuptime-secrets --namespace oneuptime \
+    -o jsonpath='{.data.register-probe-key}' | base64 --decode)"
+helm install oneuptime-probes oneuptime/oneuptime --namespace oneuptime-probes \
+  --values probe-values.yaml
 ```
 
-```yaml
-platform:
-  preset: openshift
-probes:
-  one:
-    serviceAccountName: oneuptime-probe
-    podSecurityContext:
-      runAsUser: 65532
-    containerSecurityContext:
-      capabilities:
-        add: ["NET_BIND_SERVICE", "NET_RAW"]
-```
+The probe then shows in the Admin Dashboard under **Settings → Global Probes**, as
+the others do. If it takes the place of the first release's, set
+`probes.one.enabled: false` there. Upgrade both releases together.
+
+A probe for one project needs none of this: a
+[custom probe](https://oneuptime.com/docs/probe/custom-probe) runs from a manifest
+of its own, in any namespace.
 
 ### Spreading replicas across nodes
 

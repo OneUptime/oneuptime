@@ -6,6 +6,7 @@ import {
   pickDropdownOption,
   shownDropdownValue,
 } from "../SuiteHelpers/Dropdowns";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * The pagination footer under every table, log and trace list, in a real
@@ -688,28 +689,25 @@ test.describe("in the reader's language", () => {
   }) => {
     await page.goto("/?total=12345&cap=10000&page=57&lang=fa");
     const footer: Locator = page.getByRole("navigation");
-    const left: (testId: string) => Promise<number> = async (
-      testId: string,
-    ): Promise<number> => {
-      const box: { x: number } | null = await footer
-        .getByTestId(testId)
-        .boundingBox();
-
-      expect(box).not.toBeNull();
-
-      return box!.x;
-    };
 
     await expect(currentPage(footer)).toBeVisible();
 
-    const inReadingOrder: Array<number> = [
-      await left("pagination-previous-button"),
-      await left("pagination-page-1"),
-      await left("pagination-ellipsis-start"),
-      await left("pagination-page-57"),
-      await left("pagination-ellipsis-end"),
-      await left("pagination-next-button"),
-    ];
+    const inReadingOrder: Array<number> = (
+      await boxesInOneFrame(
+        [
+          "pagination-previous-button",
+          "pagination-page-1",
+          "pagination-ellipsis-start",
+          "pagination-page-57",
+          "pagination-ellipsis-end",
+          "pagination-next-button",
+        ].map((testId: string): Locator => {
+          return footer.getByTestId(testId);
+        }),
+      )
+    ).map((box: FrameBox): number => {
+      return box.x;
+    });
 
     expect(inReadingOrder).toEqual(
       [...inReadingOrder].sort((a: number, b: number) => {
