@@ -108,7 +108,7 @@ const KeyboardShortcutsHelp: FunctionComponent<KeyboardShortcutsHelpProps> = (
         </div>
 
         <div className="border-t border-gray-100 px-3 py-1.5">
-          <span className="text-[10px] text-gray-400">
+          <span className="text-xs text-gray-500">
             <TranslatedSentence
               template="Press {{key}} to toggle this panel"
               slots={{

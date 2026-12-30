@@ -1681,7 +1681,7 @@ function renderSeriesControls(input: {
               onInvestigateSeries ? "rounded-l-md" : "rounded-md"
             } ${
               isHidden
-                ? "text-gray-400 hover:text-gray-500"
+                ? "text-gray-500 hover:text-gray-700"
                 : "text-gray-700 hover:bg-gray-50 hover:text-gray-900"
             }`}
             title={translator.translateTemplate(

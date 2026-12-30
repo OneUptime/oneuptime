@@ -246,9 +246,7 @@ const RecommendationCard: FunctionComponent<ComponentProps> = (
 
           {hasSummary ? (
             <p
-              className={`mt-1.5 text-xs leading-relaxed ${
-                isDismissed ? "text-gray-400" : "text-gray-500"
-              }`}
+              className="mt-1.5 text-xs leading-relaxed text-gray-500"
               data-testid={`recommendation-summary-${props.viewModel.recommendation.recommendationId}`}
             >
               <IsolatedText text={summary} />
@@ -260,9 +258,7 @@ const RecommendationCard: FunctionComponent<ComponentProps> = (
           {!hasSummary || isDescriptionExpanded ? (
             <p
               id={descriptionId}
-              className={`mt-1.5 text-xs leading-relaxed ${
-                isDismissed ? "text-gray-400" : "text-gray-500"
-              } ${
+              className={`mt-1.5 text-xs leading-relaxed text-gray-500 ${
                 isDescriptionClampable && !isDescriptionExpanded
                   ? "line-clamp-3"
                   : ""

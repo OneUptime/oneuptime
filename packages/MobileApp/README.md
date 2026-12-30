@@ -14,7 +14,7 @@ instructions for maintainers and AI agents.
 - Node.js 20.19.4+, 22.13+ or 24.3+ (what React Native 0.86 and Metro accept)
 - npm
 - [Expo Go](https://expo.dev/go) app on your iOS or Android device, for a quick
-  look at screens. Push notifications, critical alerts and the app's own Android
+  look at screens. Push notifications, critical alerts and the app's own native
   modules (`modules/`) need a native build (below).
 - A running OneUptime instance (or use `https://oneuptime.com`)
 
@@ -93,9 +93,10 @@ MobileApp/
 │   ├── theme/         # Colors, typography, spacing, theme context
 │   └── App.tsx        # Root component with providers
 ├── modules/
-│   ├── page-alarm/     # Android module: plays critical pages as an alarm
-│   ├── unified-push/   # Android module: pages without Google, through a push app
-│   └── window-posture/ # Android module: where the window folds, and how it is held
+│   ├── foreground-notifications/ # iPhone module: shows what arrives while the app is open
+│   ├── page-alarm/               # Android module: plays critical pages as an alarm
+│   ├── unified-push/             # Android module: pages without Google, through a push app
+│   └── window-posture/           # Android module: where the window folds, and how it is held
 ├── assets/            # App icons and splash screen
 ├── app.json           # Expo configuration
 ├── index.ts           # Entry point
@@ -448,6 +449,8 @@ dashboard's.
 Native push notifications (iOS/Android) are powered by Expo Push and require no server-side configuration. The mobile app registers an Expo Push Token with the backend on login. The backend sends notifications via the public Expo Push API.
 
 An Android phone without Google's push service gets its notifications through a push app the person installs, such as ntfy, instead of Expo ([UnifiedPush](https://unifiedpush.org)). See [the module that does it](modules/unified-push/README.md).
+
+A notification that arrives while the app is open is shown at once, also while the app is still opening: the app's native modules see to that, and not its JavaScript ([iPhone](modules/foreground-notifications/README.md), [Android](modules/page-alarm/README.md)).
 
 Web push uses VAPID keys (configured separately). See the [Push Notifications docs](../App/FeatureSet/Docs/Content/en/self-hosted/push-notifications.md) for details.
 

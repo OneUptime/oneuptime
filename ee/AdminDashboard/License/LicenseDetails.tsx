@@ -657,7 +657,7 @@ const LicenseDetails: FunctionComponent<LicenseDetailsProps> = (
                       className="!mt-0 md:!ml-0"
                     />
                     <span
-                      className={`text-[11px] ${
+                      className={`text-xs ${
                         seatTone === "breached"
                           ? "text-red-700"
                           : "text-amber-700"

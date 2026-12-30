@@ -113,6 +113,18 @@ const NOT_TEXT_TAGS: ReadonlySet<string> = new Set<string>([
 // A component that draws an icon, a logo or a spinner, never words.
 const ICON_COMPONENT: RegExp = /Icon|Logo|Svg|Spinner|Loader|Avatar/;
 
+/*
+ * Components that draw words and nothing else, in the colour and the size of
+ * the element around them: a sentence in the reader's language with elements
+ * in it, a name that keeps its own reading direction. "Override runs {{start}}
+ * → {{end}}" stood at 11px on an on-call schedule, unseen here, as any
+ * self-closing component was taken for one that paints its own words (#22204).
+ */
+const WORDS_ONLY_COMPONENTS: ReadonlySet<string> = new Set<string>([
+  "IsolatedText",
+  "TranslatedSentence",
+]);
+
 const WHITESPACE: RegExp = /\s+/g;
 
 // The HTML entities of separators and dashes: &mdash;, &middot;.
@@ -600,8 +612,8 @@ function childrenHoldText(children: ts.NodeArray<ts.JsxChild>): boolean {
 // Whether a JSX element draws words a person reads.
 function jsxHoldsText(node: ts.JsxChild | ts.JsxSelfClosingElement): boolean {
   if (ts.isJsxSelfClosingElement(node)) {
-    // A component that is handed its words: <Link text="..." />.
-    return false;
+    // Any other is handed its words, and its look: <Link text="..." />.
+    return WORDS_ONLY_COMPONENTS.has(tagNameOf(node));
   }
 
   if (ts.isJsxElement(node)) {

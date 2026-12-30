@@ -408,7 +408,7 @@ const FilterQueryBuilder: FunctionComponent<ComponentProps> = (
               {/* Summary footer */}
               {savedConditions.length > 1 && (
                 <div className="mt-3 pt-3 border-t border-gray-100">
-                  <span className="text-xs text-gray-400">
+                  <span className="text-xs text-gray-500">
                     <TranslatedSentence
                       template={
                         connector === "AND"

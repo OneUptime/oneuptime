@@ -121,12 +121,12 @@ const TemplateVariablesModal: FunctionComponent<ComponentProps> = (
               {translator.translateText(v.description)}
             </p>
             {v.example ? (
-              <p className="mt-1 text-xs text-gray-400">
+              <p className="mt-1 text-xs text-gray-500">
                 <TranslatedSentence
                   template="Example: {{example}}"
                   slots={{
                     example: (
-                      <span className="font-mono text-gray-500">
+                      <span className="font-mono text-gray-600">
                         {v.example}
                       </span>
                     ),

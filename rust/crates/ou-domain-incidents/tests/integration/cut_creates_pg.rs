@@ -1120,8 +1120,11 @@ fn a_record_its_projects_rules_make_private_is_private_as_soon_as_it_is_there() 
     })
 }
 
+/// Two tests share the steps of a declared incident, and two those of an alert: a test is stopped
+/// after five minutes, and on a busy machine all of an alert's took longer (#22185).
 #[test]
-fn an_incident_a_person_declared_is_finished_wherever_its_server_stopped() -> TestResult {
+fn an_incident_a_person_declared_is_finished_wherever_its_server_stopped_until_it_has_owners(
+) -> TestResult {
     on_a_deep_stack(|| async {
         let Some(server) = Server::start().await? else {
             return Ok(());
@@ -1141,6 +1144,21 @@ fn an_incident_a_person_declared_is_finished_wherever_its_server_stopped() -> Te
             "IncidentOwnerRule",
             // The rule has added its teams by then, and not its people.
             "User = Omar",
+        ];
+        wrong.extend(server.stop_at(create, false, &steps).await?);
+        assert_none(&wrong);
+        Ok(())
+    })
+}
+
+#[test]
+fn an_incident_a_person_declared_is_finished_wherever_its_server_stopped_once_it_has_owners(
+) -> TestResult {
+    on_a_deep_stack(|| async {
+        let Some(server) = Server::start().await? else {
+            return Ok(());
+        };
+        let steps = [
             "MonitorStatusTimeline",
             "IncidentSlaRule",
             "IncidentReminderRule",
@@ -1151,7 +1169,9 @@ fn an_incident_a_person_declared_is_finished_wherever_its_server_stopped() -> Te
             "AIRun",
             "AutoRemediationDecision",
         ];
-        wrong.extend(server.stop_at(create, false, &steps).await?);
+        let wrong = server
+            .stop_at(Create::IncidentByAPerson, false, &steps)
+            .await?;
         assert_none(&wrong);
         Ok(())
     })
@@ -1181,7 +1201,7 @@ fn an_incident_a_monitor_opened_is_finished_wherever_its_server_stopped() -> Tes
 }
 
 #[test]
-fn an_alert_is_finished_wherever_its_server_stopped() -> TestResult {
+fn an_alert_is_finished_wherever_its_server_stopped_until_it_is_grouped() -> TestResult {
     on_a_deep_stack(|| async {
         let Some(server) = Server::start().await? else {
             return Ok(());
@@ -1199,6 +1219,20 @@ fn an_alert_is_finished_wherever_its_server_stopped() -> TestResult {
             "User = Omar",
             "AlertReminderRule",
             "AlertGroupingRule",
+        ];
+        wrong.extend(server.stop_at(create, false, &steps).await?);
+        assert_none(&wrong);
+        Ok(())
+    })
+}
+
+#[test]
+fn an_alert_is_finished_wherever_its_server_stopped_once_it_is_grouped() -> TestResult {
+    on_a_deep_stack(|| async {
+        let Some(server) = Server::start().await? else {
+            return Ok(());
+        };
+        let steps = [
             // The first the server does once the episode is written.
             "AlertEpisodeStateTimeline",
             "AlertEpisodeLabelRule",
@@ -1211,7 +1245,9 @@ fn an_alert_is_finished_wherever_its_server_stopped() -> TestResult {
             "AIRun",
             "AutoRemediationDecision",
         ];
-        wrong.extend(server.stop_at(create, false, &steps).await?);
+        let wrong = server
+            .stop_at(Create::AlertByAMonitor, false, &steps)
+            .await?;
         assert_none(&wrong);
         Ok(())
     })

@@ -66,19 +66,18 @@ pub(super) async fn fluent_ingest(
     }
 
     let decoded = read_body_http(&headers, &body, LARGE_BODY_LIMIT, false).await?;
+    let mut records = 0;
     let read = || {
-        read_logs(
-            &content_type,
-            &String::from_utf8_lossy(&decoded),
-            Utc::now(),
-        )
+        let text = String::from_utf8_lossy(&decoded);
+        let (logs, held) = read_logs(&content_type, &text, Utc::now())?;
+        records = held;
+        Ok(Some(logs))
     };
-    let (req, records) = out_of_the_way(decoded.len(), read).await?;
     ingest_otlp_logs(
         &state,
         &policy,
         &headers,
-        req,
+        out_of_the_way(decoded.len(), read),
         decoded.len() as u64,
         OverBudget::Refused(TelemetryIngestSurface::Fluent),
     )

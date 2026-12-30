@@ -5,11 +5,16 @@ export const APP_ROOT: string = path.resolve(__dirname, "../..");
 
 export interface AutolinkedModule {
   packageName: string;
+  // Of an Android build.
   projects?: Array<{
     name: string;
     sourceDir: string;
     modules: Array<{ classifier: string }>;
   }>;
+  // Of an iOS build.
+  pods?: Array<{ podName: string; podspecDir: string }>;
+  modules?: Array<{ class: string }>;
+  appDelegateSubscribers?: Array<string>;
 }
 
 /** The native modules Expo links into a build, from the command the build itself runs. */
