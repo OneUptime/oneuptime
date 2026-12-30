@@ -45,7 +45,7 @@ Click **Create Ingestion Key**. The dialog has the key's name filled in and **Se
 
 The new key opens on its own page. Copy its **Secret Key**: this is the ingestion token the examples below call `YOUR_ONEUPTIME_INGESTION_TOKEN`.
 
-![A telemetry ingestion key's page, showing its Secret Key](/docs/static/images/TelemetryIngestionKeyView.png)
+![The new key's page, with "Click to reveal" ringed under "Secret Key"](screen:ingestion-key-server)
 :::
 
 ## Ingest Endpoint

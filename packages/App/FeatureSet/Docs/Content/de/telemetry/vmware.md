@@ -249,7 +249,7 @@ Der Receiver sendet keine Metrik für den Betriebszustand einer VM. Er sendet `v
 
 ## Das vCenter in OneUptime
 
-![Die vCenter-Übersicht mit den Zählwerten für Rechenzentren, Cluster, ESXi-Hosts, virtuelle Maschinen und Datastores sowie Host-CPU, Host-Speicher, Datastore-Nutzung und VM-CPU-Ready](/docs/static/images/VMwareVCenterOverview.png)
+![Der obere Teil der Übersicht eines vCenters: Es ist verbunden, aber fehlerhaft, mit seinen Zählwerten und dem, was Aufmerksamkeit erfordert, das Dringendste zuerst](screen:vcenter-overview)
 
 Die **Übersicht** beantwortet zuerst die Frage, ob dieses vCenter gesund ist. Ihr Kopfbereich zeigt, ob Daten ankommen und wie es um das vCenter steht: **Fehlerfrei**, **Beeinträchtigt**, solange etwas einen Blick braucht, **Fehlerhaft**, solange etwas sofort jemanden braucht, oder **Integrität unbekannt**, solange das vCenter getrennt ist, denn seine letzte Meldung ist dann nicht mehr die Wahrheit. Ihre Chips zählen die Rechenzentren, die Cluster, die ESXi-Hosts, die vCenter erreicht, von allen, die eingeschalteten VMs von allen, die Vorlagen und die Datastores, und alle außer den Rechenzentren öffnen ihre Liste.
 
@@ -328,8 +328,6 @@ Regel für Regel hat die spezifischste Überschreibung Vorrang: die einer VM vor
 
 ### ESXi-Hosts
 
-![Die Seite Hosts mit jedem ESXi-Host samt Cluster, Rechenzentrum, CPU- und Speicherauslastung](/docs/static/images/VMwareHosts.png)
-
 Die Liste **Hosts** zeigt den Status jedes Hosts, darunter den Grund, warum er einen Blick braucht, sowie seine CPU und seinen Arbeitsspeicher, über 90 % gelb. Wählen Sie einen Host aus, um seine Seite zu öffnen. Sie beantwortet, was die Seite eines Hosts außerhalb von VMware beantwortet, mit dem, was vCenter über einen Hypervisor weiß:
 
 - **Übersicht**: **Erfordert Aufmerksamkeit** für den Host und die VMs, die er ausführt; CPU, Arbeitsspeicher, die Latenz der langsamsten Festplatte und der Netzwerkdurchsatz im gewählten Zeitraum, als Kacheln und Diagramme (ziehen Sie über ein Diagramm, um hineinzuzoomen); die offenen Vorfälle und Warnungen des Hosts; seine am stärksten ausgelasteten virtuellen Maschinen, wobei die markiert sind, die auf eine physische CPU warten; seine physischen Netzwerkadapter und Speichergeräte, wobei Paketfehler und langsame Festplatten markiert sind; welche Host-Warnungen eingeschaltet sind; und die Details des Hosts.
@@ -343,17 +341,13 @@ Die sechs Host-Warnungen (ein Host, der nicht reagiert, CPU- und Arbeitsspeicher
 
 ### Virtuelle Maschinen
 
-![Die Seite Virtuelle Maschinen mit jeder VM samt Host, Betriebszustand, Cluster, Ressourcenpool, CPU-Ready, CPU und Speicher](/docs/static/images/VMwareVirtualMachines.png)
-
-Ausgeschaltete virtuelle Maschinen und Vorlagen werden ebenfalls aufgeführt. vCenter meldet CPU-Zähler nur für eingeschaltete VMs, daher zeigen ihre CPU-Spalten N/A statt einer irreführenden Null.
+Die Liste **Virtuelle Maschinen** zeigt zu jeder VM den Status, den Host, den Cluster und den Ressourcenpool sowie CPU Ready, CPU, Arbeitsspeicher und Speicherplatz. Ausgeschaltete virtuelle Maschinen und Vorlagen werden ebenfalls aufgeführt. vCenter meldet CPU-Zähler nur für eingeschaltete VMs, daher zeigen ihre CPU-Spalten N/A statt einer irreführenden Null.
 
 Die Seite einer VM sagt, was sie tut (**Wird ausgeführt**, **Ausgeschaltet**, **Vorlage** oder **Getrennt**, solange vCenter ihren Host nicht erreicht), und wo sie läuft, mit ihrem Host und ihrem Cluster einen Schritt entfernt. Ihre **Übersicht** zeigt **Erfordert Aufmerksamkeit** für die VM, ihre CPU, ihr CPU Ready, ihren Arbeitsspeicher und ihre Festplatte, die offenen Vorfälle und Warnungen der VM, welche der acht VM-Warnungen eingeschaltet sind, und ihre Details, mit der Angabe, wie viel ihres Arbeitsspeichers ausgelagert ist und ob der Host ihn gerade verschiebt (**Auslagerung jetzt**). **Metriken** zeigt ihre Diagramme.
 
 ### Datastores
 
-![Die Seite Datastores mit jedem Datastore samt belegter und gesamter Kapazität und einem Auslastungsbalken](/docs/static/images/VMwareDatastores.png)
-
-Die Seite eines Datastores sagt, wie voll er ist, über 90 % rot und über 80 % gelb, wie viel frei ist und, solange er wächst, wie viele Tage bleiben, bis er voll ist. Sie listet die offenen Vorfälle und Warnungen des Datastores auf und zeigt, welche seiner zwei Kapazitätswarnungen eingeschaltet sind.
+Die Liste **Datenspeicher** zeigt zu jedem Datastore das Rechenzentrum, die Kapazität und wie viel davon belegt ist. Die Seite eines Datastores sagt, wie voll er ist, über 90 % rot und über 80 % gelb, wie viel frei ist und, solange er wächst, wie viele Tage bleiben, bis er voll ist. Sie listet die offenen Vorfälle und Warnungen des Datastores auf und zeigt, welche seiner zwei Kapazitätswarnungen eingeschaltet sind.
 
 ### Cluster
 

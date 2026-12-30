@@ -249,7 +249,7 @@ Mottakeren sender ingen måling for strømtilstanden til en VM. Den sender `vcen
 
 ## vCenter-et i OneUptime
 
-![vCenter-oversikten med antall datasentre, klynger, ESXi-verter, virtuelle maskiner og datastores, sammen med vertenes CPU og minne, datastorebruk og VM-CPU ready](/docs/static/images/VMwareVCenterOverview.png)
+![Toppen av oversikten til et vCenter: det er tilkoblet, men ikke feilfritt, med tallene sine og det som krever oppmerksomhet, det mest presserende først](screen:vcenter-overview)
 
 Siden **Oversikt** svarer først på "er dette vCenter-et friskt". Topptekstet viser om data kommer fram og hvordan det står til med vCenter-et: **Feilfri**, **Redusert** mens noe trenger en titt, **Ikke feilfri** mens noe trenger noen nå, eller **Tilstand ukjent** mens vCenter-et er frakoblet, siden den siste rapporten da ikke lenger er sannheten. Brikkene teller datasentrene, klyngene, ESXi-vertene vCenter når av alle, de påslåtte VM-ene av alle, malene og datastorene, og alle unntatt datasentrene åpner listen sin.
 
@@ -328,8 +328,6 @@ Regel for regel har den mest spesifikke overstyringen forrang: overstyringen til
 
 ### ESXi-verter
 
-![Siden med verter som viser hver ESXi-vert med klynge, datasenter og CPU- og minneutnyttelse](/docs/static/images/VMwareHosts.png)
-
 Listen **Verter** gir hver verts status, med årsaken til at den trenger en titt under, og CPU og minne, gule over 90 %. Velg en vert for å åpne siden dens. Den svarer på det siden til en vert utenfor VMware svarer på, med det vCenter vet om en hypervisor:
 
 - **Oversikt**: **Krever oppmerksomhet** for verten og VM-ene den kjører; CPU, minne, latensen til den tregeste disken og nettverksgjennomstrømning i tidsrommet du velger, som fliser og diagrammer (dra over et diagram for å zoome inn); hendelsene og varslene som er åpne på verten; de mest belastede virtuelle maskinene, med dem som venter på en fysisk CPU markert; de fysiske nettverkskortene og lagringsenhetene, med pakkefeil og trege disker markert; hvilke vertsvarsler som er slått på; og detaljene om verten.
@@ -343,17 +341,13 @@ De seks vertsvarslene (en vert som ikke svarer, CPU- og minnemetning, høy diskl
 
 ### Virtuelle maskiner
 
-![Siden med virtuelle maskiner som viser hver VM med vert, strømtilstand, klynge, ressurspool, CPU ready, CPU og minne](/docs/static/images/VMwareVirtualMachines.png)
-
-Avslåtte virtuelle maskiner og maler vises også. vCenter rapporterer CPU-tellere bare for påslåtte VM-er, så CPU-kolonnene deres viser N/A i stedet for en villedende null.
+Listen **Virtuelle maskiner** gir hver VMs status, verten, klyngen og ressurspoolen, og CPU ready, CPU, minne og lagringsplass. Avslåtte virtuelle maskiner og maler vises også. vCenter rapporterer CPU-tellere bare for påslåtte VM-er, så CPU-kolonnene deres viser N/A i stedet for en villedende null.
 
 Siden til en VM sier hva den gjør (**Kjører**, **Slått av**, **Mal**, eller **Frakoblet** mens vCenter ikke når verten dens) og hvor den kjører, med verten og klyngen ett steg unna. **Oversikt** har **Krever oppmerksomhet** for VM-en, CPU, CPU ready, minne og disk, hendelsene og varslene som er åpne på den, hvilke av de åtte VM-varslene som er slått på, og detaljene, med hvor mye av minnet som er swappet, og om verten flytter det akkurat nå (**Swapping nå**). **Målinger** har diagrammene.
 
 ### Datastores
 
-![Siden med datastores som viser hver datastore med brukt og total kapasitet og en utnyttelseslinje](/docs/static/images/VMwareDatastores.png)
-
-Siden til en datastore sier hvor full den er, rød over 90 % og gul over 80 %, hvor mye som er ledig og, mens den vokser, hvor mange dager som er igjen til den er full. Den viser hendelsene og varslene som er åpne på den, og hvilke av de to kapasitetsvarslene som er slått på.
+Listen **Datalagre** gir datasenteret til hver datastore, kapasiteten og hvor mye av den som er brukt. Siden til en datastore sier hvor full den er, rød over 90 % og gul over 80 %, hvor mye som er ledig og, mens den vokser, hvor mange dager som er igjen til den er full. Den viser hendelsene og varslene som er åpne på den, og hvilke av de to kapasitetsvarslene som er slått på.
 
 ### Klynger
 

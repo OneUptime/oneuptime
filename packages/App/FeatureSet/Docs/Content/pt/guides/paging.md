@@ -27,7 +27,7 @@ Seu servidor precisa conseguir enviar e-mails, SMS e chamadas. O administrador p
 :::steps
 ### Abrir a configuração guiada
 
-![Início pergunta "O que você quer fazer primeiro?", com "Acionar a pessoa certa quando algo quebrar" marcado](screen:home-goal-paging)
+![O objetivo "Acionar a pessoa certa quando algo quebrar" em Início, marcado](screen:home-goal-paging)
 
 Na página **Início** do seu projeto, clique em **Configure uma política de plantão**, na lista **Boas-vindas ao OneUptime 👋**. A página inicial de um projeto novo começa perguntando **O que você quer fazer primeiro?**: marque **Acionar a pessoa certa quando algo quebrar** e clique em **Continuar**. Se o passo não aparecer ou já estiver feito, pressione `Ctrl+K` (`Cmd+K` no Mac), digite `get paged` e escolha **Acionar a pessoa certa quando algo quebrar**. Em **Plantão**, **Configuração guiada** também a abre.
 
@@ -57,7 +57,7 @@ Em **Quem é acionado primeiro?**, você já está em **Acionados primeiro**. Cl
 
 ![O passo "E se ninguém responder?", com "Salvar e continuar" destacado](screen:paging-no-answer)
 
-Em **E se ninguém responder?**, mantenha **Acionar outra pessoa**, escolha quem em **Acionados em seguida** e deixe **Minutos de espera** em `30` ou mude o valor. Clique em **Salvar e continuar**. No plano Free, o passo oferece em vez disso **Acionar as mesmas pessoas de novo**, com **Vezes para acionar de novo** em `2`.
+Em **E se ninguém responder?**, mantenha **Acionar outra pessoa**, deixe **Minutos de espera** em `30` ou mude o valor e escolha quem em **Acionados em seguida**. Clique em **Salvar e continuar**. No plano Free, o passo oferece em vez disso **Acionar as mesmas pessoas de novo**, com **Vezes para acionar de novo** em `2`.
 
 ### Enviar um acionamento de teste
 

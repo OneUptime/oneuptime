@@ -348,15 +348,11 @@ Everything is ready. Begin running and processing data.
 
 云的 **概览** 会告诉你它的数据是否已到达 OneUptime、首先需要关注什么，以及每个服务的状况：
 
-![OpenStack 云的概览：数据是否已连接、它所报告内容的数量、需要关注的失败实例和卷，以及它的 API、Hypervisor、vCPU、内存和存储](/docs/static/images/OpenStackCloudOverview.png)
+![OpenStack 云概览的顶部：已连接但不健康，显示各项数量以及需要关注的内容，最紧急的排在最前](screen:openstack-cloud-overview)
 
-**Hypervisor** 显示 Nova 和 Placement 在每台计算主机上承诺了什么：
+**Hypervisor** 列出每台计算主机，包括其状态、聚合和区域，以及 Nova 和 Placement 在其上承诺的 vCPU、内存和磁盘。
 
-![Hypervisor 页面列出一台计算主机，包括其状态、其上分配的 vCPU、内存和磁盘、它的聚合以及所属区域](/docs/static/images/OpenStackHypervisors.png)
-
-**实例** 列出每个实例，包括以 Nova 自己的用语表示的状态、所属项目、规格和 Hypervisor：
-
-![实例页面列出五个实例及其状态、项目、规格、Hypervisor 和区域，其中一个处于 ERROR，另一个处于 SHUTOFF](/docs/static/images/OpenStackInstances.png)
+**实例** 列出每个实例，包括以 Nova 自己的用语表示的状态、所属项目、规格和 Hypervisor。
 
 ## 环境变量
 
@@ -737,9 +733,9 @@ OneUptime 在它们到达时把两者转换成同一组序列，与原始序列�
 
 当部分超过 5,000 个时，地图读取的是已失败的内容及其连带影响，而不是全部，它会在失败的主机上打开，并说明它省略了什么。**需要关注** 会把它缩小到其余的全部内容。[基础设施](/docs/telemetry/topology)会把云与你的主机和集群并排绘制。
 
-当主机上的 `nova-compute` 停止时，该主机会变红，其下是它的实例，页面会统计未解决的事件和警报：
+当主机上的 `nova-compute` 停止时，**需要关注** 会以红色显示该主机及其实例，并显示已停止的服务：
 
-![nova-compute 已停止的拓扑页面：主机为红色并显示为宕机，其下的实例需要关注，并且有一个事件和一个警报未解决](/docs/static/images/OpenStackTopologyComputeDown.png)
+![缩小到“需要关注”的拓扑页面：主机为红色且已宕机，其实例需要关注，nova-compute 也已停止](screen:openstack-topology-compute-down)
 
 某个部分的爆炸半径是它连带影响的内容，按数量和项目统计：
 
@@ -1319,8 +1315,6 @@ workers = 1
 OpenStack-Helm 的 Nova chart 已经把两者设为 1，并通过 Pod 来扩展。
 
 ### 追踪请求
-
-![云的追踪页面：上一个 span 何时到达、哪些服务已出现在追踪中而哪些没有，以及在这朵云上对请求签名的命令](/docs/static/images/OpenStackTraces.png)
 
 你的云的 **追踪** 页面上的 **追踪请求** 提供了适用于这朵云的命令。它们会在不回显的情况下询问你的密钥，这样可以避免它进入你 shell 的历史记录和机器的进程列表：
 

@@ -46,12 +46,10 @@ Daarin geeft een overzichtskaart het totaal, de periode die het overzicht beslaa
 Elke sectie bevat één rij per resource in plaats van één rij per gebeurtenis:
 
 - **Rijen tonen hoe een resource is geëindigd.** Werd een incident aangemaakt, daarna bevestigd en daarna opgelost, dan is dat één rij in de nieuwste staat — daardoor is het overzicht _actueler_ dan drie losse e-mails zouden zijn geweest.
-- **De aantallen kloppen.** Elke rij vermeldt het tijdstip van de laatste update, en een rij die er meerdere heeft opgenomen zegt hoeveel, zodat de secties en de overzichtskaart altijd op hetzelfde totaal uitkomen.
+- **De aantallen kloppen.** Elke rij vermeldt het tijdstip van de laatste update, en een rij die er meerdere heeft opgenomen zegt hoeveel, bijvoorbeeld `3 updates · latest 12:04 UTC`, zodat de secties en de overzichtskaart altijd op hetzelfde totaal uitkomen.
 - **Ernst en status staan erbij.** Kaarten van waarschuwingen en incidenten tonen de ernst en status uit de laatste melding, inclusief eigen namen. Oudere meldingen in de wachtrij zonder deze gegevens verschijnen nog steeds, zonder de ontbrekende labels.
 
 Tijden worden in UTC getoond, met daarbij de datum zodra een overzicht meer dan één dag beslaat.
-
-![Een overzichtsmail met vijftien meldingen](/docs/static/images/NotificationRollupEmail.png)
 
 ## Wat nooit wordt gebundeld
 

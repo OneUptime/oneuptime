@@ -43,7 +43,7 @@ flowchart TB
 
 Новый ключ открывается на отдельной странице. Скопируйте его **Секретный ключ**: это `YOUR_TELEMETRY_INGESTION_TOKEN` в примерах ниже.
 
-![Страница ключа приёма телеметрии с его секретным ключом](/docs/static/images/TelemetryIngestionKeyView.png)
+![Страница нового ключа, кнопка «Нажмите, чтобы показать» под «Секретный ключ» обведена](screen:ingestion-key-server)
 :::
 
 ## Что нужно от OneUptime

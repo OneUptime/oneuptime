@@ -46,12 +46,10 @@ Darin nennt eine Übersichtskarte die Gesamtzahl, das Zeitfenster der Zusammenfa
 Jeder Abschnitt enthält eine Zeile pro Ressource statt einer Zeile pro Ereignis:
 
 - **Zeilen zeigen, wo eine Ressource gelandet ist.** Wurde ein Vorfall erstellt, dann bestätigt, dann behoben, ist das eine einzige Zeile in seinem neuesten Zustand — damit ist die Zusammenfassung _aktueller_, als es drei einzelne E-Mails gewesen wären.
-- **Die Zahlen gehen auf.** Jede Zeile trägt die Zeit ihres letzten Updates, und eine Zeile, die mehrere aufgenommen hat, sagt, wie viele, sodass die Abschnitte und die Übersichtskarte immer dieselbe Summe ergeben.
+- **Die Zahlen gehen auf.** Jede Zeile trägt die Zeit ihres letzten Updates, und eine Zeile, die mehrere aufgenommen hat, sagt, wie viele, etwa `3 updates · latest 12:04 UTC`, sodass die Abschnitte und die Übersichtskarte immer dieselbe Summe ergeben.
 - **Schweregrad und Zustand werden angezeigt.** Karten von Warnungen und Vorfällen zeigen Schweregrad und Zustand aus ihrer letzten Benachrichtigung, auch eigene Namen. Ältere Benachrichtigungen in der Warteschlange ohne diese Angaben erscheinen trotzdem, nur ohne die fehlenden Bezeichnungen.
 
 Zeiten werden in UTC angezeigt, zusätzlich mit Datum, sobald eine Zusammenfassung mehr als einen Tag umfasst.
-
-![Eine Zusammenfassungs-E-Mail mit fünfzehn Benachrichtigungen](/docs/static/images/NotificationRollupEmail.png)
 
 ## Was nie zusammengefasst wird
 

@@ -43,7 +43,7 @@ Fluent Bit هر رکورد را در یک پاکت OpenTelemetry می‌پیچد
 
 کلید تازه در صفحهٔ خودش باز می‌شود. **کلید محرمانه** آن را کپی کنید: این همان `YOUR_TELEMETRY_INGESTION_TOKEN` در پیکربندی زیر است.
 
-![صفحهٔ یک کلید دریافت دادهٔ تله‌متری که کلید محرمانه‌اش را نشان می‌دهد](/docs/static/images/TelemetryIngestionKeyView.png)
+![صفحهٔ کلید تازه، با «برای نمایش کلیک کنید» زیر «کلید محرمانه» که دورش خط کشیده شده](screen:ingestion-key-server)
 :::
 
 ## پیکربندی Fluent Bit

@@ -214,13 +214,9 @@ Hver skabelon læser mindst tre indsamlinger af det, den overvåger, og udløser
 
 ### Når en udløses
 
-Når `nova-compute` er stoppet, går dens række på cloudets side **Tjenester** ned inden for få minutter:
+Når `nova-compute` er stoppet, går dens række på cloudets side **Tjenester** ned inden for få minutter.
 
-![Siden Tjenester med nova-compute nede på sin vært i 10 minutter, og alle andre tjenester og API'er oppe](/docs/static/images/OpenStackServicesComputeDown.png)
-
-Når det har varet i skabelonens hele vindue, åbner **Compute Service Down** én hændelse, som nævner værten og løses af sig selv, når tjenesten er tilbage:
-
-![En hændelse fra skabelonen Compute Service Down, der nævner vært, tjeneste og region, beskriver hvad der skete, med monitoren og cloudet under Berørte ressourcer](/docs/static/images/OpenStackIncidentComputeDown.png)
+Når det har varet i skabelonens hele vindue, åbner **Compute Service Down** én hændelse, som nævner værten og løses af sig selv, når tjenesten er tilbage.
 
 ### Hvad tjenesterne siger
 

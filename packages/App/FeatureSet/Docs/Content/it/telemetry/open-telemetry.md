@@ -56,7 +56,7 @@ flowchart TB
 
 La nuova chiave si apre nella sua pagina. Copia la sua **Chiave segreta**: è il token che invii come `x-oneuptime-token`.
 
-![La pagina di una chiave di acquisizione della telemetria, con la sua chiave segreta](/docs/static/images/TelemetryIngestionKeyView.png)
+![La pagina della nuova chiave, con «Fai clic per mostrare» evidenziato sotto «Chiave segreta»](screen:ingestion-key-server)
 
 ### Impostare le variabili d'ambiente OpenTelemetry
 

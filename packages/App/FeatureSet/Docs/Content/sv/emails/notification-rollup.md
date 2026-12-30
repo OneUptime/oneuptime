@@ -46,12 +46,10 @@ Inuti ger ett sammanfattningskort totalen, tidsfönstret som sammanfattningen t�
 Varje sektion har en rad per resurs i stället för en rad per händelse:
 
 - **Raderna visar var en resurs hamnade.** Om en incident skapades, sedan kvitterades och sedan löstes är det en enda rad i det senaste tillståndet, vilket gör sammanfattningen _mer_ aktuell än tre separata mejl hade varit.
-- **Siffrorna går ihop.** Varje rad har tiden för sin senaste uppdatering, och en rad som har tagit upp flera anger hur många, så att sektionerna och sammanfattningskortet alltid ger samma total.
+- **Siffrorna går ihop.** Varje rad har tiden för sin senaste uppdatering, och en rad som har tagit upp flera anger hur många, till exempel `3 updates · latest 12:04 UTC`, så att sektionerna och sammanfattningskortet alltid ger samma total.
 - **Allvarlighetsgrad och tillstånd visas.** Kort för larm och incidenter visar allvarlighetsgrad och tillstånd från den senaste aviseringen, även egna namn. Äldre aviseringar i kö utan de uppgifterna visas ändå, utan de etiketter som saknas.
 
 Tider visas i UTC, med datum dessutom när en sammanfattning spänner över mer än en dag.
-
-![Ett sammanfattningsmejl med femton aviseringar](/docs/static/images/NotificationRollupEmail.png)
 
 ## Det som aldrig sammanfattas
 

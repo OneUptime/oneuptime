@@ -27,7 +27,7 @@ Din server måste kunna skicka e-post, sms och samtal. Serverns huvudadministrat
 :::steps
 ### Öppna den guidade konfigurationen
 
-![Hem frågar ”Vad vill du göra först?”, med ”Larma rätt person när något går sönder” ikryssat](screen:home-goal-paging)
+![Målet ”Larma rätt person när något går sönder” på Hem, ikryssat](screen:home-goal-paging)
 
 På projektets sida **Hem** klickar du på **Konfigurera en jourpolicy** i checklistan **Välkommen till OneUptime 👋**. I ett nytt projekt börjar startsidan med frågan **Vad vill du göra först?**: kryssa i **Larma rätt person när något går sönder** och klicka på **Fortsätt**. Om steget saknas eller redan är klart trycker du på `Ctrl+K` (`Cmd+K` på en Mac), skriver `get paged` och väljer **Larma rätt person när något går sönder**. I **Jour** öppnar **Guidad installation** den också.
 
@@ -57,7 +57,7 @@ Under **Vem larmas först?** finns du redan i **Larmas först**. Klicka på **L�
 
 ![Steget ”Tänk om ingen svarar?”, med ”Spara och fortsätt” markerad](screen:paging-no-answer)
 
-Under **Tänk om ingen svarar?** behåller du **Larma någon annan**, väljer vem under **Larmas sedan** och låter **Minuter att vänta** stå kvar på `30` eller ändrar det. Klicka på **Spara och fortsätt**. På Free-planen erbjuder steget i stället **Larma samma personer igen**, med **Antal nya larm** på `2`.
+Under **Tänk om ingen svarar?** behåller du **Larma någon annan**, låter **Minuter att vänta** stå kvar på `30` eller ändrar det och väljer vem under **Larmas sedan**. Klicka på **Spara och fortsätt**. På Free-planen erbjuder steget i stället **Larma samma personer igen**, med **Antal nya larm** på `2`.
 
 ### Skicka ett testlarm
 
