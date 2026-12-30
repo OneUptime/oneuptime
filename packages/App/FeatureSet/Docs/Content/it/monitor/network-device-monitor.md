@@ -232,7 +232,7 @@ Ogni punto che mostra un dispositivo — l'elenco Dispositivi, la pagina Disposi
 | **Monitoraggio disattivato** | Il monitoraggio del monitor associato è disattivato, quindi il dispositivo mostra **In sospeso** invece dello stato in cui il monitor è rimasto. | Riattiva il monitoraggio del monitor, o associa un altro monitor. |
 | **Monitor archiviato** | Il monitor associato è archiviato, quindi il dispositivo mostra **In sospeso** invece dello stato in cui il monitor è rimasto. | Ripristina il monitor dall'archivio, o associa un altro monitor. |
 
-L'elenco **Dispositivi** ha un filtro **SNMP** con tre valori: **OK** (l'ultimo walk è riuscito), **In errore** (l'ultimo walk è fallito) e **Not configured** (solo ping, senza credenziali o mai interrogato). «Quali dispositivi hanno credenziali che hanno smesso di funzionare» è a un clic di distanza. La colonna **Interfaces (Up / Down)** dell'elenco riporta **Senza SNMP** invece di `0 / 0` per un dispositivo che riceve il ping e non viene mai sottoposto a walk: zero porte funzionanti sarebbe un'affermazione diversa, e sbagliata. Riporta **Non letto** quando **Walk Interfaces** è disattivato, e un trattino quando nessuno interroga il dispositivo.
+L'elenco **Dispositivi** ha un filtro **SNMP** con tre valori: **OK** (l'ultimo walk è riuscito), **In errore** (l'ultimo walk è fallito) e **Not configured** (solo ping, senza credenziali o mai interrogato). «Quali dispositivi hanno credenziali che hanno smesso di funzionare» è a un clic di distanza. La colonna **Interfacce (attive / non attive)** dell'elenco riporta **Senza SNMP** invece di `0 / 0` per un dispositivo che riceve il ping e non viene mai sottoposto a walk: zero porte funzionanti sarebbe un'affermazione diversa, e sbagliata. Riporta **Non letto** quando **Walk Interfaces** è disattivato, e un trattino quando nessuno interroga il dispositivo.
 
 ## Credenziali SNMP e profili di credenziali
 
@@ -291,7 +291,7 @@ Una sonda precedente ai contesti SNMPv3 interrogherebbe al suo posto il contesto
 
 ## Impostazioni predefinite di monitoraggio del sito
 
-Un [sito di rete](/docs/monitor/network-sites#valori-predefiniti-di-monitoraggio) porta due impostazioni predefinite per i suoi dispositivi. La sua **Default Probe** viene copiata su un dispositivo creato nel sito, o spostato al suo interno, senza una sonda propria. Il suo **Default SNMP Credential Profile** viene letto a ogni polling di un dispositivo del sito che non ha credenziali proprie. Imposta entrambi su un sito e un dispositivo può esservi aggiunto con il solo indirizzo, ricevendo ping e walk fin dal primo polling. La guida ai siti spiega fin dove scende ciascuna impostazione predefinita lungo l'albero dei siti.
+Un [sito di rete](/docs/monitor/network-sites#valori-predefiniti-di-monitoraggio) porta due impostazioni predefinite per i suoi dispositivi. La sua **Sonda predefinita** viene copiata su un dispositivo creato nel sito, o spostato al suo interno, senza una sonda propria. Il suo **Profilo di credenziali SNMP predefinito** viene letto a ogni polling di un dispositivo del sito che non ha credenziali proprie. Imposta entrambi su un sito e un dispositivo può esservi aggiunto con il solo indirizzo, ricevendo ping e walk fin dal primo polling. La guida ai siti spiega fin dove scende ciascuna impostazione predefinita lungo l'albero dei siti.
 
 ## L'override con monitor associato
 
@@ -1024,7 +1024,7 @@ snmp-server host <probe-ip> traps version 2c <community>
 
 ### Trap e inform SNMPv3
 
-Un trap SNMPv3 è firmato, e di solito cifrato, con le chiavi di un utente, quindi una sonda lo accetta solo da un utente che conosce: le credenziali SNMPv3 dei dispositivi assegnati a essa e il profilo di credenziali predefinito di ogni sito di cui è la **Default Probe**. Contano le credenziali SNMP proprie di ogni dispositivo, il suo profilo di credenziali e il profilo predefinito del suo sito, quindi un dispositivo interrogato in v2c può comunque inviare i suoi trap come utente SNMPv3 del sito, e un dispositivo non ancora aggiunto può inviare i suoi trap come quello del suo sito. Sulla sonda non va configurato nulla:
+Un trap SNMPv3 è firmato, e di solito cifrato, con le chiavi di un utente, quindi una sonda lo accetta solo da un utente che conosce: le credenziali SNMPv3 dei dispositivi assegnati a essa e il profilo di credenziali predefinito di ogni sito di cui è la **Sonda predefinita**. Contano le credenziali SNMP proprie di ogni dispositivo, il suo profilo di credenziali e il profilo predefinito del suo sito, quindi un dispositivo interrogato in v2c può comunque inviare i suoi trap come utente SNMPv3 del sito, e un dispositivo non ancora aggiunto può inviare i suoi trap come quello del suo sito. Sulla sonda non va configurato nulla:
 
 1. Assegna al dispositivo, al suo profilo di credenziali o al suo sito l'utente SNMPv3 con cui il dispositivo invia i trap: nome utente, livello di sicurezza e protocolli e passphrase di autenticazione e di privacy (vedi [Credenziali SNMP e profili di credenziali](#credenziali-snmp-e-profili-di-credenziali)).
 2. Indirizza i trap SNMPv3 del dispositivo alla sonda. Su Cisco IOS, per esempio:
@@ -1045,7 +1045,7 @@ Ogni utente arriva con gli indirizzi dei dispositivi che lo portano, e la sonda 
 | --- | --- |
 | Le credenziali SNMPv3 proprie di un dispositivo | La sonda a cui è assegnato il dispositivo. |
 | Il profilo di credenziali indicato da un dispositivo | La sonda a cui è assegnato il dispositivo. |
-| Il profilo di credenziali predefinito di un sito | La sonda di ogni dispositivo del sito, e la **Default Probe** del sito stesso, anche prima che venga aggiunto un dispositivo del sito. |
+| Il profilo di credenziali predefinito di un sito | La sonda di ogni dispositivo del sito, e la **Sonda predefinita** del sito stesso, anche prima che venga aggiunto un dispositivo del sito. |
 
 Gli altri profili di credenziali di un progetto, il profilo predefinito di un altro sito e quello di un sito che eredita la sua sonda soltanto da un sito padre non raggiungono alcuna sonda. Gli utenti di un progetto non raggiungono mai la sonda di un altro progetto. Una sonda globale riceve gli utenti di ogni progetto che la usa, ciascuno con i progetti che lo possiedono, e un trap firmato con uno di essi viene conservato solo in un progetto le cui credenziali l'hanno firmato: i dispositivi di un progetto non ricevono mai i trap di un altro progetto, da qualunque indirizzo inviino.
 

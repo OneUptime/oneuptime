@@ -711,11 +711,12 @@ describe("the site Status Timeline tab", () => {
 
   test("the daily strip's heading carries the legend", () => {
     expect(code).toContain(WORDS_WITH_INFO_IMPORT);
+    // One sentence, which every language words, with the strip's own days in it.
     expect(code).toContain(
-      "const DAILY_UPTIME_TITLE: string = `Daily Uptime — Last ${DAILY_STRIP_DAYS} Days`;",
+      'const dailyUptimeTitle: string = translator.translatePlural( {one: "Daily Uptime — Last {{count}} Day", other: "Daily Uptime — Last {{count}} Days",}, DAILY_STRIP_DAYS, );',
     );
     expect(code).toContain(
-      `<WordsWithInfoTooltip className="min-w-0" text={DAILY_UPTIME_TITLE} label={DAILY_UPTIME_TITLE} description={${siteRef("dailyUptime")}} />`,
+      `<WordsWithInfoTooltip className="min-w-0" text={dailyUptimeTitle} label={dailyUptimeTitle} description={${siteRef("dailyUptime")}} />`,
     );
   });
 });

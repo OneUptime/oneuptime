@@ -70912,6 +70912,8 @@
   "You do not have permission to restore findings.": "مجوز بازیابی یافته‌ها را ندارید.",
   "You do not have permission to restore suggestions.": "مجوز بازیابی پیشنهادها را ندارید.",
   "Your permissions do not reach this record.": "مجوزهای شما به این رکورد نمی‌رسد.",
+  "Daily Uptime — Last {{count}} Days": "زمان کارکرد روزانه — {{count}} روز گذشته",
+  "Daily Uptime — Last {{count}} Days_one": "زمان کارکرد روزانه — {{count}} روز گذشته",
   "Past 1 Minute": "۱ دقیقه گذشته",
   "Past 10 Minutes": "۱۰ دقیقه گذشته",
   "Past 12 Hours": "۱۲ ساعت گذشته",
