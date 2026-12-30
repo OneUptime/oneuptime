@@ -88,6 +88,7 @@ import React, {
 } from "react";
 import { useTranslation } from "react-i18next";
 import { Params, useParams } from "react-router-dom";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 
 /*
  * The page anybody with a form's link opens to fill it in, with or without a
@@ -1146,7 +1147,12 @@ const FormPage: (props: FormPageProps) => JSX.Element = (
             >
               <div className="flex items-center justify-between text-sm text-gray-600">
                 <span>{t("form.uploadingFiles")}</span>
-                <span className="tabular-nums">{uploadPercent}%</span>
+                <span className="tabular-nums">
+                  {formatReaderFigure(uploadPercent, {
+                    decimals: 0,
+                    isPercent: true,
+                  })}
+                </span>
               </div>
               <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-gray-200">
                 <div

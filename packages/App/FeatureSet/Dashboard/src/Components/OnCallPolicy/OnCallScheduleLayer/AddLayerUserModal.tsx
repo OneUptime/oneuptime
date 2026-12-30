@@ -20,6 +20,7 @@ import React, {
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 export interface ComponentProps {
   onClose: () => void;
@@ -304,7 +305,7 @@ const AddLayerUserModal: FunctionComponent<ComponentProps> = (
                   <InlineSeparator />
                 </>
               ) : null}
-              {visibleUsers.length}
+              {formatReaderNumber(visibleUsers.length)}
             </span>
           </div>
         ) : null}

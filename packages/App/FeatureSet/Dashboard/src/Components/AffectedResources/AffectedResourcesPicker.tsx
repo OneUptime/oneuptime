@@ -81,6 +81,7 @@ import { searchAffectedResources } from "./AffectedResourceSearchApi";
 import useLabelSearch, {
   LabelSearch,
 } from "Common/UI/Components/EntityDropdown/LabelSearch";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 /*
  * Every kind the picker can offer: the kinds the server's one search reads
@@ -2392,7 +2393,7 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
               {translator.translateText("Labels")}
               {selectedLabelIds.length > 0 && (
                 <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-indigo-100 px-1 text-xs font-semibold text-indigo-700">
-                  {selectedLabelIds.length}
+                  {formatReaderNumber(selectedLabelIds.length)}
                 </span>
               )}
             </button>
@@ -3023,7 +3024,7 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
                           </button>
                           {previewResources !== undefined && (
                             <span className="flex-shrink-0 rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-600">
-                              {previewResources.length}
+                              {formatReaderNumber(previewResources.length)}
                               {previewResources.length >= previewCapTotal
                                 ? "+"
                                 : ""}
@@ -3101,7 +3102,7 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
                                             {translator.translateText(
                                               cfg.pluralLabel,
                                             )}{" "}
-                                            ({items.length}
+                                            ({formatReaderNumber(items.length)}
                                             {items.length >=
                                             LABEL_PREVIEW_LIMIT_PER_TYPE
                                               ? "+"

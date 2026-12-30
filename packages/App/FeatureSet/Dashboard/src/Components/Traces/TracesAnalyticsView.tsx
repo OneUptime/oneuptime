@@ -83,7 +83,10 @@ import {
   resolveChartTimeRangeZoom,
   useChartTimeRangeZoom,
 } from "Common/UI/Components/Charts/TimeRangeZoom/TimeRangeZoomContext";
-import { getReaderNumberLocale } from "Common/Types/DateLanguage";
+import {
+  formatReaderNumber,
+  getReaderNumberLocale,
+} from "Common/Types/DateLanguage";
 import {
   formatCount as formatTraceChartCount,
   formatDurationMsInLanguage,
@@ -909,7 +912,7 @@ const TracesAnalyticsView: FunctionComponent<TracesAnalyticsViewProps> = (
             setLimit(Number(val));
           },
           TOP_LIST_LIMITS.map((value: number) => {
-            return { value, label: String(value) };
+            return { value, label: formatReaderNumber(value) };
           }),
         )}
 

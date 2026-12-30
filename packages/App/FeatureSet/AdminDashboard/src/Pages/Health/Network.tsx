@@ -45,6 +45,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 /*
  * ONEUPTIME HEALTH > NETWORK & DOMAINS (#12982), ON EVERY EDITION.
@@ -477,7 +478,7 @@ const CustomDomainsCard: FunctionComponent<{
                     <dd
                       className={`text-lg font-semibold ${isProblem ? "text-red-600" : "text-gray-900"}`}
                     >
-                      {count}
+                      {formatReaderNumber(count)}
                     </dd>
                   </div>
                 );

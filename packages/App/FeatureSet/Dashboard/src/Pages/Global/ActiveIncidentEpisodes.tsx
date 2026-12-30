@@ -23,6 +23,7 @@ import IncidentEpisode from "Common/Models/DatabaseModels/IncidentEpisode";
 import React, { FunctionComponent, ReactElement } from "react";
 import LabelsElement from "Common/UI/Components/Label/Labels";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 const COPY: ActiveRecordsPageCopy = {
   [ActiveRecordsView.All]: {
@@ -246,7 +247,7 @@ const ActiveIncidentEpisodes: FunctionComponent<CrossProjectPageProps> = (
             title: "Incidents",
             type: FieldType.Number,
             getElement: (item: IncidentEpisode): ReactElement => {
-              return <>{item.incidentCount || 0}</>;
+              return <>{formatReaderNumber(item.incidentCount || 0)}</>;
             },
           },
           {

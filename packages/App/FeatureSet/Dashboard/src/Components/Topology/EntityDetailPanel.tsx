@@ -79,6 +79,7 @@ import {
 import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 import EmptyValue from "Common/UI/Components/Detail/EmptyValue";
 import { PluralTemplate } from "Common/Types/Translator";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 /*
  * A section's count lines, each one sentence: the count where the reader's
@@ -1427,7 +1428,8 @@ const EntityDetailPanel: FunctionComponent<ComponentProps> = (
               <div>
                 <h3 className="text-sm font-semibold text-gray-900">
                   {t("Active incidents")} (
-                  {props.incidentStatus.activeIncidentCount})
+                  {formatReaderNumber(props.incidentStatus.activeIncidentCount)}
+                  )
                 </h3>
                 <ul className="mt-1 divide-y divide-gray-100">
                   {props.incidentStatus.incidents.map(
@@ -1454,7 +1456,8 @@ const EntityDetailPanel: FunctionComponent<ComponentProps> = (
             props.incidentStatus.activeAlertCount > 0 ? (
               <div>
                 <h3 className="text-sm font-semibold text-gray-900">
-                  {t("Active alerts")} ({props.incidentStatus.activeAlertCount})
+                  {t("Active alerts")} (
+                  {formatReaderNumber(props.incidentStatus.activeAlertCount)})
                 </h3>
                 <ul className="mt-1 divide-y divide-gray-100">
                   {props.incidentStatus.alerts.map(

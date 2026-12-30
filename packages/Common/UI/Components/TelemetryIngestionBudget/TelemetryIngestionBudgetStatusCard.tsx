@@ -50,6 +50,7 @@ import React, {
 } from "react";
 import TableEmptyValue from "../Table/TableEmptyValue";
 import TelemetryQueueRefusalsCard from "./TelemetryQueueRefusalsCard";
+import { formatReaderFigure } from "../../../Types/DateLanguage";
 
 /*
  * Today's telemetry ingestion budgets: for each signal with a budget or a
@@ -227,8 +228,12 @@ export const SignalRows: FunctionComponent<{
                   )}
                   {signal.percentUsed !== null ? (
                     <span className="ml-1 text-gray-500">
-                      ({translator.formatNumber(Math.floor(signal.percentUsed))}
-                      %)
+                      (
+                      {formatReaderFigure(Math.floor(signal.percentUsed), {
+                        decimals: 0,
+                        isPercent: true,
+                      })}
+                      )
                     </span>
                   ) : (
                     <></>
@@ -391,7 +396,12 @@ const TotalRow: FunctionComponent<{
           )}
           {props.total.percentUsed !== null ? (
             <span className="ml-1 font-normal text-gray-500">
-              ({translator.formatNumber(Math.floor(props.total.percentUsed))}%)
+              (
+              {formatReaderFigure(Math.floor(props.total.percentUsed), {
+                decimals: 0,
+                isPercent: true,
+              })}
+              )
             </span>
           ) : (
             <></>

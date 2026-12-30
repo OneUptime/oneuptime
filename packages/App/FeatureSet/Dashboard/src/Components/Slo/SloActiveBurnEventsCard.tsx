@@ -35,6 +35,7 @@ import React, {
 import ErrorSentence, {
   ErrorInSentence,
 } from "Common/UI/Components/ErrorMessage/ErrorSentence";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 export interface ComponentProps {
   sloId: ObjectID;
@@ -390,7 +391,11 @@ const SloActiveBurnEventsCard: FunctionComponent<ComponentProps> = (
               : "text-gray-900"
           }`}
         >
-          {data.count === null ? <EmptyFigure /> : data.count}
+          {data.count === null ? (
+            <EmptyFigure />
+          ) : (
+            formatReaderNumber(data.count)
+          )}
         </span>
       </Link>
     );

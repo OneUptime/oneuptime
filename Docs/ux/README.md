@@ -1276,15 +1276,18 @@ what was further down.
   (`translator.formatNumber`): "۵/۸" and "۳۹ از ۴۰" on a Persian page. A status page's own i18n
   writes every count it puts into a sentence, so no page has to think of it: "همه ۱۲ سرویس"
   (#22154). Enforced by
-  [CountPairsInReadersDigitsGuard](../../packages/Common/Tests/UI/CountPairsInReadersDigitsGuard.test.ts),
-  whose list of " of " pairs still to write only shrinks, and
+  [CountPairsInReadersDigitsGuard](../../packages/Common/Tests/UI/CountPairsInReadersDigitsGuard.test.ts)
+  and
   [StatusPageCountsInLanguage](../../packages/Common/Tests/App/StatusPage/StatusPageCountsInLanguage.test.ts).
 - **A figure on its own is written in the reader's digits, decimal sign and percent sign:** a tile's
   "97.5%" is "۹۷٫۵٪" in Persian and "97,5 %" in German, with `formatReaderFigure` (toFixed's
   decimals, English exactly as toFixed writes it) or `translator.formatNumber`; a figure inside a
   sentence takes the sentence's language (`figureInSentence`, `withSentenceDigits`), and a count in
-  a list column is a count column (`isCount`). Arabic is written in Latin digits. A name, an id, a
-  port or a Kubernetes quantity ("500m") is drawn as written. A figure a helper wrote in English
+  a list column is a count column (`isCount`). React writes a number it is handed in Latin digits,
+  so a count in a chip or a tile is `{formatReaderNumber(rows.length)}`, never `{rows.length}`, a
+  percentage is `formatReaderFigure`'s, never `{share}%`, and a choice that is a number ("Rows per
+  page") is named with `formatReaderNumber` too (#22216). Arabic is written in Latin digits. A name,
+  an id, a port or a Kubernetes quantity ("500m") is drawn as written. A figure a helper wrote in English
   ("2.5k", "3.5 TiB") is put in the reader's language with `writeFigureInLanguage`, its scale letter
   and unit kept. Checked on the Host and Kubernetes pages, on a database's Runtime charts, on the
   Storage Arrays pages (a volume read "۳٫۵ TiB" on a dashboard and "3.5 TiB" on its page, #8272),
@@ -1297,6 +1300,7 @@ what was further down.
   database's and a queue's engine metric tile counts in a plural sentence of the locale, its noun
   agreeing with the number by the language's rules ("1 Verbindung", "24 Verbindungen",
   "۲۴ اتصال"), never "۲۴ connections" (#8482). Enforced by
+  [CountsInReadersDigitsGuard](../../packages/Common/Tests/UI/CountsInReadersDigitsGuard.test.ts),
   [HostOverviewFiguresInPersian](../../packages/Common/Tests/App/Dashboard/HostOverviewFiguresInPersian.test.tsx),
   [KubernetesOverviewFiguresInPersian](../../packages/Common/Tests/App/Dashboard/KubernetesOverviewFiguresInPersian.test.tsx),
   [DatabaseRuntimeChartsInReadersLanguage](../../packages/Common/Tests/App/Dashboard/DatabaseRuntimeChartsInReadersLanguage.test.tsx),

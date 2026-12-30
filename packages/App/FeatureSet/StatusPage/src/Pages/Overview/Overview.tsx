@@ -26,7 +26,10 @@ import Route from "Common/Types/API/Route";
 import URL from "Common/Types/API/URL";
 import { Green } from "Common/Types/BrandColors";
 import OneUptimeDate from "Common/Types/Date";
-import { formatReaderFigure } from "Common/Types/DateLanguage";
+import {
+  formatReaderFigure,
+  formatReaderNumber,
+} from "Common/Types/DateLanguage";
 import Dictionary from "Common/Types/Dictionary";
 import IconProp from "Common/Types/Icon/IconProp";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
@@ -1962,7 +1965,7 @@ const Overview: FunctionComponent<PageComponentProps> = (
                 className="text-xs font-medium tabular-nums opacity-60"
                 {...getStatusTextProps(color)}
               >
-                ×{meta.resourceCount}
+                ×{formatReaderNumber(meta.resourceCount)}
               </span>
             )}
           </div>
@@ -2020,7 +2023,7 @@ const Overview: FunctionComponent<PageComponentProps> = (
                   />
                   <span className="text-gray-700">
                     <span className="font-semibold tabular-nums">
-                      {stat.count}
+                      {formatReaderNumber(stat.count)}
                     </span>
                     <span className="text-gray-500 ml-1">{stat.label}</span>
                   </span>

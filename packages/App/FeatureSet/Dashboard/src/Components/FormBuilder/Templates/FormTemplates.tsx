@@ -87,6 +87,7 @@ import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement, useState } from "react";
 import useAsyncEffect from "use-async-effect";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 /*
  * A form's templates (Forms > a form > Templates): named sets of answers
@@ -491,7 +492,7 @@ const FormTemplates: FunctionComponent<ComponentProps> = (
                 })}
               {labels.length > LISTED_LABELS ? (
                 <li className="px-1 py-0.5 text-xs text-gray-500">
-                  +{labels.length - LISTED_LABELS}
+                  +{formatReaderNumber(labels.length - LISTED_LABELS)}
                 </li>
               ) : (
                 <></>
@@ -525,7 +526,7 @@ const FormTemplates: FunctionComponent<ComponentProps> = (
                 })}
               {settings.length > LISTED_LABELS ? (
                 <li className="px-1 py-0.5 text-xs text-gray-500">
-                  +{settings.length - LISTED_LABELS}
+                  +{formatReaderNumber(settings.length - LISTED_LABELS)}
                 </li>
               ) : (
                 <></>

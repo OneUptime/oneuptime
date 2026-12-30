@@ -85,6 +85,7 @@ import {
 } from "../../../Components/Runbook/RunbookDuration";
 import CopyTextButton from "Common/UI/Components/CopyTextButton/CopyTextButton";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 interface StatusVisual {
   label: string;
@@ -803,7 +804,7 @@ const ExecutionView: FunctionComponent<
                     other: "{{completed}} of {{count}} steps",
                   },
                   totalSteps,
-                  { completed: completedSteps },
+                  { completed: formatReaderNumber(completedSteps) },
                 )}
               </div>
               {totalSteps > 0 && (

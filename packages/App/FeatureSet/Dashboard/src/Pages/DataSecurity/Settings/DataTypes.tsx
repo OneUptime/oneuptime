@@ -112,6 +112,7 @@ import React, {
 } from "react";
 import { drawsItsOwnLines } from "Common/UI/Components/Table/ColumnLineText";
 import IsolatedLine from "Common/UI/Components/IsolatedText/IsolatedLine";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 /*
  * Data Security > Settings > Data Types: what a scan looks for.
@@ -575,8 +576,8 @@ const BuiltInDataTypesCard: FunctionComponent = (): ReactElement => {
                       <div className="flex flex-shrink-0 items-center gap-3">
                         <span className="text-sm text-gray-500">
                           {translator.translateTemplate(CATEGORY_COUNT, {
-                            on: group.onCount,
-                            total: group.total,
+                            on: formatReaderNumber(group.onCount),
+                            total: formatReaderNumber(group.total),
                           })}
                         </span>
                         <Icon

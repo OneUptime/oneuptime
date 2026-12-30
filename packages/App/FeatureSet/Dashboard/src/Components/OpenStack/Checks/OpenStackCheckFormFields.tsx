@@ -33,6 +33,7 @@ import {
   validateOpenStackAuthUrl,
   validateOpenStackFingerprints,
 } from "../OpenStackProbeCollectionView";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 /*
  * The forms that turn a cloud's checks on and change them. Simple by default: what has to be
@@ -408,7 +409,7 @@ export function getOpenStackApiCheckFormFields(
       defaultValue: DEFAULT_OPENSTACK_API_CHECK_INTERVAL_IN_MINUTES,
       dropdownOptions: OPENSTACK_API_CHECK_INTERVALS_IN_MINUTES.map(
         (minutes: number) => {
-          return { label: String(minutes), value: minutes };
+          return { label: formatReaderNumber(minutes), value: minutes };
         },
       ),
       collapsibleSection: more,

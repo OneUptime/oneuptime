@@ -19,6 +19,7 @@ import SecurityEventSeverityPill, {
 import { CorrelationGraphNode } from "../../Utils/CorrelationGraph";
 import { CorrelationConnector } from "../../Utils/SecurityEventCorrelation";
 import EmptyValue from "Common/UI/Components/Detail/EmptyValue";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 /*
  * The panel docked beside the correlation graph. With nothing selected it
@@ -185,7 +186,7 @@ export const CorrelateOverview: FunctionComponent<CorrelateOverviewProps> = (
                         {node.worstSeverity || t("No severity")}
                       </span>
                       <span className="min-w-[2.5rem] shrink-0 text-right text-sm font-semibold tabular-nums text-gray-700">
-                        {count}
+                        {formatReaderNumber(count)}
                         {plus}
                       </span>
                     </span>
@@ -249,7 +250,7 @@ export const CorrelateOverview: FunctionComponent<CorrelateOverviewProps> = (
                           {node.label}
                         </span>
                         <span className="min-w-[2.5rem] shrink-0 text-right text-sm font-semibold tabular-nums text-gray-700">
-                          {count}
+                          {formatReaderNumber(count)}
                           {plus}
                         </span>
                       </span>
@@ -562,7 +563,7 @@ export const CorrelateObservablePivotPanel: FunctionComponent<
         >
           <dt className="text-xs text-gray-500">{t("Events")}</dt>
           <dd className="text-lg font-semibold tabular-nums text-gray-900">
-            {props.eventCount}
+            {formatReaderNumber(props.eventCount)}
             {props.countIsLowerBound ? "+" : ""}
           </dd>
         </div>
@@ -572,7 +573,7 @@ export const CorrelateObservablePivotPanel: FunctionComponent<
         >
           <dt className="text-xs text-gray-500">{t("Event classes")}</dt>
           <dd className="text-lg font-semibold tabular-nums text-gray-900">
-            {props.classes.length}
+            {formatReaderNumber(props.classes.length)}
           </dd>
         </div>
       </dl>
@@ -650,7 +651,7 @@ export const CorrelateObservablePivotPanel: FunctionComponent<
                         {observableClass.name}
                       </span>
                       <span className="shrink-0 tabular-nums text-gray-500">
-                        {observableClass.count}
+                        {formatReaderNumber(observableClass.count)}
                       </span>
                     </button>
                   </li>

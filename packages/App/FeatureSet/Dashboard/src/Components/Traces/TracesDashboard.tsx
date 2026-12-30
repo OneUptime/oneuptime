@@ -1,4 +1,4 @@
-import { getNumberLocale } from "Common/Types/DateLanguage";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 import ChartSkeleton from "Common/UI/Components/Skeleton/ChartSkeleton";
 import {
   formatDurationInUnit,
@@ -85,23 +85,6 @@ interface ServiceTraceSummary {
   service: Service;
   requests: ServiceRequests;
 }
-
-// A number as the reader's language writes it, to `digits` decimal places.
-const formatFixed: (
-  value: number,
-  digits: number,
-  translator: Translator,
-) => string = (
-  value: number,
-  digits: number,
-  translator: Translator,
-): string => {
-  return value.toLocaleString(getNumberLocale(translator.language), {
-    minimumFractionDigits: digits,
-    maximumFractionDigits: digits,
-    useGrouping: false,
-  });
-};
 
 /*
  * A trace's duration in the reader's unit and order, in every unit: "1.25
@@ -782,7 +765,10 @@ const TracesDashboard: FunctionComponent = (): ReactElement => {
           <p
             className={`text-3xl font-bold mt-1 ${overallErrorRate > 5 ? "text-red-600" : overallErrorRate > 1 ? "text-amber-600" : "text-green-600"}`}
           >
-            {formatFixed(overallErrorRate, 1, translator)}%
+            {formatReaderFigure(overallErrorRate, {
+              decimals: 1,
+              isPercent: true,
+            })}
           </p>
           <p className="text-xs text-gray-500 mt-1">
             {translator.translatePlural(ERROR_COUNT, totalErrors)}
@@ -980,7 +966,10 @@ const TracesDashboard: FunctionComponent = (): ReactElement => {
                         <span
                           className={`text-sm font-medium ${errorRate > 5 ? "text-red-600" : "text-gray-900"}`}
                         >
-                          {formatFixed(errorRate, 1, translator)}%
+                          {formatReaderFigure(errorRate, {
+                            decimals: 1,
+                            isPercent: true,
+                          })}
                         </span>
                       </div>
                     </td>

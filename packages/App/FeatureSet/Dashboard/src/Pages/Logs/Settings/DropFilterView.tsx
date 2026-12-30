@@ -28,7 +28,10 @@ import {
 import React, { Fragment, FunctionComponent, ReactElement } from "react";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
-import { getReaderNumberLocale } from "Common/Types/DateLanguage";
+import {
+  formatReaderFigure,
+  getReaderNumberLocale,
+} from "Common/Types/DateLanguage";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import DropFilterImpactPreview from "../../../Components/Telemetry/DropFilterImpact/DropFilterImpactPreview";
 import { DropFilterImpactRule } from "../../../Components/Telemetry/DropFilterImpact/DropFilterImpactApi";
@@ -314,7 +317,11 @@ const LogDropFilterView: FunctionComponent<PageComponentProps> = (
                   <div className="flex items-center gap-4">
                     <div className="flex items-center gap-2">
                       <span className="text-lg font-semibold text-gray-900">
-                        {pct}%
+                        {formatReaderFigure(pct, {
+                          decimals: 2,
+                          dropTrailingZeros: true,
+                          isPercent: true,
+                        })}
                       </span>
                       <span className="text-sm text-gray-500">
                         {translator.translateText("kept")}
@@ -323,7 +330,11 @@ const LogDropFilterView: FunctionComponent<PageComponentProps> = (
                     <div className="text-gray-300">•</div>
                     <div className="flex items-center gap-2">
                       <span className="text-lg font-semibold text-gray-500">
-                        {discardPct}%
+                        {formatReaderFigure(discardPct, {
+                          decimals: 2,
+                          dropTrailingZeros: true,
+                          isPercent: true,
+                        })}
                       </span>
                       <span className="text-sm text-gray-500">
                         {translator.translateText("discarded")}

@@ -61,6 +61,7 @@ import ProductShowcase, {
 } from "../../Components/ProductOnboarding/ProductShowcase";
 import { ProductKey } from "../../Components/ProductOnboarding/ProductOnboarding";
 import DataAsset from "Common/Models/DatabaseModels/DataAsset";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 
 /*
  * THE STATE OF THE PROJECT'S DATA, FIRST.
@@ -84,7 +85,13 @@ export const FAILING_CHECKS_TILE_LINK_TEST_ID: string =
 
 // A share, or a dash until there is anything to measure.
 function formatPercent(value: number | null): string {
-  return value === null ? EMPTY_VALUE_MARK : `${value}%`;
+  return value === null
+    ? EMPTY_VALUE_MARK
+    : formatReaderFigure(value, {
+        decimals: 2,
+        dropTrailingZeros: true,
+        isPercent: true,
+      });
 }
 
 const DataObservabilityOverviewPage: FunctionComponent<

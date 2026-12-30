@@ -111,7 +111,10 @@ import {
 import TraceScopedFlamegraph from "../TraceScopedFlamegraph";
 import TraceProfilerLink from "./TraceProfilerLink";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
-import { getReaderNumberLocale } from "Common/Types/DateLanguage";
+import {
+  formatReaderNumber,
+  getReaderNumberLocale,
+} from "Common/Types/DateLanguage";
 
 export type CorrelatedSignalTab = "logs" | "exceptions" | "metrics" | "profile";
 
@@ -1621,7 +1624,7 @@ const TraceSignals: FunctionComponent<ComponentProps> = (
                                 )}
                               </td>
                               <td className="px-3 py-2 text-right font-mono tabular-nums text-gray-600">
-                                {series.distinctSpanCount}
+                                {formatReaderNumber(series.distinctSpanCount)}
                               </td>
                             </tr>
                           );

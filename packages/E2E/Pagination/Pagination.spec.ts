@@ -715,6 +715,43 @@ test.describe("in the reader's language", () => {
       }),
     );
   });
+
+  // Persian has digits of its own; Arabic is written in Latin ones (#22216).
+  for (const { language, lang, size, offered } of [
+    {
+      language: "Persian",
+      lang: "fa",
+      size: "۱۰",
+      offered: ["۱۰", "۲۰", "۲۵", "۵۰", "۱۰۰"],
+    },
+    {
+      language: "Arabic",
+      lang: "ar",
+      size: "10",
+      offered: ["10", "20", "25", "50", "100"],
+    },
+  ]) {
+    test(`${language} writes the page sizes in the digits of the counts beside them`, async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      await page.goto(`/?total=43&lang=${lang}`);
+      const footer: Locator = page.getByRole("navigation");
+
+      await expect(footer.getByTestId("pagination-summary")).toContainText(
+        size,
+      );
+      await expect(
+        shownDropdownValue(
+          footer.getByTestId("pagination-items-on-page-select"),
+        ),
+      ).toHaveText(size);
+      expect(
+        await listDropdownOptions(page, footer.getByRole("combobox")),
+      ).toEqual(offered);
+    });
+  }
 });
 
 test.describe("on a phone", () => {
