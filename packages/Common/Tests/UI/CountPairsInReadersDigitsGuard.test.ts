@@ -127,7 +127,6 @@ const LEFT_TO_WRITE: ReadonlyArray<string> = [
   "packages/App/FeatureSet/Dashboard/src/Components/SecurityEvents/DetectionRuleSummary.tsx {{count}}",
   "packages/App/FeatureSet/Dashboard/src/Components/SecurityOverview/SecurityGettingStarted.tsx {{done}}",
   "packages/App/FeatureSet/Dashboard/src/Components/SecurityOverview/SecurityGettingStarted.tsx {{total}}",
-  "packages/App/FeatureSet/Dashboard/src/Components/Slo/SloMonitorsSummaryCard.tsx {{monitors}}",
   "packages/App/FeatureSet/Dashboard/src/Components/Topology/HierarchyTopologyViewModel.ts {{levelSize}}",
   "packages/App/FeatureSet/Dashboard/src/Components/Topology/HierarchyTopologyViewModel.ts {{devices}}",
   "packages/App/FeatureSet/Dashboard/src/Pages/Ceph/View/Index.tsx {{used}}",
