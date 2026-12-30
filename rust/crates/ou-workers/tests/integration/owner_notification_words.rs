@@ -1661,10 +1661,13 @@ async fn an_incidents_events_are_told_in_nodes_words_and_its_feed_names_whom_the
         feed[2],
         (
             "Owners were notified of the new private note.".to_string(),
-            Some("- Ana Lee\n".to_string()),
+            Some(
+                "- Ana Lee\n\nNot notified, as this notification is off in their settings: Bo Chen.\n"
+                    .to_string()
+            ),
             "#3b82f6".to_string(),
         ),
-        "it names nobody a message did not go to"
+        "the owner who has not turned the notes on is named apart, with why"
     );
     Ok(())
 }
