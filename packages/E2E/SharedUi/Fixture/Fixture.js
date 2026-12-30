@@ -145,6 +145,7 @@ import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
 import TimeRange from "Common/Types/Time/TimeRange";
 import EN from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
 import { localeResources } from "../../SuiteHelpers/FixtureLocales";
+import { answerUniqueNames } from "../../SuiteHelpers/UniqueNameAnswers";
 import { Pickers, readPickerRecords } from "./Pickers";
 
 const PROJECT_ID = "10000000-0000-4000-8000-000000000001";
@@ -368,7 +369,13 @@ ModelAPI.deleteItem = async (options) => {
 };
 
 API.get = async (options) => {
-  window.__fixture.unmodelled.push(`API.get ${String(options && options.url)}`);
+  const url = String(options && options.url);
+  // Whether a new schedule's name is taken, asked as it is typed.
+  const names = answerUniqueNames({ url });
+  if (names) {
+    return { data: names };
+  }
+  window.__fixture.unmodelled.push(`API.get ${url}`);
   return { data: { data: [], count: 0 } };
 };
 API.post = async (options) => {

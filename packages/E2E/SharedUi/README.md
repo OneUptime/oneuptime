@@ -138,7 +138,10 @@ The suite checks what jsdom cannot:
   its field; "primary alpha" finds the Primary; a section's heading stays in
   sight and never lies over the row the arrow keys are on; the pointer
   scrolls nothing; what is picked stays readable; dark, in Persian and in
-  German (#14304).
+  German (#14304). On a phone the list of a rule's and of a new schedule's
+  dialog stands on its button, with several rows in sight: it leaves what is
+  picked and the dialog's buttons free, and its search box stays where it is
+  while somebody types (#22203).
 
 `Fixture/Fixture.js` records every read on `window.__fixture.reads`, every
 write on `window.__fixture.updates`, and every read it does not model on
