@@ -21,11 +21,7 @@ import {
 import {
   getSloBudgetRemainingText,
   getSloHeadline,
-  getSloMonitorCountText,
-  getSloWindowPhrase,
-  getSloWindowText,
   SloHeadlineData,
-  SloWindowTextData,
 } from "Common/Utils/Slo/SloOverviewText";
 import {
   getSloMetricCategories,
@@ -38,6 +34,7 @@ import {
   getSloWindowPhraseInLanguage,
   getSloWindowTextInLanguage,
   SLO_OVERVIEW_FIXED_TEXTS,
+  SloWindowTextData,
   sloWindowPhraseValue,
 } from "../../FeatureSet/Dashboard/src/Components/Slo/SloOverviewTextInLanguage";
 import {
@@ -66,8 +63,7 @@ import {
  * `${typeLabel} Summary - Slack`, "12 sites need a look"), which only
  * English reads. Each now looks its sentence up whole and counts the way
  * the reader's language counts. Without a translator each still reads, word
- * for word, as the English it replaced - so the worker's feed and every
- * English page are unchanged.
+ * for word, as the English it replaced, so every English page is unchanged.
  */
 
 const LOCALES: string = path.resolve(
@@ -100,19 +96,46 @@ const NOTHING_WORDED: Translator = createTranslator((): undefined => {
   return undefined;
 }, "de");
 
-const WINDOWS: Array<SloWindowTextData> = [
-  { windowType: SloWindowType.Rolling, windowDays: 30 },
-  { windowType: SloWindowType.Rolling, windowDays: 1 },
-  { windowType: SloWindowType.Rolling, windowDays: 7 },
-  { windowType: SloWindowType.Rolling, windowDays: 0 },
-  { windowType: SloWindowType.Rolling, windowDays: -3 },
-  { windowType: SloWindowType.Rolling, windowDays: null },
-  { windowType: SloWindowType.Rolling, windowDays: Number.NaN },
-  { windowType: SloWindowType.Rolling },
-  {},
-  { windowType: SloWindowType.CalendarMonth, timezone: "Europe/Berlin" },
-  { windowType: SloWindowType.CalendarMonth, timezone: null },
-  { windowType: SloWindowType.CalendarMonth },
+// A window, its chip and the end of a sentence about it, in English.
+const WINDOWS: Array<[SloWindowTextData, string, string]> = [
+  [
+    { windowType: SloWindowType.Rolling, windowDays: 30 },
+    "Rolling 30\u00A0days",
+    "the last 30\u00A0days",
+  ],
+  [
+    { windowType: SloWindowType.Rolling, windowDays: 1 },
+    "Rolling 1\u00A0day",
+    "the last 1\u00A0day",
+  ],
+  [{ windowDays: 7 }, "Rolling 7\u00A0days", "the last 7\u00A0days"],
+  // A length that is missing or cannot be one reads as the default, 30 days.
+  ...[0, -3, null, undefined, Number.NaN].map(
+    (
+      windowDays: number | null | undefined,
+    ): [SloWindowTextData, string, string] => {
+      return [
+        { windowType: SloWindowType.Rolling, windowDays: windowDays },
+        "Rolling 30\u00A0days",
+        "the last 30\u00A0days",
+      ];
+    },
+  ),
+  [
+    { windowType: SloWindowType.CalendarMonth, timezone: "Europe/Berlin" },
+    "Calendar month (Europe/Berlin)",
+    "this calendar month (Europe/Berlin)",
+  ],
+  // UTC without a timezone, and days left over from a rolling window say nothing.
+  [
+    {
+      windowType: SloWindowType.CalendarMonth,
+      timezone: null,
+      windowDays: 7,
+    },
+    "Calendar month (UTC)",
+    "this calendar month (UTC)",
+  ],
 ];
 
 // Every input getSloHeadline tells apart.
@@ -154,35 +177,21 @@ function everyHeadlineInput(): Array<SloHeadlineData> {
   return inputs;
 }
 
-describe("the SLO overview's words without a translator read as SloOverviewText's English", () => {
+describe("the SLO overview's words without a translator read in English", () => {
   test("the window: a chip and the end of a sentence", () => {
-    for (const window of WINDOWS) {
-      expect(getSloWindowTextInLanguage(window)).toBe(getSloWindowText(window));
-      expect(getSloWindowPhraseInLanguage(window)).toBe(
-        getSloWindowPhrase(window),
-      );
+    for (const [window, chip, phrase] of WINDOWS) {
+      expect(getSloWindowTextInLanguage(window)).toBe(chip);
+      expect(getSloWindowPhraseInLanguage(window)).toBe(phrase);
     }
-
-    expect(
-      getSloWindowTextInLanguage({
-        windowType: SloWindowType.Rolling,
-        windowDays: 1,
-      }),
-    ).toBe("Rolling 1\u00A0day");
-    expect(
-      getSloWindowPhraseInLanguage({
-        windowType: SloWindowType.CalendarMonth,
-      }),
-    ).toBe("this calendar month (UTC)");
   });
 
   test("the monitor count, from none to many", () => {
-    for (const count of [0, -1, Number.NaN, Infinity, 1, 2, 12, 999]) {
-      expect(getSloMonitorCountInLanguage(count)).toBe(
-        getSloMonitorCountText(count),
-      );
+    for (const none of [0, -1, Number.NaN, Infinity]) {
+      expect(getSloMonitorCountInLanguage(none)).toBe("No monitors");
     }
 
+    expect(getSloMonitorCountInLanguage(1)).toBe("1 monitor");
+    expect(getSloMonitorCountInLanguage(12)).toBe("12 monitors");
     // A count is written the reader's way, grouped as every other count is.
     expect(getSloMonitorCountInLanguage(1000)).toBe("1,000 monitors");
   });

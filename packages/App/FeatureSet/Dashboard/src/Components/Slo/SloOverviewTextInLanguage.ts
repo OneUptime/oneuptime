@@ -18,7 +18,6 @@ import { DEFAULT_ROLLING_WINDOW_DAYS } from "Common/Utils/Slo/SloHealth";
 import {
   getSloHeadline,
   SloHeadlineData,
-  SloWindowTextData,
 } from "Common/Utils/Slo/SloOverviewText";
 import {
   getSliDelta,
@@ -39,19 +38,20 @@ import {
 /*
  * The SLO overview's own words for a setting, in the reader's language.
  *
- * Common/Utils/Slo/SloOverviewText words each setting in English, once, for
- * every caller - the worker's feed among them - and the overview glued its
- * English into sentences of its own, so a German reader met "the last 30
- * days" and "12 monitors" inside German words. These are the same phrases,
- * each looked up whole and counted the way the reader's language counts.
- * React-free, so a unit test reads them without a renderer.
- *
- * Without a translator they read exactly as SloOverviewText does - what the
- * tests compare them with.
+ * Each phrase is looked up whole and counted the way the reader's language
+ * counts: glued together from English pieces, a German reader met "the last
+ * 30 days" and "12 monitors" inside German words. React-free, so a unit test
+ * reads them without a renderer. Without a translator they read in English.
  */
 const ENGLISH: Translator = createTranslator(undefined, undefined, {
   drawsOnPage: true,
 });
+
+export interface SloWindowTextData {
+  windowType?: SloWindowType | undefined | null;
+  windowDays?: number | undefined | null;
+  timezone?: string | undefined | null;
+}
 
 // The worker's and SloHealth's fallback: the column's default.
 const getWindowDays: (windowDays: number | undefined | null) => number = (

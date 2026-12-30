@@ -1,78 +1,10 @@
 import SloStatus from "../../../Types/ServiceLevelObjective/SloStatus";
-import SloWindowType from "../../../Types/ServiceLevelObjective/SloWindowType";
 import {
   getSloBudgetRemainingText,
   getSloHeadline,
-  getSloMonitorCountText,
-  getSloTargetText,
-  getSloWindowPhrase,
-  getSloWindowText,
   SloHeadlineData,
 } from "../../../Utils/Slo/SloOverviewText";
 import { describe, expect, test } from "@jest/globals";
-
-describe("getSloWindowText", () => {
-  test("rolling windows name their length", () => {
-    expect(
-      getSloWindowText({ windowType: SloWindowType.Rolling, windowDays: 30 }),
-    ).toBe("Rolling 30\u00A0days");
-    expect(getSloWindowText({ windowDays: 1 })).toBe("Rolling 1\u00A0day");
-  });
-
-  test("a missing or unusable length reads as the 30-day default", () => {
-    expect(getSloWindowText({ windowDays: null })).toBe("Rolling 30\u00A0days");
-    expect(getSloWindowText({ windowDays: 0 })).toBe("Rolling 30\u00A0days");
-    expect(getSloWindowText({ windowDays: NaN })).toBe("Rolling 30\u00A0days");
-  });
-
-  test("calendar months name their timezone, defaulting to UTC", () => {
-    expect(
-      getSloWindowText({
-        windowType: SloWindowType.CalendarMonth,
-        timezone: "Europe/Berlin",
-      }),
-    ).toBe("Calendar month (Europe/Berlin)");
-    expect(getSloWindowText({ windowType: SloWindowType.CalendarMonth })).toBe(
-      "Calendar month (UTC)",
-    );
-  });
-
-  test("a calendar month ignores a stale windowDays", () => {
-    expect(
-      getSloWindowText({
-        windowType: SloWindowType.CalendarMonth,
-        windowDays: 7,
-        timezone: "UTC",
-      }),
-    ).toBe("Calendar month (UTC)");
-  });
-});
-
-describe("getSloWindowPhrase", () => {
-  test("completes a sentence", () => {
-    expect(getSloWindowPhrase({ windowDays: 7 })).toBe("the last 7\u00A0days");
-    expect(getSloWindowPhrase({ windowDays: 1 })).toBe("the last 1\u00A0day");
-    expect(
-      getSloWindowPhrase({
-        windowType: SloWindowType.CalendarMonth,
-        timezone: null,
-      }),
-    ).toBe("this calendar month (UTC)");
-  });
-});
-
-describe("getSloTargetText", () => {
-  test("formats to three decimals without trailing zeros", () => {
-    expect(getSloTargetText(99.9)).toBe("Target 99.9%");
-    expect(getSloTargetText(99.95)).toBe("Target 99.95%");
-    expect(getSloTargetText(99)).toBe("Target 99%");
-  });
-
-  test("is null when unknown", () => {
-    expect(getSloTargetText(null)).toBeNull();
-    expect(getSloTargetText(undefined)).toBeNull();
-  });
-});
 
 describe("getSloBudgetRemainingText", () => {
   test.each([-99882.8, -120, -0.001, -Number.MIN_VALUE, -Number.MAX_VALUE])(
@@ -135,18 +67,6 @@ describe("getSloBudgetRemainingText", () => {
       expect(getSloBudgetRemainingText(percentage)).toBeNull();
     },
   );
-});
-
-describe("getSloMonitorCountText", () => {
-  test.each([
-    [0, "No monitors"],
-    [-1, "No monitors"],
-    [NaN, "No monitors"],
-    [1, "1 monitor"],
-    [12, "12 monitors"],
-  ])("%p reads %p", (count: number, text: string) => {
-    expect(getSloMonitorCountText(count)).toBe(text);
-  });
 });
 
 describe("getSloHeadline", () => {
