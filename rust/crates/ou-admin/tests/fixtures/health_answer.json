@@ -242,6 +242,13 @@
       "skipped": [
         "disk-space"
       ],
+      "skippedChecks": [
+        {
+          "fix": "Run df -h on the server: it says why.",
+          "name": "disk-space",
+          "title": "df could not run, so how full the disk is was not checked."
+        }
+      ],
       "source": "host"
     }
   ],
