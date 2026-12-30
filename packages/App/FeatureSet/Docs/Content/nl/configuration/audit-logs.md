@@ -91,10 +91,10 @@ Alles wat mensen in een project maken, wijzigen of verwijderen, wordt vastgelegd
 | Wat agents en telemetrie rapporteren | Gevonden resources, metingen en gebruik veranderen bij elk rapport, niet omdat iemand ze heeft gewijzigd. |
 | Activiteitenfeeds | Een feed toont wijzigingen die het auditlogboek al vastlegt. |
 | De werkstatus van OneUptime | Taken in de wachtrij en andere status die OneUptime bijhoudt terwijl het werkt. |
-| De eigen meldingsinstellingen van een persoon | De adressen, nummers en persoonlijke piketregels van ieder persoon zijn alleen van hem of haar. |
+| De eigen meldingsinstellingen van een persoon | De adressen, nummers en de pagina "Hoe ik bereikbaar ben" van ieder persoon zijn alleen van hem of haar. |
 | De eigen voorkeuren van een persoon | De producten die ieder persoon in de eigen bovenbalk vastzet, zijn alleen van hem of haar, en alleen die persoon ziet ze. |
 
-Ook wordt vastgelegd wanneer een beheerder een meldingsmethode of een persoonlijke piketregel aan het account van iemand anders toevoegt of ervan verwijdert, zonder het adres of nummer zelf.
+Ook wordt vastgelegd wanneer een beheerder een meldingsmethode of een regel in "Hoe ik bereikbaar ben" aan het account van iemand anders toevoegt of ervan verwijdert, zonder het adres of nummer zelf.
 
 Velden die alleen OneUptime schrijft, zoals wanneer een host voor het laatst is gezien, ontbreken in elke vermelding, net als velden die niemand mag lezen. Schrijft OneUptime er een omdat iemand erom vroeg, zoals bij het samenvoegen van een uitzondering met een andere of het opnieuw instellen van een webhook-URL, dan legt de vermelding het vast als een wijziging van die persoon. Sleutels, tokens en wachtwoorden worden vastgelegd als `[REDACTED]`: de vermelding laat zien dat ze zijn gewijzigd, nooit hun waarde. De stappen van een workflow worden vastgelegd als wat er veranderde, met de namen van de instellingen van een stap maar nooit wat erin is getypt, en het verplaatsen van een stap op het canvas wordt niet vastgelegd.
 

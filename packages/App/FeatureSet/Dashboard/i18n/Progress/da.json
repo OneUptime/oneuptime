@@ -1,7 +1,7 @@
 {
   "baseline": {
-    "keys": 70893,
-    "untranslated": 7023
+    "keys": 70917,
+    "untranslated": 6842
   },
   "sameAsEnglish": [
     "\"Error\"",
@@ -523,6 +523,7 @@
     "Webhook",
     "Webhooks",
     "West Virginia",
+    "Widgets",
     "Wisconsin",
     "Workflow {{id}}",
     "Workspaces",

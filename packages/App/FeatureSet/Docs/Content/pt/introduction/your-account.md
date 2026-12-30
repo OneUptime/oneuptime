@@ -45,7 +45,7 @@ Clique em **Editar: Usuário** e mude o que precisar:
 - **E-mail**: o endereço com que você entra. Se você o mudar, o OneUptime envia um link para o novo endereço, e o seu endereço muda assim que você o abrir. Até lá, você entra com o atual, e **Cancelar alteração** interrompe a alteração. O endereço de um administrador principal muda na hora. Se o link expirar, **Enviar o link novamente** envia um novo. Sempre que o seu endereço muda, o OneUptime envia um e-mail para o endereço que você tinha.
 - **Nome completo**: o nome que sua equipe vê em todo o OneUptime.
 - **Fuso horário**: o fuso horário em que o painel mostra e lê os horários, e o dos horários nas notificações enviadas a você.
-- **Formato da hora**: **12 horas** (5:14 PM) ou **24 horas** (17:14), para todos os horários que o painel mostra, gráficos incluídos, e para os horários nas notificações enviadas a você. **Automático (do seu navegador)**, o padrão, segue o seu navegador no painel, e as notificações usam então 12 horas, exceto as duas que sempre escreveram seus horários no formato de 24 horas: o lembrete de um turno de prevenção e a notificação de uma etapa de caso de segurança que deixou de se sustentar.
+- **Formato da hora**: **12 horas** (5:14 PM) ou **24 horas** (17:14), para todos os horários que o painel mostra, gráficos incluídos, e para os horários nas notificações enviadas a você. **Automático (do seu navegador)**, o padrão, segue o seu navegador no painel, e as notificações usam então 12 horas, exceto as duas que sempre escreveram seus horários no formato de 24 horas: o lembrete de um turno de plantão e a notificação de uma etapa de caso de segurança que deixou de se sustentar.
 - **Idioma**: o idioma do painel em cada navegador em que você entra, e o dos seus acionamentos de plantão. Sem definir, seus acionamentos ficam em inglês e o painel segue o seu navegador.
 
 Clique em **Salvar alterações**.
@@ -132,7 +132,7 @@ Se você já tem um app em **Apps autenticadores** ou uma chave em **Chaves de s
 
 Quando um administrador exige a autenticação de dois fatores e você ainda não configurou nada, seu próximo login com uma senha ou um link enviado por e-mail pede que você a configure antes de deixar você entrar. Escolha **App autenticador** ou **Chave de segurança** e clique em **Continuar**:
 
-- **App autenticador**: escaneie o código QR, digite o código de 6 dígitos que seu app mostra e clique em **Verificar e iniciar sessão**. Em um celular, toque em **Adicionar ao app autenticador** em vez de escanear.
+- **App autenticador**: escaneie o código QR, digite o código de 6 dígitos que seu app mostra e clique em **Verificar e entrar**. Em um celular, toque em **Adicionar ao app autenticador** em vez de escanear.
 - **Chave de segurança**: clique em **Registrar chave de segurança** e siga as instruções do navegador. Toque em uma chave USB ou NFC, ou use a impressão digital, o rosto ou o bloqueio de tela do seu celular ou computador.
 
 Se você ainda não tem códigos de backup, o OneUptime os mostra então uma única vez, e você está conectado. **Escolher outra forma** volta à escolha. Um navegador que não consegue registrar uma chave de segurança, como um em uma página sem HTTPS, oferece só o app autenticador.

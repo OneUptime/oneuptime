@@ -118,7 +118,7 @@ flowchart TB
     schedule -->|"هر کسی که آنکال است"| person["فرد خبرشده"]
     team -->|"همه اعضا"| person
     user -->|"مستقیم"| person
-    person --> rules["قواعد آنکال او"]
+    person --> rules["«راه‌های تماس با من» او"]
     rules --> methods["روش‌های اعلان او"]
 ```
 
@@ -258,7 +258,7 @@ flowchart TB
 
 فراخوانی‌ای که یک گردش کار مستقیم برای افراد می‌فرستد سطح ندارد: تشدید آن خبر کردن شما را متوقف می‌کند، و وقتی همه کسانی که خبر کرده آن را تشدید کرده باشند، خبر کردن متوقف می‌شود.
 
-هر تشدید ثبت می‌شود. **خط زمانی اجرا** در اجرا خطِ آن فرد را **تشدید شد** علامت می‌زند، فید رخداد می‌گوید "Alex Kim escalated the page from on-call policy Payments at Level 1 of 3."، پیام اجرا در Slack و Microsoft Teams می‌گوید که او آن را تشدید کرد، و **گزارش‌های آنکال** او فراخوانی را **تشدید شد** نشان می‌دهند. سطحی که به خاطر سطحی بعدتر رد شده، در **خط زمانی اجرا** با **نادیده‌گرفته‌شده** علامت می‌خورد، و فید می‌گوید "On-call policy Payments skipped Platform leads (Level 2 of 3): the page was escalated past it."
+هر تشدید ثبت می‌شود. **خط زمانی اجرا** در اجرا خطِ آن فرد را **تشدید شد** علامت می‌زند، فید رخداد می‌گوید "Alex Kim escalated the page from on-call policy Payments at Level 1 of 3."، پیام اجرا در Slack و Microsoft Teams می‌گوید که او آن را تشدید کرد، و **گزارش‌های آنکال** او فراخوانی را **تشدید شد** نشان می‌دهند. سطحی که به خاطر سطحی بعدتر رد شده، در **خط زمانی اجرا** با **ارسال نشد** علامت می‌خورد، و فید می‌گوید "On-call policy Payments skipped Platform leads (Level 2 of 3): the page was escalated past it."
 
 ## ویرایش، مرتب‌سازی و حذف قواعد
 

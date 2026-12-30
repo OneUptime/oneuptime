@@ -66,7 +66,7 @@ Teammitglieder öffnen **Benutzereinstellungen → Benachrichtigungsmethoden →
 
 ### Ereignisse und Bereitschaftsregeln wählen
 
-Mit der Bestätigung werden sofort Standard-Bereitschaftsregeln für das Konto erstellt. Unter **Benutzereinstellungen → Benachrichtigungseinstellungen** wählen Personen die gewünschten Updates aus und passen unter **Benutzereinstellungen → Wie man mich erreicht** ihre Eskalationsreihenfolge an.
+Mit der Bestätigung werden sofort Standard-Bereitschaftsregeln für das Konto erstellt. Unter **Benutzereinstellungen → Benachrichtigungseinstellungen** wählen Personen die gewünschten Updates aus und passen unter **Benutzereinstellungen → Wie ich erreichbar bin** ihre Eskalationsreihenfolge an.
 :::
 
 ## Polling vs. Webhook

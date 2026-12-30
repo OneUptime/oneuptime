@@ -108,7 +108,7 @@ La pagina **Connessioni** di un elemento elenca i suoi vicini in entrambe le dir
 
 ## Vedere tutti gli agenti in un unico elenco
 
-**Flotta** elenca tutto ciò che hai installato o collegato perché i dati arrivino a OneUptime: agenti e collector, ciò che una sonda legge senza agente, sonde personalizzate, Runner e connessioni cloud, di sicurezza e dati. Per primo viene ciò che richiede attenzione: ciò che ha smesso di inviare dati e ciò che segnala un errore. Un server con due agenti, come il collector host e l'agente Docker, ha una riga per ciascuno, perché ciascuno può fermarsi per conto suo.
+**Flotta** elenca tutto ciò che hai installato o collegato perché i dati arrivino a OneUptime: agenti e collector, ciò che una sonda legge senza agente, sonde personalizzate, Runner, agenti IA e connessioni cloud, di sicurezza e dati. Per primo viene ciò che richiede attenzione: ciò che ha smesso di inviare dati e ciò che segnala un errore. Un server con due agenti, come il collector host e l'agente Docker, ha una riga per ciascuno, perché ciascuno può fermarsi per conto suo.
 
 - **Trovarne uno tra migliaia.** Restringi l'elenco per stato e per tipo, oppure cerca per nome, tipo o versione. L'indirizzo della pagina conserva ciò che hai scelto, così puoi salvarlo nei preferiti o inviarlo a qualcuno.
 - **Tenere aggiornate le versioni.** **Aggiornamento disponibile** elenca ciò che gira con una versione più vecchia dell'ultima che OneUptime conosce. **Aggiorna** mostra i passaggi, che esegui dove si trova l'agente.

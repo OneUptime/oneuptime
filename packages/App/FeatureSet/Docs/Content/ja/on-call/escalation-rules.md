@@ -118,7 +118,7 @@ flowchart TB
     schedule -->|"その時の<br/>オンコール<br/>担当者"| person["呼び出される人"]
     team -->|"メンバー全員"| person
     user -->|"直接"| person
-    person --> rules["その人の<br/>オンコールルール"]
+    person --> rules["その人の<br/>「私への連絡方法」"]
     rules --> methods["その人の通知方法"]
 ```
 

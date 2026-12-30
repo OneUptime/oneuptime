@@ -14,13 +14,13 @@ OneUptime vi raggiunge in due modi. Vi chiama quando un incidente o un avviso sc
 
 ```mermaid title="Due modi in cui OneUptime vi raggiunge, con gli stessi metodi"
 flowchart TB
-    page["Un incidente o un avviso<br/>vi chiama mentre siete<br/>di reperibilità"] --> rules["Le vostre regole<br/>di reperibilità"]
+    page["Un incidente o un avviso<br/>vi chiama mentre siete<br/>di reperibilità"] --> rules["Come contattarmi"]
     owned["Succede qualcosa a<br/>un elemento vostro"] --> settings["Le vostre impostazioni<br/>delle notifiche"]
     rules --> methods["I vostri metodi<br/>verificati: e-mail,<br/>telefono, push, chat"]
     settings --> methods
 ```
 
-- Una politica di reperibilità vi chiama quando una delle sue regole di escalation nomina voi, un team di cui fate parte o una pianificazione in cui siete di reperibilità. Le vostre regole di reperibilità decidono allora quali dei vostri metodi OneUptime prova, e dopo quanto tempo.
+- Una politica di reperibilità vi chiama quando una delle sue regole di escalation nomina voi, un team di cui fate parte o una pianificazione in cui siete di reperibilità. «Come contattarmi» decide allora quali dei vostri metodi OneUptime prova, e dopo quanto tempo.
 - Quando succede qualcosa a un elemento vostro, o ai vostri turni, le vostre impostazioni delle notifiche decidono su quali canali passa l'aggiornamento.
 - In entrambi i casi OneUptime usa solo metodi che avete verificato, nel progetto da cui arriva la chiamata o l'aggiornamento.
 

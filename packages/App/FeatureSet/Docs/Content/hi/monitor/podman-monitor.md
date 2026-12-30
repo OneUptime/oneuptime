@@ -301,5 +301,5 @@ OneUptime किसी होस्ट को `resource.host.name` से पह
 - [Podman एजेंट](/docs/telemetry/podman-host): वह एजेंट इंस्टॉल, अपग्रेड और ठीक करें जिसे यह मॉनिटर पढ़ता है।
 - [Docker मॉनिटर](/docs/monitor/docker-monitor): Docker होस्ट के लिए वही मॉनिटर।
 - [घटनाओं का अवलोकन](/docs/incidents/index): किसी मानदंड के घटना घोषित करने के बाद क्या होता है।
-- [ऑन-कॉल अनुसूची](/docs/on-call/schedules): तय करें कि कंटेनर के खराब होने पर किसे पेज किया जाए।
+- [ऑन-कॉल शेड्यूल](/docs/on-call/schedules): तय करें कि कंटेनर के खराब होने पर किसे पेज किया जाए।
 :::

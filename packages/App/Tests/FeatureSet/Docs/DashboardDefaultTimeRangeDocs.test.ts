@@ -27,7 +27,6 @@ import TimeRange from "Common/Types/Time/TimeRange";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
-import { AUTHORING } from "./DashboardsDocsPages";
 import { dashboardLocale } from "./DocsDashboardLabels";
 
 /*
@@ -40,12 +39,13 @@ import { dashboardLocale } from "./DocsDashboardLabels";
  * (DashboardWidgetMinimumSize), and the pickers' Default (...) choice
  * (DefaultChoiceLabel). Markdown is not compiled, so a guide
  * that drifts from any of them fails here. Every language's copy is held to
- * the English one by DashboardsDocsTranslations; the overview, the
- * variables and the sharing guides' sentences by DashboardsDocsFacts.
+ * the English one by npm run i18n:validate (Scripts/I18n/DocsFacts.js).
  */
 
 const REPO_ROOT: string = path.resolve(__dirname, "../../../..");
 const CONTENT_DIR: string = path.join(REPO_ROOT, "App/FeatureSet/Docs/Content");
+// The guide's page, in each language's folder.
+const AUTHORING: string = "dashboards/authoring";
 
 function readPage(relativePath: string): string {
   return fs.readFileSync(path.join(CONTENT_DIR, relativePath), "utf8");

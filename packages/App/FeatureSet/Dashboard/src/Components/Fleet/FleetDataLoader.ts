@@ -10,6 +10,7 @@ import {
   FleetKind,
   sortFleetItems,
 } from "./FleetTypes";
+import { fetchProjectAiAgents } from "./ProjectAiAgentsApi";
 import { isKubernetesAgentRunnerRow } from "../../Pages/Kubernetes/Utils/KubernetesAgentRunner";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
@@ -22,7 +23,6 @@ import DeviceManagementConnection from "Common/Models/DatabaseModels/DeviceManag
 import DockerHost from "Common/Models/DatabaseModels/DockerHost";
 import DockerSwarmCluster from "Common/Models/DatabaseModels/DockerSwarmCluster";
 import Host from "Common/Models/DatabaseModels/Host";
-import KubernetesAiAgent from "Common/Models/DatabaseModels/KubernetesAiAgent";
 import KubernetesCluster from "Common/Models/DatabaseModels/KubernetesCluster";
 import LlmObservabilityConnection from "Common/Models/DatabaseModels/LlmObservabilityConnection";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
@@ -33,7 +33,6 @@ import Probe, {
   ProbeConnectionStatus,
 } from "Common/Models/DatabaseModels/Probe";
 import ProxmoxCluster from "Common/Models/DatabaseModels/ProxmoxCluster";
-import ResourceAiAgent from "Common/Models/DatabaseModels/ResourceAiAgent";
 import Runner, {
   RunnerConnectionStatus,
 } from "Common/Models/DatabaseModels/Runner";
@@ -43,6 +42,7 @@ import StorageArrayConnection from "Common/Models/DatabaseModels/StorageArrayCon
 import VMwareVCenter from "Common/Models/DatabaseModels/VMwareVCenter";
 import XcpNgConnection from "Common/Models/DatabaseModels/XcpNgConnection";
 import XcpNgPool from "Common/Models/DatabaseModels/XcpNgPool";
+import { ProjectAiAgent } from "Common/Types/AI/ResourceAiAccessApi";
 import Route from "Common/Types/API/Route";
 import Query from "Common/Types/BaseDatabase/Query";
 import Select from "Common/Types/BaseDatabase/Select";
@@ -64,6 +64,7 @@ import { AppVersion } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
 import EveryPage from "Common/UI/Utils/EveryPage";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
+import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 import { AgentVersionStatus } from "Common/Utils/AgentVersionUtil";
 import HostOperatingSystem from "Common/Utils/Host/HostOperatingSystem";
 
@@ -71,10 +72,11 @@ import HostOperatingSystem from "Common/Utils/Host/HostOperatingSystem";
  * EVERY AGENT, PROBE, RUNNER AND CONNECTION OF A PROJECT, for Inventory >
  * Fleet (#11670, #11262).
  *
- * Each kind of record is a source of its own. All are read at once, and each
- * to its last page (EveryPage): Fleet used to stop at the first 200 of a kind,
- * in no order, so a project with more had wrong figures at the top and could
- * miss the very agent that was down.
+ * Each kind of record is a source of its own, and the AI agents of all kinds
+ * of resource are one. All are read at once, and each to its last page
+ * (EveryPage): Fleet used to stop at the first 200 of a kind, in no order, so a
+ * project with more had wrong figures at the top and could miss the very agent
+ * that was down.
  *
  * A source is skipped when its product is off on this server or the reader may
  * not read its records, and one that fails is named, so the page can say what
@@ -109,7 +111,9 @@ export interface FleetLoadResult {
 interface FleetSource {
   // The product it belongs to; one without a product is always read.
   product?: ProductKey | undefined;
-  modelType: { new (): BaseModel };
+  // What it lists, in English ("Hosts").
+  getPluralName: () => string;
+  mayRead: () => boolean;
   load: (context: FleetLoadContext) => Promise<Array<FleetItem>>;
 }
 
@@ -170,7 +174,13 @@ function source<T extends BaseModel>(data: {
 }): FleetSource {
   return {
     product: data.product,
-    modelType: data.modelType,
+    getPluralName: (): string => {
+      return new data.modelType().pluralName || "";
+    },
+    mayRead: (): boolean => {
+      return PermissionGate.check(new data.modelType(), ModelAction.Read)
+        .isAllowed;
+    },
     load: async (context: FleetLoadContext): Promise<Array<FleetItem>> => {
       const records: Array<T> = await EveryPage.read<T>({
         modelType: data.modelType,
@@ -453,7 +463,10 @@ function pulledConnectionSource<T extends PulledConnection>(data: {
 
 // ---- AI agents.
 
-const AI_AGENT_PAGES: Readonly<Partial<Record<AiResourceType, PageMap>>> = {
+const AI_AGENT_PAGES: Readonly<
+  Record<ProjectAiAgent["resourceType"], PageMap>
+> = {
+  KubernetesCluster: PageMap.KUBERNETES_CLUSTER_VIEW_AI_AGENT,
   [AiResourceType.Host]: PageMap.HOST_VIEW_AI_AGENT,
   [AiResourceType.DockerHost]: PageMap.DOCKER_HOST_VIEW_AI_AGENT,
   [AiResourceType.PodmanHost]: PageMap.PODMAN_HOST_VIEW_AI_AGENT,
@@ -470,16 +483,62 @@ const AI_AGENT_PAGES: Readonly<Partial<Record<AiResourceType, PageMap>>> = {
   [AiResourceType.GoogleCloudProject]: PageMap.CLOUD_ACCOUNT_VIEW_AI_AGENT,
 };
 
-function resourceAiAgentRoute(agent: ResourceAiAgent): Route {
-  const resourceId: string | undefined = agent.resourceId?.toString();
-  const page: PageMap | undefined = agent.resourceType
-    ? AI_AGENT_PAGES[agent.resourceType]
-    : undefined;
+function aiAgentRow(
+  agent: ProjectAiAgent,
+  context: FleetLoadContext,
+): FleetRow {
+  // A cluster's comes with the Kubernetes agent, and is upgraded with its chart.
+  const isOfCluster: boolean = agent.resourceType === "KubernetesCluster";
 
-  return resourceId && page
-    ? routeOf(page, resourceId)
-    : routeOf(PageMap.INVENTORY_FLEET);
+  return {
+    ...versionOf(
+      isOfCluster ? AgentKind.KubernetesAgent : AgentKind.ResourceAiAgent,
+      agent.agentVersion,
+      context.serverVersion,
+    ),
+    kind: FleetKind.AiAgent,
+    name: agent.resourceName || agent.resourceId,
+    status: agent.isOnline
+      ? FleetConnectionStatus.Connected
+      : FleetConnectionStatus.Disconnected,
+    lastSeenAt: toDate(agent.lastAliveAt),
+    upgradeGuideContext:
+      agent.resourceType === "KubernetesCluster"
+        ? undefined
+        : { resourceType: agent.resourceType },
+    resourceRoute: routeOf(
+      AI_AGENT_PAGES[agent.resourceType],
+      agent.resourceId,
+    ),
+    setupGuideRoute: isOfCluster
+      ? routeOf(PageMap.KUBERNETES_CLUSTER_VIEW_DOCUMENTATION, agent.resourceId)
+      : undefined,
+  };
 }
+
+/*
+ * Who may see an AI agent is who may see its resource, of whatever kind: the
+ * server looks that up, and leaves out the kinds that are off, so the agents
+ * are always asked for.
+ */
+const AI_AGENTS_SOURCE: FleetSource = {
+  getPluralName: (): string => {
+    return translationKey("AI Agents");
+  },
+  mayRead: (): boolean => {
+    return true;
+  },
+  load: async (context: FleetLoadContext): Promise<Array<FleetItem>> => {
+    const agents: Array<ProjectAiAgent> = await fetchProjectAiAgents();
+
+    return agents.map((agent: ProjectAiAgent): FleetItem => {
+      return {
+        ...aiAgentRow(agent, context),
+        id: `${FleetKind.AiAgent}:${agent.agentId}`,
+      };
+    });
+  },
+};
 
 // ---- The sources.
 
@@ -813,74 +872,7 @@ const FLEET_SOURCES: ReadonlyArray<FleetSource> = [
     },
   }),
 
-  source<ResourceAiAgent>({
-    modelType: ResourceAiAgent,
-    select: {
-      resourceType: true,
-      resourceId: true,
-      resourceIdentifier: true,
-      connectionStatus: true,
-      agentVersion: true,
-      lastAliveAt: true,
-    },
-    toRow: (
-      record: ResourceAiAgent,
-      id: string,
-      context: FleetLoadContext,
-    ): FleetRow => {
-      return {
-        ...versionOf(
-          AgentKind.ResourceAiAgent,
-          record.agentVersion,
-          context.serverVersion,
-        ),
-        kind: FleetKind.AiAgent,
-        name: record.resourceIdentifier || id,
-        status: collectorStatusOf(record.connectionStatus),
-        lastSeenAt: toDate(record.lastAliveAt),
-        upgradeGuideContext: { resourceType: record.resourceType },
-        resourceRoute: resourceAiAgentRoute(record),
-      };
-    },
-  }),
-
-  source<KubernetesAiAgent>({
-    product: ProductKey.Kubernetes,
-    modelType: KubernetesAiAgent,
-    select: {
-      kubernetesClusterId: true,
-      kubernetesCluster: { name: true },
-      connectionStatus: true,
-      agentVersion: true,
-      lastAliveAt: true,
-    },
-    toRow: (
-      record: KubernetesAiAgent,
-      id: string,
-      context: FleetLoadContext,
-    ): FleetRow => {
-      const clusterId: string | undefined =
-        record.kubernetesClusterId?.toString();
-
-      return {
-        ...versionOf(
-          AgentKind.ResourceAiAgent,
-          record.agentVersion,
-          context.serverVersion,
-        ),
-        kind: FleetKind.AiAgent,
-        name: record.kubernetesCluster?.name || clusterId || id,
-        status: collectorStatusOf(record.connectionStatus),
-        lastSeenAt: toDate(record.lastAliveAt),
-        resourceRoute: clusterId
-          ? routeOf(PageMap.KUBERNETES_CLUSTER_VIEW_AI_AGENT, clusterId)
-          : routeOf(PageMap.KUBERNETES_CLUSTERS),
-        setupGuideRoute: clusterId
-          ? routeOf(PageMap.KUBERNETES_CLUSTER_VIEW_DOCUMENTATION, clusterId)
-          : undefined,
-      };
-    },
-  }),
+  AI_AGENTS_SOURCE,
 
   source<Probe>({
     product: ProductKey.Monitors,
@@ -1057,25 +1049,13 @@ export async function loadProjectFleet(data: {
     now: OneUptimeDate.getCurrentDate(),
   };
 
-  /*
-   * Whether the reader may read what a source lists. Until their permissions
-   * have landed, the source is asked for.
-   */
-  const mayRead: (modelType: { new (): BaseModel }) => boolean = (modelType: {
-    new (): BaseModel;
-  }): boolean => {
-    return (
-      !PermissionGate.hasPermissionSnapshot() ||
-      PermissionGate.check(new modelType(), ModelAction.Read).isAllowed
-    );
-  };
-
+  // Until the reader's permissions have landed, every source is asked for.
   const sources: ReadonlyArray<FleetSource> = FLEET_SOURCES.filter(
     (fleetSource: FleetSource): boolean => {
       return (
         (!fleetSource.product ||
           !data.offProducts.includes(fleetSource.product)) &&
-        mayRead(fleetSource.modelType)
+        (!PermissionGate.hasPermissionSnapshot() || fleetSource.mayRead())
       );
     },
   );
@@ -1087,7 +1067,7 @@ export async function loadProjectFleet(data: {
       try {
         return await fleetSource.load(context);
       } catch (reason) {
-        failed.push(new fleetSource.modelType().pluralName || "");
+        failed.push(fleetSource.getPluralName());
         error = error || API.getFriendlyMessage(reason);
         return [];
       }

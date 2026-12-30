@@ -90,7 +90,8 @@ export const readImportWindow: (data: {
   data.notes.push({
     kind: ImportNoteKind.Approximation,
     text: data.nearestText || WINDOW_NEAREST,
-    values: { source: data.sourceText, window: nearest },
+    values: { source: data.sourceText },
+    chose: { window: nearest },
   });
 
   return nearest;

@@ -108,6 +108,7 @@ import { Green, Red, Yellow } from "../../../Types/BrandColors";
 import Color from "../../../Types/Color";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
+import { SKIPPED } from "../../../Types/Notification/NotificationLogStatus";
 import OnCallDutyExecutionLogTimelineStatus from "../../../Types/OnCallDutyPolicy/OnCalDutyExecutionLogTimelineStatus";
 import UserNotificationExecutionStatus from "../../../Types/UserNotification/UserNotificationExecutionStatus";
 import UserNotificationStatus from "../../../Types/UserNotification/UserNotificationStatus";
@@ -255,9 +256,12 @@ describe("a run's Execution Timeline", () => {
     const recordedTable: RecordedTable = table();
 
     for (const [status, color] of AROUND_IT) {
-      // They read as they are stored.
+      // They read as they are stored; Skipped has a key of its own (#22195).
       expect(statusPill(recordedTable, line(status))).toEqual({
-        text: status,
+        text:
+          status === OnCallDutyExecutionLogTimelineStatus.Skipped
+            ? SKIPPED
+            : status,
         color: color.toString(),
       });
     }
@@ -288,8 +292,8 @@ describe("a run's Execution Timeline", () => {
       value: "Passed On",
     });
     expect(labels(recordedTable)).not.toContain("Passed On");
-    // The other statuses read as they are stored.
-    expect(labels(recordedTable)).toContain("Skipped");
+    // The other statuses read as they are stored, Skipped by its own key.
+    expect(labels(recordedTable)).toContain(SKIPPED);
     expect(labels(recordedTable)).toContain("Notification Sent");
   });
 });

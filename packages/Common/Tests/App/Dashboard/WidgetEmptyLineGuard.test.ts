@@ -419,27 +419,32 @@ describe("every widget draws its no-data line in the shared look", () => {
    * reads only when it is marked: unmarked, it read English on every
    * board, in the map and in the list alike.
    */
-  test("the Network Map's no-data line is a key, worded in every Dashboard language", () => {
-    const source: string = readSource(
-      path.join(
-        DASHBOARD_COMPONENTS,
-        "Dashboard/Components/DashboardNetworkMapComponent.tsx",
-      ),
-    );
-    const sentence: string | undefined = source.match(
-      /const EMPTY_MESSAGE: string = translationKey\(\s*"([^"]+)",?\s*\)/,
-    )?.[1];
+  test.each(["EMPTY_MESSAGE", "PUBLIC_EMPTY_MESSAGE"])(
+    "the Network Map's no-data line (%s) is a key, worded in every Dashboard language",
+    (constant: string) => {
+      const source: string = readSource(
+        path.join(
+          DASHBOARD_COMPONENTS,
+          "Dashboard/Components/DashboardNetworkMapComponent.tsx",
+        ),
+      );
+      const sentence: string | undefined = source.match(
+        new RegExp(
+          `const ${constant}: string = translationKey\\(\\s*"([^"]+)",?\\s*\\)`,
+        ),
+      )?.[1];
 
-    expect(sentence).toMatch(/^No network sites with coordinates\./);
-    expect(readDashboardLocale("en")[sentence as string]).toBe(sentence);
+      expect(sentence).toMatch(/^No network sites with coordinates\./);
+      expect(readDashboardLocale("en")[sentence as string]).toBe(sentence);
 
-    for (const language of DASHBOARD_LANGUAGES) {
-      expect({
-        language,
-        worded: isWordedInDashboardLocale(sentence as string, language),
-      }).toEqual({ language, worded: true });
-    }
-  });
+      for (const language of DASHBOARD_LANGUAGES) {
+        expect({
+          language,
+          worded: isWordedInDashboardLocale(sentence as string, language),
+        }).toEqual({ language, worded: true });
+      }
+    },
+  );
 
   test("a list in honeycomb view draws its no-data line under its own icon, and in list view a readable row", () => {
     const source: string = readSource(

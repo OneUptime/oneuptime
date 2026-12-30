@@ -108,7 +108,7 @@ Et elements side **Tilkoblinger** viser naboene i begge retninger, gruppert i **
 
 ## Se alle agenter i én liste
 
-**Flåte** viser alt du har installert eller koblet til for at data skal nå OneUptime: agenter og collectorer, det en sonde leser uten agent, egendefinerte sonder, Runnere og sky-, sikkerhets- og datatilkoblinger. Det som krever handling, står først: det som har sluttet å sende, og det som melder en feil. En server med to agenter, for eksempel verts-collectoren og Docker-agenten, har en rad for hver, fordi hver av dem kan stoppe for seg.
+**Flåte** viser alt du har installert eller koblet til for at data skal nå OneUptime: agenter og collectorer, det en sonde leser uten agent, egendefinerte sonder, Runnere, AI-agenter og sky-, sikkerhets- og datatilkoblinger. Det som krever handling, står først: det som har sluttet å sende, og det som melder en feil. En server med to agenter, for eksempel verts-collectoren og Docker-agenten, har en rad for hver, fordi hver av dem kan stoppe for seg.
 
 - **Finn én blant tusenvis.** Avgrens listen etter status og type, eller søk etter navn, type eller versjon. Sidens adresse husker hva du valgte, så du kan lagre den som bokmerke eller sende den til noen.
 - **Hold versjonene oppdatert.** **Oppdatering tilgjengelig** viser det som kjører en eldre versjon enn den nyeste OneUptime kjenner. **Oppgrader** viser trinnene, og du utfører dem der agenten kjører.

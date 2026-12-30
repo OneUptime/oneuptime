@@ -1,6 +1,6 @@
 # O que um envio cria
 
-Cada envio por um formulário cria um registro no seu projeto: um **incidente**, um **alerta** ou um **evento de manutenção**. A página **Ao enviar** de um formulário mostra qual, e como cada campo do novo registro é preenchido — por uma resposta, por um valor padrão, por uma configuração que sempre se aplica, ou pelo modelo de incidente. **Editar definições** altera os valores padrão e o que sempre se aplica.
+Cada envio por um formulário cria um registro no seu projeto: um **incidente**, um **alerta** ou um **evento de manutenção**. A página **Ao enviar** de um formulário mostra qual, e como cada campo do novo registro é preenchido — por uma resposta, por um valor padrão, por uma configuração que sempre se aplica, ou pelo modelo de incidente. **Editar configurações** altera os valores padrão e o que sempre se aplica.
 
 :::cards
 - [Como um envio se torna um incidente](#como-um-envio-se-torna-um-incidente): Cada campo do novo incidente, e de onde vem o valor dele.
@@ -46,7 +46,7 @@ O cartão lista cada campo do novo incidente e de onde vem o valor dele:
 
 | Campo | Vem de |
 | --- | --- |
-| **Título** | A resposta à pergunta **Título**. Quando o formulário não a faz, ou ela fica vazia: o **Título predefinido**, ou então o nome do formulário. |
+| **Título** | A resposta à pergunta **Título**. Quando o formulário não a faz, ou ela fica vazia: o **Título padrão**, ou então o nome do formulário. |
 | **Descrição** | A resposta à pergunta **Descrição**. Quando ela não é feita ou fica vazia, a descrição do modelo de incidente, se o formulário tiver um modelo. |
 | **Gravidade** | A escolha do remetente, quando o formulário a pede. Senão, a configuração **Gravidade** do formulário, ou então a gravidade do modelo de incidente. |
 | **Monitores** | Os monitores que o remetente escolheu, junto com os que as configurações sempre anexam. Sem nenhum dos dois, os do modelo de incidente. |
@@ -60,7 +60,7 @@ O cartão lista cada campo do novo incidente e de onde vem o valor dele:
 | **Outras respostas** | Listadas em uma nota privada no incidente, com quem enviou. |
 
 > [!IMPORTANT]
-> **Sem gravidade, sem incidente.** Um incidente precisa de uma gravidade. Quando o formulário não pede uma e as configurações dele não indicam nenhuma — ou a que indicavam foi excluída — e o modelo dele também não define nenhuma, a linha **Gravidade** avisa você, e cada envio é recusado com "Este formulário não pode criar um incidente porque não tem uma gravidade. Avise a equipe que o compartilhou." Escolha uma gravidade em **Editar definições**, ou um modelo que defina uma.
+> **Sem gravidade, sem incidente.** Um incidente precisa de uma gravidade. Quando o formulário não pede uma e as configurações dele não indicam nenhuma — ou a que indicavam foi excluída — e o modelo dele também não define nenhuma, a linha **Gravidade** avisa você, e cada envio é recusado com "Este formulário não pode criar um incidente porque não tem uma gravidade. Avise a equipe que o compartilhou." Escolha uma gravidade em **Editar configurações**, ou um modelo que defina uma.
 
 ### O modelo de incidente
 
@@ -98,7 +98,7 @@ Como o incidente foi declarado com **Notificar assinantes da página de status**
 
 | Campo | Vem de |
 | --- | --- |
-| **Título** | A resposta à pergunta **Título**. Quando o formulário não a faz, ou ela fica vazia: o **Título predefinido**, ou então o nome do formulário. |
+| **Título** | A resposta à pergunta **Título**. Quando o formulário não a faz, ou ela fica vazia: o **Título padrão**, ou então o nome do formulário. |
 | **Descrição** | A resposta à pergunta **Descrição**. |
 | **Gravidade** | A escolha do remetente, quando o formulário a pede. Senão, a configuração **Gravidade** do formulário. |
 | **Monitor** | O monitor que o remetente escolheu, quando o formulário o pede. Senão, a configuração **Monitor** do formulário. Um alerta é sobre um único monitor. |
@@ -111,7 +111,7 @@ Como o incidente foi declarado com **Notificar assinantes da página de status**
 | **Outras respostas** | Listadas em uma nota privada no alerta, com quem enviou. |
 
 > [!IMPORTANT]
-> **Sem gravidade, sem alerta.** Um alerta precisa de uma gravidade. Quando o formulário não pede uma e as configurações dele não indicam nenhuma — ou a que indicavam foi excluída —, a linha **Gravidade** avisa você, e cada envio é recusado com "Este formulário não pode criar um alerta porque não tem uma gravidade. Avise a equipe que o compartilhou." Escolha uma gravidade em **Editar definições**.
+> **Sem gravidade, sem alerta.** Um alerta precisa de uma gravidade. Quando o formulário não pede uma e as configurações dele não indicam nenhuma — ou a que indicavam foi excluída —, a linha **Gravidade** avisa você, e cada envio é recusado com "Este formulário não pode criar um alerta porque não tem uma gravidade. Avise a equipe que o compartilhou." Escolha uma gravidade em **Editar configurações**.
 
 ### Como o alerta fica
 
@@ -128,7 +128,7 @@ Tudo o que é executado para um novo alerta também é executado para estes: as 
 
 | Campo | Vem de |
 | --- | --- |
-| **Título** | A resposta à pergunta **Título**. Quando o formulário não a faz, ou ela fica vazia: o **Título predefinido**, ou então o nome do formulário. |
+| **Título** | A resposta à pergunta **Título**. Quando o formulário não a faz, ou ela fica vazia: o **Título padrão**, ou então o nome do formulário. |
 | **Descrição** | A resposta à pergunta **Descrição**. |
 | **Começa em**, **Termina em** | As respostas a **Começa em** e **Termina em**, que todo formulário de manutenção pergunta e exige. O fim precisa ser depois do início. |
 | **Monitores** | Os monitores que o remetente escolheu, junto com os que as configurações sempre anexam. |
@@ -146,16 +146,16 @@ Um envio é a solicitação de alguém, e uma solicitação é revisada antes de
 
 ## As configurações Ao enviar
 
-**Editar definições** abre as configurações em etapas: **Próximo** avança, e **Salvar alterações** fica na última etapa. Cada etapa já vem preenchida, então a lista de etapas ao lado do formulário abre qualquer uma delas, inclusive a última: altere uma configuração na etapa dela, depois abra a última etapa e salve.
+**Editar configurações** abre as configurações em etapas: **Próximo** avança, e **Salvar alterações** fica na última etapa. Cada etapa já vem preenchida, então a lista de etapas ao lado do formulário abre qualquer uma delas, inclusive a última: altere uma configuração na etapa dela, depois abra a última etapa e salve.
 
 | Etapa | Formulário de incidente | Formulário de alerta | Formulário de manutenção |
 | --- | --- | --- | --- |
-| **Valores predefinidos** | **Título predefinido**, **Gravidade**, **Modelo de incidente** | **Título predefinido**, **Gravidade**, **Estado Inicial**, **Monitor** | **Título predefinido** |
+| **Valores padrão** | **Título padrão**, **Gravidade**, **Modelo de incidente** | **Título padrão**, **Gravidade**, **Estado Inicial**, **Monitor** | **Título padrão** |
 | **Associar sempre** | **Monitores**, **Rótulos**, **Políticas de plantão** | **Rótulos**, **Políticas de plantão** | **Monitores**, **Páginas de status**, **Rótulos** |
 | **Proprietários** | **Proprietários** | **Proprietários** | **Proprietários** |
 | **Publicação** | — | — | **Mostrar nas páginas de status**, **Notificar assinantes** |
 
-**Proprietários** é um único seletor para pessoas e equipes: **Adicionar proprietário** abre uma única lista de busca com ambos, e cada escolha aparece como um chip que você pode remover. Tudo o que as configurações indicam precisa pertencer ao projeto do formulário, e os proprietários precisam ser membros dele. Um registro excluído depois de ter sido escolhido é ignorado quando um envio é criado, e o resto continua valendo. Em um formulário de alertas, **Editar definições** fica bloqueado para quem não pode criar alertas.
+**Proprietários** é um único seletor para pessoas e equipes: **Adicionar proprietário** abre uma única lista de busca com ambos, e cada escolha aparece como um chip que você pode remover. Tudo o que as configurações indicam precisa pertencer ao projeto do formulário, e os proprietários precisam ser membros dele. Um registro excluído depois de ter sido escolhido é ignorado quando um envio é criado, e o resto continua valendo. Em um formulário de alertas, **Editar configurações** fica bloqueado para quem não pode criar alertas.
 
 ## A nota privada
 
@@ -202,5 +202,5 @@ Uma pergunta de arquivos guarda no navegador os arquivos que quem envia escolhe 
 - [Configurações e automação de incidentes](/docs/incidents/settings): Modelos de incidente e campos personalizados.
 - [Notas, responsáveis e feed de incidentes](/docs/incidents/notes-owners-and-feed): Notas privadas, notas públicas e proprietários.
 - [Acompanhar um envio](/docs/forms/follow-ups): Quem envia acompanha a sua solicitação, escreve para a sua equipe e adiciona outras pessoas.
-- [Partilha e segurança](/docs/forms/sharing-and-security): Quem pode enviar, e com que frequência.
+- [Compartilhamento e segurança](/docs/forms/sharing-and-security): Quem pode enviar, e com que frequência.
 :::

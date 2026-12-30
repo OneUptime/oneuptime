@@ -775,7 +775,11 @@ const DASHBOARD_WIDGET_SORT_SPECS: Partial<
         path: "name",
       }),
       // Powered off first; templates, which have no power state, last.
-      flagStatusColumn({ key: "power", title: "Power", path: "isPoweredOn" }),
+      flagStatusColumn({
+        key: "power",
+        title: "Power State",
+        path: "isPoweredOn",
+      }),
       numberColumn({ key: "cpu", title: "CPU", path: "latestCpuPercent" }),
       numberColumn({
         key: "memory",

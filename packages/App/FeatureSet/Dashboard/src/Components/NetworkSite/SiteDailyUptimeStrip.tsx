@@ -6,8 +6,9 @@ import DayBars, {
 } from "Common/UI/Components/Graphs/DayBars";
 import { DailyUptimeEntry } from "Common/Utils/NetworkSite/SiteUptimeUtil";
 import React, { FunctionComponent, ReactElement } from "react";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { ComposedValue, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { figureInSentence } from "../ResourcePart/SentenceDigits";
 
 export interface ComponentProps {
   entries: Array<DailyUptimeEntry>;
@@ -85,7 +86,10 @@ const SiteDailyUptimeStrip: FunctionComponent<ComponentProps> = (
       });
     }
 
-    const uptime: string = entry.uptimePercent.toFixed(2);
+    // Without a percent sign: the sentence has its language's own.
+    const uptime: ComposedValue = figureInSentence(entry.uptimePercent, {
+      decimals: 2,
+    });
 
     return entry.maintenanceInMs > 0
       ? translator.translateTemplate(
@@ -93,7 +97,9 @@ const SiteDailyUptimeStrip: FunctionComponent<ComponentProps> = (
           {
             day: day,
             uptime: uptime,
-            minutes: Math.round(entry.maintenanceInMs / 60000),
+            minutes: figureInSentence(entry.maintenanceInMs / 60000, {
+              decimals: 0,
+            }),
           },
         )
       : translator.translateTemplate("{{day}} — {{uptime}}% uptime", {

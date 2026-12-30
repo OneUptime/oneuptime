@@ -536,11 +536,7 @@ pub(super) fn label_filter(
         .collect();
     let variable = match matching.as_slice() {
         [only] if only.is_project_label() => *only,
-        _ => {
-            return Err(bad(
-                "The monitor widget's label variable is missing or is not a project label variable. Edit the widget to select a label variable.",
-            ))
-        }
+        _ => return Err(bad("This widget's variable was removed.")),
     };
     let allowed: HashSet<String> = label_variable_options(variable)?.into_iter().collect();
     let selected: Vec<String> = match variable.resolve_value() {

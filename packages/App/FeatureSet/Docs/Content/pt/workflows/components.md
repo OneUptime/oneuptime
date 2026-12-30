@@ -230,7 +230,7 @@ Conexões a endereços de loopback (`localhost`, `127.0.0.1`), link-local e de m
 
 ## Paging
 
-Acione pessoas a partir de um workflow: cada uma recebe uma ligação, um SMS, uma notificação push ou um e-mail, conforme as próprias regras de plantão, até alguém confirmar. Há um bloco para cada jeito de dizer quem acionar. No painel **Adicionar componente**, pesquise `page`.
+Acione pessoas a partir de um workflow: cada uma recebe uma ligação, um SMS, uma notificação push ou um e-mail, como diz o “Como me contatar” dela, até alguém confirmar. Há um bloco para cada jeito de dizer quem acionar. No painel **Adicionar componente**, pesquise `page`.
 
 | Bloco                       | Quem ele aciona |
 | --------------------------- | --------------- |
@@ -258,7 +258,7 @@ Quando você cria um workflow, os modelos em **Plantão** têm este pronto, e um
 | **Título** e **Mensagem** | Para um alerta novo. O OneUptime cria um alerta com eles, e ele fica entre os seus alertas como qualquer outro. |
 | **ID do incidente** ou **ID do alerta** | Para um incidente ou um alerta que já existe, normalmente aquele com que o workflow começou: `{{local.components.incident-on-create-1.returnValues.model._id}}`. |
 | **Acionar como** | Para um incidente ou um alerta que já existe, em **Mais campos**. Os **Destinatários** assumem o atendimento. Os **Observadores** são mantidos informados enquanto outras pessoas respondem: confirmar o aviso deles só indica que o viram, e o incidente ou o alerta não é confirmado. |
-| **Gravidade** | Para um alerta novo, em **Mais campos**. Ela decide quais regras de plantão de cada pessoa a acionam. Deixada vazia, é a mais grave do projeto. |
+| **Gravidade** | Para um alerta novo, em **Mais campos**. Ela decide quais etapas do “Como me contatar” de cada pessoa a acionam. Deixada vazia, é a mais grave do projeto. |
 
 Um bloco adicionado a um workflow que começa em um incidente ou em um alerta já vem configurado para acionar sobre esse registro, então só pergunta quem acionar.
 

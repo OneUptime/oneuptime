@@ -171,7 +171,8 @@ describe("a Prometheus rule file", () => {
         {
           kind: ImportNoteKind.Approximation,
           text: WINDOW_NEAREST,
-          values: { source: "3m", window: RollingTime.Past5Minutes },
+          values: { source: "3m" },
+          chose: { window: RollingTime.Past5Minutes },
         },
       ]),
     );

@@ -206,7 +206,7 @@ Waar een status staat, bepaalt waarvoor hij telt, getoond onder **Telt als**: bo
 
 ## Alle postmortems zien
 
-**Incidenten → Postmortem-analyses** toont het postmortem van elk incident in het project, het nieuwste eerst, met de kolommen **Incident**, **Titel**, **Postmortem-status**, **Ernst**, **Eigenaren** en **Verklaard**. **Bekijken** op een rij opent de pagina **Postmortem** van het incident.
+**Incidenten → Postmortem-analyses** toont het postmortem van elk incident in het project, het nieuwste eerst, met de kolommen **Incident**, **Titel**, **Postmortem-status**, **Ernst**, **Eigenaren** en **Gemeld**. **Bekijken** op een rij opent de pagina **Postmortem** van het incident.
 
 Boven de lijst telt een tegel per status de postmortems erin. Klik op een tegel om alleen die te tonen, en klik er nog eens op om ze weer allemaal te tonen.
 

@@ -295,7 +295,7 @@ OneUptime solo responde a lo que va dirigido a él.
 
 ## Avisar a alguien desde Slack
 
-`/oneuptime page @nawaz The checkout API is throwing 500s` avisa a Nawaz de inmediato. Recibe una llamada, un SMS, una notificación push o un correo electrónico, según sus propias reglas de guardia, y cada uno le dice quién le avisó, mediante qué equipo o programación, y tu mensaje. Dónde ejecutas el comando decide de qué trata el aviso:
+`/oneuptime page @nawaz The checkout API is throwing 500s` avisa a Nawaz de inmediato. Recibe una llamada, un SMS, una notificación push o un correo electrónico, como dice su «Cómo contactarme», y cada uno le dice quién le avisó, mediante qué equipo o programación, y tu mensaje. Dónde ejecutas el comando decide de qué trata el aviso:
 
 - **En el canal propio de un incidente o de una alerta**, el que OneUptime creó para él, el aviso trata de ese incidente o esa alerta, y no se crea nada nuevo. Allí el mensaje es opcional: basta con `/oneuptime page @nawaz`. Las personas a las que avisas reciben avisos hasta que una de ellas responde, desde el aviso o reconociendo el incidente o la alerta; que otra persona lo reconozca no detiene el aviso, y resolverlo sí.
 - **En cualquier otro lugar**, como otro canal, un mensaje directo, la pestaña **Home** de la app o el canal de un incidente o una alerta ya resueltos, OneUptime crea una alerta cuyo título es tu mensaje, y avisa hasta que alguien reconoce la alerta. Lo dice el formulario, y también la respuesta que solo tú ves antes de que se avise a nadie.
@@ -373,7 +373,7 @@ Cuando las notas públicas de tu proyecto necesitan aprobación y activas Slack 
 - Cuando un administrador de Slack desinstala OneUptime del espacio de trabajo o revoca su acceso, no se desconecta nada en OneUptime. La tarjeta de Slack del proyecto dice **No funciona** al momento, y los Propietarios del proyecto y los Administradores del proyecto reciben un correo. Pulsa **Volver a conectar** en la tarjeta para instalarlo de nuevo: las reglas de notificación y los resúmenes se conservan.
 
 > [!WARNING]
-> Desinstalar también desvincula la cuenta de Slack de cada miembro del proyecto, y elimina los métodos de notificación de Slack y las reglas de guardia que los usaban. Quienes recibían avisos en Slack los reciben en sus otros métodos de notificación hasta que vuelvan a añadir Slack.
+> Desinstalar también desvincula la cuenta de Slack de cada miembro del proyecto, y elimina los métodos de notificación de Slack y los pasos de «Cómo contactarme» que los usaban. Quienes recibían avisos en Slack los reciben en sus otros métodos de notificación hasta que vuelvan a añadir Slack.
 
 ## Tus datos de Slack
 

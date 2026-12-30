@@ -33,7 +33,7 @@ flowchart TB
     SignIn["Du logger inn: passord,<br/>Google, Microsoft,<br/>passnøkkel eller SSO"]
     Allow["Du tillater varslinger"]
     Register["Appen registrerer<br/>enheten i hvert av<br/>prosjektene dine"]
-    Rules["Hvert prosjekt<br/>viser enheten, med<br/>standard vaktregler"]
+    Rules["Hvert prosjekt legger<br/>enheten til i<br/>«Slik når man meg»"]
     Cloud --> Server --> SignIn --> Allow --> Register --> Rules
 ```
 
@@ -54,7 +54,7 @@ Med tofaktorautentisering slått på skriver du inn den sekssifrede koden fra au
 ### Tillat varslinger
 Når iOS spør om OneUptime On-Call kan sende deg varslinger, trykker du på **Tillat**.
 
-Appen registrerer deretter iPhone eller iPad i hvert av prosjektene dine. Hvert prosjekt viser den blant push-enhetene dine med standard vaktregler, så varslene dine når den fra nå av.
+Appen registrerer deretter iPhone eller iPad i hvert av prosjektene dine. Hvert prosjekt viser den blant push-enhetene dine og legger den til i «Slik når man meg», så varslene dine når den fra nå av.
 :::
 
 Appen viser ett prosjekt om gangen: trykk på prosjektets navn øverst på en skjerm for å bytte. Et prosjekt som krever single sign-on, står som **SSO Required** under **Settings → Manage Projects** til du trykker på **Authenticate with SSO** der.
@@ -102,7 +102,7 @@ Når iOS spør om OneUptime On-Call kan sende kritiske varsler, trykker du på *
 Trykk på **Alarm Sound** under bryteren. I tillegg til enhetens egen lyd for kritiske varsler tilbyr appen Klaxon, Siren, Digital alarm, Smoke alarm og Rising alarm, som starter lavt og blir sterkere. Trykk på spill av ved siden av en lyd for å høre den. Velg deretter volumet et varsel spilles med: 25 %, 50 %, 75 % eller 100 %, standarden.
 :::
 
-Bare vaktvarsler ringer gjennom, og bare fra vaktregler satt til **Kritisk varsel**, standarden. En regel satt til **Normal** følger enhetens innstillinger uansett hva bryteren sier, så du kan bli vekket av en kritisk hendelse og varslet stille om en mindre. Send en **Testvarsling** med enheten på lydløs for å høre hva et varsel vil gjøre. Forhåndsvisningen på skjermen **Alarm Sound** spilles med ringevolumet, og ikke i det hele tatt på lydløs; et ekte varsel ringer gjennom lydløs med volumet du valgte.
+Bare vaktvarsler ringer gjennom, og bare fra trinn i «Slik når man meg» som er satt til **Kritisk varsel**, standarden. Et trinn satt til **Normal** følger enhetens innstillinger uansett hva bryteren sier, så du kan bli vekket av en kritisk hendelse og varslet stille om en mindre. Send en **Testvarsling** med enheten på lydløs for å høre hva et varsel vil gjøre. Forhåndsvisningen på skjermen **Alarm Sound** spilles med ringevolumet, og ikke i det hele tatt på lydløs; et ekte varsel ringer gjennom lydløs med volumet du valgte.
 
 > [!NOTE]
 > Kritiske varsler krever OneUptime On-Call 1.5.0 eller nyere fra App Store. Tidligere versjoner ble bygget uten Apples tillatelse til kritiske varsler, så iOS tilbød dem aldri bryteren.
@@ -122,7 +122,7 @@ Slå på **Biometric Unlock** under **Settings** i appen, så spør appen om Fac
 ## Oppdater, logg ut eller slett appen
 
 - **Oppdater.** App Store oppdaterer appen; du kan også oppdatere den fra kontoen din i App Store. Appens versjon står nederst på skjermen **Settings**.
-- **Logg ut.** **Settings → Sign Out** logger deg ut og fjerner enheten fra push-enhetene dine i alle prosjekter, sammen med vaktreglene. Logger du inn igjen, kommer den tilbake med standardreglene.
+- **Logg ut.** **Settings → Sign Out** logger deg ut og fjerner enheten fra push-enhetene dine i alle prosjekter, sammen med trinnene dens i «Slik når man meg». Logger du inn igjen, kommer den tilbake med standardtrinnene.
 - **Slett.** Hold inne appens symbol, og trykk på **Fjern app** og deretter **Slett app**. Var du fortsatt logget inn, blir enheten stående i listen din til et push til den mislykkes: OneUptime merker den da som **Mottar ikke varslinger**. Installerer du appen igjen og logger inn, kommer den oppføringen som regel tilbake med reglene sine; bruker du ikke enheten lenger, sletter du oppføringen med **Slett**.
 
 ## Feilsøking

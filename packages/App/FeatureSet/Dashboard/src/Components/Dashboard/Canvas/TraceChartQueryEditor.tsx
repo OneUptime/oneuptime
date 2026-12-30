@@ -2,6 +2,7 @@ import React, {
   FunctionComponent,
   ReactElement,
   useEffect,
+  useId,
   useRef,
   useState,
 } from "react";
@@ -121,6 +122,8 @@ function toFilterDictionary(
 interface FieldProps {
   title: string;
   description: string;
+  // The id of its box, when it has one: the title names it.
+  htmlFor?: string | undefined;
   children: ReactElement;
 }
 
@@ -134,7 +137,10 @@ const Field: FunctionComponent<FieldProps> = (
 ): ReactElement => {
   return (
     <div>
-      <label className="block text-sm font-medium text-gray-700">
+      <label
+        htmlFor={props.htmlFor}
+        className="block text-sm font-medium text-gray-700"
+      >
         {props.title}
       </label>
       <p className="mt-1 text-xs text-gray-500">{props.description}</p>
@@ -147,6 +153,7 @@ const TraceChartQueryEditor: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const fieldsId: string = useId();
   const args: TraceChartArguments =
     (props.component.arguments as unknown as TraceChartArguments) || {};
 
@@ -345,7 +352,10 @@ const TraceChartQueryEditor: FunctionComponent<ComponentProps> = (
             className="rounded-md border border-gray-200 bg-gray-50/60 p-3"
             data-testid="trace-chart-filter-expression"
           >
-            <label className="block text-xs font-medium text-gray-700">
+            <label
+              htmlFor={`${fieldsId}-expression`}
+              className="block text-xs font-medium text-gray-700"
+            >
               {translator.translateText("Traces Explorer filter expression")}
             </label>
             <p className="mt-0.5 text-xs text-gray-500">
@@ -356,6 +366,7 @@ const TraceChartQueryEditor: FunctionComponent<ComponentProps> = (
             <div className="mt-2 flex items-center gap-2">
               <div className="flex-1">
                 <Input
+                  id={`${fieldsId}-expression`}
                   value={filterExpression}
                   placeholder={translator.translateTemplate(
                     "e.g. {{example}}",
@@ -444,8 +455,10 @@ const TraceChartQueryEditor: FunctionComponent<ComponentProps> = (
           <Field
             title="Span name contains"
             description="Optional. Only include spans whose name contains this text."
+            htmlFor={`${fieldsId}-span-name`}
           >
             <Input
+              id={`${fieldsId}-span-name`}
               value={args.spanNameContains || ""}
               placeholder="/Shipment/ShipShipment"
               onChange={(value: string): void => {
@@ -494,8 +507,10 @@ const TraceChartQueryEditor: FunctionComponent<ComponentProps> = (
                 ? "Required. One row per value of this dimension (e.g. span name, status, or an attribute)."
                 : "Optional. Draw one line or bar per value of this dimension. Leave empty for a single series."
             }
+            htmlFor={`${fieldsId}-split`}
           >
             <Dropdown
+              inputId={`${fieldsId}-split`}
               options={splitOptions}
               isMultiSelect={false}
               value={selectedSplitOption}
@@ -518,8 +533,10 @@ const TraceChartQueryEditor: FunctionComponent<ComponentProps> = (
                   ? "Cap on how many rows to show. Defaults to 10."
                   : "Cap on how many series to show when split. Defaults to 10."
               }
+              htmlFor={`${fieldsId}-limit`}
             >
               <Input
+                id={`${fieldsId}-limit`}
                 type={InputType.NUMBER}
                 value={
                   args.topLimit === undefined ? "10" : String(args.topLimit)

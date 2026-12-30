@@ -1,6 +1,6 @@
 # Impostazioni notifiche
 
-Le impostazioni delle notifiche decidono quali aggiornamenti vi raggiungono sugli elementi vostri, come un incidente, un monitor o una pagina di stato, e sui vostri turni di reperibilità, e su quali canali. Non vi chiamano mai: chiamare è compito delle vostre regole di reperibilità. Le impostate in **Impostazioni utente → Impostazioni notifiche**, con un interruttore per evento e canale.
+Le impostazioni delle notifiche decidono quali aggiornamenti vi raggiungono sugli elementi vostri, come un incidente, un monitor o una pagina di stato, e sui vostri turni di reperibilità, e su quali canali. Non vi chiamano mai: chiamare è compito di «Come contattarmi». Le impostate in **Impostazioni utente → Impostazioni notifiche**, con un interruttore per evento e canale.
 
 :::cards
 - [Come funzionano le impostazioni](#come-funzionano-le-impostazioni): Un interruttore per evento e canale, inviato a ogni metodo verificato.

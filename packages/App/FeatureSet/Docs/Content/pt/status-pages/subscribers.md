@@ -47,7 +47,7 @@ Os assinantes de todos os canais ficam em uma única página, **Assinantes**, na
 
 **Um interruptor não basta.** O item **Inscrever-se** na barra de navegação da página de status só aparece quando **Mostrar página de assinantes** está ligado *e* pelo menos um canal está ligado. Se você ligar **E-mail** mas deixar **Mostrar página de assinantes** desligado, os visitantes não têm como chegar ao formulário.
 
-**Um calendário no lugar.** Visitantes que só querem a sua manutenção planejada no próprio calendário não precisam se inscrever: **Subscrever o calendário** na página **Manutenção programada** a adiciona ao Google Agenda, ao Calendário da Apple ou ao Outlook, e o calendário se mantém atualizado sozinho. Ele não envia nada e não depende dos canais acima, e uma página privada não o oferece. Veja [Calendário de manutenção](/docs/scheduled-maintenance/calendar#o-calendário-de-uma-página-de-status).
+**Um calendário no lugar.** Visitantes que só querem a sua manutenção planejada no próprio calendário não precisam se inscrever: **Assinar o calendário** na página **Manutenção programada** a adiciona ao Google Agenda, ao Calendário da Apple ou ao Outlook, e o calendário se mantém atualizado sozinho. Ele não envia nada e não depende dos canais acima, e uma página privada não o oferece. Veja [Calendário de manutenção](/docs/scheduled-maintenance/calendar#o-calendário-de-uma-página-de-status).
 
 ## Desligar todas as notificações
 

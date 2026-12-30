@@ -1,7 +1,7 @@
 {
   "baseline": {
-    "keys": 70893,
-    "untranslated": 2348
+    "keys": 70917,
+    "untranslated": 2179
   },
   "sameAsEnglish": [
     "\"/health\"",
@@ -214,6 +214,7 @@
     "Definition",
     "Delaware",
     "Delta",
+    "Deployment",
     "DeploymentConfigs",
     "Deployments",
     "Desktop",
@@ -526,6 +527,7 @@
     "Pakistan",
     "Palau",
     "Panama",
+    "Panels",
     "Panics",
     "Paraguay",
     "Passkey",

@@ -1,7 +1,7 @@
 {
   "baseline": {
-    "keys": 70893,
-    "untranslated": 7072
+    "keys": 70917,
+    "untranslated": 6891
   },
   "sameAsEnglish": [
     "\"GET\"",
@@ -414,6 +414,7 @@
     "Web",
     "Web, iOS, Android, React Native",
     "Webhook",
+    "Widgets",
     "Wisconsin",
     "Wyoming",
     "XAPI",

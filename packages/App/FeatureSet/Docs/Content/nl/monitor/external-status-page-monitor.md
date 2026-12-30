@@ -22,7 +22,7 @@ flowchart TB
     detect --> parse["Status, componenten, incidenten lezen"]
     parse --> scope["De gekozen componenten behouden"]
     scope --> criteria{"Actief incident of storing?"}
-    criteria -->|Ja| down["Offline, incident verklaard"]
+    criteria -->|Ja| down["Offline, incident gemeld"]
     criteria -->|Nee| up["Online"]
 ```
 
@@ -145,7 +145,7 @@ Standaard maakt OneUptime criteria op basis van wat voor een statuspagina echt t
 
 | Criterium | Filters | Effect |
 | --- | --- | --- |
-| Offline | **Minstens één** van: de pagina is niet online; er is ten minste één actief incident binnen de afbakening; een component binnen de afbakening meldt Verminderde prestaties, Gedeeltelijke storing, Grote storing of Volledige storing | Markeert de monitor als offline en verklaart een incident, dat zichzelf oplost zodra het criterium niet meer overeenkomt |
+| Offline | **Minstens één** van: de pagina is niet online; er is ten minste één actief incident binnen de afbakening; een component binnen de afbakening meldt Verminderde prestaties, Gedeeltelijke storing, Grote storing of Volledige storing | Markeert de monitor als offline en meldt een incident, dat zichzelf oplost zodra het criterium niet meer overeenkomt |
 | Online | **Alle** van: de pagina is online; er zijn geen actieve incidenten binnen de afbakening | Markeert de monitor als online |
 
 Omdat het aantal actieve incidenten en de componentstatussen de gekozen componenten en groep volgen, richten deze standaardcriteria zich automatisch alleen op de componenten die voor u tellen.

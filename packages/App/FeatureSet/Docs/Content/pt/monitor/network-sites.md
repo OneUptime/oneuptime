@@ -136,7 +136,7 @@ Um projeto ainda sem sites também tem um mapa: o Map mostra no lugar a topologi
 
 ## Padrões de monitoramento
 
-Um site também é onde você diz, uma única vez, como os dispositivos dele são monitorados. **Editar definições** no cartão **Site Settings** tem uma etapa **Monitoring Defaults** com dois campos:
+Um site também é onde você diz, uma única vez, como os dispositivos dele são monitorados. **Editar configurações** no cartão **Site Settings** tem uma etapa **Monitoring Defaults** com dois campos:
 
 | Configuração | Efeito |
 | --- | --- |

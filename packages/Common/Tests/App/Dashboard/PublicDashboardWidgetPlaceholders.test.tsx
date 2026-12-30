@@ -364,14 +364,23 @@ describe("on a public dashboard, every widget it cannot draw shows one placehold
       );
 
       expect(placeholder).toContainElement(sentence);
-      // In the middle of the room it has, across and down.
+      /*
+       * In the middle of the room it has, across and down - by its margins,
+       * so a sentence longer than its tile scrolls from its first line
+       * instead of being cut at both ends (issue #22194).
+       */
       expect(placeholder).toHaveClass(
         "flex",
         "h-full",
         "w-full",
+        "overflow-auto",
+      );
+      expect(placeholder.children).toHaveLength(1);
+      expect(placeholder.firstElementChild).toHaveClass(
+        "m-auto",
+        "flex",
         "flex-col",
         "items-center",
-        "justify-center",
       );
       // Words dark enough to read: 4.5:1 on the widget.
       expect(sentence).toHaveClass("text-xs", "text-gray-500", "text-center");

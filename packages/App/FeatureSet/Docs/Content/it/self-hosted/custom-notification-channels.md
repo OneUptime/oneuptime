@@ -33,14 +33,14 @@ Quando una policy di reperibilità avvisa qualcuno e la sua regola di reperibili
 
 1. Nell'Admin Dashboard apri **Impostazioni**, poi **Notifiche > Canali personalizzati** nel menu laterale (**Notifiche** è inizialmente chiuso), e seleziona **Add**.
 2. Nel passaggio **Channel**, compila:
-   - **Nome**: ciò che le persone vedono nei loro metodi di notifica e nelle regole di reperibilità, per esempio `CorpoApp`.
+   - **Nome**: ciò che le persone vedono nei loro metodi di notifica e in «Come contattarmi», per esempio `CorpoApp`.
    - **Webhook URL**: dove OneUptime invia ogni avviso. Può trovarsi nella tua rete privata.
    - **Segreto di firma**: OneUptime ne crea uno per te. Copialo nel tuo servizio, che controlla ogni richiesta con questo segreto. Puoi rivederlo modificando il canale.
 3. Nel passaggio **Delivery**, salva, poi seleziona **Invia test** per inviare al tuo servizio una [richiesta di test](#richieste-di-test).
 
-Nel passaggio **Delivery**, **Page everyone through this channel** è attivo. OneUptime aggiunge allora il canale alle regole di reperibilità di tutti in ogni progetto, e alle regole di chiunque entri in un progetto in seguito, e lo usa per raggiungere un reperibile che non ha alcuna regola per ciò che è scattato. Disattivalo per lasciare che ognuno aggiunga il canale alle proprie regole.
+Nel passaggio **Delivery**, **Page everyone through this channel** è attivo. OneUptime aggiunge allora il canale al «Come contattarmi» di tutti in ogni progetto, e a quello di chiunque entri in un progetto in seguito, e lo usa per raggiungere un reperibile che non ha alcun passaggio per ciò che è scattato. Disattivalo per lasciare che ognuno aggiunga il canale al proprio «Come contattarmi».
 
-Le persone vedono il canale in **Impostazioni utente**, poi **Metodi di notifica**, poi **Canali personalizzati**, con un pulsante **Invia test**, e lo scelgono nelle loro regole di reperibilità come `Custom Channel: CorpoApp`. Non devono configurare nulla: il tuo servizio sa per chi è ogni avviso.
+Le persone vedono il canale in **Impostazioni utente**, poi **Metodi di notifica**, poi **Canali personalizzati**, con un pulsante **Invia test**, e lo scelgono in «Come contattarmi» come `Custom Channel: CorpoApp`. Non devono configurare nulla: il tuo servizio sa per chi è ogni avviso.
 
 Per smettere di inviare senza cambiare le regole di nessuno, scegli **Disattiva** nel menu ⋯ del canale, oppure modifica il canale e disattiva **Attivato**; **Attiva** nello stesso menu lo riaccende. Gli avvisi che sarebbero andati al canale vengono annotati nel log di reperibilità come non inviati. Quando lo riattivi, chi è entrato in un progetto mentre era spento riceve il canale, se **Page everyone through this channel** è attivo; le regole di tutti gli altri restano come sono. Eliminare un canale elimina tutte le regole di reperibilità che lo usano.
 

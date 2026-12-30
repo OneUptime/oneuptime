@@ -12,11 +12,15 @@
  *
  * `titles=long` gives every widget a long title and the charts long series
  * names; `rows=compact` saves the board with compact rows; `data=empty`
- * answers every widget with nothing, and `data=setup` leaves the widgets
- * that are set up first as they are added.
+ * answers every widget with nothing, `data=setup` leaves the widgets that
+ * are set up first as they are added, and `data=removed` has each widget that
+ * can follow a variable follow one the board no longer has. `figure=54.9` has
+ * every metric read that number, and `variables=1` gives the board that many
+ * variables.
  */
 import ObjectID from "Common/Types/ObjectID";
 import { DashboardRowHeight } from "Common/Types/Dashboard/DashboardRowHeight";
+import { DashboardVariableType } from "Common/Types/Dashboard/DashboardVariable";
 import { PROJECT_METRICS_DATA_SOURCE_ID } from "Common/Types/DataSource/ProjectMetricsDataSource";
 import { SloWidgetDisplayType } from "Common/Types/Dashboard/DashboardComponents/DashboardSloComponent";
 import DashboardAlertListComponentUtil from "Common/Utils/Dashboard/Components/DashboardAlertListComponent";
@@ -69,10 +73,14 @@ const promQL = (query) => {
   };
 };
 
+// A list that follows a label variable the board no longer has.
+const REMOVED_LABEL_VARIABLE = { labelVariableId: "removed-variable" };
+
 /*
  * Every kind on the board, in the order it is placed. `title` is the
  * argument the kind keeps its title in, `args` the settings it needs to
- * draw something, and `isPublic` whether a public dashboard draws it.
+ * draw something, `removed` the ones that follow a removed variable, and
+ * `isPublic` whether a public dashboard draws it.
  */
 const KINDS = [
   {
@@ -163,6 +171,7 @@ const KINDS = [
     util: DashboardMonitorListComponentUtil,
     title: ["title", "Monitors"],
     args: {},
+    removed: REMOVED_LABEL_VARIABLE,
     isPublic: true,
   },
   {
@@ -170,6 +179,7 @@ const KINDS = [
     util: DashboardSloListComponentUtil,
     title: ["title", "SLOs"],
     args: {},
+    removed: REMOVED_LABEL_VARIABLE,
     isPublic: true,
   },
   {
@@ -205,6 +215,7 @@ const KINDS = [
     util: DashboardMonitorListComponentUtil,
     title: ["title", "Monitors at a glance"],
     args: { viewMode: "honeycomb" },
+    removed: REMOVED_LABEL_VARIABLE,
     isPublic: true,
   },
   {
@@ -237,6 +248,10 @@ const KINDS = [
     args: {
       serviceLevelObjectiveId: SLO_ID,
       displayType: SloWidgetDisplayType.Tile,
+    },
+    removed: {
+      serviceLevelObjectiveId: undefined,
+      serviceLevelObjectiveVariableId: "removed-variable",
     },
     isPublic: true,
   },
@@ -287,6 +302,7 @@ const buildWidget = (kind, options) => {
   component.arguments = {
     ...component.arguments,
     ...(options.isSetup ? {} : kind.args),
+    ...(options.hasRemovedVariables ? kind.removed : {}),
     ...(options.isSetup
       ? {}
       : { [titleKey]: options.hasLongTitles ? `${title} ${LONG}` : title }),
@@ -375,6 +391,20 @@ const BOARDS = {
  * The dashboard's config as the server stores it: the widgets of one board,
  * a public one without the widgets it does not draw.
  */
+// A variable as a dashboard's template has one: a name and a picked value.
+const buildVariable = (index) => {
+  const label = ["Service", "Region", "Customer"][index % 3];
+
+  return {
+    id: `variable-${index}`,
+    name: `variable_${index}`,
+    label,
+    type: DashboardVariableType.CustomList,
+    customListValues: "checkout,payments",
+    selectedValue: "checkout",
+  };
+};
+
 export const buildConfig = (options) => {
   const components = (BOARDS[options.board] || BOARDS.minimum)(options);
 
@@ -391,6 +421,13 @@ export const buildConfig = (options) => {
     ),
     heightInDashboardUnits: 60,
     ...(options.isCompact ? { rowHeight: DashboardRowHeight.Compact } : {}),
+    ...(options.variables
+      ? {
+          variables: Array.from({ length: options.variables }, (_, index) => {
+            return buildVariable(index);
+          }),
+        }
+      : {}),
   };
 };
 
@@ -402,7 +439,20 @@ export const readOptions = (params) => {
     isCompact: params.get("rows") === "compact",
     isEmpty: params.get("data") === "empty",
     isSetup: params.get("data") === "setup",
+    hasRemovedVariables: params.get("data") === "removed",
+    // What every metric reads, for a number of a certain length.
+    figure: params.has("figure") ? Number(params.get("figure")) : null,
+    variables: Number(params.get("variables") || 0),
   };
+};
+
+// A metric's answer with every point at the figure asked for, if one is.
+export const withFigure = (points, options) => {
+  return options.figure === null
+    ? points
+    : points.map((point) => {
+        return { ...point, value: options.figure };
+      });
 };
 
 // The metrics the widgets read, with their units.

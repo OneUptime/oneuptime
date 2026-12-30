@@ -1,7 +1,7 @@
 {
   "baseline": {
-    "keys": 70893,
-    "untranslated": 3979
+    "keys": 70917,
+    "untranslated": 3797
   },
   "sameAsEnglish": [
     " incidents",
@@ -665,6 +665,7 @@
     "Web, iOS, Android, React Native",
     "Webhook",
     "Webhooks",
+    "Widgets",
     "Wisconsin",
     "Workers",
     "Wyoming",

@@ -24,7 +24,7 @@ flowchart TB
 
 Mens en overstyring gjelder, fra start til slutt:
 
-- Står det noen under **Hvem dekker?**, får den personen alle tilkallingene til personen som er borte, fra hver vaktplan, hvert team og hver regel overstyringen gjelder for. Tilkallingen når dem gjennom deres egne personlige vaktregler.
+- Står det noen under **Hvem dekker?**, får den personen alle tilkallingene til personen som er borte, fra hver vaktplan, hvert team og hver regel overstyringen gjelder for. Tilkallingen når dem slik deres «Slik når man meg» sier.
 - Er det ingen som dekker, hoppes personen over. I en vaktplan går hver av vaktene deres til neste person i rotasjonen som ikke er borte; er alle i et lag borte, tar lagene under over. En regel som nevner dem direkte, eller gjennom et team, tilkaller dem heller ikke, med mindre overstyringen bare er for én vaktplan. Kjøringen av policyen viser at de er borte, og til når.
 - Overstyringer kjedes ikke. Er personen som dekker, også borte, er det fortsatt de som tilkalles for personen de dekker for.
 - Noen som er invitert, men ennå ikke har blitt medlem av prosjektet, kan velges under **Hvem dekker?**, men ingenting varsler vedkommende før invitasjonen er godtatt, så inntil da varsles ingen i stedet for personen som er borte, og varslingene går fortsatt til den personen. Skjemaet sier det så snart du velger vedkommende, og det gjør også linjen som policyens kanaler og feed får: "🔁 Added an override on Payments: Ivy covers for @ana from Mon at 9:00 AM to Fri at 5:00 PM, but Ivy hasn't joined the project yet, so nobody is paged in place of @ana until they do."
@@ -40,7 +40,7 @@ For å dekke for noen i én vaktplan åpner du siden **Overstyringer** for vaktp
 
 ### Si hvor den gjelder
 
-På siden til en vaktplan starter **Gjelder for** på **Denne tidsplanen**: overstyringen endrer hvem som har vakt i den vaktplanen, uansett hvilke policyer som bruker den. Ingen annen vaktplan endres. Velg **Alle policyer** for noen som er helt borte. Velg en av policyene som bruker vaktplanen, hvis det bare gjelder tilkallingene fra den policyen. De to sidene **Brukeroverstyringer** spør ikke om det: overstyringene der gjelder for alle policyer, eller for policyen siden hører til.
+På siden til en vaktplan starter **Gjelder for** på **Denne vaktplanen**: overstyringen endrer hvem som har vakt i den vaktplanen, uansett hvilke policyer som bruker den. Ingen annen vaktplan endres. Velg **Alle policyer** for noen som er helt borte. Velg en av policyene som bruker vaktplanen, hvis det bare gjelder tilkallingene fra den policyen. De to sidene **Brukeroverstyringer** spør ikke om det: overstyringene der gjelder for alle policyer, eller for policyen siden hører til.
 
 ### Si hvem som er borte
 
@@ -148,11 +148,11 @@ Sjekk hvor overstyringen gjelder. Er den for én vaktplan, dekker den bare vakte
 :::
 
 :::details Dekning i én vaktplan endret også en annen
-Overstyringen hørte til en policy eller var global, og begge typer endrer alle vaktplanene de når. Slett den, eller avslutt den med **Avslutt nå**, og legg til en på siden **Overstyringer** for vaktplanen, der **Gjelder for** starter på **Denne tidsplanen**.
+Overstyringen hørte til en policy eller var global, og begge typer endrer alle vaktplanene de når. Slett den, eller avslutt den med **Avslutt nå**, og legg til en på siden **Overstyringer** for vaktplanen, der **Gjelder for** starter på **Denne vaktplanen**.
 :::
 
 :::details Personen som dekker, ble heller ikke tilkalt
-De nås gjennom sine egne personlige vaktregler og verifiserte metoder. Slå dem opp under **Vakt → Beredskap**, og sjekk kjøringen i **Utførelseslogger** for policyen.
+De nås gjennom sin «Slik når man meg» og de verifiserte metodene sine. Slå dem opp under **Vakt → Beredskap**, og sjekk kjøringen i **Utførelseslogger** for policyen.
 :::
 
 :::details Jeg kan ikke legge til en overstyring
