@@ -17,8 +17,7 @@ import { Green } from "Common/Types/BrandColors";
 import OnCallDutyPolicy from "Common/Models/DatabaseModels/OnCallDutyPolicy";
 import getOwnersFormField from "Common/UI/Components/PeoplePicker/OwnersFormField";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
-import MonitorType from "Common/Types/Monitor/MonitorType";
-import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
+import getMonitorTypeConditionField from "../../../Utils/Form/MonitorTypeConditionField";
 import AlertSeverity from "Common/Models/DatabaseModels/AlertSeverity";
 import Label from "Common/Models/DatabaseModels/Label";
 import { FormFieldCollapsibleSection } from "Common/UI/Components/Forms/Types/Field";
@@ -641,21 +640,7 @@ const AlertGroupingRulesPage: FunctionComponent<
             required: false,
             placeholder: "Select Monitor Labels",
           },
-          {
-            field: {
-              monitorType: true,
-            },
-            title: "Monitor Type",
-            stepId: "match-criteria",
-            fieldType: FormFieldSchemaType.Dropdown,
-            dropdownOptions: Object.values(MonitorType).map(
-              (monitorType: MonitorType): DropdownOption => {
-                return { label: monitorType, value: monitorType };
-              },
-            ),
-            required: false,
-            placeholder: "Select Monitor Type",
-          },
+          getMonitorTypeConditionField<AlertGroupingRule>(),
           {
             field: {
               alertTitlePattern: true,

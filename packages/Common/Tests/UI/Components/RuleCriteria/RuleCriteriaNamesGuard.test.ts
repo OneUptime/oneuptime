@@ -180,12 +180,13 @@ describe("rule conditions name their criteria plainly", () => {
    * The rule from the maintainer's screenshot, and its neighbours: every
    * incident rule lists the same criteria, in the same words. A label rule
    * asks for the monitor's type too (#13775): a state can be only for some
-   * labels, and the label it is for often says what kind of check failed.
+   * labels, and the label it is for often says what kind of check failed. So
+   * do owner and privacy rules (#22162), which run before the label rules.
    */
   test.each([
-    ["IncidentPrivacyRules.tsx", []],
+    ["IncidentPrivacyRules.tsx", ["Monitor Type"]],
     ["IncidentLabelRules.tsx", ["Monitor Type"]],
-    ["IncidentOwnerRules.tsx", []],
+    ["IncidentOwnerRules.tsx", ["Monitor Type"]],
     ["IncidentOnCallRules.tsx", []],
     ["IncidentGroupingRules.tsx", []],
   ] as Array<[string, Array<string>]>)(
@@ -221,6 +222,7 @@ describe("rule conditions name their criteria plainly", () => {
       "Alert Severities",
       "Alert Labels",
       "Monitor Labels",
+      "Monitor Type",
       "Alert Title",
       "Alert Description",
       "Monitor Name",

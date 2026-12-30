@@ -26,11 +26,13 @@ import AlertRulesHub from "../../../../App/FeatureSet/Dashboard/src/Pages/Alerts
 import IncidentRulesHub from "../../../../App/FeatureSet/Dashboard/src/Pages/Incidents/Settings/IncidentRulesHub";
 import AlertGroupingRule from "../../../Models/DatabaseModels/AlertGroupingRule";
 import AlertLabelRule from "../../../Models/DatabaseModels/AlertLabelRule";
+import AlertOwnerRule from "../../../Models/DatabaseModels/AlertOwnerRule";
 import AlertPrivacyRule from "../../../Models/DatabaseModels/AlertPrivacyRule";
 import AlertSeverity from "../../../Models/DatabaseModels/AlertSeverity";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import IncidentLabelRule from "../../../Models/DatabaseModels/IncidentLabelRule";
 import IncidentOnCallRule from "../../../Models/DatabaseModels/IncidentOnCallRule";
+import IncidentOwnerRule from "../../../Models/DatabaseModels/IncidentOwnerRule";
 import IncidentPrivacyRule from "../../../Models/DatabaseModels/IncidentPrivacyRule";
 import IncidentSeverity from "../../../Models/DatabaseModels/IncidentSeverity";
 import Label from "../../../Models/DatabaseModels/Label";
@@ -627,6 +629,60 @@ describe("the simulator, on a project of more than 10,000 monitors", () => {
       await runSimulation();
 
       expect(outcome("Labels Added")).toBe("http");
+    },
+  );
+
+  // And so can owner and privacy rules (#22162).
+  test.each([
+    { rule: "incident owner", Page: IncidentRulesHub, model: IncidentOwnerRule },
+    {
+      rule: "incident privacy",
+      Page: IncidentRulesHub,
+      model: IncidentPrivacyRule,
+    },
+    { rule: "alert owner", Page: AlertRulesHub, model: AlertOwnerRule },
+    { rule: "alert privacy", Page: AlertRulesHub, model: AlertPrivacyRule },
+  ])(
+    "an $rule rule for one type of monitor matches a monitor of that type alone",
+    async ({
+      Page,
+      model,
+    }: {
+      Page: HubPage;
+      model: { new (): BaseModel };
+    }) => {
+      const certificatesId: string = ObjectID.generate().toString();
+      const apisId: string = ObjectID.generate().toString();
+
+      server.add(model, [
+        {
+          _id: certificatesId,
+          name: "Certificates",
+          isEnabled: true,
+          monitorType: MonitorType.SSLCertificate,
+        },
+        {
+          _id: apisId,
+          name: "APIs",
+          isEnabled: true,
+          monitorType: MonitorType.API,
+        },
+      ]);
+
+      await renderHub(Page);
+      await openTab("Rule Simulator");
+      await searchPicker("rule-sim-monitor", "Checkout");
+      await pick(/Checkout API/);
+      await runSimulation();
+
+      expect(
+        within(screen.getByTestId(`sim-rule-${certificatesId}`)).getByText(
+          "Not matched",
+        ),
+      ).toBeInTheDocument();
+      expect(
+        within(screen.getByTestId(`sim-rule-${apisId}`)).getByText("Matched"),
+      ).toBeInTheDocument();
     },
   );
 
