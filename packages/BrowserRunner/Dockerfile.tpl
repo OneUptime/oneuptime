@@ -19,10 +19,12 @@
 #           JavaScript with tsc, compiles the synthetic runtime's native
 #           helpers, prunes devDependencies (ts-node, typescript, jest), and
 #           removes TypeScript sources
-#     -> (last)  Debian with the node binary alone, tini and the browsers'
+#     -> runner  Debian with the node binary alone, tini and the browsers'
 #                system libraries. Copies /usr/src and the helpers out of
 #                build, and installs the browsers with the runner's own
 #                Playwright, so they are always the ones it drives
+#          -> test    adds npm, gcc and strace, for the package's own tests
+#          -> (last)  the runner as it is: the image that ships
 #
 # Tests/Ops/ContainerImageHardening.test.js holds the stages to this.
 
@@ -99,12 +101,12 @@ RUN npm run compile \
     && chmod -R a+rX /usr/src/app
 
 # ---------------------------------------------------------------------------
-# The image that ships: Debian, the node binary, the runner and its helpers as
+# runner: what ships. Debian, the node binary, the runner and its helpers as
 # the build stage left them, and the browsers. It is not built from Node.js's
 # own image, so it never had npm, npx or the packages npm brings (#22070): the
 # runner starts none of them, and scanners reported each of their advisories.
 # ---------------------------------------------------------------------------
-FROM public.ecr.aws/docker/library/debian:bookworm-slim
+FROM public.ecr.aws/docker/library/debian:bookworm-slim AS runner
 
 ENV NODE_OPTIONS="--use-openssl-ca"
 
@@ -200,3 +202,25 @@ ENV IS_ENTERPRISE_EDITION=${IS_ENTERPRISE_EDITION}
 
 # Root, so the supervisor can give each check's worker a user of its own.
 CMD [ "node", "--no-node-snapshot", "--enable-source-maps", "build/dist/src/Index.js" ]
+
+# ---------------------------------------------------------------------------
+# test: the runner, with what packages/BrowserRunner's tests need besides: npm,
+# which runs them; the compiler the build stage has, for the tests of the
+# native helpers; and strace, which counts Firefox's syncs and slows Chromium's
+# storage down. The Browser Runner Test workflow builds this stage and runs
+# every test in it (Tests/Ops/PackageTestsRunInCi.test.js). Nothing of it
+# ships. CI: a test that lacks a tool fails here, and is not skipped.
+# ---------------------------------------------------------------------------
+FROM runner AS test
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        gcc libc6-dev strace \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=build /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm
+ENV CI=true
+
+# ---------------------------------------------------------------------------
+# The image that ships, which a build without a target builds: the runner.
+# ---------------------------------------------------------------------------
+FROM runner

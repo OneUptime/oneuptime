@@ -2479,15 +2479,15 @@ The browser jobs run in `mcr.microsoft.com/playwright`, the image Playwright
 publishes for each version, rather than installing their browsers' system
 packages and fonts from the runner's Ubuntu mirror, which some runners served
 at a few dozen kB/s (20 minutes for one install, an `apt-get update` that hung
-for three hours). The suite holds every job that runs a browser to the image,
-or to an install under `BrowserInstallLimits.test.js` (the Probe's job, whose
-suite needs `strace` and `gcc` from apt as well); every job that runs
-packages/E2E's suites on the runner to that list; the image's tag to the one
-Playwright version every lockfile pins (the image has the browser builds of
-its own version only); a job in the image to installing no browser and nothing
-with apt, to running as the runner's user (`--user 1001`: Firefox will not
-start as root in a home another user owns) with the host's IPC namespace;
-its limits: every step after its npm installs has one, and the job's holds
+for three hours). The suite holds every job that runs a browser to the image
+(the browser runner's tests need `strace` and `gcc` too, so they run in its own
+image, the `test` stage of `packages/BrowserRunner/Dockerfile.tpl`); every job
+that runs packages/E2E's suites on the runner to that list; the image's tag to
+the one Playwright version every lockfile pins (the image has the browser
+builds of its own version only); a job in the image to installing no browser
+and nothing with apt, to running as the runner's user (`--user 1001`: Firefox
+will not start as root in a home another user owns) with the host's IPC
+namespace; its limits: every step after its npm installs has one, and the job's holds
 them, 7 minutes of setup and 5 for the pull; and the runner's fonts. The image
 lacks DejaVu, which an ubuntu runner has and fontconfig answers for
 sans-serif, serif and monospace there, so a page with no web font of its own
