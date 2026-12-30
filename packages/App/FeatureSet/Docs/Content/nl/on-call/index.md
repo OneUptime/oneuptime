@@ -28,7 +28,7 @@ flowchart TB
 1. Een nieuw incident, een nieuwe waarschuwing of episode voert meteen het bereikbaarheidsbeleid uit dat het heeft: het beleid dat erop is gekozen en het beleid dat de bereikbaarheidsregels toevoegen. Elk beleid loopt op zichzelf. Een bereikbaarheidsregel op **Alleen tijdens werktijden** laat het beleid dat ze toevoegt wachten tot die tijden beginnen.
 2. De eerste escalatieregel van een beleid roept meteen op: wie nu dienst heeft in de schema's ervan, elk lid van de teams ervan en de personen die de regel noemt.
 3. Is een van hen afwezig, dan stuurt een gebruikersoverschrijving de oproep naar de persoon die vervangt, of slaat die persoon over.
-4. Elke persoon wordt bereikt via de eigen persoonlijke bereikbaarheidsregels: welke methode wordt geprobeerd en na hoeveel tijd. Een oproep zonder regel bereikt de persoon toch via de methoden die die heeft geverifieerd.
+4. Elke persoon wordt bereikt zoals de eigen "Hoe ik bereikbaar ben" zegt: welke methode wordt geprobeerd en na hoeveel tijd. Een oproep zonder regel bereikt de persoon toch via de methoden die die heeft geverifieerd.
 5. Bevestigt niemand voordat de wachttijd van de regel voorbij is, dan roept de volgende regel op. Na de laatste begint het beleid opnieuw als het zich herhaalt, en anders stopt het.
 
 Het incident, de waarschuwing of de episode bevestigen of oplossen stopt elk beleid dat er nog voor oproept. OneUptime brengt lopend beleid elke minuut een stap verder en legt elke uitvoering, regel voor regel, vast in **Uitvoeringslogboeken**.
@@ -51,7 +51,7 @@ De woorden die in heel OneUptime worden gebruikt, staan in de [Woordenlijst](/do
 | Hoe ik bereikbaar ben | Hoe één persoon wordt bereikt: via welke methode en na hoeveel tijd | [Hoe ik bereikbaar ben](/docs/notifications/on-call-rules) |
 | Beleid voor inkomende oproepen | Een telefoonnummer dat overgaat bij wie dienst heeft | [Beleid voor inkomende oproepen](/docs/on-call/incoming-call-policy) |
 
-Beleid, escalatieregels, schema's en overschrijvingen horen bij het project, onder **Bereikbaarheid**. Meldingsmethoden en persoonlijke bereikbaarheidsregels horen bij elke persoon zelf, onder **Gebruikersinstellingen**: een beheerder kan de instellingen van iemand bekijken, maar alleen die persoon kan de eigen telefoon of e-mail verifiëren. Zie [Hoe OneUptime je bereikt](/docs/notifications/index).
+Beleid, escalatieregels, schema's en overschrijvingen horen bij het project, onder **Bereikbaarheid**. Meldingsmethoden en "Hoe ik bereikbaar ben" horen bij elke persoon zelf, onder **Gebruikersinstellingen**: een beheerder kan de instellingen van iemand bekijken, maar alleen die persoon kan de eigen telefoon of e-mail verifiëren. Zie [Hoe OneUptime je bereikt](/docs/notifications/index).
 
 ## Bereikbaarheid instellen
 
@@ -70,7 +70,7 @@ Klik op de pagina **Escalatieregels** van het beleid op **Escalatieregel toevoeg
 
 ### Het beleid automatisch uitvoeren
 
-Het eerste beleid van een project kan dit al bij het aanmaken: laat **Activeren bij elk nieuw incident en elke nieuwe waarschuwing** aan staan. Een later beleid krijgt dezelfde vraag, in het begin uit. Om een beleid alleen voor sommige incidenten of waarschuwingen uit te voeren, bijvoorbeeld elk kritiek incident, gaat u naar **Incidenten → Regels → Bereikbaarheidsregels** of **Waarschuwingen → Regels → Bereikbaarheidsregels** en voegt u een regel toe die erbij past. Zie [Wat een beleid uitvoert](/docs/on-call/policies#wat-een-beleid-uitvoert).
+Het eerste beleid van een project kan dit al bij het aanmaken: laat **Activeren bij elk nieuw incident en elke nieuwe waarschuwing** aan staan. Een later beleid krijgt dezelfde vraag, in het begin uit. Om een beleid alleen voor sommige incidenten of waarschuwingen uit te voeren, bijvoorbeeld elk kritiek incident, ga je naar **Incidenten → Regels → Bereikbaarheidsregels** of **Waarschuwingen → Regels → Bereikbaarheidsregels** en voeg je een regel toe die erbij past. Zie [Wat een beleid uitvoert](/docs/on-call/policies#wat-een-beleid-uitvoert).
 
 ### Controleren of iedereen bereikbaar is
 

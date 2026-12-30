@@ -325,7 +325,7 @@ helm rollback my-oneuptime
 19.0.0 之前的版本运行在 Node.js 上，不会去查看之后的版本存放稍后才到期的工作的地方。按计划运行的工作流、Runbook 计划、维护窗口、公告和提醒会继续。以下内容不会：
 
 - **正在等待的工作流运行**，无论是停在 **暂停** 块上还是在等待批准，都不会再被唤醒。每个都会停留在 **正在等待**，并在到期 10 分钟后以 **错误** 结束，剩余的步骤不会执行。`npm run rollback` 会在回滚之前列出它们，**工作流 → 运行记录** 会显示各个项目自己的运行。请手动重新运行这些工作流。
-- **切换前最后一分钟内的事件**，可能在宣布后最多 6 分钟才呼叫值班人员。
+- **切换前最后一分钟内的事件**，可能在声明后最多 6 分钟才呼叫值班人员。
 - **按计划运行的工作流可能运行两次**：在 Kubernetes 上，两个版本的 Pod 同时运行的那一分钟里会出现这种情况。
 - **升级以来创建或更改的工作流计划**，如果较旧的版本把队列放在单独的 Valkey 中（`VALKEY_QUEUE_HOST`），最多可能晚一小时开始。要让它准时开始，请在回滚之前删除该 Valkey 中的键 `queue:schedules-reconciled:*`。
 - **正在进行的运行手册执行**不会被任何进程接手，每一个都会在其步骤的时间用完后以失败结束。请在回退之前让它们结束，或者手动重新运行这些运行手册。**运行手册 → 执行** 会列出它们。
@@ -436,6 +436,7 @@ OneUptime 19 用 Rust 而不是 Node.js 运行服务器、探测器、Runner、C
 - **从 19.0.0 起，应用会把接收到的遥测数据保留在磁盘上，直到 ClickHouse 将其存储。** Docker Compose 为此提供一个卷；在 Helm 上，`telemetryWal.volume` 决定每个 Pod 把数据保留在哪里：默认为 `disk`（节点磁盘上的 `emptyDir`，容器重启后仍会保留），也可以是 `memory`、`claim` 或 `""`（Pod 的 `/tmp`）。如果你自行在只读根文件系统上运行应用容器，请在 `TELEMETRY_WAL_DIR` 指定的目录挂载一个卷。没有卷时，应用最多在内存中保留 24 MiB，并在日志中说明这一点；容器停止时，ClickHouse 尚未存储的数据会丢失。
 - **从 19.1.0 起，Helm chart 会拿走其容器不需要的权限。** 容器以自己的用户而不是 root 运行，不会获得更多权限，只保留所使用的能力，在 `RuntimeDefault` seccomp 配置文件下、在只读根文件系统上运行，并且不持有 Kubernetes API 的令牌。PostgreSQL 和 ClickHouse 仍以 root 启动，以便把你现有的数据交给它们自己的用户：升级会将数据库重启一次，不会移动任何数据。你自己设置的内容保持不变。只有在你向这些 Pod 添加过内容时才需要操作：为使用 Kubernetes API 的容器设置 `automountServiceAccountToken: true`，为写入 OneUptime 镜像的内容设置 `<service>.containerSecurityContext.readOnlyRootFilesystem: false`。设置 `platform.preset: none` 可恢复到之前版本的 Pod。[每个容器能做什么](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#what-each-container-may-do)列出了所有容器。
 - **从 19.1.0 起，探测器的镜像只包含探测器会启动的程序。** 它不再有 shell、包管理器、`dig`、`nslookup`、`kinit` 或 `klist`，因此你的漏洞扫描器不再列出它们带来的内容。所有检查都像以前一样工作，包括对使用 Windows 集成身份验证的 SQL Server 的检查。只有当你在探测器的容器中运行命令，或基于它的镜像构建自己的镜像时，才需要操作。[从探测器内部测试](/docs/probe/custom-probe#从探测器内部测试)列出了在那里可用的命令：`oneuptime lookup` 取代了 `nslookup`。你自己镜像的 Dockerfile 仍然可以复制文件，但不能再运行命令：请把你的证书颁发机构的证书复制到 `/etc/ssl/certs/`。
+- **从 19.1.0 起，ingress 不再把地址中包含的密钥写入自己的日志。** 心跳、工作流 Webhook 或密码重置链接的地址，只要拿到就能使用，而 ingress 曾把它完整写入访问日志，并在应用没有响应时写入错误日志。现在访问日志会用 `[REDACTED]` 代替密钥，错误日志则不记录这些地址。升级之前的日志仍然包含这些密钥：如果不应拥有它们的人能够读取那些日志，请更换密钥。你自己放在 OneUptime 前面的代理、WAF 或 CDN 仍会记录完整的地址，除非你将其配置为不记录。
 - **从 19.1.0 起，OneUptime 自己的 ClickHouse 运行 26.8，这是一个长期支持版本。** ClickHouse 对 26.8 的修复持续一年，对 26.7 的修复已在 10 月停止。你无需做任何事：升级会在现有数据上把 ClickHouse 重启一次，也可以回滚到之前的版本。另外，ClickHouse 现在会在停止之前让正在运行的查询执行完，在 Docker Compose 上最多 45 秒，在 Kubernetes 上最多 90 秒，因此重启不会中断正在保存的数据。如果你读取 ClickHouse 自身的指标（在 `system.asynchronous_metrics` 中或通过它的 Prometheus 端点），每个 CPU 核心、磁盘和网络接口的指标有了新名称：在它的配置中把 `asynchronous_metrics_key_values_mode` 设为 `legacy_names`，即可保留旧名称。你自己的 ClickHouse 在你升级它之前保持不变：参见[你自己的数据存储](#你自己的数据存储)。
 - **从 19.0.0 起，如果 syslog 消息的时间没有指明时区，并且与到达时间相差超过 5 分钟，则以到达时间存储。** 这指的是发送到 `/syslog/v1/logs` 的 RFC 3164 消息（`Feb  5 17:32:18`）。在 18.7 及之前，其时间按 UTC 读取，因此设置为本地时间的设备，其日志存储的时间会偏差数小时。设备的时间保留在 `syslog.deviceTime` 中。如果你自己的中继在消息写出 5 分钟之后才发送，请让它发送 RFC 5424，其时间会指明时区并被保留。
 - **如果你运行过 2026 年 12 月的 `enterprise-test` 镜像并开启了审计日志导出，请更换工作流中的密钥和令牌。** 从 2026 年 12 月 14 日起，该镜像会把工作流的步骤按输入的原样写入审计日志，包括标头、正文、地址和脚本，还会写入 Runbook 步骤输出的内容。导出会把这些全部发送出去。没有任何正式版本这样做过。审计日志现在只说明哪些步骤发生了变化，绝不说明其中输入了什么，该镜像写入的条目在发送时也不包含这些内容。请更换输入到步骤中的每个密钥、令牌和密码，把新的保存在机密的[工作流变量](/docs/workflows/variables)中，并删除你的目标端中那段时间的数据。
@@ -740,7 +741,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 - 创建、更改或删除团队、团队成员、团队权限、自定义角色或 API 密钥权限的步骤会被拒绝，无论它要授予什么，包括 **项目所有者** 和 **项目管理员**：工作流步骤不会改变谁能访问项目。这些更改由管理项目团队和 API 密钥的人来做。
 - 编辑或删除动态条目、写入通知日志、设置 OneUptime 自行维护的值（已验证的 CNAME、团队的保护开关、主要事件角色、通知和提醒字段、当前谁在值班、SLO 的结果、私有用户的密码重置令牌……）或把记录移到另一个上级之下的步骤会被拒绝。完整列表见该页面。
-- 通过发送 `createdIncidentTemplateId` 从模板声明事件的 **Create One Incident** 步骤会被拒绝。请改为在该步骤的 **事件模板** 设置中选择模板，并从其 **JSON Object** 中去掉 `createdIncidentTemplateId`。这样该步骤就会像仪表板那样从模板声明事件——步骤设置的所有内容优先，包括状态——添加模板的所有者，并记录该模板。仍在发送该列的步骤，其运行日志会指向该设置。请参阅 [从模板声明事件](/docs/workflows/components#根据模板宣布事件)。
+- 通过发送 `createdIncidentTemplateId` 从模板声明事件的 **Create One Incident** 步骤会被拒绝。请改为在该步骤的 **事件模板** 设置中选择模板，并从其 **JSON Object** 中去掉 `createdIncidentTemplateId`。这样该步骤就会像仪表板那样从模板声明事件——步骤设置的所有内容优先，包括状态——添加模板的所有者，并记录该模板。仍在发送该列的步骤，其运行日志会指向该设置。请参阅 [从模板声明事件](/docs/workflows/components#根据模板声明事件)。
 - 选择探测器或 AI 代理由谁创建的步骤会被拒绝。
 - 指定 SMTP 服务器、通话和短信提供商、SNMP 凭据、视频通话连接、API 密钥或运行手册凭据的步骤会被拒绝——例如设置状态页 SMTP 服务器的步骤，或向 API 密钥授予权限的步骤。步骤永远不会借用保存凭据的设置的读取权限：必须由能读取它们的人进行该更改。保留记录已指定的设置或将其清空的步骤不会被拒绝。
 - 在 OneUptime Cloud 上，创建或更改项目套餐不包含的内容的步骤会被拒绝，并说明所需的套餐，就像仪表板一样。

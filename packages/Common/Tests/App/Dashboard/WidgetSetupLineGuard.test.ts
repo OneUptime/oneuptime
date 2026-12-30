@@ -20,11 +20,27 @@ import ts from "typescript";
  * asks for a click to that table, or to the short list below with where
  * it is drawn - so a new widget, or a new line on an old one, cannot ask
  * a reader for a click that does nothing. It is pinned on snippets first.
+ *
+ * Nor does a widget send a reader to its settings (issue #22194): the SLO
+ * widget told a visitor of a public dashboard to "Edit the widget to choose
+ * an SLO.", and so did a list that follows a label variable. What is wrong is
+ * said to everyone; what to do about it is the table's, or in the second list
+ * below, drawn only for who can do it.
  */
 
 const WIDGETS_DIR: string = path.resolve(
   __dirname,
   "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components",
+);
+
+/*
+ * Sentences a widget draws and shares with the server or with another part of
+ * the page are kept beside the board's other rules. The folder's Components
+ * are not read: they are the settings themselves, read by who edits.
+ */
+const SHARED_WORDS_DIR: string = path.resolve(
+  __dirname,
+  "../../../Utils/Dashboard",
 );
 
 const SETUP_COPY_FILE: string = "DashboardWidgetSetupCopy.ts";
@@ -51,6 +67,23 @@ const ALLOWED: ReadonlyArray<{ file: string; text: string; why: string }> = [
     file: "DashboardWidgetZoomHint.tsx",
     text: " · double-click to reset",
     why: "names the double-click only while there is a zoom to undo, and nothing in edit mode",
+  },
+];
+
+// A text that sends the reader to the widget's settings, or to edit it.
+const ASKS_TO_EDIT_THE_WIDGET: RegExp =
+  /\b(?:edit|change|configure|open|update|remove|delete|pin)\s+(?:the|this|your)\s+widget\b|\bwidget(?:['’]s)?\s+settings\b|\b(?:its|the)\s+settings\b/i;
+
+// The texts that ask it outside the table, each drawn only for who can do it.
+const ALLOWED_TO_ASK_FOR_AN_EDIT: ReadonlyArray<{
+  file: string;
+  text: string;
+  why: string;
+}> = [
+  {
+    file: "SloWidgetSource.ts",
+    text: "Rename one, or pin this widget to an SLO.",
+    why: "on a line of its own under what is wrong, drawn on the board being edited and in the Live Preview, never for a reader (SloWidgetVariableBinding)",
   },
 ];
 
@@ -109,6 +142,10 @@ function writtenTexts(file: string, source: string): Array<WrittenText> {
 
 function asksForAClick(text: WrittenText): boolean {
   return ASKS_FOR_A_CLICK.test(text.text);
+}
+
+function asksToEditTheWidget(text: WrittenText): boolean {
+  return ASKS_TO_EDIT_THE_WIDGET.test(text.text);
 }
 
 function widgetFiles(): Array<string> {
@@ -249,8 +286,14 @@ describe("no widget asks a reader for a click that does nothing", () => {
 
     visit(sourceFile);
 
-    // A metric, a query, an SLO, a Table's column, a Trace Table's dimension.
+    /*
+     * A metric, a query, an SLO, a Table's column, a Trace Table's dimension,
+     * and Cloud Cost's account, cost group and cost view.
+     */
     expect(placesOfClicks).toEqual([
+      "DashboardWidgetPlace.EditedBoard",
+      "DashboardWidgetPlace.EditedBoard",
+      "DashboardWidgetPlace.EditedBoard",
       "DashboardWidgetPlace.EditedBoard",
       "DashboardWidgetPlace.EditedBoard",
       "DashboardWidgetPlace.EditedBoard",
@@ -327,4 +370,95 @@ describe("no widget asks a reader for a click that does nothing", () => {
       ).toBe(1);
     },
   );
+});
+
+describe("no widget sends a reader to its settings (issue #22194)", () => {
+  test("finds the lines the widgets had, and leaves what a reader can do", () => {
+    const found: Array<string> = writtenTexts(
+      "Snippet.ts",
+      [
+        'const a: string = "The dashboard variable this widget follows was removed. Edit the widget to choose an SLO.";',
+        "const b: string = `More than one SLO is named “${name}”. Rename one, or pin this widget to an SLO.`;",
+        'const c: string = "Pick the account, cost group or cost view this widget covers in its settings.";',
+        'const d: string = "Choose a “Group rows by” dimension in the widget settings to populate this table.";',
+        'const e: string = "Choose an SLO in the toolbar to see it here.";',
+        "const f: string = `This widget's variable was removed.`;",
+        "// Edit the widget to choose an SLO.",
+      ].join("\n"),
+    )
+      .filter(asksToEditTheWidget)
+      .map((text: WrittenText): string => {
+        return text.text.trim();
+      });
+
+    expect(found).toEqual([
+      "The dashboard variable this widget follows was removed. Edit the widget to choose an SLO.",
+      "”. Rename one, or pin this widget to an SLO.",
+      "Pick the account, cost group or cost view this widget covers in its settings.",
+      "Choose a “Group rows by” dimension in the widget settings to populate this table.",
+    ]);
+  });
+
+  test("a widget's word about its settings is the setup table's, or drawn only for who can open them", () => {
+    const sources: Array<{ file: string; source: string }> = [
+      ...widgetFiles()
+        .filter((file: string): boolean => {
+          return path.basename(file) !== SETUP_COPY_FILE;
+        })
+        .map((file: string): { file: string; source: string } => {
+          return {
+            file,
+            source: fs.readFileSync(path.join(WIDGETS_DIR, file), "utf8"),
+          };
+        }),
+      ...fs
+        .readdirSync(SHARED_WORDS_DIR)
+        .filter((file: string): boolean => {
+          return SOURCE_FILE.test(file) && !TEST_FILE.test(file);
+        })
+        .sort()
+        .map((file: string): { file: string; source: string } => {
+          return {
+            file,
+            source: fs.readFileSync(path.join(SHARED_WORDS_DIR, file), "utf8"),
+          };
+        }),
+    ];
+
+    // Both folders are read: the SLO widget, and the words it shares.
+    expect(
+      sources.map((entry: { file: string }): string => {
+        return entry.file;
+      }),
+    ).toEqual(
+      expect.arrayContaining([
+        "DashboardSloComponent.tsx",
+        "DashboardCloudCostComponent.tsx",
+        "LabelVariable.ts",
+        "SloWidgetSource.ts",
+        "WidgetVariableWords.ts",
+      ]),
+    );
+
+    const found: Array<string> = sources
+      .flatMap(
+        (entry: { file: string; source: string }): Array<WrittenText> => {
+          return writtenTexts(entry.file, entry.source).filter(
+            asksToEditTheWidget,
+          );
+        },
+      )
+      .map((text: WrittenText): string => {
+        return `${text.file}: ${text.text}`;
+      });
+
+    // No other, and the list holds only what is still written.
+    expect(found).toEqual(
+      ALLOWED_TO_ASK_FOR_AN_EDIT.map(
+        (entry: { file: string; text: string }): string => {
+          return `${entry.file}: ${entry.text}`;
+        },
+      ),
+    );
+  });
 });

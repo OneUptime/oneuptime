@@ -30,7 +30,7 @@ Un destinatario è chiunque una policy di reperibilità possa avvisare: una pers
 
 | Stato | Che cosa significa |
 | --- | --- |
-| **Pronto** | Ha un metodo verificato su un canale che il progetto ha attivato, e una regola funzionante per ogni gravità, su ogni scheda delle sue regole di reperibilità. |
+| **Pronto** | Ha un metodo verificato su un canale che il progetto ha attivato, e una regola funzionante per ogni gravità, su ogni scheda del suo «Come contattarmi». |
 | **Da configurare** | È raggiungibile, ma alcune gravità non hanno una regola funzionante, oppure gli ultimi avvisi inviati a uno dei suoi metodi non sono stati consegnati. La riga conta queste lacune, oppure indica **Mancata consegna**. |
 | **Irraggiungibile** | Niente lo raggiunge: nessun metodo verificato, ogni metodo verificato è su un canale che il progetto ha disattivato o i suoi ultimi avvisi non sono stati consegnati, oppure non è membro del progetto. |
 

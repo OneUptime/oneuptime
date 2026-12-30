@@ -317,7 +317,7 @@ Cada pessoa escolhe por si mesma, em **Configurações do usuário → Configura
 
 As escolhas seguem as prioridades de caso do projeto, com os próprios nomes: estas são as de um projeto novo.
 
-Mensagens de WhatsApp não são enviadas para casos de segurança. Uma notificação push abre o caso no app OneUptime On-Call (1.7.0 ou posterior), onde você pode aprovar ou rejeitar uma etapa de playbook em espera, assumir o caso e fechá-lo. O link dela abre o caso no navegador. Uma notificação push sobre uma etapa que aguarda a sua aprovação abre essa mesma aprovação, com as provas; se alguém a decidiu nesse meio-tempo, o caso diz quem, quando e como a etapa correu.
+Mensagens de WhatsApp não são enviadas para casos de segurança. Uma notificação push abre o caso no app OneUptime On-Call (1.7.0 ou posterior), onde você pode aprovar ou rejeitar uma etapa de playbook em espera, assumir o caso e fechá-lo. O link dela abre o caso no navegador. Uma notificação push sobre uma etapa que aguarda a sua aprovação abre essa mesma aprovação, com as provas; se alguém a decidiu nesse meio-tempo, o caso diz quem, quando e como a etapa terminou.
 
 Uma etapa que aguarda a sua aprovação chega até você no Slack ou no Microsoft Teams como uma mensagem a partir da qual você pode aprová-la, e o e-mail dela diz o que a etapa vai fazer e por quê: veja [Aprovar pelo Slack e pelo Microsoft Teams](#aprovar-pelo-slack-e-pelo-microsoft-teams).
 
@@ -484,7 +484,7 @@ Uma etapa que aguarda aprovação é uma mensagem com **Aprovar**, **Rejeitar** 
 - Ao aprovar só alguns, aparecem os usuários ou hosts sobre os quais a etapa agiria, todos marcados: desmarque os que ela deve deixar de lado. Pelo menos um fica, ou rejeite a etapa em vez disso.
 - Apertar um botão decide como você, pela conta do Slack ou do Microsoft Teams que você conectou ao OneUptime. Se ainda não conectou, você é solicitado a conectar e depois apertar de novo. Você precisa de uma função que possa executar playbooks e de poder ver o caso; quem iniciou a execução não pode aprová-la, mas pode rejeitá-la. Uma recusa diz o motivo: no Slack, só você a vê.
 - O OneUptime verifica que cada toque veio do Slack ou do Microsoft Teams e decide uma única vez: um toque repetido, reenviado ou feito numa mensagem sobre outra etapa não decide nada, e um toque depois que alguém decidiu diz quem e quando.
-- Assim que alguém decide, no Slack, no Microsoft Teams, no caso ou no app, cada cópia da mensagem diz quem a aprovou ou rejeitou e quando, depois como a etapa correu e o que aconteceu com cada usuário ou host, sem outros botões além de **Abrir caso**. A decisão fica guardada na linha do tempo do caso, dizendo que veio do Slack ou do Microsoft Teams, e no registro de auditoria do projeto.
+- Assim que alguém decide, no Slack, no Microsoft Teams, no caso ou no app, cada cópia da mensagem diz quem a aprovou ou rejeitou e quando, depois como a etapa terminou e o que aconteceu com cada usuário ou host, sem outros botões além de **Abrir caso**. A decisão fica guardada na linha do tempo do caso, dizendo que veio do Slack ou do Microsoft Teams, e no registro de auditoria do projeto.
 
 O Mattermost recebe a aprovação como texto, sem botões.
 

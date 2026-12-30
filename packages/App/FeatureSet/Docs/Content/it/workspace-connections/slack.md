@@ -295,7 +295,7 @@ OneUptime risponde solo a ciò che è rivolto a lui.
 
 ## Chiamare qualcuno da Slack
 
-`/oneuptime page @nawaz The checkout API is throwing 500s` chiama subito Nawaz. Riceve una telefonata, un SMS, una notifica push o un'email, come dicono le sue regole di reperibilità, e ognuna gli dice chi lo ha chiamato, tramite quale team o pianificazione, e il tuo messaggio. Il punto in cui esegui il comando decide di cosa tratta la chiamata:
+`/oneuptime page @nawaz The checkout API is throwing 500s` chiama subito Nawaz. Riceve una telefonata, un SMS, una notifica push o un'email, come dice il suo «Come contattarmi», e ognuna gli dice chi lo ha chiamato, tramite quale team o pianificazione, e il tuo messaggio. Il punto in cui esegui il comando decide di cosa tratta la chiamata:
 
 - **Nel canale proprio di un incidente o di un avviso**, quello che OneUptime ha creato per esso, la chiamata riguarda quell'incidente o quell'avviso, e non viene creato nulla di nuovo. Lì il messaggio è facoltativo: basta `/oneuptime page @nawaz`. Le persone che chiami vengono chiamate finché una di loro non risponde, dalla chiamata o confermando l'incidente o l'avviso; se lo conferma qualcun altro la chiamata non si ferma, mentre risolverlo la ferma.
 - **Ovunque altrove**, come in un altro canale, in un messaggio diretto, nella scheda **Home** dell'app o nel canale di un incidente o di un avviso già risolto, OneUptime crea un avviso il cui titolo è il tuo messaggio, e chiama finché qualcuno non conferma l'avviso. Lo dice il modulo, e anche la risposta che vedi solo tu prima che qualcuno venga chiamato.
@@ -373,7 +373,7 @@ Quando le note pubbliche del progetto richiedono approvazione e attivi Slack per
 - Quando un amministratore di Slack disinstalla OneUptime dall'area di lavoro o ne revoca l'accesso, in OneUptime non viene scollegato nulla. La scheda Slack del progetto dice subito **Non funziona**, e i Proprietari del progetto e gli Amministratori del progetto ricevono un'email. Premi **Collega di nuovo** sulla scheda per installarlo di nuovo: le regole di notifica e i riepiloghi vengono conservati.
 
 > [!WARNING]
-> Disinstallare scollega anche l'account Slack di ogni membro del progetto, e rimuove i metodi di notifica Slack e le regole di reperibilità che li usavano. Chi veniva chiamato in Slack viene chiamato sugli altri suoi metodi di notifica finché non aggiunge di nuovo Slack.
+> Disinstallare scollega anche l'account Slack di ogni membro del progetto, e rimuove i metodi di notifica Slack e i passaggi di «Come contattarmi» che li usavano. Chi veniva chiamato in Slack viene chiamato sugli altri suoi metodi di notifica finché non aggiunge di nuovo Slack.
 
 ## I tuoi dati di Slack
 

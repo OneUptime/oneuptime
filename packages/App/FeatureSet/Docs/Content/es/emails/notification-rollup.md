@@ -64,7 +64,7 @@ Nunca se retrasa ni se cuenta:
 | Avisos de guardia | Cada aviso de una política de escalado y cada solicitud de reconocimiento |
 | Horarios de guardia | «Estás de guardia ahora», «eres el siguiente de guardia», «tu turno empieza pronto», «tu turno se reasignó» |
 | Seguridad de la cuenta | Restablecer la contraseña, verificar el correo, contraseña cambiada, código de respaldo de dos factores usado o regenerado |
-| Avisos administrativos sobre tu cuenta | Un administrador cambió tus métodos de notificación o tus reglas de guardia |
+| Avisos administrativos sobre tu cuenta | Un administrador cambió tus métodos de notificación o tu «Cómo contactarme» |
 | Facturación y saldo | Facturas, suscripción vencida, «no pudimos avisar a nadie porque la tarjeta fue rechazada» |
 | Estado de la instancia | Advertencias de Postgres, Valkey y ClickHouse para los administradores de la instancia |
 | Suscriptores de páginas de estado | Cada correo que tu página de estado envía a tus propios suscriptores |

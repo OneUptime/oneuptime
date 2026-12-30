@@ -24,7 +24,7 @@ flowchart TB
 
 Mens en tilsidesættelse gælder, fra dens start til dens slutning:
 
-- Står der nogen under **Hvem dækker?**, får den person alle den fraværende persons tilkald fra alle vagtplaner, teams og regler, tilsidesættelsen gælder for. Tilkaldet når dem via deres egne personlige vagtregler.
+- Står der nogen under **Hvem dækker?**, får den person alle den fraværende persons tilkald fra alle vagtplaner, teams og regler, tilsidesættelsen gælder for. Tilkaldet når dem, som deres »Sådan når man mig« siger.
 - Er der ingen til at dække, springes personen over. I en vagtplan går hver af deres vagter til den næste person i rotationen, som ikke er fraværende; er alle i et lag fraværende, overtager lagene under det. En regel, der nævner dem direkte eller via et team, tilkalder dem heller ikke, medmindre tilsidesættelsen kun er for én vagtplan. Politikkens kørsel viser, at de er fraværende, og til hvornår.
 - Tilsidesættelser kædes ikke sammen. Er den, der dækker, også fraværende, er det stadig dem, der tilkaldes for den person, de dækker for.
 - En, der er inviteret, men endnu ikke er blevet medlem af projektet, kan vælges under **Hvem dækker?**, men intet tilkalder vedkommende, før invitationen er accepteret, så indtil da tilkaldes ingen i stedet for den fraværende person, som selv stadig tilkaldes. Formularen siger det, så snart du vælger vedkommende, og det gør linjen, som politikkens kanaler og feed får, også: "🔁 Added an override on Payments: Ivy covers for @ana from Mon at 9:00 AM to Fri at 5:00 PM, but Ivy hasn't joined the project yet, so nobody is paged in place of @ana until they do."
@@ -40,7 +40,7 @@ For at dække for nogen i én vagtplan skal du åbne vagtplanens side **Tilsides
 
 ### Angiv, hvor den gælder
 
-På en vagtplans side starter **Gælder for** på **Denne tidsplan**: tilsidesættelsen ændrer, hvem der har vagt i den vagtplan, uanset hvilke politikker der bruger den. Ingen anden vagtplan ændres. Vælg **Alle politikker** for en, der er helt fraværende. Vælg en af de politikker, der bruger vagtplanen, hvis det kun gælder tilkaldene fra den politik. De to sider **Brugertilsidesættelser** spørger ikke om det: tilsidesættelserne dér gælder for alle politikker eller for den politik, siden hører til.
+På en vagtplans side starter **Gælder for** på **Denne vagtplan**: tilsidesættelsen ændrer, hvem der har vagt i den vagtplan, uanset hvilke politikker der bruger den. Ingen anden vagtplan ændres. Vælg **Alle politikker** for en, der er helt fraværende. Vælg en af de politikker, der bruger vagtplanen, hvis det kun gælder tilkaldene fra den politik. De to sider **Brugertilsidesættelser** spørger ikke om det: tilsidesættelserne dér gælder for alle politikker eller for den politik, siden hører til.
 
 ### Angiv, hvem der er fraværende
 
@@ -148,11 +148,11 @@ Tjek, hvor tilsidesættelsen gælder. Er den for én vagtplan, dækker den kun p
 :::
 
 :::details Dækning i én vagtplan ændrede også en anden
-Tilsidesættelsen hørte til en politik eller var global, og begge slags ændrer alle de vagtplaner, de når. Slet den, eller afslut den med **Afslut nu**, og tilføj en på vagtplanens side **Tilsidesættelser**, hvor **Gælder for** starter på **Denne tidsplan**.
+Tilsidesættelsen hørte til en politik eller var global, og begge slags ændrer alle de vagtplaner, de når. Slet den, eller afslut den med **Afslut nu**, og tilføj en på vagtplanens side **Tilsidesættelser**, hvor **Gælder for** starter på **Denne vagtplan**.
 :::
 
 :::details Den, der dækker, blev heller ikke tilkaldt
-De nås via deres egne personlige vagtregler og bekræftede metoder. Slå dem op under **Vagt → Parathed**, og tjek kørslen i politikkens **Udførelseslogs**.
+De nås via deres »Sådan når man mig« og deres bekræftede metoder. Slå dem op under **Vagt → Parathed**, og tjek kørslen i politikkens **Udførelseslogs**.
 :::
 
 :::details Jeg kan ikke tilføje en tilsidesættelse

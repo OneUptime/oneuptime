@@ -375,7 +375,7 @@ URL ठीक वैसा ही भेजा जाता है जैसा 
 3. बिल्ट-इन **HTTP** एक्शन जोड़ें: **Method** `POST`, **URI** में वर्कफ़्लो का URL, हेडर `Content-Type: application/json` और `X-OneUptime-Secret: <your secret>`, और पंक्ति से बनी एक बॉडी: `oneuptimeIncidentId` लिंक कॉलम है `oneuptime-incident-` के बिना, जैसे `replace(<link column>, 'oneuptime-incident-', '')`, `ticketnumber` और `statecode` के साथ।
 4. फ़्लो सहेजें और उसे चालू करें।
 
-Microsoft Dataverse कनेक्टर प्रीमियम है: फ़्लो के मालिक को लाइसेंस चाहिए, और लाइसेंस खत्म होने पर फ़्लो रुक जाता है। डिलीवरी में आम तौर पर कुछ सेकंड लगते हैं।
+Microsoft Dataverse कनेक्टर प्रीमियम है: फ़्लो के स्वामी को लाइसेंस चाहिए, और लाइसेंस खत्म होने पर फ़्लो रुक जाता है। डिलीवरी में आम तौर पर कुछ सेकंड लगते हैं।
 @tab Dataverse वेबहुक
 1. वर्कफ़्लो का URL [Plug-in Registration Tool](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/register-web-hook) से रजिस्टर करें: **Register New WebHook**, **HttpHeader** ऑथेंटिकेशन और हेडर `X-OneUptime-Secret` के साथ।
 2. `incident` पर **Update** संदेश के लिए एक स्टेप रजिस्टर करें, **Filtering Attributes** को आपके ज़रूरी कॉलम तक सीमित रखते हुए, **PostOperation** और **Asynchronous** के साथ।

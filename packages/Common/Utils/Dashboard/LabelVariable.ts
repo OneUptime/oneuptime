@@ -6,10 +6,12 @@ import DashboardVariable, {
 } from "../../Types/Dashboard/DashboardVariable";
 import BadDataException from "../../Types/Exception/BadDataException";
 import ObjectID from "../../Types/ObjectID";
+import { translationKey } from "../../Types/Translator";
 import DashboardVariableInterpolation, {
   ResolvedVariableValue,
 } from "./VariableInterpolation";
 import DashboardWidgetIds from "./DashboardWidgetIds";
+import { WIDGET_VARIABLE_REMOVED_TEXT } from "./WidgetVariableWords";
 
 export interface DashboardLabelFilterData {
   labelIds?: Array<string> | undefined;
@@ -83,9 +85,7 @@ export default class DashboardLabelVariable {
       !variable ||
       variable.type !== DashboardVariableType.ProjectLabel
     ) {
-      throw new BadDataException(
-        "The monitor widget's label variable is missing or is not a project label variable. Edit the widget to select a label variable.",
-      );
+      throw new BadDataException(WIDGET_VARIABLE_REMOVED_TEXT);
     }
 
     const allowed: Set<string> = new Set(
@@ -107,7 +107,9 @@ export default class DashboardLabelVariable {
       })
     ) {
       throw new BadDataException(
-        "Choose up to 100 labels offered by this dashboard variable, or select All.",
+        translationKey(
+          "Choose up to 100 labels offered by this dashboard variable, or select All.",
+        ),
       );
     }
 

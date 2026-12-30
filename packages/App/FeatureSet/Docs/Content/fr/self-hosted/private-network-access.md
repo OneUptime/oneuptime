@@ -63,7 +63,7 @@ Ces destinations sont couvertes, car la cible est une URL écrite par un membre 
 - Les **webhooks utilisateur** d'astreinte
 - Les serveurs de push des téléphones qui reçoivent leurs alertes par [UnifiedPush](/docs/self-hosted/push-notifications#push-en-réseau-isolé-avec-unifiedpush)
 - Les abonnés webhook des pages de statut que votre équipe ajoute, depuis le tableau de bord, avec une clé d'API ou par un flux de travail
-- Form **On Submit** webhooks
+- Les webhooks de la page **À la soumission** d'un formulaire
 
 **Non** couverts, et ils ne le seront jamais : les **abonnés webhook qui s'inscrivent sur une page de statut**. N'importe quel visiteur d'une page de statut publique peut en inscrire un ; assouplir cette destination permettrait à n'importe qui sur Internet de faire envoyer par votre serveur des POST dans votre réseau privé. Leurs webhooks n'atteignent que des adresses publiques, même après qu'un membre de votre équipe en a modifié un. Ce n'est pas configurable.
 

@@ -118,7 +118,7 @@ flowchart TB
     schedule -->|"den som har vakt"| person["Varslet person"]
     team -->|"alle medlemmer"| person
     user -->|"direkte"| person
-    person --> rules["Personens vaktregler"]
+    person --> rules["Personens<br/>«Slik når man meg»"]
     rules --> methods["Personens varslingsmetoder"]
 ```
 

@@ -86,7 +86,7 @@ Ett nivå i en vaktpolicy: hvem som tilkalles, og hvor lenge det ventes på at n
 
 Se [Eskaleringsregler](/docs/on-call/escalation-rules).
 
-### Vakttidsplan
+### Vaktplan
 
 Hvem som har vakt til enhver tid: folk bytter på, og hver av dem overlater til den neste. En eskaleringsregel som tilkaller en vaktplan, tilkaller den som har vakt i den.
 

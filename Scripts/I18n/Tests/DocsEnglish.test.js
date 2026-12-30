@@ -117,6 +117,24 @@ describe("a sentence left in English", () => {
       "> [!NOTE] This is only for servers of your own.",
       ["This is only for servers of your own"],
     ],
+    [
+      "the few words around a name in bold",
+      "- Form **On Submit** webhooks",
+      "- Form **On Submit** webhooks",
+      ["Form … webhooks"],
+    ],
+    [
+      "the word that joins two names, in a table's row",
+      "| `AWS/ApiGateway` | `ApiId` (without `ApiName`) | PaaS |",
+      "| `AWS/ApiGateway` | `ApiId` (without `ApiName`) | PaaS |",
+      ["… (without …"],
+    ],
+    [
+      "the word that names a second place",
+      "| `DATABASE_PASSWORD` | `postgresql.password`, or `external.password` |",
+      "| `DATABASE_PASSWORD` | `postgresql.password`, or `external.password` |",
+      ["…, or …"],
+    ],
   ];
   for (const [what, english, translated, expected] of FOUND) {
     test(`is found: ${what}`, () => {
@@ -164,6 +182,31 @@ describe("a sentence left in English", () => {
       "a few words that two languages share",
       "Monitor online in Kubernetes",
       "Monitor online in Kubernetes",
+    ],
+    [
+      "a word that joins two names in the other language as well",
+      "- `Database Is Online` is `false`.",
+      "- `Database Is Online` is `false`.",
+    ],
+    [
+      "the example under a field's name",
+      "- **Name:** SD-WAN gateway latency",
+      "- **Name:** SD-WAN gateway latency",
+    ],
+    [
+      "a program beside a name in bold",
+      "| **NATS** | prometheus-nats-exporter | `nats_core_mem_bytes` |",
+      "| **NATS** | prometheus-nats-exporter | `nats_core_mem_bytes` |",
+    ],
+    [
+      "a name alone",
+      "- **Custom JavaScript**, `API`",
+      "- **Custom JavaScript**, `API`",
+    ],
+    [
+      "the few words around a name that are translated",
+      "- Form **On Submit** webhooks",
+      "- Webhooks auf der Seite **On Submit**",
     ],
   ];
   for (const [what, english, translated] of NOT_FOUND) {

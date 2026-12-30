@@ -118,7 +118,7 @@ flowchart TB
     schedule -->|"quem está<br/>de plantão"| person["Pessoa acionada"]
     team -->|"cada membro"| person
     user -->|"diretamente"| person
-    person --> rules["As regras de<br/>plantão dela"]
+    person --> rules["O “Como me contatar”<br/>dela"]
     rules --> methods["Os métodos de<br/>notificação dela"]
 ```
 
@@ -258,7 +258,7 @@ Escalonar um acionamento não o confirma: o incidente ou alerta continua esperan
 
 Um acionamento que um workflow envia diretamente a pessoas não tem níveis: escaloná-lo faz você deixar de ser acionado, e quando todos que ele acionou já escalonaram, os acionamentos param.
 
-Cada escalonamento fica registrado. A **Linha do tempo de execução** da execução marca a linha da pessoa como **Escalonado**, o feed do incidente diz "Alex Kim escalated the page from on-call policy Payments at Level 1 of 3.", a mensagem da execução no Slack e no Microsoft Teams diz que ela escalonou, e os **Registros de plantão** dela mostram o acionamento como **Escalonado**. Um nível pulado por um posterior aparece como **Ignorado** na **Linha do tempo de execução**, e o feed diz "On-call policy Payments skipped Platform leads (Level 2 of 3): the page was escalated past it."
+Cada escalonamento fica registrado. A **Linha do tempo de execução** da execução marca a linha da pessoa como **Escalonado**, o feed do incidente diz "Alex Kim escalated the page from on-call policy Payments at Level 1 of 3.", a mensagem da execução no Slack e no Microsoft Teams diz que ela escalonou, e os **Registros de plantão** dela mostram o acionamento como **Escalonado**. Um nível pulado por um posterior aparece como **Não enviado** na **Linha do tempo de execução**, e o feed diz "On-call policy Payments skipped Platform leads (Level 2 of 3): the page was escalated past it."
 
 ## Editar, reordenar e excluir regras
 

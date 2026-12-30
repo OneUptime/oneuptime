@@ -87,7 +87,7 @@ OneUptime यह नहीं जाँचता कि कोई नीति �
 
 ## Terraform में नीति प्रबंधित करें
 
-`rule` ब्लॉक वाला `google_compute_security_policy` नीति के हर नियम का मालिक होता है, इसलिए उसका अगला plan OneUptime के नियम हटा देता है। अपने नियमों को `google_compute_security_policy_rule` रिसोर्स के रूप में रखें, जो दूसरे नियमों को नहीं छूते, या नीति के `lifecycle` ब्लॉक में `ignore_changes = [rule]` जोड़ें।
+`rule` ब्लॉक वाला `google_compute_security_policy` नीति के हर नियम का स्वामी होता है, इसलिए उसका अगला plan OneUptime के नियम हटा देता है। अपने नियमों को `google_compute_security_policy_rule` रिसोर्स के रूप में रखें, जो दूसरे नियमों को नहीं छूते, या नीति के `lifecycle` ब्लॉक में `ignore_changes = [rule]` जोड़ें।
 
 ## अनुमतियां
 

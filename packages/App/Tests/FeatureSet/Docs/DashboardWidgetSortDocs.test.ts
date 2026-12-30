@@ -43,8 +43,8 @@ import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
  * way they order (Common/Utils/Dashboard/DashboardWidgetSorts.ts), the
  * templates' sorts, what a write may hold, and where a viewer's sort is
  * kept. Markdown is not compiled, so a guide that drifts from any of them
- * fails here. Every language's copy is held to the English one by
- * DashboardsDocsTranslations.
+ * fails here. Every language's copy is held to the English one by npm run
+ * i18n:validate (Scripts/I18n/DocsFacts.js).
  */
 
 const REPO_ROOT: string = path.resolve(__dirname, "../../../..");

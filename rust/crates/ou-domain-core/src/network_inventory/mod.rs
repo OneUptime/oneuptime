@@ -29,6 +29,7 @@ mod openstack_links;
 mod openstack_notices;
 mod openstack_status_pages;
 mod overview;
+mod project_ai_agents;
 mod rbac;
 mod reads;
 mod rule_runners;

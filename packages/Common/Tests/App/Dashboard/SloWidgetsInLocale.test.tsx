@@ -406,6 +406,7 @@ async function renderFollowing(data: {
   variable: Partial<DashboardVariable> | null;
   slos?: Array<ServiceLevelObjective>;
   widgetTitle?: string;
+  isEditMode?: boolean;
 }): Promise<string> {
   getListMock.mockResolvedValue({
     data: data.slos || [],
@@ -433,6 +434,7 @@ async function renderFollowing(data: {
   const { container } = render(
     <DashboardSloComponentElement
       {...baseProps(320)}
+      isEditMode={Boolean(data.isEditMode)}
       variables={
         data.variable
           ? [
@@ -732,13 +734,25 @@ describe.each<[string, Record<string, string>]>([
       );
     });
 
-    test("the variable was removed", async () => {
-      expect(await renderFollowing({ variable: null })).toContain(
-        worded(
-          locale,
-          "The dashboard variable this widget follows was removed. Edit the widget to choose an SLO.",
-        ),
+    test("the variable was removed, and what to do about it while the board is edited", async () => {
+      const removed: string = worded(
+        locale,
+        "This widget's variable was removed.",
       );
+      const whatToDo: string = worded(locale, "Click to select an SLO");
+      const read: string = await renderFollowing({ variable: null });
+
+      expect(read).toContain(removed);
+      expect(read).not.toContain(whatToDo);
+      cleanup();
+
+      const edited: string = await renderFollowing({
+        variable: null,
+        isEditMode: true,
+      });
+
+      expect(edited).toContain(removed);
+      expect(edited).toContain(whatToDo);
     });
 
     test("no SLO of that name: the name as it was picked, in the language's own quotation marks", async () => {
@@ -754,21 +768,37 @@ describe.each<[string, Record<string, string>]>([
       expect(texts).not.toContain("“Checkout API”.");
     });
 
-    test("two SLOs of that name", async () => {
-      expect(
-        withoutIsolateMarks(
-          await renderFollowing({
-            variable: { selectedValue: SLO_NAME },
-            slos: [buildSlo(), buildSlo()],
-          }),
-        ),
-      ).toContain(
-        worded(
-          locale,
-          "More than one SLO is named “{{name}}”. Rename one, or pin this widget to an SLO.",
-          { name: SLO_NAME },
-        ),
+    test("two SLOs of that name, and what to do about it while the board is edited", async () => {
+      const twoOfThem: string = worded(
+        locale,
+        "More than one SLO is named “{{name}}”.",
+        { name: SLO_NAME },
       );
+      const whatToDo: string = worded(
+        locale,
+        "Rename one, or pin this widget to an SLO.",
+      );
+      const read: string = withoutIsolateMarks(
+        await renderFollowing({
+          variable: { selectedValue: SLO_NAME },
+          slos: [buildSlo(), buildSlo()],
+        }),
+      );
+
+      expect(read).toContain(twoOfThem);
+      expect(read).not.toContain(whatToDo);
+      cleanup();
+
+      const edited: string = withoutIsolateMarks(
+        await renderFollowing({
+          variable: { selectedValue: SLO_NAME },
+          slos: [buildSlo(), buildSlo()],
+          isEditMode: true,
+        }),
+      );
+
+      expect(edited).toContain(twoOfThem);
+      expect(edited).toContain(whatToDo);
     });
   },
 );

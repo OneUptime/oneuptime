@@ -28,7 +28,7 @@ Oui. L'application enregistre le téléphone dans chaque projet dont vous êtes 
 :::
 
 :::details Puis-je me connecter sur plusieurs téléphones ?
-Oui. Chaque téléphone ou tablette est un appareil push à part entière, avec ses propres règles d'astreinte et son propre réglage d'alertes critiques.
+Oui. Chaque téléphone ou tablette est un appareil push à part entière, avec ses propres étapes dans « Comment me joindre » et son propre réglage d'alertes critiques.
 :::
 
 :::details Que puis-je faire dans l'application ?

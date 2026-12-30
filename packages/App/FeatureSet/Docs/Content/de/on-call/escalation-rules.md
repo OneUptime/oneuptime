@@ -118,7 +118,7 @@ flowchart TB
     schedule -->|"wer Bereitschaft hat"| person["Alarmierte Person"]
     team -->|"jedes Mitglied"| person
     user -->|"direkt"| person
-    person --> rules["Ihre Bereitschaftsregeln"]
+    person --> rules["„Wie ich erreichbar bin“<br/>der Person"]
     rules --> methods["Ihre Benachrichtigungsmethoden"]
 ```
 

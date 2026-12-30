@@ -1,6 +1,6 @@
 {
   "baseline": {
-    "keys": 70537,
+    "keys": 70532,
     "untranslated": 1358
   },
   "sameAsEnglish": [
@@ -83,6 +83,7 @@
     "DNS:",
     "DNSSEC",
     "DSR-1042",
+    "Deployment",
     "DeploymentConfigs",
     "Docker CLI",
     "Docker Compose",

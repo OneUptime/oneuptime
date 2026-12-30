@@ -50,7 +50,7 @@ Klik op **Monitor testen** om het script één keer vanaf een sonde uit te voere
 
 ### De criteria nakijken
 
-De monitor begint met twee criteria: hij is offline, en verklaart een incident, als het script mislukt, en online als het niet mislukt. Pas ze aan of voeg uw eigen toe (zie [Criteria](#criteria)) en klik op **Volgende**.
+De monitor begint met twee criteria: hij is offline, en meldt een incident, als het script mislukt, en online als het niet mislukt. Pas ze aan of voeg uw eigen toe (zie [Criteria](#criteria)) en klik op **Volgende**.
 
 ### Sondes kiezen en maken
 

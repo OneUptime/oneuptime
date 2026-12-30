@@ -100,13 +100,35 @@ describe("every entry point into a dashboard write is permission-gated", () => {
   test("the toolbar renders no write controls without the permission", () => {
     const source: string = readSquashed(DASHBOARD_TOOLBAR);
 
-    /*
-     * Add Widget, Variables, Cancel and Save Changes all live in this one
-     * block. Gating the block is what keeps them from being reachable.
-     */
     expect(source).toContain(
-      "{!isSaving && isEditMode && props.canEditDashboard && (",
+      "const isBuilding: boolean = isEditMode && props.canEditDashboard && !isSaving;",
     );
+
+    /*
+     * Add Widget and Variables live in one block, Cancel and Save Changes in
+     * another, at the end of the line above (issue #22194). Gating both is
+     * what keeps them from being reachable, and none is drawn before them.
+     */
+    const [before, tools, commit, ...more]: Array<string> =
+      source.split("{isBuilding && (");
+
+    expect(more).toEqual([]);
+    for (const opensWidgets of [
+      "setShowAddWidgetModal(true)",
+      "setShowVariablesModal(true)",
+    ]) {
+      expect(before).not.toContain(opensWidgets);
+      expect(tools).toContain(opensWidgets);
+      expect(commit).not.toContain(opensWidgets);
+    }
+    for (const endsEditing of [
+      "setShowCancelModal(true)",
+      "onClick={props.onSaveClick}",
+    ]) {
+      expect(before).not.toContain(endsEditing);
+      expect(tools).not.toContain(endsEditing);
+      expect(commit).toContain(endsEditing);
+    }
   });
 
   /*

@@ -230,7 +230,7 @@ Forbindelser til loopback- (`localhost`, `127.0.0.1`), link-local- og cloudmetad
 
 ## Paging
 
-Tilkald personer fra en arbejdsgang: hver person får et opkald, en sms, en pushnotifikation eller en e-mail, som personens egne vagtregler siger, indtil nogen kvitterer. Der er en blok for hver måde at sige, hvem der skal tilkaldes. Søg efter `page` i panelet **Tilføj komponent**.
+Tilkald personer fra en arbejdsgang: hver person får et opkald, en sms, en pushnotifikation eller en e-mail, som personens »Sådan når man mig« siger, indtil nogen kvitterer. Der er en blok for hver måde at sige, hvem der skal tilkaldes. Søg efter `page` i panelet **Tilføj komponent**.
 
 | Blok                        | Hvem den tilkalder |
 | --------------------------- | ------------------ |
@@ -258,7 +258,7 @@ Når du opretter en arbejdsgang, har skabelonerne under **Vagt** denne klar, og 
 | **Titel** og **Besked** | Til en ny advarsel. OneUptime opretter en advarsel ud fra dem, og den bliver blandt dine advarsler som enhver anden. |
 | **Hændelses-ID** eller **Advarsels-ID** | Til en hændelse eller en advarsel, der allerede findes, som regel den, arbejdsgangen startede på: `{{local.components.incident-on-create-1.returnValues.model._id}}`. |
 | **Tilkald som** | Til en hændelse eller en advarsel, der allerede findes, under **Flere felter**. **Modtagere** tager sig af den. **Observatører** holdes orienteret, mens andre håndterer den: når de kvitterer for deres tilkaldelse, siger det kun, at de har set den, og hændelsen eller advarslen bliver ikke kvitteret. |
-| **Alvorlighed** | Til en ny advarsel, under **Flere felter**. Den afgør, hvilke af hver persons vagtregler der tilkalder personen. Står den tom, er det projektets mest alvorlige. |
+| **Alvorlighed** | Til en ny advarsel, under **Flere felter**. Den afgør, hvilke trin i hver persons »Sådan når man mig« der tilkalder personen. Står den tom, er det projektets mest alvorlige. |
 
 En blok, der føjes til en arbejdsgang, som starter på en hændelse eller en advarsel, er allerede sat til at tilkalde om den post, så den kun spørger, hvem der skal tilkaldes.
 

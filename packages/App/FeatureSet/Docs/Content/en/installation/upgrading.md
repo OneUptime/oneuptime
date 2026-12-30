@@ -679,6 +679,15 @@ script the CLI or MCP server, or run the Kubernetes or infrastructure agent.
   `nslookup`. The Dockerfile of an image of your own can still copy files, but
   no longer run commands: copy your certificate authority's certificate to
   `/etc/ssl/certs/`.
+- **From 19.1.0, the ingress keeps the keys that stand in an address out of its
+  logs.** The address of a heartbeat, of a workflow's webhook or of a password
+  reset link is all it takes to use it, and the ingress wrote it whole to its
+  access log, and to its error log when the app did not answer. The access log
+  now says `[REDACTED]` in place of the key, and the error log leaves these
+  addresses out. Logs from before the upgrade still hold the keys: if anyone
+  who should not have them could read those logs, replace the keys. A proxy,
+  WAF or CDN of yours in front of OneUptime still logs whole addresses, unless
+  you configure it not to.
 - **From 19.1.0, OneUptime's own ClickHouse runs 26.8, a version with
   long-term support.** ClickHouse fixes 26.8 for a year; it stopped fixing
   26.7 in October. There is nothing to do: the upgrade restarts ClickHouse

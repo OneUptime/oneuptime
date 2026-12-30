@@ -1,6 +1,6 @@
 {
   "baseline": {
-    "keys": 70537,
+    "keys": 70532,
     "untranslated": 7059
   },
   "sameAsEnglish": [
@@ -50,7 +50,6 @@
     "DSR-1042",
     "Database Agent",
     "Datadog URL",
-    "Deployment",
     "DeploymentConfigs",
     "Docker CLI",
     "Docker Compose",

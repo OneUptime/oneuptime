@@ -233,7 +233,7 @@ Wenn die App zu einem Team hinzugefügt wird, begrüßt der Bot das Team dort: w
 
 ## Jemanden aus Microsoft Teams alarmieren
 
-In einem Kanal oder Gruppenchat alarmiert `@OneUptime page @Nawaz Dhandala The checkout API is throwing 500s` Nawaz sofort. Er bekommt einen Anruf, eine SMS, eine Push-Benachrichtigung oder eine E-Mail, wie es seine eigenen Bereitschaftsregeln vorsehen, und jede davon sagt ihm, wer ihn alarmiert hat, über welches Team oder welchen Bereitschaftsplan, und Ihre Nachricht. Wo Sie den Befehl senden, entscheidet, worum es bei der Alarmierung geht:
+In einem Kanal oder Gruppenchat alarmiert `@OneUptime page @Nawaz Dhandala The checkout API is throwing 500s` Nawaz sofort. Er bekommt einen Anruf, eine SMS, eine Push-Benachrichtigung oder eine E-Mail, wie es bei ihm unter „Wie ich erreichbar bin“ steht, und jede davon sagt ihm, wer ihn alarmiert hat, über welches Team oder welchen Bereitschaftsplan, und Ihre Nachricht. Wo Sie den Befehl senden, entscheidet, worum es bei der Alarmierung geht:
 
 - **Im eigenen Kanal eines Vorfalls oder einer Warnung**, dem Kanal, den OneUptime dafür erstellt hat, geht es bei der Alarmierung um diesen Vorfall oder diese Warnung, und nichts Neues wird erstellt. Eine Nachricht ist dort optional: `@OneUptime page @Nawaz Dhandala` genügt. Die Personen, die Sie alarmieren, werden alarmiert, bis eine von ihnen antwortet, über die Alarmierung selbst oder indem sie den Vorfall oder die Warnung bestätigt; bestätigt jemand anderes, beendet das die Alarmierung nicht, ein Beheben schon.
 - **Überall sonst**, etwa in einem anderen Kanal, einem Gruppenchat, einem persönlichen Chat mit dem Bot oder im Kanal eines behobenen Vorfalls oder einer behobenen Warnung, erstellt OneUptime eine Warnung mit Ihrer Nachricht als Titel und alarmiert, bis jemand die Warnung bestätigt. Die Karte sagt das, und die Alarmierung im Gespräch nennt die Warnung.
@@ -309,7 +309,7 @@ Wenn die öffentlichen Notizen Ihres Projekts genehmigt werden müssen und Sie M
 - **OneUptime aus Microsoft Teams deinstallieren** unter **Projekteinstellungen** > **Arbeitsbereich** > **Microsoft Teams** trennt das Projekt. OneUptime postet nicht mehr in Microsoft Teams, und die Menüs **Arbeitsbereich** listen es nicht mehr. Die Benachrichtigungsregeln und Zusammenfassungen bleiben für eine spätere neue Verbindung erhalten.
 
 > [!WARNING]
-> Das Deinstallieren trennt auch das eigene Microsoft-Teams-Konto jedes Mitglieds im Projekt und entfernt die Microsoft-Teams-Benachrichtigungsmethoden und die Bereitschaftsregeln, die sie nutzten. Ein Projekt ist mit einer Microsoft-365-Organisation verbunden: Um es mit einer anderen zu verbinden, wählen Sie stattdessen im selben Menü **Connect a Different Organization**. Das deinstalliert OneUptime auf dieselbe Weise und bittet dann eine Administratorin oder einen Administrator von Microsoft 365 der anderen Organisation um Zustimmung.
+> Das Deinstallieren trennt auch das eigene Microsoft-Teams-Konto jedes Mitglieds im Projekt und entfernt die Microsoft-Teams-Benachrichtigungsmethoden und die Schritte unter „Wie ich erreichbar bin“, die sie nutzten. Ein Projekt ist mit einer Microsoft-365-Organisation verbunden: Um es mit einer anderen zu verbinden, wählen Sie stattdessen im selben Menü **Connect a Different Organization**. Das deinstalliert OneUptime auf dieselbe Weise und bittet dann eine Administratorin oder einen Administrator von Microsoft 365 der anderen Organisation um Zustimmung.
 
 ## Fehlerbehebung
 

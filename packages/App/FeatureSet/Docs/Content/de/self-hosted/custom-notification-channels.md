@@ -33,14 +33,14 @@ Wenn eine Bereitschaftsrichtlinie jemanden alarmiert und dessen Bereitschaftsreg
 
 1. Öffnen Sie im Admin Dashboard **Einstellungen**, dann im Seitenmenü **Benachrichtigungen > Benutzerdefinierte Kanäle** (**Benachrichtigungen** ist anfangs eingeklappt), und wählen Sie **Add**.
 2. Füllen Sie im Schritt **Channel** aus:
-   - **Name**: was Personen in ihren Benachrichtigungsmethoden und Bereitschaftsregeln sehen, zum Beispiel `CorpoApp`.
+   - **Name**: was Personen in ihren Benachrichtigungsmethoden und unter „Wie ich erreichbar bin“ sehen, zum Beispiel `CorpoApp`.
    - **Webhook URL**: wohin OneUptime jeden Alarm sendet. Sie kann in Ihrem privaten Netzwerk liegen.
    - **Signing Secret**: OneUptime erzeugt eines für Sie. Kopieren Sie es in Ihren Dienst, der jede Anfrage damit prüft. Sie sehen es wieder, wenn Sie den Kanal bearbeiten.
 3. Speichern Sie im Schritt **Delivery**, und wählen Sie dann **Test senden**, um Ihrem Dienst eine [Testanfrage](#testanfragen) zu senden.
 
-Im Schritt **Delivery** ist **Page everyone through this channel** eingeschaltet. OneUptime fügt den Kanal dann den Bereitschaftsregeln aller Personen in jedem Projekt hinzu, ebenso den Regeln aller, die später einem Projekt beitreten, und erreicht über ihn auch Personen in Bereitschaft, die für das Ausgelöste keine Regel haben. Schalten Sie es aus, damit jede Person den Kanal selbst zu ihren Regeln hinzufügt.
+Im Schritt **Delivery** ist **Page everyone through this channel** eingeschaltet. OneUptime fügt den Kanal dann in jedem Projekt bei allen Personen unter „Wie ich erreichbar bin“ hinzu, ebenso bei allen, die später einem Projekt beitreten, und erreicht über ihn auch Personen in Bereitschaft, die für das Ausgelöste keinen Schritt haben. Schalten Sie es aus, damit jede Person den Kanal selbst unter „Wie ich erreichbar bin“ hinzufügt.
 
-Personen sehen den Kanal unter **Benutzereinstellungen**, dann **Benachrichtigungsmethoden**, dann **Benutzerdefinierte Kanäle**, mit einer Schaltfläche **Test senden**, und wählen ihn in ihren Bereitschaftsregeln als `Custom Channel: CorpoApp`. Sie richten nichts ein: Ihr Dienst erfährt, für wen jeder Alarm ist.
+Personen sehen den Kanal unter **Benutzereinstellungen**, dann **Benachrichtigungsmethoden**, dann **Benutzerdefinierte Kanäle**, mit einer Schaltfläche **Test senden**, und wählen ihn unter „Wie ich erreichbar bin“ als `Custom Channel: CorpoApp`. Sie richten nichts ein: Ihr Dienst erfährt, für wen jeder Alarm ist.
 
 Um das Senden zu stoppen, ohne die Regeln von jemandem zu ändern, wählen Sie im ⋯-Menü des Kanals **Deaktivieren**, oder bearbeiten Sie den Kanal und schalten **An** aus; **Aktivieren** im selben Menü schaltet ihn wieder ein. Alarme, die an ihn gegangen wären, werden im Bereitschaftsprotokoll als nicht gesendet erfasst. Beim Aktivieren erhalten Personen, die einem Projekt beigetreten sind, während der Kanal aus war, den Kanal, wenn **Page everyone through this channel** eingeschaltet ist; die Regeln aller anderen bleiben, wie sie sind. Wenn Sie einen Kanal löschen, wird jede Bereitschaftsregel gelöscht, die ihn verwendet.
 

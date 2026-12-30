@@ -196,7 +196,7 @@ Beaucoup de choses dans OneUptime s'appellent une règle. Chacune prend une déc
 | Ce qui s'exécute dessus | Les **Règles de runbook** lancent des runbooks, et les **Règles IA** décident de ce que OneUptime AI examine et corrige |
 | Quand relancer | Les **Règles SLA** suivent les délais de réponse et de résolution, et les **Règles de rappel** relancent les propriétaires tant que c'est ouvert |
 
-Les règles propres à un moniteur sont ses critères. Les règles d'astreinte sous **Paramètres utilisateur** sont encore autre chose : propres à chaque personne, elles décident comment une alerte parvient à cette personne.
+Les règles propres à un moniteur sont ses critères. « Comment me joindre », sous **Paramètres utilisateur**, est encore autre chose : les étapes propres à chaque personne, qui décident comment une alerte lui parvient.
 
 :::cards
 - [Paramètres et automatisation des incidents](/docs/incidents/settings#les-règles-qui-sexécutent-à-la-création-dun-incident): Les règles qui s'exécutent quand un incident est créé, dans l'ordre.

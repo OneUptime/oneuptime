@@ -1,6 +1,6 @@
 # Inkomende-verzoek-monitor
 
-Een monitor voor inkomende verzoeken geeft u een URL waar andere systemen HTTP-verzoeken naartoe sturen. OneUptime toetst elk verzoek aan uw criteria en kan de status van de monitor wijzigen, incidenten verklaren en uw on-callrooster oproepen.
+Een monitor voor inkomende verzoeken geeft u een URL waar andere systemen HTTP-verzoeken naartoe sturen. OneUptime toetst elk verzoek aan uw criteria en kan de status van de monitor wijzigen, incidenten melden en uw on-callrooster oproepen.
 
 Hij dekt twee verschillende taken:
 
@@ -55,7 +55,7 @@ Kies onder **Monitortype** de optie **Inkomende aanvraag**: dat is een van de ga
 
 ### De criteria nakijken
 
-De stap **Criteria** begint met [de standaardcriteria](#wat-u-meteen-krijgt). Klik voor een heartbeat op **Criteria toevoegen** en geef het nieuwe criterium een filter **Inkomende aanvraag** / **Niet ontvangen in minuten** dat de status op offline zet en een incident verklaart, met **Incident automatisch oplossen** aan. Sleep het daarna bovenaan de lijst; zie [Voorbeeldcriteria](#voorbeeldcriteria) voor het waarom.
+De stap **Criteria** begint met [de standaardcriteria](#wat-u-meteen-krijgt). Klik voor een heartbeat op **Criteria toevoegen** en geef het nieuwe criterium een filter **Inkomende aanvraag** / **Niet ontvangen in minuten** dat de status op offline zet en een incident meldt, met **Incident automatisch oplossen** aan. Sleep het daarna bovenaan de lijst; zie [Voorbeeldcriteria](#voorbeeldcriteria) voor het waarom.
 
 ### De monitor maken
 
@@ -441,7 +441,7 @@ Een stagingomgeving, of een product waarvan de problemen kunnen wachten, wil een
 3. Voeg in **Waarschuwingen → Werkruimte → Slack** een regel toe voor de waarschuwingen van deze monitor en zet **In bestaande kanalen plaatsen** aan. Slack moet eerst [met het project verbonden](/docs/workspace-connections/slack) zijn.
 :::
 
-Een waarschuwing die geen bereikbaarheidsbeleid noemt, kan toch iemand oproepen via de regels van het project. Controleer dat geen regel in **Waarschuwingen → Regels → Bereikbaarheidsregels** iemand oproept voor deze waarschuwingen, en dat geen regel in **Waarschuwingen → Regels → Incidentregels** er een incident van verklaart.
+Een waarschuwing die geen bereikbaarheidsbeleid noemt, kan toch iemand oproepen via de regels van het project. Controleer dat geen regel in **Waarschuwingen → Regels → Bereikbaarheidsregels** iemand oproept voor deze waarschuwingen, en dat geen regel in **Waarschuwingen → Regels → Incidentregels** er een incident van maakt.
 
 Om te plaatsen zonder een waarschuwing aan te maken, zet u alleen **Wanneer filters overeenkomen, wijzig de monitorstatus.** aan en voegt u de regel in plaats daarvan toe in **Monitoren → Werkruimte → Slack**. Het kanaal hoort dan alleen dat de status van de monitor is veranderd, zonder iets uit het verzoek, en alleen wanneer die verandert: meer verzoeken terwijl de monitor al in die status is, plaatsen niets.
 
