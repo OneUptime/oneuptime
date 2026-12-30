@@ -94,7 +94,9 @@ describe("the line under a discovery scan is in the reader's language (#22199)",
   });
 
   test("a change of language words the line on the page again", async () => {
-    const result: RenderResult = draw("Swept 254 hosts: 12 answered ICMP ping, 3 answered SNMP.");
+    const result: RenderResult = draw(
+      "Swept 254 hosts: 12 answered ICMP ping, 3 answered SNMP.",
+    );
 
     await act(async () => {
       await i18next.changeLanguage("de");
