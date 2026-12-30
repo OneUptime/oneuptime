@@ -13,6 +13,10 @@
  * readPickerRecords answers their reads as the server does: each condition of
  * a query narrows it, a Search by the column it is under, a MultiSearch by
  * any of its fields, whatever their case.
+ *
+ * ?names=usual is a project whose names take two lines at most in a narrow
+ * list. The longer ones come after the page of them a list reads, so only a
+ * search brings one.
  */
 import React, { useMemo, useState } from "react";
 import Button from "Common/UI/Components/Button/Button";
@@ -81,6 +85,18 @@ const PEOPLE = [
   { name: "", email: "on-call-robot@example.com" },
 ];
 
+// The names that need more than two lines of a list 320 pixels wide.
+const LONG_NAMES = [
+  LONGEST_NAME,
+  "payments-platform-production-eu-west-1-checkout-latency-primary",
+  "Platform Engineering - Observability and Reliability - APAC",
+  "Platform Engineering - Observability and Reliability - EMEA",
+  "Maximiliana Konstantinopolski-Featherstonehaugh",
+];
+
+const HAS_USUAL_NAMES =
+  new URLSearchParams(window.location.search).get("names") === "usual";
+
 const POLICY_NAMES = [
   "Alpha Service - Team X - Critical alerts - Primary",
   "Alpha Service - Team X - Critical alerts - Secondary",
@@ -144,6 +160,22 @@ function matches(item, query) {
   });
 }
 
+// Whether a query looks for a text, in the record or in its person.
+function isSearch(query) {
+  return Object.entries(query || {}).some(([key, condition]) => {
+    return (
+      condition instanceof Search ||
+      condition instanceof MultiSearch ||
+      (key === "user" && isSearch(condition))
+    );
+  });
+}
+
+function isPastTheFirstPage(item) {
+  const { name } = item.user || item;
+  return HAS_USUAL_NAMES && LONG_NAMES.includes(String(name));
+}
+
 // What a list read of one of the pickers' records finds; null for any other.
 export function readPickerRecords(tableName, options) {
   if (!RECORDS[tableName]) {
@@ -151,7 +183,10 @@ export function readPickerRecords(tableName, options) {
   }
 
   const found = RECORDS[tableName].filter((item) => {
-    return matches(item, options.query);
+    return (
+      matches(item, options.query) &&
+      (isSearch(options.query) || !isPastTheFirstPage(item))
+    );
   });
 
   return {
