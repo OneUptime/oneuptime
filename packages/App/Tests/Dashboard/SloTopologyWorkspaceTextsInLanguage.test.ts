@@ -38,7 +38,6 @@ import {
   getSloWindowPhraseInLanguage,
   getSloWindowTextInLanguage,
   SLO_OVERVIEW_FIXED_TEXTS,
-  sloMonitorCountValue,
   sloWindowPhraseValue,
 } from "../../FeatureSet/Dashboard/src/Components/Slo/SloOverviewTextInLanguage";
 import {
@@ -397,16 +396,6 @@ describe("the SLO overview's words in the reader's language", () => {
     ).toBe(
       "Error budget left over the last 30 days, with the at-risk and exhausted lines this SLO is judged against.",
     );
-    expect(
-      NOTHING_WORDED.translateTemplate("View all {{monitors}}", {
-        monitors: sloMonitorCountValue(3),
-      }),
-    ).toBe("View all 3 monitors");
-    expect(
-      DE.translateTemplate("View all {{monitors}}", {
-        monitors: sloMonitorCountValue(3),
-      }),
-    ).toContain("3 Monitore");
   });
 });
 

@@ -132,14 +132,6 @@ export const getSloMonitorCountInLanguage: (
   );
 };
 
-export const sloMonitorCountValue: (count: number) => TemplateValue = (
-  count: number,
-): TemplateValue => {
-  return composedValue((sentence: Translator): string => {
-    return getSloMonitorCountInLanguage(count, sentence);
-  });
-};
-
 /*
  * A duration put into a sentence ("1h", "1 Std."): written in the
  * sentence's language, and read back as the English "1h" when the reader's
