@@ -132,12 +132,24 @@ interface Words {
   putAway?: string | undefined;
   // The verb of both, as a question, a toast and a status inflect it.
   verb: RegExp;
+  // How many requests wait, in the corner of the approvals' card.
+  oneWaits: string;
 }
 
 const WORDS: Readonly<Record<string, Words>> = {
-  en: { answer: "Dismiss", verb: /dismiss/i },
-  de: { answer: "Verwerfen", putAway: "Ausblenden", verb: /verw[eo]rf/i },
-  ja: { answer: "却下", putAway: "非表示", verb: /却下/ },
+  en: { answer: "Dismiss", verb: /dismiss/i, oneWaits: "1 pending" },
+  de: {
+    answer: "Verwerfen",
+    putAway: "Ausblenden",
+    verb: /verw[eo]rf/i,
+    oneWaits: "1 ausstehend",
+  },
+  ja: {
+    answer: "却下",
+    putAway: "非表示",
+    verb: /却下/,
+    oneWaits: "保留中 1 件",
+  },
 };
 
 const LANGUAGES: Array<string> = Object.keys(WORDS);
@@ -338,6 +350,9 @@ describe.each(LANGUAGES)(
       );
 
       expectAnswer(button);
+      expect(
+        screen.getByTestId("closed-loop-pending-approvals-count").textContent,
+      ).toBe(words.oneWaits);
       await press(button);
 
       await waitFor(() => {
