@@ -241,6 +241,32 @@ describe("RadioButtons", () => {
     expect(onChange).toHaveBeenCalledWith("2");
   });
 
+  /*
+   * A border that names no color keeps the light theme's gray in the dark one:
+   * a bright frame round the cards that are not picked.
+   */
+  test("a card's frame names its color, for the dark theme to draw it", () => {
+    const { container } = render(
+      <RadioButtons onChange={() => {}} options={options} initialValue="1" />,
+    );
+
+    // Each card, and the frame over it.
+    const colors: Array<Array<string>> = Array.from(
+      container.querySelectorAll("label, label > [aria-hidden='true']"),
+    ).map((frame: Element): Array<string> => {
+      return Array.from(frame.classList).filter((name: string): boolean => {
+        return name.startsWith("border-") && name !== "border-2";
+      });
+    });
+
+    expect(colors).toEqual([
+      ["border-indigo-500"],
+      ["border-gray-200"],
+      ["border-gray-200"],
+      ["border-gray-200"],
+    ]);
+  });
+
   test("the keyboard's place is drawn round the card it is on", () => {
     const { getByTestId } = render(
       <RadioButtons onChange={() => {}} options={options} initialValue="1" />,
