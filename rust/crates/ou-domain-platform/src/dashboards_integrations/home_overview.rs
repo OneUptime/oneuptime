@@ -1,4 +1,6 @@
 use super::*;
+use crate::data_observability::attention::needs_someone::NeedsSomeone;
+use crate::data_observability::attention::AttentionItem;
 use crate::state::{CallerPrincipal, PlatformDomainState, SloStatus};
 use crate::{PlatformError, RequestHeaders};
 use axum::body::Bytes;
@@ -450,9 +452,11 @@ pub(super) async fn read_home_overview_signal_pg(
             .await
         }
         "openDataObservabilityIssues" => {
-            let (items, count) =
-                read_data_observability_attention_items(service, project_id, props, principal, now)
-                    .await?;
+            let (pool, scope) = data_observability_of(service, project_id, props, principal)?;
+            let needs = NeedsSomeone::of(service, pool, &scope, now).await?;
+            let count = needs.count().await?;
+            let worst = needs.worst(HOME_ATTENTION_LIST_LIMIT).await?;
+            let items: Vec<Value> = worst.iter().map(AttentionItem::to_json).collect();
             Ok(json!({ "items": items, "count": count }))
         }
         "unresolvedExceptions" => {

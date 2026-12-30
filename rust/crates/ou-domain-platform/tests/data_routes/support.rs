@@ -1,6 +1,6 @@
 //! A platform on a database of its own, and the people who ask it.
 
-use crate::common::{router, send, send_json, HttpResponse, TestResult};
+use crate::common::{resolver, router, send, send_json, HttpResponse, TestResult};
 use axum::http::{Method, StatusCode};
 use axum::Router;
 use ou_ai::billing::{AiBilling, RechargeGuard};
@@ -14,7 +14,8 @@ use ou_code_host::hosts::http::CodeHostTransport;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
 use ou_db_pg::{
-    AuditUpdate, PgHookRegistry, PgService, PgServiceConfig, RecordingAuditEmitter, SqlxPgExecutor,
+    AuditUpdate, PermissionScope, PgHookRegistry, PgService, PgServiceConfig,
+    RecordingAuditEmitter, SqlxPgExecutor, UserPermission, UserTenantAccessPermission,
 };
 use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_domain_platform::data_observability::watched_tables::WatchedTableBilling;
@@ -39,6 +40,14 @@ const CRITERIA: &str =
 
 /// A person's session in the project, as the headers of their requests.
 pub type Caller = Vec<(&'static str, &'static str)>;
+
+/// How far a grant of a caller reaches.
+#[derive(Clone, Copy)]
+pub enum Limit {
+    Project,
+    Label(Uuid),
+    Owned,
+}
 
 pub struct Platform {
     _database: ou_testkit::TestPgDatabase,
@@ -376,6 +385,52 @@ impl Platform {
         ))
     }
 
+    /// A member of the project holding each of `grants`, as far as it reaches, and their id.
+    pub async fn limited_member(
+        &self,
+        grants: &[(&str, Limit)],
+    ) -> TestResult<(Caller, &'static str)> {
+        let (caller, user) = self.member_with(&[]).await?;
+        let permissions = grants
+            .iter()
+            .map(|(permission, limit)| {
+                let grant = UserPermission::allow(*permission);
+                match limit {
+                    Limit::Project => grant,
+                    Limit::Label(label) => UserPermission {
+                        label_ids: vec![label.to_string()],
+                        ..grant
+                    },
+                    Limit::Owned => UserPermission {
+                        scope: Some(PermissionScope::Owned),
+                        ..grant
+                    },
+                }
+            })
+            .collect();
+        resolver().set_user_tenant_permissions(
+            user,
+            self.project,
+            UserTenantAccessPermission {
+                permissions,
+                is_sso_sign_in_awaited: false,
+            },
+            Vec::new(),
+        );
+        Ok((caller, user))
+    }
+
+    /// A label of the project.
+    pub async fn label(&self) -> TestResult<Uuid> {
+        let label = Uuid::new_v4();
+        self.run(&[&format!(
+            r##"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
+                VALUES ('{label}', 1, '{{project}}', 'Production', 'production', '#111111')"##
+        )])
+        .await?;
+        Ok(label)
+    }
+
     /// A member of the project holding `allow` while blocked by a team from `blocked`.
     pub async fn member_with_blocked(
         &self,
@@ -472,6 +527,65 @@ impl Platform {
         } else {
             Err(format!("{path} answered {status}: {answer}").into())
         }
+    }
+
+    /// What needs someone in Data Observability, worst first, as `caller` is told. Everything that
+    /// tells of it is asked, at one moment, and all of it tells the same: the Issues page, the
+    /// Overview, Home, and the numbers beside the menu entries.
+    pub async fn told(&self, caller: &Caller) -> TestResult<Vec<Value>> {
+        let clock = *self.state.config.now_override.read();
+        let now = self.state.config.now();
+        self.state.config.set_now(Some(now));
+
+        let page = self
+            .ask(caller, "/issues", json!({ "limit": 1_000 }))
+            .await?;
+        let items = page["items"].as_array().cloned().unwrap_or_default();
+        let count = json!(items.len());
+        let first = |most: usize| json!(items.iter().take(most).collect::<Vec<_>>());
+        assert_eq!((&page["count"], &page["totalCount"]), (&count, &count));
+
+        let overview = self.ask(caller, "/overview", json!({})).await?;
+        assert_eq!(overview["attention"], first(20), "the Overview");
+        assert_eq!(overview["attentionCount"], count, "the Overview");
+
+        let menu = self.ask(caller, "/attention/count", json!({})).await?;
+        assert_eq!(menu["count"], count, "the number of the product's menu");
+
+        let badges = json!({ "includeDataObservability": true });
+        let (status, header) = self
+            .post_api(caller, "/dashboard/header-counts", badges)
+            .await?;
+        assert_eq!(
+            (status, &header["dataObservabilityIssuesCount"]),
+            (StatusCode::OK, &count),
+            "the number of the header"
+        );
+
+        let signals = json!({ "signals": ["openDataObservabilityIssues"] });
+        let (status, home) = self
+            .post_api(caller, "/dashboard/home-overview", signals)
+            .await?;
+        assert_eq!(
+            (status, &home["openDataObservabilityIssues"]),
+            (
+                StatusCode::OK,
+                &json!({ "items": first(5), "count": count })
+            ),
+            "Home"
+        );
+        self.state.config.set_now(clock);
+        Ok(items)
+    }
+
+    /// Works out how each check stands, as the server does whenever one runs and whenever an alert
+    /// of it opens, moves or goes: a check that a test writes down keeps nothing of it.
+    pub async fn refresh_checks(&self) -> TestResult {
+        let checks: Vec<Uuid> = sqlx::query_scalar(r#"SELECT "_id" FROM "DataCheck""#)
+            .fetch_all(&self.pool)
+            .await?;
+        ou_db_pg::data_check_health::refresh_checks(&self.pool, &checks, None).await;
+        Ok(())
     }
 
     /// What `GET {uri}` answers anyone.

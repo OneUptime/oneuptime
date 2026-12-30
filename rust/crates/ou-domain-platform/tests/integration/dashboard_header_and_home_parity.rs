@@ -1537,6 +1537,16 @@ async fn header_counts_billing_enabled_counts_paid_and_excludes_unpaid_or_unknow
             .execute(&pool)
             .await?;
         }
+
+        sqlx::query(
+            r#"INSERT INTO "DataProduct" (
+                   "_id", "version", "projectId", "name", "status", "createdAt", "updatedAt"
+               ) VALUES ($1, 1, $2, 'Revenue Mart', 'Late', NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(pid)
+        .execute(&pool)
+        .await?;
     }
 
     let make_router_and_token = |billing_enabled: bool| -> TestResult<(axum::Router, String)> {
@@ -1622,6 +1632,25 @@ async fn header_counts_billing_enabled_counts_paid_and_excludes_unpaid_or_unknow
     );
     let billed_body = billed_resp.json()?;
     assert_eq!(billed_body["incidentsCount"], 2, "{billed_body}");
+
+    // The number of Data Observability is of what its pages show: those of an unpaid project are
+    // closed.
+    for (project, count) in [(proj_paid, 1), (proj_unpaid, 0)] {
+        let project = project.to_string();
+        let resp = send_json(
+            &billed_router,
+            Method::POST,
+            "/api/dashboard/header-counts",
+            &[
+                ("authorization", auth.as_str()),
+                ("tenantid", project.as_str()),
+            ],
+            &json!({ "includeDataObservability": true }),
+        )
+        .await?;
+        assert_eq!(resp.status, StatusCode::OK, "body: {:?}", resp.text());
+        assert_eq!(resp.json()?["dataObservabilityIssuesCount"], count);
+    }
 
     // Also works without a tenantid header (all projects hydrated via resolver).
     let tenantless_resp = send_json(

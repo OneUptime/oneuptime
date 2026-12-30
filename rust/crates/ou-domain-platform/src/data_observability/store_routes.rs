@@ -8,10 +8,10 @@
 //! the server has switched Data Observability off, and a read is not.
 
 use crate::caller_guard::{CallerGuard, STORE_UNAVAILABLE};
-use crate::dashboards_integrations::count_data_observability_attention;
 use crate::data_observability::alert_explanation::{assert_can_read_alert, read_alert_explanation};
 use crate::data_observability::alert_feedback::{record_feedback, AlertFeedback};
 use crate::data_observability::attention::health_of_checks;
+use crate::data_observability::attention::needs_someone::NeedsSomeone;
 use crate::data_observability::check_ingest::IngestStore;
 use crate::data_observability::circuit_breaker::{
     switched_off_answer, CircuitBreaker, CircuitBreakerRequest,
@@ -484,17 +484,9 @@ route!(
     attention_count,
     DO_READ,
     |call| {
-        // Refused for a caller who may not read one of the three at all.
-        call.scope()?;
-        let count = count_data_observability_attention(
-            &call.service,
-            &call.project_id.to_string(),
-            &call.props,
-            &call.principal,
-            call.now,
-        )
-        .await?;
-        Ok(json!({ "count": count }))
+        let scope = call.scope()?;
+        let needs = NeedsSomeone::of(&call.service, &call.pool, &scope, call.now).await?;
+        Ok(json!({ "count": needs.count().await? }))
     }
 );
 
