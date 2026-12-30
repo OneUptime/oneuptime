@@ -23,7 +23,7 @@ Chaque contrôle s'exécute toutes les 15 minutes, toutes les heures, toutes les
 
 ## Contrôles suggérés
 
-**Vérifications suggérées**, dans le même onglet, propose les contrôles qu'appellent les colonnes d'une table, d'après leurs seuls noms et types : un identifiant est unique, un `customer_id` a une ligne correspondante dans `customers`, une adresse e-mail en a bien la forme, un montant n'est pas négatif, un statut garde ses valeurs habituelles, et une table répartie par locataire est comptée par locataire. Une colonne dont Sécurité des données sait qu'elle contient une adresse e-mail, un numéro de téléphone ou une adresse IP est tenue à ce format, quel que soit son nom. Ajoutez-en un, ajoutez-les tous, ou écartez-en un définitivement.
+**Vérifications suggérées**, dans le même onglet, propose les contrôles qu'appellent les colonnes d'une table, d'après leurs seuls noms et types : un identifiant est unique, un `customer_id` a une ligne correspondante dans `customers`, une adresse e-mail en a bien la forme, un montant n'est pas négatif, un statut garde ses valeurs habituelles, et une table répartie par locataire est comptée par locataire. Une colonne dont Sécurité des données sait qu'elle contient une adresse e-mail, un numéro de téléphone ou une adresse IP est tenue à ce format, quel que soit son nom. Ajoutez-en un, ajoutez-les tous, ou ignorez-en un définitivement.
 
 ## Un contrôle à partir d'une phrase
 

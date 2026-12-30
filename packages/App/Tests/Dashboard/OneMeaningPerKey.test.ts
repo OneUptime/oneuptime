@@ -111,6 +111,88 @@ const OPEN_IS_THE_VERB: Record<string, string> = {
     "the heading over the links that open a device's pages",
 };
 
+/*
+ * Every place "Dismiss" turns something down, and what: the answer "no" to
+ * what OneUptime proposes or has found. It holds for the whole project, and
+ * what was answered says "Dismissed" (#22202).
+ */
+const DISMISS_TURNS_DOWN: Record<string, string> = {
+  "Components/AI/CallSummary/CallSummarySection.tsx":
+    "the root cause a call's summary suggests",
+  "Components/AI/ClosedLoop/ClosedLoopOverviewCopy.ts":
+    "a request that waits for approval, on the Closed-Loop Overview and above a workflow's runs",
+  "Components/AIInsights/InsightListItem.tsx": "an AI insight, in the inbox",
+  "Components/Cloud/Savings/CloudSavingsActionsCards.tsx":
+    "a cloud saving that waits for approval, in its row and its dialog",
+  "Components/DataObservability/DataSourceSuggestionsCard.tsx":
+    "a database the project could connect",
+  "Components/DataObservability/IssueActions.ts":
+    "an issue of Data Observability, in its row and in bulk",
+  "Components/DataObservability/SuggestedDataChecks.tsx":
+    "a check suggested for a table",
+  "Components/Recommendations/MonitorRecommendations.tsx":
+    "a recommended monitor, in its dialog",
+  "Components/SetupHealth/SetupHealthWords.ts":
+    "a finding of Setup Health, in its row and its dialog",
+  "Pages/AIInsights/View/Index.tsx": "an AI insight, on its page",
+};
+
+/*
+ * Every place the bare "Dismiss" puts something away, and what: a notice, a
+ * hint or a message, for the person who reads it. Nothing is turned down
+ * for anybody else, and nothing says "Dismissed" afterwards.
+ */
+const DISMISS_PUTS_AWAY: Record<string, string> = {
+  "Components/AI/InvestigationNotice.tsx":
+    "why a question to an investigation did not go through",
+  "Components/AIChat/AskAiPanel.tsx": "a question's error, over the box",
+  "Components/AIChat/AskAiResumeButton.tsx":
+    "the button that leads back to a chat",
+  "Components/DataObservability/OverviewSetupSteps.tsx":
+    "the steps left to set Data Observability up",
+  "Components/EventNotes/EventNotes.tsx": "why a note could not be changed",
+  "Components/Exceptions/ExceptionExplorer.tsx":
+    "why an exception could not be updated",
+  "Components/GuidedSetup/GuidedSetupSummaryCard.tsx":
+    "the news that a guided setup is complete",
+  "Components/Home/GettingStarted.tsx":
+    "the news that the setup checklist is complete",
+  "Components/Home/WelcomeChecklist/WelcomeChecklistCatalog.ts":
+    "the setup checklist on Home",
+  "Components/Metrics/MetricQuery.tsx":
+    "the hint that a counter reads better as a rate",
+  "Components/SecurityOverview/SecurityGettingStarted.tsx":
+    "the steps left to set Security up",
+  "Components/SecurityOverview/SecurityPrivateAddressesNoticeCopy.ts":
+    "the notice on private addresses",
+  /*
+   * A recommended rule leaves the card of whoever presses it, kept in their
+   * browser: it is not turned down, and stays in the Rule Library as it was.
+   * The same card says which rules OneUptime turned on, put away likewise.
+   */
+  "Components/SecurityOverview/SecurityRecommendedRulesModel.ts":
+    "a line of the recommended rules' card, for its reader alone",
+  "Components/SessionReplay/ReplayCorrelationPanel.tsx":
+    "the box to copy an id from by hand",
+  "Components/SessionReplay/ReplayScreenshotActions.tsx":
+    "a screenshot's preview, and why there is none",
+  "Components/SessionReplay/SessionReplayIdentityNudge.tsx":
+    "the hint that visitors have no names yet",
+  "Components/VideoCall/CallTranscriptBlock.tsx":
+    "why a call's transcript could not be had",
+  "Pages/Alerts/View/Index.tsx": "why the alert could not be read again",
+  "Pages/Incidents/View/Index.tsx": "why the incident could not be read again",
+  "Pages/OnCallDuty/Readiness.tsx":
+    "who was reminded to finish their on-call setup",
+  "packages/Common/UI/Components/FilePicker/FilePicker.tsx":
+    "why a file could not be uploaded",
+  "packages/Common/UI/Components/HeaderAlert/NotificationBell/NotificationBellItem.tsx":
+    "a notification, from the bell's list",
+  "packages/Common/UI/Components/NewVersion/NewVersionNotice.tsx":
+    "the news of a new version",
+  "packages/Common/UI/Components/Toast/ToastRegion.tsx": "a toast",
+};
+
 // The lists, the page and the menu section titled with a database's table (#8176).
 const TITLED_WITH_THE_DATABASES_TABLE: ReadonlyArray<string> = [
   "Components/DataObservability/DataAssetTable.tsx",
@@ -194,6 +276,26 @@ describe("one meaning per key", () => {
   test('"Open" is looked up only where it is the Open button\'s verb', () => {
     expect(filesLookingUp("Open")).toEqual(
       Object.keys(OPEN_IS_THE_VERB).sort(),
+    );
+  });
+
+  /*
+   * #22202: most languages word the bare "Dismiss" as their Hide, and the
+   * buttons that turn a proposal down read it too: German "Ausblenden",
+   * then "Verworfen". A new button is one or the other. It turns something
+   * down where the answer holds for the project and the thing then says
+   * "Dismissed"; it puts something away where only its reader stops seeing it.
+   */
+  test("the Dismiss that turns something down is its own key, looked up only where it does", () => {
+    expect(filesLookingUp("Dismiss (turn down)")).toEqual(
+      Object.keys(DISMISS_TURNS_DOWN).sort(),
+    );
+    expect(MEANING_KEYS).toContain("Dismiss (turn down)");
+  });
+
+  test('the bare "Dismiss" is looked up only where it puts a notice, a hint or a message away', () => {
+    expect(filesLookingUp("Dismiss")).toEqual(
+      Object.keys(DISMISS_PUTS_AWAY).sort(),
     );
   });
 

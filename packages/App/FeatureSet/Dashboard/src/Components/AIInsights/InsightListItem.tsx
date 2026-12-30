@@ -90,7 +90,7 @@ const QUICK_ACTION_APPEARANCE: Record<
       "border-gray-200 bg-white text-emerald-700 hover:border-emerald-200 hover:bg-emerald-50",
   },
   dismiss: {
-    labelKey: translationKey("Dismiss"),
+    labelKey: translationKey("Dismiss (turn down)"),
     ariaTemplate: translationKey("Dismiss insight: {{title}}"),
     icon: IconProp.Close,
     testId: "ai-insight-quick-dismiss",

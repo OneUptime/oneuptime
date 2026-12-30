@@ -1695,9 +1695,15 @@ then `npm run i18n:validate` from the root.
   no constant holding "Created", no lookup that falls back to the word, no options translated up
   front to get the English right (#8180). A word one list words for its own noun takes such a key
   too: an invoice's Deleted is "Eliminada" beside its "Pagada", where the Dashboard's shared
-  "Deleted" is "Eliminado" (#8181). Enforced by
+  "Deleted" is "Eliminado" (#8181). And "Dismiss" is two buttons. The bare word puts a notice, a
+  hint or a message away for its reader, most languages' Hide. Where it is the answer "no" to a
+  proposal or a finding, holds for the project and leaves the thing "Dismissed", the button is
+  "Dismiss (turn down)", and it, the question before it, the toast after it and the docs say the
+  verb of that status: German pressed "Ausblenden" and then read "Verworfen" (#22202). Enforced by
   [MatchConditionAnyWordGuard](../../packages/Common/Tests/UI/Components/Forms/MatchConditionAnyWordGuard.test.ts),
   [OneMeaningPerKey](../../packages/App/Tests/Dashboard/OneMeaningPerKey.test.ts),
+  [DismissWordsInEveryLanguage](../../packages/App/Tests/Dashboard/DismissWordsInEveryLanguage.test.ts),
+  [DismissAnswersInLocale](../../packages/Common/Tests/App/Dashboard/DismissAnswersInLocale.test.tsx),
   [MeaningKeys](../../packages/Common/Tests/Types/MeaningKeys.test.tsx)
   and
   [MeaningKeyFallbacksGuard](../../packages/Common/Tests/Types/MeaningKeyFallbacksGuard.test.ts).
