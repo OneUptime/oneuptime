@@ -2,12 +2,14 @@
 //! row from the state timeline, and the record goes back to the state it was in before (#17698).
 //!
 //! What that state had ended goes on where it was: each policy with the escalation rule that is
-//! due next, each person with the rest of their notification rules. The jobs that move runs and
-//! pages on take them up within a minute. What had ended for another reason stays as it is.
+//! due next, each person with the rest of their notification rules, and with the SMS messages and
+//! calls that were held for them until nobody needed them. The jobs that move runs and pages on
+//! take them up within a minute. What had ended for another reason stays as it is.
 
 use crate::escalation::direct_page::DIRECT_PAGE_PAGING_STARTED_MESSAGE;
 use crate::escalation::{ON_CALL_PAGE_SENT_STATUS_MESSAGE, PAGING_LEVEL_MESSAGE_START};
 use crate::hooks::waiting_message;
+use crate::live_notifications::{hold_pages_again, HeldRecord};
 use crate::paging_feed::run_text::{
     page_again_status_message, run_ended_while_waiting_message, run_record_handled_message,
     run_record_resolved_message, RUN_COMPLETED, RUN_EXECUTING, RUN_SCHEDULED, RUN_STARTED,
@@ -95,7 +97,8 @@ pub(crate) async fn on_record_state_taken_back(
         .map(|run| (run.id, ended.goes_on_as(run, now)))
         .collect();
     let pages = pages_going_on(pool, &ended, (project_id, record_id), &runs, &going_on).await?;
-    let went_on = go_on(pool, &going_on, &pages, now).await?;
+    let record = (project_id, kind, record_id);
+    let went_on = go_on(pool, record, &going_on, &pages, now).await?;
 
     if is_open {
         stop_clocks_of_record(pool, project_id, kind, record_id).await?;
@@ -404,6 +407,7 @@ async fn pages_going_on(
 /// that somebody else wrote meanwhile is left alone.
 async fn go_on(
     pool: &PgPool,
+    record: HeldRecord,
     going_on: &HashMap<Uuid, GoesOnAs>,
     pages: &PagesGoingOn,
     now: DateTime<Utc>,
@@ -502,6 +506,9 @@ async fn go_on(
         .await
         .map_err(pg_err("state_taken_back"))?;
     }
+    hold_pages_again(&mut tx, record)
+        .await
+        .map_err(pg_err("state_taken_back"))?;
     tx.commit().await.map_err(pg_err("state_taken_back"))?;
     // One that waits again had ended unheard, too.
     let paging: Vec<Uuid> = (going_on.iter())
