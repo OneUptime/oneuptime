@@ -1086,6 +1086,49 @@ describe(`${WORKFLOW}: Rust parts`, () => {
     });
   });
 
+  test("a part in which CodeQL sees no database query, or no value from outside, fails", () => {
+    const [check] = analyze.steps.slice(-1);
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "codeql-results-"));
+
+    // The status of the check for a part of which CodeQL counted this.
+    function statusFor(counts) {
+      const metricResults = Object.entries(counts).map(([text, value]) => {
+        return { message: { text }, value };
+      });
+
+      fs.writeFileSync(
+        path.join(directory, "rust.sarif"),
+        JSON.stringify({ runs: [{ properties: { metricResults } }] }),
+      );
+
+      return spawnSync("bash", ["--norc", "-e", "-c", check.run], {
+        encoding: "utf8",
+        env: { ...process.env, RESULTS: path.join(directory, "rust.sarif") },
+      }).status;
+    }
+
+    try {
+      expect(check.if).toBe("matrix.language == 'rust'");
+      expect(check.env).toEqual({
+        RESULTS: "${{ steps.analysis.outputs.sarif-output }}/rust.sarif",
+      });
+
+      const seen = {
+        SqlInjection: 900,
+        "Taint sources - active": 400,
+        Xss: 0,
+      };
+
+      expect(statusFor(seen)).toBe(0);
+      expect(statusFor({ ...seen, SqlInjection: 0 })).not.toBe(0);
+      expect(statusFor({ ...seen, "Taint sources - active": 0 })).not.toBe(0);
+      expect(statusFor({ "Taint sources - active": 400 })).not.toBe(0);
+      expect(statusFor({})).not.toBe(0);
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   test("no part holds more lines than its extractor has the memory for", () => {
     const { byShard } = partitionFilesByShards(rustFiles, parts);
 

@@ -197,6 +197,7 @@ jobs:
       # /language:<lang>/shard:<shard> category so parallel SARIF uploads never
       # overwrite each other.
       - name: Perform CodeQL Analysis
+        id: analysis
         uses: github/codeql-action/analyze@v4
         env:
           # Only the Rust extractor reads this. It compiles with cfg(test) on
@@ -205,3 +206,16 @@ jobs:
           CODEQL_EXTRACTOR_RUST_OPTION_CARGO_CFG_OVERRIDES: "-test"
         with:
           category: ${{ matrix.category }}
+      # CodeQL passes a part in which it recognises nothing any more. Its default
+      # suite also counts the database queries and the values from outside it has
+      # recognised, and a part with none of either fails here.
+      - name: Check that CodeQL sees database queries and values from outside
+        if: matrix.language == 'rust'
+        env:
+          RESULTS: ${{ steps.analysis.outputs.sarif-output }}/rust.sarif
+        run: |
+          jq -e '[.runs[].properties.metricResults[]?
+              | select(.message.text | IN("SqlInjection", "Taint sources - active"))
+              | {(.message.text): .value}]
+            | add
+            | ., (length == 2 and all(.[]; . > 0))' "$RESULTS"

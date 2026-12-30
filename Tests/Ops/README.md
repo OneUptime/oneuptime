@@ -2771,12 +2771,13 @@ that each belongs to exactly one part: `domain`, `ai` and `telemetry` name
 theirs, and the catch-all `other` reads every crate they do not name, so a crate
 added later is scanned. Some crates are read by every part
 (`SHARED_RUST_CRATES`), because a part without them finds less and stays green:
-the list says for each what CodeQL would not see. The suite also checks that the
-parts leave out nothing but vendored files, each other's crates and test code -
-the crates' `tests` folders by path, and what is behind `#[cfg(test)]` by the
-extractor's own option - and that no part holds more lines than its extractor
-has the memory for. A part that outgrows that gives crates to another part, or
-to a new one.
+the list says for each what CodeQL would not see. The workflow itself fails a
+part in which CodeQL has recognised no database query or no value from outside;
+the suite runs that step on made-up results. It also checks that the parts leave
+out nothing but vendored files, each other's crates and test code - the crates'
+`tests` folders by path, and what is behind `#[cfg(test)]` by the extractor's
+own option - and that no part holds more lines than its extractor has the memory
+for. A part that outgrows that gives crates to another part, or to a new one.
 
 It also pins the base configuration `.github/codeql/codeql-config.yml`: a
 `paths-ignore` and nothing else (queries, packs or threat models would change
