@@ -208,9 +208,7 @@ test.describe("header", () => {
       new RegExp(`^Project\\s*Exceptions\\s*${EXCEPTION_NAME.source}$`),
     );
     await expect(page).toHaveTitle(
-      new RegExp(
-        `^OneUptime \\| Project - Exceptions - ${EXCEPTION_NAME.source}$`,
-      ),
+      new RegExp(`^${EXCEPTION_NAME.source} \\| Exceptions \\| OneUptime$`),
     );
 
     await expect(page.getByTestId("exception-summary-status")).toHaveText(
@@ -347,7 +345,7 @@ test.describe("header", () => {
     await expect(message).toHaveClass(/line-clamp-3/);
     // And cut to a line where the page names itself.
     await expect(page).toHaveTitle(
-      new RegExp(`Exceptions - ${EXCEPTION_NAME.source}$`),
+      new RegExp(`^${EXCEPTION_NAME.source} \\| Exceptions`),
     );
     await page
       .getByRole("button", { name: "Expand exception message" })
@@ -371,9 +369,7 @@ test.describe("header", () => {
     await expect(page.getByTestId("exception-summary")).not.toContainText(
       /undefined|Invalid date|NaN/,
     );
-    await expect(page).toHaveTitle(
-      "OneUptime | Project - Exceptions - Exception",
-    );
+    await expect(page).toHaveTitle("Exception | Exceptions | OneUptime");
     await expect(
       card(page, "Occurrence Trend").getByText(
         "No fingerprint was recorded, so occurrences cannot be charted.",

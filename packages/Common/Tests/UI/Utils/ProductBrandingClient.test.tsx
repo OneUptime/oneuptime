@@ -197,17 +197,17 @@ describe("withProductName", () => {
 });
 
 describe("the page title", () => {
-  test("is 'OneUptime | <page>' by default", () => {
+  test("is '<page> | OneUptime' by default", () => {
     render(
       <Page title="Incidents" breadcrumbLinks={[]}>
         <div />
       </Page>,
     );
 
-    expect(document.title).toBe("OneUptime | Incidents");
+    expect(document.title).toBe("Incidents | OneUptime");
   });
 
-  test("is '<name> | <page>' on a renamed installation", () => {
+  test("is '<page> | <name>' on a renamed installation", () => {
     setBranding(ACME);
 
     render(
@@ -222,7 +222,7 @@ describe("the page title", () => {
       </Page>,
     );
 
-    expect(document.title).toBe("Acme | Project - Incidents");
+    expect(document.title).toBe("Incidents | Acme");
   });
 });
 

@@ -102,7 +102,7 @@ describe("Analytics Class", () => {
     };
 
     try {
-      document.title = "OneUptime | Acme - Exceptions - TypeError: no card";
+      document.title = "TypeError: no card | Exceptions | Acme | OneUptime";
 
       expect(titleSentWith("unasked", {})).toBe(document.title);
       expect(titleSentWith("as_set_up", setUp)).toBeUndefined();

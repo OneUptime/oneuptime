@@ -508,21 +508,21 @@ describe("the controls", () => {
       round([OVERVIEW, CLUSTERS, DATABASES]),
     );
 
-    expect(document.title).toBe("OneUptime | NOC wall - Production overview");
+    expect(document.title).toBe("NOC wall | Production overview | OneUptime");
 
     await advance(rendered.clock, MINUTE);
 
-    expect(document.title).toBe("OneUptime | NOC wall - Kubernetes clusters");
+    expect(document.title).toBe("NOC wall | Kubernetes clusters | OneUptime");
   });
 
   test("with nothing on screen, the tab is titled by the playlist alone", async () => {
     await renderPlayer(round([]));
-    expect(document.title).toBe("OneUptime | NOC wall");
+    expect(document.title).toBe("NOC wall | OneUptime");
 
     cleanup();
 
     await renderPlayer(null);
-    expect(document.title).toBe("OneUptime | Playlist");
+    expect(document.title).toBe("Playlist | OneUptime");
   });
 
   test("the controls sit in a labelled toolbar", async () => {

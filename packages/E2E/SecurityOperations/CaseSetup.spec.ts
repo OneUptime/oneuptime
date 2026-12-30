@@ -632,7 +632,7 @@ test.describe("note templates", () => {
         "Containment checklist",
       ]);
     await expect(page).toHaveTitle(
-      "OneUptime | Project - Security Events - Settings - Note Templates - Containment checklist",
+      "Containment checklist | Note Templates | Settings | Security Events | OneUptime",
     );
     await expect(
       page.getByRole("heading", { name: "Note Template", exact: true }),

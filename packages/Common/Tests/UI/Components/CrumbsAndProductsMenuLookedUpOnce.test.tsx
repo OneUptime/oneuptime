@@ -260,7 +260,7 @@ describe("a crumb's title", () => {
       );
     });
 
-    expect(document.title).toContain("Red - Ajustes");
+    expect(document.title).toBe("Ajustes | Red | OneUptime");
     expect(document.title).not.toContain(TWICE);
   });
 
