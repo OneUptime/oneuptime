@@ -4,7 +4,7 @@ import useTranslator from "../../Utils/UseTranslator";
 import Badge, { BADGE_TONES, BadgeType } from "../Badge/Badge";
 import Icon from "../Icon/Icon";
 import UILink, { LinkAriaCurrent } from "../Link/Link";
-import { getPillColors, getPillDotStyle } from "../Pill/PillColors";
+import { getPillLoneDotStyle } from "../Pill/PillColors";
 import { getPillToneColor, PillTone } from "../Pill/PillTone";
 import Tooltip from "../Tooltip/Tooltip";
 import IconProp from "../../../Types/Icon/IconProp";
@@ -172,7 +172,7 @@ const SideMenuIconLink: FunctionComponent<ComponentProps> = (
               data-tone={mark}
               data-ou-pill-dot=""
               className="absolute -right-1 -top-1 h-2 w-2 rounded-full ring-2 ring-white"
-              style={getPillDotStyle(getPillColors(getPillToneColor(mark)))}
+              style={getPillLoneDotStyle(getPillToneColor(mark))}
             />
           )}
         </span>

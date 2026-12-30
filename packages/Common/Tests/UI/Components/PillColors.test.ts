@@ -7,10 +7,12 @@ import {
   getAlphaForLuminance,
   getContrastRatio,
   getPillColors,
+  getPillLoneDotStyle,
   getReadableShade,
   getRelativeLuminance,
   parseColor,
   PillColors,
+  PillStyle,
   PillThemeColors,
 } from "../../../UI/Components/Pill/PillColors";
 
@@ -39,6 +41,7 @@ const DARK_SURFACES: Array<RGB> = [
 ];
 
 const WCAG_AA_TEXT: number = 4.5;
+const WCAG_AA_SIGN: number = 3;
 
 function parseRgba(value: string): { rgb: RGB; alpha: number } {
   const match: RegExpMatchArray | null = value.match(
@@ -520,5 +523,40 @@ describe("getPillColors", () => {
     }
 
     expect(getPillColors("#2ab57d").light.textColor).toBe(before);
+  });
+});
+
+/*
+ * The mark on an icon of a collapsed side menu (#22018). A pill's dot stands
+ * beside its words and is decoration; this one is all there is to see.
+ */
+describe("getPillLoneDotStyle", () => {
+  test.each(ALL_COLORS)(
+    "a dot alone reads as a sign on the card in both themes: %s",
+    (hex: string) => {
+      const dot: PillStyle = getPillLoneDotStyle(hex);
+
+      expect(
+        getContrastRatio(hexToRgb(String(dot.backgroundColor)), WHITE),
+      ).toBeGreaterThanOrEqual(WCAG_AA_SIGN);
+      expect(
+        getContrastRatio(
+          hexToRgb(String(dot["--ou-pill-dark-dot"])),
+          DARK_SURFACES[1]!,
+        ),
+      ).toBeGreaterThanOrEqual(WCAG_AA_SIGN);
+    },
+  );
+
+  test("is the pill's own colour, or its nearest shade that reads", () => {
+    expect(getPillLoneDotStyle(BrandColors.Gray500)).toEqual({
+      backgroundColor: "#6b7280",
+      "--ou-pill-dark-dot": "#6b7280",
+    });
+    // The stock yellow has 1.6:1 on white, and 9.9:1 on slate.
+    expect(getPillLoneDotStyle(BrandColors.Yellow)).toEqual({
+      backgroundColor: "#d18300",
+      "--ou-pill-dark-dot": "#ffbf53",
+    });
   });
 });
