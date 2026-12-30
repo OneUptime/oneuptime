@@ -5,6 +5,7 @@ import React, {
   useContext,
 } from "react";
 import { AppLinkAsTextContext } from "../../AppLink/AppLinkAsText";
+import { isPublicDashboard } from "../Utils/PublicDashboardContext";
 import {
   DashboardWidgetPlace,
   getDashboardWidgetPlace,
@@ -63,13 +64,19 @@ export interface DashboardWidgetPreviewProviderProps {
 /*
  * The preview, for a widget's own parts, and AppLink's words-only, for
  * every link in it - each of the list widgets' names among them.
+ *
+ * On a public dashboard a widget's links are words as well (issue #22101).
+ * They lead into the project, where its visitor cannot go: a click on an
+ * incident's title left the dashboard for a "not found".
  */
 export const DashboardWidgetPreviewProvider: FunctionComponent<
   DashboardWidgetPreviewProviderProps
 > = (props: DashboardWidgetPreviewProviderProps): ReactElement => {
   return (
     <DashboardWidgetPreviewContext.Provider value={props.isPreview}>
-      <AppLinkAsTextContext.Provider value={props.isPreview}>
+      <AppLinkAsTextContext.Provider
+        value={props.isPreview || isPublicDashboard()}
+      >
         {props.children}
       </AppLinkAsTextContext.Provider>
     </DashboardWidgetPreviewContext.Provider>

@@ -1,6 +1,7 @@
 import React, {
   FunctionComponent,
   ReactElement,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -13,6 +14,7 @@ import Route from "Common/Types/API/Route";
 import Navigation from "Common/UI/Utils/Navigation";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { AppLinkAsTextContext } from "../../AppLink/AppLinkAsText";
 import DashboardWidgetLine from "./DashboardWidgetLine";
 import { useIsDashboardWidgetPreview } from "./DashboardWidgetPreview";
 import {
@@ -132,6 +134,8 @@ interface HexProps {
   // How far up the tile sits over the row above, and how far in, in pixels.
   raisedBy: number;
   indentedBy: number;
+  // It opens nothing, and the keyboard reaches it all the same: an image with a name.
+  isNamedImage: boolean;
   // The open tooltip's id while it is this tile's (aria-describedby).
   describedById?: string | undefined;
   onHoverStart: (
@@ -271,6 +275,8 @@ const Hex: FunctionComponent<HexProps> = (props: HexProps): ReactElement => {
   };
 
   const isClickable: boolean = Boolean(tile.route);
+  // A tile the keyboard reaches has a name, and its open tooltip describes it.
+  const isReached: boolean = isClickable || props.isNamedImage;
 
   /*
    * The tile is clipped to its hexagon, which clips any outline or ring
@@ -294,16 +300,16 @@ const Hex: FunctionComponent<HexProps> = (props: HexProps): ReactElement => {
         onFocus={onFocus}
         onBlur={onBlur}
         onClick={onClick}
-        role={isClickable ? "button" : undefined}
-        tabIndex={isClickable ? 0 : undefined}
+        role={isClickable ? "button" : isReached ? "img" : undefined}
+        tabIndex={isReached ? 0 : undefined}
         /*
          * A button is named: by what the tile stands for, which its
          * tooltip's title is - most tiles draw no words, and the ones that
          * do draw a short label. Its status and the rest are the open
          * tooltip, which describes it.
          */
-        aria-label={isClickable ? tile.tooltip.title : undefined}
-        aria-describedby={isClickable ? props.describedById : undefined}
+        aria-label={isReached ? tile.tooltip.title : undefined}
+        aria-describedby={isReached ? props.describedById : undefined}
         data-testid={HONEYCOMB_TILE_TEST_ID}
         onKeyDown={
           isClickable
@@ -547,21 +553,31 @@ const DashboardResourceHoneycomb: FunctionComponent<
   const tooltipId: string = `dashboard-honeycomb-tooltip-${useId()}`;
 
   /*
-   * In the widget's live preview a tile opens nothing (issue #6859): it
-   * sits over a board being edited, and the tile's page would take the
-   * unsaved widgets with it. The tiles are drawn as on the board, with no
-   * button, no pointer and no "Click to open" under them.
+   * Where a widget's links are words, a tile opens nothing: in its live
+   * preview, over a board being edited (issue #6859), where the tile's page
+   * would take the unsaved widgets with it, and on a public dashboard
+   * (issue #22101), whose visitor cannot open that page. The tiles are drawn
+   * as on the board, with no button, no pointer and no "Click to open" under
+   * them.
    */
-  const isPreview: boolean = useIsDashboardWidgetPreview();
+  const opensNothing: boolean = useContext(AppLinkAsTextContext);
   const tiles: Array<HoneycombTile> = useMemo((): Array<HoneycombTile> => {
-    if (!isPreview) {
+    if (!opensNothing) {
       return props.tiles;
     }
 
     return props.tiles.map((tile: HoneycombTile): HoneycombTile => {
       return { ...tile, route: undefined };
     });
-  }, [props.tiles, isPreview]);
+  }, [props.tiles, opensNothing]);
+
+  /*
+   * On a public dashboard the keyboard still reaches each tile, as an image
+   * with a name: its tooltip is all that says which monitor it is. Not in
+   * the preview, where it would be a stop on the way to the settings.
+   */
+  const isPreview: boolean = useIsDashboardWidgetPreview();
+  const isNamedImage: boolean = opensNothing && !isPreview;
 
   useEffect(() => {
     const el: HTMLDivElement | null = containerRef.current;
@@ -744,6 +760,7 @@ const DashboardResourceHoneycomb: FunctionComponent<
                           ? (hexWidth + HEX_GAP) / 2
                           : 0
                       }
+                      isNamedImage={isNamedImage}
                       describedById={
                         tooltipState?.tile.id === tile.id
                           ? tooltipId
