@@ -120,6 +120,12 @@ export default interface Columns<
    */
   foldsFirst?: boolean | undefined;
   /*
+   * With foldInto: folds rather than have the header's names broken after
+   * any character to make room for it. Spread through to the table as is
+   * (see the Table Column of the same name).
+   */
+  foldsBeforeNamesBreak?: boolean | undefined;
+  /*
    * Folded under another column's value, this one's says its column's name
    * before it - for a value that does not say what it is by itself, as a
    * time among times does not ("Last match 2 hours ago"). Asked of each row

@@ -171,6 +171,13 @@ const TableHeader: TableHeaderFunction = <T extends GenericObject>(
       }),
   );
 
+  // Whether a column here folds rather than have the names broken for it.
+  const areNamesKeptReadable: boolean = props.columns.some(
+    (column: Column<T>): boolean => {
+      return Boolean(column.foldsBeforeNamesBreak);
+    },
+  );
+
   const cardMenuExtras: CardMenuExtras | null = useCardMenuExtras();
   const setCardMenuItem:
     | ((ownerId: string, item: CardMenuExtraItem | null) => void)
@@ -380,8 +387,8 @@ const TableHeader: TableHeaderFunction = <T extends GenericObject>(
            * name is drawn in the language it reads in, so that, once the
            * header row wraps, its long words break where that language
            * hyphenates them (TableLayout's TABLE_HEADER_LONG_WORDS), and
-           * a name without spaces never stands one character to a line
-           * (getTableHeaderUnspacedNameClassName).
+           * a name without spaces does not stand one character to a line
+           * while a column can still fold (getTableHeaderUnspacedNameClassName).
            */
           const titleLanguage: string | undefined = getDrawnLanguage({
             english: column.title,
@@ -400,7 +407,11 @@ const TableHeader: TableHeaderFunction = <T extends GenericObject>(
                   lang: titleLanguage,
                   rule: TABLE_HEADER_LONG_WORDS,
                 }).className
-              } ${getTableHeaderUnspacedNameClassName(title)}`.trim()}
+              } ${
+                areNamesKeptReadable
+                  ? getTableHeaderUnspacedNameClassName(title)
+                  : ""
+              }`.trim()}
             >
               <HyphenatedWords
                 text={title}

@@ -435,6 +435,7 @@ export const getRecordCreatorColumns: <
       hideBelowLargeScreen: true,
       foldInto: fold.nameColumn,
       foldsFirst: !fold.isDayUnderCreator,
+      foldsBeforeNamesBreak: true,
       isTitleInFoldedValue: true,
       getElement: (item: TBaseModel): ReactElement => {
         return getRecordCreatorElement({
@@ -468,6 +469,7 @@ export const getRecordCreatorColumns: <
         ? CREATED_BY_USER_COLUMN
         : fold.nameColumn,
       foldsFirst: true,
+      foldsBeforeNamesBreak: true,
       isTitleInFoldedValue: true,
       getElement: (item: TBaseModel): ReactElement => {
         const creator: RecordCreator = readRecordCreator(item);

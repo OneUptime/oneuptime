@@ -157,12 +157,15 @@ export const TABLE_HEADER_LONG_WORDS: LongWordHyphenation = {
 
 /*
  * ...and a name in Japanese or Chinese, which put no spaces between words,
- * may break after any character: over a column of dashes "レスポンスタイム"
- * (Response Time) stood eight lines tall, one character to a line. It keeps
- * at least five characters to a line, and one of six or fewer stays whole:
- * its last character would stand on a line alone. A character of these
- * scripts is as wide as two Latin letters. On one line neither class changes
- * anything: the name is wider than that.
+ * may break after any character: to make room for two more columns,
+ * "レスポンスタイム" (Response Time) stood eight lines tall over a column of
+ * dashes. While the table draws a column that folds rather than that
+ * (Column.foldsBeforeNamesBreak), a name keeps at least five characters to a
+ * line, and one of six or fewer stays whole: its last character would stand
+ * on a line alone. Not in any other table: one with nothing left to fold
+ * would scroll its rows sideways for it. A character of these scripts is as
+ * wide as two Latin letters. On one line neither class changes anything:
+ * the name is wider than that.
  */
 const TABLE_HEADER_UNSPACED_CHARACTER: RegExp =
   /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー]/u;

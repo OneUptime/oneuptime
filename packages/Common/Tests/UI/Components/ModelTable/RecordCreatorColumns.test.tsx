@@ -133,6 +133,14 @@ describe("the columns a list is given", () => {
     }
   });
 
+  test("both make room before the list's own columns look any different: they fold under the name, and before a name in the header is broken for them", () => {
+    for (const column of columnsOf()) {
+      expect(column.hideBelowLargeScreen).toBe(true);
+      expect(column.foldInto).toBeTruthy();
+      expect(column.foldsBeforeNamesBreak).toBe(true);
+    }
+  });
+
   test("a list with its own column for either keeps that one alone", () => {
     expect(
       titlesOf(

@@ -107,6 +107,14 @@ export default interface Column<T extends GenericObject> {
    */
   foldsFirst?: boolean | undefined;
   /*
+   * With hideBelowLargeScreen and foldInto: this column folds rather than
+   * have the header's names broken after any character to make room for it,
+   * as Japanese and Chinese ones may be: they have no spaces to break at
+   * (TableLayout's getTableHeaderUnspacedNameClassName). For a column
+   * someone adds to a list, whose other columns keep looking as they did.
+   */
+  foldsBeforeNamesBreak?: boolean | undefined;
+  /*
    * Folded under another column's value, this one's says its column's name
    * before it - for a value that does not say what it is by itself, as a
    * time among times does not ("Last match 2 hours ago"). Asked of each row
