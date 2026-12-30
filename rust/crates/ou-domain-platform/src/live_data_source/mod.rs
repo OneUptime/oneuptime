@@ -21,9 +21,7 @@ mod tests;
 pub use sql_engines::sanitize_sql_error;
 #[cfg(any(test, feature = "testkit"))]
 pub use sql_safety_and_net::validate_read_only_sql;
-pub use sql_safety_and_net::{
-    apply_grafana_interval_macros, apply_sql_time_macros, validate_read_only_sql_for_dialect,
-};
+pub use sql_safety_and_net::{apply_sql_time_macros, validate_read_only_sql_for_dialect};
 pub(crate) use sql_safety_and_net::{decrypt_custom_headers, resolve_and_validate_url};
 
 use self::answer::Rows;
@@ -39,6 +37,7 @@ use axum::http::request::Parts;
 use axum::http::{header, Method, Request};
 use http_body_util::BodyExt as _;
 use ou_analytics_api::caller::CallerResolver;
+use ou_analytics_api::promql_check::{apply_grafana_interval_macros, default_step_in_seconds};
 use ou_analytics_api::promql_loki::build_promql_loki_router;
 use ou_analytics_api::scope::CallerContext;
 use ou_analytics_api::{AnalyticsApiError, AnalyticsApiState};

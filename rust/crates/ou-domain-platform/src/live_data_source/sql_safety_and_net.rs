@@ -9,7 +9,6 @@ use axum::http::{header, HeaderMap, HeaderName, HeaderValue};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
-use ou_analytics_api::promql_check::{fill_grafana_interval_macros, GrafanaIntervalValues};
 use ou_database_agent::statements::{
     beyond_one_select, has_balanced_parens, strip_sql_comments_and_literals_for_dialect,
     SqlReadOnlyDialect,
@@ -289,30 +288,6 @@ pub(super) fn apply_elasticsearch_time_macros(
             ("$__rangeSeconds", range_secs.to_string()),
         ],
     )
-}
-
-/// How often Grafana takes a metric to be read, in seconds, where a data source does not say.
-const SCRAPE_INTERVAL: u64 = 15;
-
-/// Fills in Grafana's interval macros, `$__rate_interval` and the others, for the window and the
-/// step that a PromQL query runs at (`applyGrafanaIntervalMacros`).
-pub fn apply_grafana_interval_macros(
-    query: &str,
-    start_date: DateTime<Utc>,
-    end_date: DateTime<Utc>,
-    step_in_seconds: u64,
-) -> String {
-    let interval = step_in_seconds.max(SCRAPE_INTERVAL);
-    let range = (end_date - start_date).num_milliseconds().max(0);
-    let values = GrafanaIntervalValues {
-        interval_in_seconds: interval,
-        rate_interval_in_seconds: interval
-            .saturating_add(SCRAPE_INTERVAL)
-            .max(4 * SCRAPE_INTERVAL),
-        // To the nearest second.
-        range_in_seconds: (range.unsigned_abs() + 500).div_euclid(1000).max(1),
-    };
-    fill_grafana_interval_macros(query, &values)
 }
 
 pub(super) fn replace_macro_tokens(input: &str, replacements: &[(&str, String)]) -> String {
@@ -615,13 +590,6 @@ pub(super) fn encode_form_pairs(params: &[(&str, String)]) -> String {
         serializer.append_pair(k, v);
     }
     serializer.finish()
-}
-
-/// The step of a chart of about 250 points, of ten seconds to a day
-/// (`DataSourceLimitsUtil.getStepInSeconds`).
-pub(super) fn default_step_in_seconds(start: DateTime<Utc>, end: DateTime<Utc>) -> u64 {
-    let range = u64::try_from((end - start).num_seconds()).unwrap_or_default();
-    range.div_ceil(250).clamp(10, 24 * 60 * 60)
 }
 
 pub(super) fn format_unix_seconds(dt: DateTime<Utc>) -> String {
