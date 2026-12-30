@@ -1,11 +1,17 @@
 import React from "react";
 import { StyleSheet } from "react-native";
-import { render, screen, fireEvent } from "@testing-library/react-native";
+import {
+  render,
+  screen,
+  fireEvent,
+  within,
+} from "@testing-library/react-native";
 import { describe, expect, test } from "@jest/globals";
 import RosterScheduleCard, { getInitials } from "./RosterScheduleCard";
 import { ThemeProvider } from "../theme";
 import { darkColors, lightColors } from "../theme/colors";
 import { radius, spacing } from "../theme/tokens";
+import { formatShiftWindow } from "../utils/duration";
 import type { ProjectOnCallScheduleItem } from "../api/types";
 
 let mockColorScheme: "light" | "dark" = "light";
@@ -47,6 +53,65 @@ describe("Roster coverage cards", () => {
     expect(screen.getByText("You")).toBeTruthy();
     expect(screen.getByText("Handoff")).toBeTruthy();
     expect(screen.queryByText("Production")).toBeNull();
+  });
+
+  /*
+   * "Next: Priya · Today 4:00 PM" said when her turn begins and not until
+   * when, which the web's "Up next" card says too (#22204).
+   */
+  test("says from when until when the next responder is on call", async (): Promise<void> => {
+    const entry: ProjectOnCallScheduleItem = roster(true);
+    entry.item.rosterNextHandoffAt = "2026-09-11T16:00:00Z";
+
+    await render(
+      <RosterScheduleCard entry={entry} currentUserId="me" now={NOW} />,
+    );
+
+    const next: ReturnType<typeof screen.getByTestId> = screen.getByTestId(
+      "roster-next-schedule",
+    );
+    const turn: string | null = formatShiftWindow(
+      entry.item.rosterNextStartAt,
+      entry.item.rosterNextHandoffAt,
+      NOW,
+    );
+
+    expect(within(next).getByText("Next: Priya")).toBeTruthy();
+    // Both ends of it, as the app's other shift cards write them.
+    expect(turn).toMatch(/\d.* → .*\d/);
+    expect(within(next).getByText(turn!)).toBeTruthy();
+  });
+
+  test("says the half of the next turn that is known, and only the name where neither is", async (): Promise<void> => {
+    const entry: ProjectOnCallScheduleItem = roster(true);
+    const view: Awaited<ReturnType<typeof render>> = await render(
+      <RosterScheduleCard entry={entry} currentUserId="me" now={NOW} />,
+    );
+
+    // A rotation nobody takes over from: it begins, and has no end.
+    expect(
+      within(screen.getByTestId("roster-next-schedule")).getByText(
+        /^From .*\d/,
+      ),
+    ).toBeTruthy();
+
+    await view.rerender(
+      <RosterScheduleCard
+        entry={{
+          ...entry,
+          item: { ...entry.item, rosterNextStartAt: null },
+        }}
+        currentUserId="me"
+        now={NOW}
+      />,
+    );
+
+    const next: ReturnType<typeof screen.getByTestId> = screen.getByTestId(
+      "roster-next-schedule",
+    );
+
+    expect(within(next).getByText("Next: Priya")).toBeTruthy();
+    expect(within(next).queryByText(/From|Until|→/)).toBeNull();
   });
 
   test("does not count a future responder as current coverage", async (): Promise<void> => {
