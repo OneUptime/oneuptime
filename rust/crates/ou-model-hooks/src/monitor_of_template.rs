@@ -302,10 +302,16 @@ mod tests {
         json!({ "_type": "MonitorSteps", "value": { "monitorStepsInstanceArray": steps } })
     }
 
+    /// Criteria that ask for nothing, as no save takes one without its filters.
     fn criteria(criteria: &[Value]) -> Value {
         let criteria: Vec<Value> = criteria
             .iter()
-            .map(|one| json!({ "_type": "MonitorCriteriaInstance", "value": one }))
+            .map(|one| {
+                let mut one = one.clone();
+                one["filterCondition"] = json!("All");
+                one["filters"] = json!([]);
+                json!({ "_type": "MonitorCriteriaInstance", "value": one })
+            })
             .collect();
         json!({ "_type": "MonitorCriteria", "value": { "monitorCriteriaInstanceArray": criteria } })
     }
