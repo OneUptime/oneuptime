@@ -157,6 +157,7 @@ describe("the header is a size container", () => {
       track: "event-state-track",
       facts: "event-status-facts",
       notice: "event-header-notice",
+      scrollMark: "event-header-scroll-mark",
     });
   });
 });

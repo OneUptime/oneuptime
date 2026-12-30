@@ -47,22 +47,24 @@ const ICON_TAG_REGEX: RegExp = /<Icon\b[\s\S]*?\/>/g;
 const ABSOLUTE_CLASS_REGEX: RegExp = /\babsolute\b/;
 
 const INPUT_REGEX: RegExp = /<Input\b/g;
+const ANY_FIELD_REGEX: RegExp = /<(?:Input|input)\b/;
 // A box laid over what follows it, which cannot be pressed.
 const LAID_OVER_REGEX: RegExp =
   /className=(?:"|\{`|\{")([^"`]*\bpointer-events-none\b[^"`]*\babsolute\b[^"`]*)/g;
 const STANDS_ABOVE_REGEX: RegExp = /(?:^|\s)z-(?:\d|\[)/;
+const BOX_OF_ITS_OWN_REGEX: RegExp = /outerDivClassName="([^"]*)"/;
+const RELATIVE_CLASS_REGEX: RegExp = /\brelative\b/;
+const NO_PAPER_REGEX: RegExp = /\bbg-transparent\b/;
 // How far back from the <Input> its icon's box opens.
 const NEARBY: number = 700;
 
 // Its own box is not positioned, or it has no paper to paint over the icon.
 function letsTheIconThrough(input: string): boolean {
-  const box: string | undefined = /outerDivClassName="([^"]*)"/.exec(
-    input,
-  )?.[1];
+  const box: string | undefined = BOX_OF_ITS_OWN_REGEX.exec(input)?.[1];
 
   return (
-    (box !== undefined && !/\brelative\b/.test(box)) ||
-    /\bbg-transparent\b/.test(input)
+    (box !== undefined && !RELATIVE_CLASS_REGEX.test(box)) ||
+    NO_PAPER_REGEX.test(input)
   );
 }
 
@@ -80,7 +82,7 @@ function linesOfHiddenIcons(source: string): Array<number> {
       if (
         !icon ||
         // It belongs to a field in between.
-        /<(?:Input|input)\b/.test(before.slice(icon.index)) ||
+        ANY_FIELD_REGEX.test(before.slice(icon.index)) ||
         STANDS_ABOVE_REGEX.test(icon[1]!) ||
         letsTheIconThrough(input)
       ) {

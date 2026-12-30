@@ -132,10 +132,11 @@ describe("the classes that start from there", () => {
   });
 
   test("a panel's place and its height, and the place a button goes to, follow what covers the top", () => {
+    const placeOrHeight: RegExp = /:(top|max-h)-/;
     const utilities: Array<string> = [
       ...PANEL_BESIDE_PAGE_FROM_LG_CLASS_NAME.split(" ").filter(
         (utility: string): boolean => {
-          return /:(top|max-h)-/.test(utility);
+          return placeOrHeight.test(utility);
         },
       ),
       LANDS_UNDER_SLIM_BAR_CLASS_NAME,

@@ -357,11 +357,7 @@ describe("Code layout constants fill the full page width", () => {
    * a long conversation (#22181).
    */
   test("the column of Details is as tall as the conversation, so Details stays in sight beside all of it", () => {
-    expect(
-      CODE_TASK_PAGE_CLASS_NAME.split(/\s+/).filter((token: string) => {
-        return /(^|:)items-/.test(token);
-      }),
-    ).toEqual([]);
+    expect(CODE_TASK_PAGE_CLASS_NAME).not.toMatch(/(^|[\s:])items-/);
     expect(CODE_TASK_DETAILS_CLASS_NAME).not.toMatch(/(^|[\s:])self-/);
   });
 
