@@ -464,12 +464,18 @@ describe("a session replay's details", () => {
   });
 });
 
-describe("a trace's time axis", () => {
-  test.each<[Language, string]>([
-    ["en", "0.2 s"],
-    ["de", "0,2 s"],
-    ["fa", "۰٫۲ s"],
-  ])("in %s", async (language: Language, tick: string) => {
+/*
+ * The label of a bar holds a time and its share of the trace. The time axis
+ * reads left to right in every language, and there a Persian share was
+ * drawn between the time's figure and its unit: the label takes the
+ * direction of its own words.
+ */
+describe("a trace's time axis, and the label of a bar", () => {
+  test.each<[Language, string, string]>([
+    ["en", "0.2 s", "1 s(100%)"],
+    ["de", "0,2 s", "1 Sek.(100 %)"],
+    ["fa", "۰٫۲ s", "۱ ثانیه(۱۰۰٪)"],
+  ])("in %s", async (language: Language, tick: string, label: string) => {
     const tree: SpanTree = buildSpanTree([
       {
         spanId: "root",
@@ -512,5 +518,12 @@ describe("a trace's time axis", () => {
           return read(element);
         }),
     ).toContain(tick);
+
+    const bar: HTMLElement | null = screen.getByTestId(
+      "trace-waterfall-bar-percent",
+    ).parentElement;
+
+    expect(read(bar)).toBe(label);
+    expect(bar).toHaveAttribute("dir", "auto");
   });
 });
