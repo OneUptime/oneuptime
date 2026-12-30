@@ -30,6 +30,10 @@ import {
  *     its rows as short on a wide screen as on a laptop - while viewing,
  *     editing, in full screen and on the public page.
  *
+ * And what a smaller window did to it (issue #22194): a value widget one
+ * column wide cut its number off, and the toolbar of a dashboard being
+ * edited took four lines.
+ *
  * Screenshots are saved for review under
  * output/playwright/dashboard-widget-sizes-ui.
  */
@@ -664,6 +668,50 @@ test.describe("every kind of widget at the smallest it can be made", () => {
     await shoot(page, testInfo, "smallest-not-set-up");
   });
 
+  /*
+   * A widget that follows a variable of the dashboard says so when it was
+   * removed, to everyone. What to do about it is a line of its own, on the
+   * board being edited only: the SLO widget told a visitor of a public
+   * dashboard to edit it (issue #22194).
+   */
+  test("whose variable was removed, each says so whole, and sends only who edits to its settings", async ({
+    page,
+  }: {
+    page: Page;
+  }, testInfo: TestInfo): Promise<void> => {
+    const removed: string = "This widget's variable was removed.";
+    const pickOne: string = "Click to select an SLO";
+
+    for (const [name, path, language, isEdited] of [
+      ["viewed", APP_PATH, "en", false],
+      ["public", PUBLIC_PATH, "en", false],
+      ["edited", APP_PATH, "en", true],
+      ["edited-de", APP_PATH, "de", true],
+    ] as Array<[string, string, string, boolean]>) {
+      await open(page, path, `board=minimum&data=removed&lang=${language}`);
+
+      if (isEdited) {
+        await edit(page, wordIn(language, "Edit"));
+      }
+
+      for (const key of ["slo", "sloList", "monitorList", "monitorHoneycomb"]) {
+        await expect(widget(page, key), `${name}: ${key}`).toContainText(
+          wordIn(language, removed),
+        );
+      }
+
+      await expect(
+        page.getByText(wordIn(language, pickOne), { exact: true }),
+        `${name}: what to do about it`,
+      ).toHaveCount(isEdited ? 1 : 0);
+      await expectNothingCutOff(
+        page,
+        `of the smallest widgets whose variable was removed, ${name}`,
+      );
+      await shoot(page, testInfo, `smallest-variable-removed-${name}`);
+    }
+  });
+
   test("in German and in Persian, and in the dark theme", async ({
     page,
   }: {
@@ -690,6 +738,82 @@ test.describe("every kind of widget at the smallest it can be made", () => {
       await expectNothingCutOff(page, `on the public dashboard, ${theme}`);
       await shoot(page, testInfo, `smallest-public-${theme}`);
     }
+  });
+});
+
+/*
+ * One column is the narrowest a value widget can be, and 38 pixels in a
+ * 1024px window beside the side menu. Less its padding that was no room for
+ * a number: "54.9" was drawn "5..." (issue #22194). A number that is still
+ * too long is written with fewer figures, and is whole under the pointer.
+ */
+test.describe("the number of a value widget one column wide", () => {
+  const FIGURES: Array<{ figure: number; whole: string }> = [
+    { figure: 54.9, whole: "54.9" },
+    { figure: 12345.6, whole: "12.35K" },
+    { figure: -123456, whole: "-123.46K" },
+  ];
+
+  const numberOf: (page: Page) => Locator = (page: Page): Locator => {
+    return widget(page, "value").getByTestId("value-widget-number");
+  };
+
+  const expectWholeInEveryWindow: (
+    page: Page,
+    what: { whole: string; mode: string },
+  ) => Promise<void> = async (
+    page: Page,
+    what: { whole: string; mode: string },
+  ): Promise<void> => {
+    const number: Locator = numberOf(page);
+
+    // The widget reads its data once it has been on screen.
+    await widget(page, "value").scrollIntoViewIfNeeded();
+    await expect(number).toHaveAttribute("title", what.whole, {
+      timeout: 60000,
+    });
+
+    // From the widest down: a number still at its size for a wider tile is cut.
+    for (const width of [1280, 1150, 1080, 1024]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect
+        .poll(
+          async (): Promise<{ isCut: boolean; isRead: boolean }> => {
+            return number.evaluate(
+              (element: Element): { isCut: boolean; isRead: boolean } => {
+                return {
+                  // Past its line, it would end in an ellipsis.
+                  isCut: element.scrollWidth > element.clientWidth,
+                  // The small print's floor (Docs/ux/README.md) is 11px; a number may be 10.
+                  isRead: parseFloat(getComputedStyle(element).fontSize) >= 10,
+                };
+              },
+            );
+          },
+          { message: `${what.whole} at ${width}px, ${what.mode}` },
+        )
+        .toEqual({ isCut: false, isRead: true });
+    }
+  };
+
+  test("is whole in every window from 1024px, while viewing and while editing", async ({
+    page,
+  }: {
+    page: Page;
+  }, testInfo: TestInfo): Promise<void> => {
+    atDesktopOnly();
+
+    for (const { figure, whole } of FIGURES) {
+      await page.goto(`${APP_PATH}?board=minimum&figure=${figure}`);
+      await expectWholeInEveryWindow(page, { whole, mode: "viewed" });
+      await page.getByRole("button", { name: "Edit", exact: true }).click();
+      await expect(
+        widget(page, "value").getByTestId("dashboard-widget-drag-bar"),
+      ).toBeVisible();
+      await expectWholeInEveryWindow(page, { whole, mode: "edited" });
+    }
+
+    await shoot(page, testInfo, "value-one-column-1024");
   });
 });
 
@@ -931,5 +1055,188 @@ test.describe("Row height", () => {
       await expect(rowHeightChoice(page, "Compact")).toBeVisible();
       await shoot(page, testInfo, `rows-picker-${name}`);
     }
+  });
+});
+
+/*
+ * Twice as much is in the toolbar while a dashboard is edited. At 1280px it
+ * took four lines, Full Screen alone on the last, and pushed the board down
+ * with each (issue #22194).
+ */
+test.describe("the toolbar while a dashboard is edited", () => {
+  /*
+   * Its lines from the top, each the names of what is on it: the name of the
+   * dashboard and every button, by the middle of its box.
+   */
+  const linesOf: (page: Page) => Promise<Array<Array<string>>> = async (
+    page: Page,
+  ): Promise<Array<Array<string>>> => {
+    return page
+      .getByTestId("dashboard-toolbar-row")
+      .evaluate((row: Element): Array<Array<string>> => {
+        const lines: Array<{ middle: number; names: Array<string> }> = [];
+
+        for (const element of Array.from(row.querySelectorAll("h2, button"))) {
+          const rect: DOMRect = element.getBoundingClientRect();
+          const middle: number = rect.top + rect.height / 2;
+          const name: string =
+            element.tagName === "H2"
+              ? "name"
+              : element.getAttribute("aria-label") ||
+                element.getAttribute("title") ||
+                (element.textContent || "").trim();
+          const line: { middle: number; names: Array<string> } | undefined =
+            lines.find((other: { middle: number }): boolean => {
+              // The name has the chip under it in a narrow window.
+              return Math.abs(other.middle - middle) < 16;
+            });
+
+          if (line) {
+            line.names.push(name);
+          } else {
+            lines.push({ middle, names: [name] });
+          }
+        }
+
+        return lines
+          .sort((a: { middle: number }, b: { middle: number }): number => {
+            return a.middle - b.middle;
+          })
+          .map((line: { names: Array<string> }): Array<string> => {
+            return line.names;
+          });
+      });
+  };
+
+  const SAVE: RegExp = /^Save Changes/;
+
+  const hasSave: (line: Array<string>) => boolean = (
+    line: Array<string>,
+  ): boolean => {
+    return line.some((name: string): boolean => {
+      return SAVE.test(name);
+    });
+  };
+
+  test("is two lines at most, with a variable too, and one where all of it fits", async ({
+    page,
+  }: {
+    page: Page;
+  }, testInfo: TestInfo): Promise<void> => {
+    atDesktopOnly();
+
+    for (const { variables, width, lines } of [
+      { variables: 0, width: 1024, lines: 2 },
+      { variables: 0, width: 1280, lines: 2 },
+      { variables: 0, width: 1440, lines: 2 },
+      { variables: 0, width: 1920, lines: 1 },
+      { variables: 1, width: 1280, lines: 2 },
+      { variables: 1, width: 1440, lines: 2 },
+      { variables: 1, width: 1920, lines: 1 },
+      { variables: 3, width: 1920, lines: 2 },
+    ]) {
+      const what: string = `${variables} variables at ${width}px`;
+
+      await page.setViewportSize({ width, height: 900 });
+      await open(page, APP_PATH, `board=rows&variables=${variables}`);
+      await edit(page);
+
+      const drawn: Array<Array<string>> = await linesOf(page);
+
+      expect(drawn, what).toHaveLength(lines);
+
+      // The first: whose dashboard it is, and the way out of editing it.
+      expect(drawn[0], what).toContain("name");
+      expect(drawn[0], what).toContain("Cancel");
+      expect(drawn[0], what).toContain("Full Screen");
+      expect(hasSave(drawn[0]!), what).toBe(true);
+
+      // The last: what builds it, all together.
+      expect(drawn[lines - 1], what).toEqual(
+        expect.arrayContaining(["Add Widget", "Variables", "Version History"]),
+      );
+      await shoot(
+        page,
+        testInfo,
+        `toolbar-editing-${width}-variables-${variables}`,
+      );
+    }
+  });
+
+  test("on a phone each of its words is on one line, and Cancel and Save Changes come last", async ({
+    page,
+  }: {
+    page: Page;
+  }, testInfo: TestInfo): Promise<void> => {
+    test.skip(test.info().project.name === "chromium", "the phone's own flow");
+
+    await open(page, APP_PATH, "board=rows&variables=1");
+    await edit(page);
+
+    const lines: Array<Array<string>> = await linesOf(page);
+
+    expect(lines[0]).toEqual(["name", "Full Screen"]);
+    expect(lines[lines.length - 1]).toContain("Cancel");
+    expect(hasSave(lines[lines.length - 1]!)).toBe(true);
+    expect(lines[lines.length - 2]).toEqual([
+      "Add Widget",
+      "Variables",
+      "Version History",
+    ]);
+
+    for (const words of ["Add Widget", "Variables", "History"]) {
+      const height: number = await page
+        .getByTestId("dashboard-toolbar-controls")
+        .getByText(words, { exact: true })
+        .evaluate((element: Element): number => {
+          return element.getBoundingClientRect().height;
+        });
+
+      // text-xs is a 16px line.
+      expect(height, words).toBeLessThan(20);
+    }
+
+    await shoot(page, testInfo, "toolbar-editing");
+  });
+
+  test("a double click on Edit leaves the dashboard being edited", async ({
+    page,
+  }: {
+    page: Page;
+  }): Promise<void> => {
+    atDesktopOnly();
+    await open(page, APP_PATH, "board=rows");
+
+    const editButton: Locator = page.getByRole("button", {
+      name: "Edit",
+      exact: true,
+    });
+    const place: { x: number; y: number; width: number; height: number } =
+      (await editButton.boundingBox())!;
+
+    await editButton.dblclick();
+
+    // Save Changes is where Edit was, and got the second click.
+    expect(
+      await page.evaluate(
+        ({ x, y }: { x: number; y: number }): string => {
+          return (
+            document
+              .elementFromPoint(x, y)
+              ?.closest("button")
+              ?.textContent?.trim() || ""
+          );
+        },
+        { x: place.x + place.width / 2, y: place.y + place.height / 2 },
+      ),
+    ).toContain("Save Changes");
+    expect((await record(page)).saves).toEqual([]);
+    await expect(
+      page.getByTestId("dashboard-widget-drag-bar").first(),
+    ).toBeVisible();
+
+    // A click of its own saves.
+    await save(page);
+    expect((await record(page)).saves).toHaveLength(1);
   });
 });
