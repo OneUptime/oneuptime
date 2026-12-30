@@ -17,7 +17,12 @@ import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterv
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import ProjectUtil from "Common/UI/Utils/Project";
+import { isMeasuredInServiceHours } from "Common/Utils/ServiceHours";
 import { isRollingWindowNotYetFull } from "Common/Utils/Slo/SloHealth";
+import {
+  isSloWaitingForServiceHours,
+  SLO_MONITOR_FIRST_CHECK_SELECT,
+} from "Common/Utils/Slo/SloMonitorsFirstCheck";
 import { SLO_EVALUATION_SWITCH_COLUMN } from "./SloEvaluationSwitchCopy";
 import {
   MutableRefObject,
@@ -70,8 +75,10 @@ export const SLO_OVERVIEW_SELECT: Select<ServiceLevelObjective> = {
   // The deploy gate, for the policy card's "Deployments frozen since" badge.
   deploymentsAllowed: true,
   deploymentsFrozenAt: true,
+  // With whether something has checked them yet, for what a Waiting SLO waits for.
   monitors: {
     _id: true,
+    ...SLO_MONITOR_FIRST_CHECK_SELECT,
   },
   downtimeMonitorStatuses: {
     _id: true,
@@ -94,6 +101,10 @@ export const SLO_OVERVIEW_SELECT: Select<ServiceLevelObjective> = {
   errorBudgetRemainingEvents: true,
   firstAccumulatedBucketStartAt: true,
   lastAccumulatedBucketEndAt: true,
+  // The hours its numbers are measured over (#1599).
+  serviceHours: true,
+  serviceHoursTimezone: true,
+  serviceHoursHolidayCalendarId: true,
 };
 
 /*
@@ -125,12 +136,14 @@ export const getSloNoticeFingerprint: GetSloNoticeFingerprintFunction = (
     monitors.length,
     ((slo.services as Array<Service> | undefined) || []).length,
     slo.latencyThresholdInMilliseconds ?? null,
+    isSloWaitingForServiceHours(slo),
     isRollingWindowNotYetFull({
       windowType: slo.windowType,
       windowDays: slo.windowDays,
       targetPercentage: slo.targetPercentage,
       errorBudgetTotalSeconds: slo.errorBudgetTotalSeconds,
       multiMonitorMode: slo.multiMonitorMode,
+      hasServiceHours: isMeasuredInServiceHours(slo),
     }),
   ]);
 };

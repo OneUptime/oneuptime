@@ -15,6 +15,7 @@ use ou_domain_platform::state::{
     PlatformStore,
 };
 use ou_domain_platform::testing::ensure_project;
+use ou_model_hooks::service_hours::testing::{stored, OFFICE};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -180,6 +181,33 @@ fn nothing_counted() -> Vec<Value> {
     vec![json!([0.0, 0.0, "NoData"]); 4]
 }
 
+/// A step's start, its good and its total count (one of them may be missing), and the version of
+/// both.
+type Step<'a> = (&'a str, Option<u32>, Option<u32>, u32);
+
+/// Keeps the counts of an SLO's `steps`, as its evaluation does.
+async fn keep_counts(
+    clickhouse: &ClickHouseClient,
+    (project, slo): (Uuid, Uuid),
+    steps: &[Step<'_>],
+) -> TestResult {
+    for &(start, good, total, version) in steps {
+        for (series, count) in [("good.count", good), ("total.count", total)] {
+            let Some(count) = count else { continue };
+            clickhouse
+                .execute(&format!(
+                    "INSERT INTO SloHistoryLocal \
+                     (projectId, sloId, metricName, bucketStart, value, version, _id, createdAt) \
+                     VALUES ('{project}', '{slo}', '{series}', '{start}', {count}, {version}, \
+                     '{}', now())",
+                    Uuid::new_v4()
+                ))
+                .await?;
+        }
+    }
+    Ok(())
+}
+
 /// The SLO was changed in February. The steps counted before, for what it measured then, are
 /// still kept, and so are steps the evaluation has not finished: neither is in the report.
 #[tokio::test]
@@ -195,8 +223,6 @@ async fn a_report_holds_only_what_was_counted_for_what_the_slo_measures_now() ->
     desk.counted(slo, since_the_change, &counted_for).await?;
 
     let project = desk.project;
-    // Each step's start, its good and its total count (one of them may be missing), and the
-    // version of both.
     let steps = [
         // Counted for what the SLO measured before, February's in the month of the change.
         ("2046-01-20 10:00:00", Some(10), Some(100), 1),
@@ -209,20 +235,7 @@ async fn a_report_holds_only_what_was_counted_for_what_the_slo_measures_now() ->
         ("2046-02-21 10:00:00", None, Some(1_000), 1),
         ("2046-03-15 11:50:00", Some(0), Some(70), 1),
     ];
-    for (start, good, total, version) in steps {
-        for (series, count) in [("good.count", good), ("total.count", total)] {
-            let Some(count) = count else { continue };
-            clickhouse
-                .execute(&format!(
-                    "INSERT INTO SloHistoryLocal \
-                     (projectId, sloId, metricName, bucketStart, value, version, _id, createdAt) \
-                     VALUES ('{project}', '{slo}', '{series}', '{start}', {count}, {version}, \
-                     '{}', now())",
-                    Uuid::new_v4()
-                ))
-                .await?;
-        }
-    }
+    keep_counts(&clickhouse, (project, slo), &steps).await?;
 
     let report = desk.report(slo).await?;
     assert_eq!(
@@ -242,6 +255,61 @@ async fn a_report_holds_only_what_was_counted_for_what_the_slo_measures_now() ->
     // Changed again, it has no months until its requests are counted again.
     desk.add_service(slo).await?;
     assert_eq!(figures(&desk.report(slo).await?), nothing_counted());
+    Ok(())
+}
+
+/// A request while the office is closed counts for nothing (#1599). It is counted all the same, so
+/// that the hours may change without counting anything again.
+#[tokio::test]
+async fn a_report_over_service_hours_holds_the_requests_made_in_them() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch, clickhouse) = ou_testkit::or_skip!(fresh_clickhouse_tables(&["SloHistory"]).await?);
+    let desk = Desk::open(pool, clickhouse.clone()).await?;
+    let slo = desk.slo("Request Success").await?;
+    let service = desk.add_service(slo).await?.to_string();
+    let counted_for =
+        event_accumulation_fingerprint("Request Success", &[service], None, None, None);
+    let this_year = ("2046-01-01T00:00:00Z", "2046-03-15T12:00:00Z");
+    desk.counted(slo, this_year, &counted_for).await?;
+    let steps = [
+        // A Tuesday at night and at ten, and a Saturday.
+        ("2046-02-20 03:00:00", Some(0), Some(1_000), 1),
+        ("2046-02-20 10:00:00", Some(90), Some(100), 1),
+        ("2046-02-24 10:00:00", Some(0), Some(1_000), 1),
+        // A Thursday: the last step before nine and the first after it, and those around five.
+        ("2046-03-01 08:55:00", Some(0), Some(500), 1),
+        ("2046-03-01 09:00:00", Some(199), Some(200), 1),
+        ("2046-03-01 16:55:00", Some(100), Some(100), 1),
+        ("2046-03-01 17:00:00", Some(0), Some(500), 1),
+    ];
+    keep_counts(&clickhouse, (desk.project, slo), &steps).await?;
+
+    let around_the_clock = figures(&desk.report(slo).await?);
+    assert_eq!(
+        around_the_clock[..3],
+        [
+            json!([0.0, 0.0, "NoData"]),
+            json!([2_100.0, 2_010.0, "Missed"]),
+            json!([1_300.0, 1_001.0, "BelowTarget"]),
+        ]
+    );
+    let hours = stored("UTC", &OFFICE)?;
+    let measure_in = r#"UPDATE "ServiceLevelObjective"
+                        SET "serviceHours" = $2, "serviceHoursTimezone" = 'UTC' WHERE "_id" = $1"#;
+    let measured = sqlx::query(measure_in).bind(slo).bind(&hours);
+    measured.execute(&desk.pool).await?;
+    let report = desk.report(slo).await?;
+    assert_eq!(
+        figures(&report),
+        [
+            json!([0.0, 0.0, "NoData"]),
+            json!([100.0, 10.0, "Missed"]),
+            json!([300.0, 1.0, "OnTrack"]),
+            json!([400.0, 11.0, "BelowTarget"]),
+        ],
+        "{report}"
+    );
+    assert_eq!(report["serviceHours"], hours);
     Ok(())
 }
 

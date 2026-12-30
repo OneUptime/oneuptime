@@ -3,6 +3,10 @@ import OnCallDutyPolicy from "Common/Models/DatabaseModels/OnCallDutyPolicy";
 import Service from "Common/Models/DatabaseModels/Service";
 import ServiceLevelObjective from "Common/Models/DatabaseModels/ServiceLevelObjective";
 import getLabelsFormField from "../../Utils/Form/LabelsFormField";
+import {
+  getServiceHoursFormFields,
+  hasServiceHours,
+} from "../../Components/ServiceHours/ServiceHoursFormFields";
 import SliType from "Common/Types/ServiceLevelObjective/SliType";
 import SloWindowType from "Common/Types/ServiceLevelObjective/SloWindowType";
 import {
@@ -332,7 +336,7 @@ export type IsSloAdvancedAtDefaultsFunction = (
 /*
  * Whether everything folded under Advanced is what a new SLO starts with:
  * no description, no labels, the at-risk threshold, window type and window
- * length at their column defaults, and no timezone.
+ * length at their column defaults, no timezone, and no service hours.
  */
 export const isSloAdvancedAtDefaults: IsSloAdvancedAtDefaultsFunction = (
   values: FormValues<ServiceLevelObjective>,
@@ -346,6 +350,7 @@ export const isSloAdvancedAtDefaults: IsSloAdvancedAtDefaultsFunction = (
     isLeftEmpty(formValues["description"]) &&
     isLeftEmpty(formValues["labels"]) &&
     isLeftEmpty(formValues["timezone"]) &&
+    !hasServiceHours(formValues) &&
     isLeftAt(formValues["windowType"], SloWindowType.Rolling) &&
     isLeftAt(formValues["windowDays"], DEFAULT_ROLLING_WINDOW_DAYS) &&
     isLeftAt(
@@ -999,6 +1004,11 @@ export const getSloFormFields: GetSloFormFieldsFunction = (): Array<
         return item.windowType === SloWindowType.CalendarMonth;
       },
     },
+    // Which hours of the window count: around the clock, or service hours (#1599).
+    ...getServiceHoursFormFields<ServiceLevelObjective>({
+      collapsibleSection: advancedSection,
+      stepId: "objective",
+    }),
     // Last in the section, as on every form (LabelsFormFieldGuard).
     getLabelsFormField<ServiceLevelObjective>({
       collapsibleSection: advancedSection,

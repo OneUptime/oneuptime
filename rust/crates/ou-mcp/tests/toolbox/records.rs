@@ -280,7 +280,20 @@ async fn slos_are_read_with_their_rules_and_their_policy() -> TestResult {
         PROJECT_A,
         json!({
             "name": "Retired", "sliType": "Monitor Uptime", "targetPercentage": 99,
-            "isArchived": true, "sloStatus": "Healthy",
+            "isArchived": true, "sloStatus": "Healthy", "windowType": "Calendar Month",
+            // Nine to five.
+            "serviceHours": {
+                "_type": "RestrictionTimes",
+                "value": {
+                    "restrictionType": "Daily",
+                    "dayRestrictionTimes": {
+                        "startTime": { "_type": "DateTime", "value": "2026-01-05T14:00:00.000Z" },
+                        "endTime": { "_type": "DateTime", "value": "2026-01-05T22:00:00.000Z" },
+                    },
+                    "weeklyRestrictionTimes": [],
+                },
+            },
+            "serviceHoursTimezone": "America/Detroit",
         }),
     )
     .await?;
@@ -334,6 +347,14 @@ async fn slos_are_read_with_their_rules_and_their_policy() -> TestResult {
     assert_eq!(
         field(&lines(&every), "name"),
         ["Checkout answers", "Retired"]
+    );
+    // What its numbers are measured over, which a reader cannot see from them.
+    assert_eq!(
+        field(&lines(&every), "window"),
+        [
+            "Rolling 30d",
+            "Calendar Month during service hours (America/Detroit)"
+        ]
     );
     let at_risk = mcp
         .read(member, "query_slos", json!({ "sloStatus": "at risk" }))

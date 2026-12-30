@@ -1,3 +1,4 @@
+import ServiceHoursNote from "Common/UI/Components/ServiceHours/ServiceHoursNote";
 import { getValueOrQuietDash } from "Common/UI/Components/Table/TableEmptyValue";
 import React, {
   FunctionComponent,
@@ -85,6 +86,9 @@ export const SLO_LIST_WIDGET_SELECT: Select<ServiceLevelObjective> = {
   // A request SLO's budget line is in requests (#8441).
   sliType: true,
   errorBudgetRemainingEvents: true,
+  // The hours its numbers are measured over (#1599).
+  serviceHours: true,
+  serviceHoursTimezone: true,
 };
 
 const COLUMNS: Array<ResourceListColumn> = [
@@ -422,6 +426,11 @@ const DashboardSloListComponentElement: FunctionComponent<ComponentProps> = (
             ) : (
               <span title={name}>{name}</span>
             )}
+            <ServiceHoursNote
+              record={slo}
+              isBrief={true}
+              className="truncate"
+            />
           </ResourceListNameCell>
           <td className="px-3 py-2">
             <span className="inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap">

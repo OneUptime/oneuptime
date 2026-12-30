@@ -342,6 +342,8 @@ restrictionTimes.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:0
 workingHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the rule's time zone, but its startDay is Monday. A window of working hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
 ```
 
+SLO 和狀態頁面的 `serviceHours` 儲存的是同樣的時段，並且必須在 `serviceHoursTimezone` 中與其指定的日子相符。`null` 表示全天候衡量，而從不開始的時間會被拒絕。
+
 ### 專案的購買管道
 
 專案的經銷商、經銷商方案和經銷商授權（`resellerId`、`resellerPlanId`、`resellerLicenseId`，以及關聯 `reseller` 和 `resellerPlan`）只由 OneUptime 設定：在用經銷商的優惠碼建立專案時，以及經銷商變更方案時。傳送其中任何一個的專案建立或變更，無論由誰傳送，都會被拒絕，並傳回一個指明欄位的 `400`：

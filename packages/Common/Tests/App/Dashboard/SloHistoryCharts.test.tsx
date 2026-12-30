@@ -167,6 +167,7 @@ import AggregationType from "../../../Types/BaseDatabase/AggregationType";
 import InBetween from "../../../Types/BaseDatabase/InBetween";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import ObjectID from "../../../Types/ObjectID";
+import WorkingHours from "../../../Types/OnCallDutyPolicy/WorkingHours";
 import { DEFAULT_AT_RISK_THRESHOLD_PERCENTAGE } from "../../../Utils/Slo/SloHealth";
 import { POLICY_TIER_LINE_COLOR } from "../../../../App/FeatureSet/Dashboard/src/Components/Slo/SloPolicyTier";
 
@@ -387,6 +388,9 @@ describe("SloHistoryCharts", () => {
     expect(itemArgs.select).toEqual({
       targetPercentage: true,
       atRiskThresholdPercentage: true,
+      serviceHours: true,
+      serviceHoursTimezone: true,
+      serviceHoursHolidayCalendarId: true,
     });
 
     const listArgs: {
@@ -399,6 +403,27 @@ describe("SloHistoryCharts", () => {
       SLO_ID_STRING,
     );
     expect(listArgs.query.isEnabled).toBe(true);
+  });
+
+  // Its lines stand still while the service is closed (#1599).
+  test("says the hours the lines are measured over, once, and nothing around the clock", async () => {
+    await renderCharts();
+
+    expect(screen.queryByTestId("service-hours-note")).toBeNull();
+
+    cleanup();
+    getItemMock.mockResolvedValue(
+      Object.assign(makeSlo({ targetPercentage: 99.9 }), {
+        serviceHours: WorkingHours.getDefaultHours({ timezone: "UTC" }),
+        serviceHoursTimezone: "UTC",
+      }),
+    );
+
+    await renderCharts();
+
+    expect(screen.getByTestId("service-hours-note").textContent).toMatch(
+      /^Measured during service hours: Mon\u2060–\u2060Fri /,
+    );
   });
 
   test("draws the target over the SLI, both budget boundaries, and every enabled rule's threshold", async () => {

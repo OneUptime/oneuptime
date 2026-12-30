@@ -11,6 +11,7 @@ use ou_domain_platform::state::{
     PlatformStore,
 };
 use ou_domain_platform::testing::TwinStore;
+use ou_model_hooks::service_hours::testing::{stored, Window, OFFICE};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -32,6 +33,11 @@ struct Page {
 impl Page {
     /// A page that counts Offline as downtime.
     async fn new(pool: &PgPool) -> TestResult<Self> {
+        Self::at(pool, Utc::now().trunc_subsecs(0)).await
+    }
+
+    /// [`Self::new`], read at `now`.
+    async fn at(pool: &PgPool, now: DateTime<Utc>) -> TestResult<Self> {
         let config = PlatformConfig::default();
         let store = TwinStore::over(pool.clone(), &config);
         let state = Arc::new(PlatformDomainState::with_components(
@@ -40,7 +46,6 @@ impl Page {
             Arc::new(InMemoryDataSourceExecutor::default()),
             Arc::new(InMemoryOAuthProvider),
         ));
-        let now = Utc::now().trunc_subsecs(0);
         state.config.set_now(Some(now));
         let page = Self {
             store,
@@ -502,5 +507,334 @@ async fn ids_and_dates_are_as_documented() -> TestResult {
             "{refused}"
         );
     }
+    Ok(())
+}
+
+/// A moment of March 2046, "14 09:00".
+fn march(time: &str) -> TestResult<DateTime<Utc>> {
+    Ok(format!("2046-03-{}:00Z", time.replace(' ', "T")).parse()?)
+}
+
+/// A page of a shop's two monitors, read on Monday the 19th at eight in the morning, whose uptime
+/// is told to two decimals. Everything is up from the first of the month, but for these times.
+struct ShopPage {
+    page: Page,
+    pool: PgPool,
+    shop: String,
+}
+
+impl ShopPage {
+    /// The shop's own monitor: down on Monday from closing time to Tuesday's opening time, on
+    /// Wednesday from nine to one, and all Saturday.
+    const SHOP: [(&'static str, &'static str); 3] = [
+        ("12 17:00", "13 09:00"),
+        ("14 09:00", "14 13:00"),
+        ("17 00:00", "18 00:00"),
+    ];
+    /// The one of its stock: down on Thursday, for an hour before closing time and one after it.
+    const STOCK: [(&'static str, &'static str); 1] = [("15 16:00", "15 18:00")];
+
+    async fn new(pool: PgPool) -> TestResult<Self> {
+        let page = Page::at(&pool, march("19 08:00")?).await?;
+        let shop = Self::monitor(&page, &Self::SHOP).await?;
+        let stock = Self::monitor(&page, &Self::STOCK).await?;
+        let both = page.seed("MonitorGroup", json!({ "name": "Both" })).await?;
+        for monitor in [&shop, &stock] {
+            let member = json!({ "monitorGroupId": both, "monitorId": monitor });
+            page.seed("MonitorGroupResource", member).await?;
+        }
+        for (name, what) in [
+            ("Shop", json!({ "monitorId": shop })),
+            ("Stock", json!({ "monitorId": stock })),
+            ("Both", json!({ "monitorGroupId": both })),
+        ] {
+            let mut what = what;
+            what["uptimePercentPrecision"] = json!("99.99% (Two Decimal)");
+            what["showStatusHistoryChart"] = json!(true);
+            page.resource(name, None, what).await?;
+        }
+        Ok(Self { page, pool, shop })
+    }
+
+    async fn monitor(page: &Page, outages: &[(&str, &str)]) -> TestResult<String> {
+        let days_ago = |time: &str| -> TestResult<f64> {
+            Ok((page.now - march(time)?).num_seconds() as f64 / DAY)
+        };
+        let (up, down) = (page.operational.as_str(), page.offline.as_str());
+        let mut history = vec![(Some(up), days_ago("01 00:00")?)];
+        for (from, to) in outages {
+            history.push((Some(down), days_ago(from)?));
+            history.push((Some(up), days_ago(to)?));
+        }
+        page.monitor(up, &history, json!({})).await
+    }
+
+    /// Has the page measured in `windows`, on UTC's clock, but for the holidays of `calendar`.
+    async fn measured_in(&self, windows: &[Window<'_>], calendar: Option<&str>) -> TestResult {
+        self.measured_on("UTC", windows, calendar).await
+    }
+
+    /// [`Self::measured_in`], on the clock of `timezone`.
+    async fn measured_on(
+        &self,
+        timezone: &str,
+        windows: &[Window<'_>],
+        calendar: Option<&str>,
+    ) -> TestResult {
+        sqlx::query(
+            r#"UPDATE "StatusPage" SET "serviceHours" = $2, "serviceHoursTimezone" = $3,
+                   "serviceHoursHolidayCalendarId" = $4::uuid WHERE "_id" = $1::uuid"#,
+        )
+        .bind(&self.page.page)
+        .bind(stored(timezone, windows)?)
+        .bind(timezone)
+        .bind(calendar)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// A calendar with a holiday on Wednesday the 14th.
+    async fn wednesday_off(&self) -> TestResult<String> {
+        let calendar = json!({ "name": "Closed days" });
+        let calendar = self.page.seed("HolidayCalendar", calendar).await?;
+        let holiday = json!({
+            "holidayCalendarId": calendar, "name": "Stocktaking",
+            "startsOn": "2046-03-14", "endsOn": "2046-03-14",
+        });
+        self.page.seed("Holiday", holiday).await?;
+        Ok(calendar)
+    }
+
+    /// The uptime of the shop, of its stock and of both from `start` to `end`, and the answer.
+    async fn uptime(&self, start: &str, end: &str) -> TestResult<([Value; 3], Value)> {
+        let range = json!({ "startDate": iso(march(start)?), "endDate": iso(march(end)?) });
+        let answer = self.page.uptime(&range).await?;
+        let resources = &answer["statusPageResourceUptimes"];
+        let mut percents = [Value::Null, Value::Null, Value::Null];
+        for (percent, name) in percents.iter_mut().zip(["Shop", "Stock", "Both"]) {
+            let resource = named(resources, "statusPageResourceName", name)?;
+            assert_eq!(resource["isMonitored"], json!(true), "{resource}");
+            assert_eq!(resource["currentStatus"]["name"], json!("Operational"));
+            *percent = resource["uptimePercent"].clone();
+        }
+        Ok((percents, answer))
+    }
+
+    /// What a reader's browser draws: the page's own settings, and the days of the shop.
+    async fn overview(&self) -> TestResult<(Value, Vec<Value>)> {
+        let mut answer = self.overview_in("UTC").await?;
+        let days = self.days_of_the_shop(&answer)?;
+        Ok((answer["statusPage"].take(), days))
+    }
+
+    /// The overview, for a reader in `timezone`.
+    async fn overview_in(&self, timezone: &str) -> TestResult<Value> {
+        let uri = format!("/api/status-page/overview/{}", self.page.page);
+        let reader = json!({ "timezone": timezone });
+        let answer = send_json(&self.page.router, Method::POST, &uri, &[], &reader).await?;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.text()?);
+        Ok(answer.json()?)
+    }
+
+    fn days_of_the_shop(&self, overview: &Value) -> TestResult<Vec<Value>> {
+        let monitors = &overview["uptimeDailyAggregate"]["monitors"];
+        let days = named(monitors, "monitorId", &self.shop)?["buckets"].as_array();
+        Ok(days.ok_or("no days")?.clone())
+    }
+}
+
+/// A shop that is down at night has kept what it promises (#1599). A range with no service hours
+/// in it has no uptime, and the answer says which hours it is of, not whose holidays they leave
+/// out.
+#[tokio::test]
+async fn a_pages_uptime_is_of_its_service_hours() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let shop = ShopPage::new(pool).await?;
+    let week = ("12 00:00", "19 00:00");
+
+    // Of the week's 168 hours the shop was down for 44, its stock for two, one of them for 46.
+    let (percents, answer) = shop.uptime(week.0, week.1).await?;
+    assert_eq!(percents, [json!(73.8), json!(98.8), json!(72.61)]);
+    assert!(answer.get("serviceHours").is_none(), "{answer}");
+
+    // Of its 40 service hours, for four, one and five.
+    shop.measured_in(&OFFICE, None).await?;
+    let (percents, answer) = shop.uptime(week.0, week.1).await?;
+    assert_eq!(percents, [json!(90), json!(97.5), json!(87.5)]);
+    assert_eq!(answer["serviceHours"], stored("UTC", &OFFICE)?);
+    assert_eq!(answer["serviceHoursTimezone"], json!("UTC"));
+    assert!(
+        answer.get("serviceHoursExceptHolidays").is_none(),
+        "{answer}"
+    );
+    let (percents, _) = shop.uptime("17 00:00", week.1).await?;
+    assert_eq!(percents, [Value::Null, Value::Null, Value::Null]);
+
+    // Closed on Wednesday, 32 hours are left.
+    let calendar = shop.wednesday_off().await?;
+    shop.measured_in(&OFFICE, Some(&calendar)).await?;
+    let (percents, answer) = shop.uptime(week.0, week.1).await?;
+    assert_eq!(percents, [json!(100), json!(96.87), json!(96.87)]);
+    assert_eq!(answer["serviceHoursExceptHolidays"], json!(true));
+    assert!(!answer.to_string().contains(&calendar), "{answer}");
+    Ok(())
+}
+
+/// A day the shop is closed on is no day it was up, nor one it was down: its service hours are
+/// none. Of a day before anything was recorded nothing is known, whatever its hours.
+#[tokio::test]
+async fn a_closed_day_of_the_history_has_no_service_hours() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let shop = ShopPage::new(pool).await?;
+    let (settings, around_the_clock) = shop.overview().await?;
+    for days in &around_the_clock {
+        assert!(days.get("serviceSeconds").is_none(), "{days}");
+    }
+    let told = |settings: &Value| {
+        let settings = settings.as_object();
+        let names = settings.into_iter().flat_map(|settings| settings.keys());
+        let of_hours = names.filter(|name| name.starts_with("serviceHours"));
+        of_hours.cloned().collect::<Vec<String>>()
+    };
+    assert_eq!(told(&settings), Vec::<String>::new());
+
+    let calendar = shop.wednesday_off().await?;
+    shop.measured_in(&OFFICE, Some(&calendar)).await?;
+    let (settings, days) = shop.overview().await?;
+    let of_hours = [
+        "serviceHours",
+        "serviceHoursExceptHolidays",
+        "serviceHoursTimezone",
+    ];
+    assert_eq!(told(&settings), of_hours);
+    assert_eq!(settings["serviceHours"], stored("UTC", &OFFICE)?);
+
+    let day_of = |days: &[Value], date: &str| -> TestResult<Value> {
+        let starts_at = json!(format!("2046-{date}T00:00:00.000Z"));
+        let day = days.iter().find(|day| day["bucketStart"] == starts_at);
+        Ok(day.ok_or_else(|| format!("no {date}"))?.clone())
+    };
+    let hours_in = |day: &Value, status: &str| {
+        let statuses = day["statusDurations"].as_array().into_iter().flatten();
+        let seconds = statuses
+            .filter(|entry| entry["monitorStatusId"] == status)
+            .filter_map(|entry| entry["seconds"].as_f64());
+        seconds.sum::<f64>() / 3_600.0
+    };
+    let (up, down) = (&shop.page.operational, &shop.page.offline);
+    for (date, all_day, in_service) in [
+        // Down from closing time on, which costs the day nothing.
+        ("03-12", (17.0, 7.0), Some((8.0, 0.0))),
+        // Down until it opened.
+        ("03-13", (15.0, 9.0), Some((8.0, 0.0))),
+        // The holiday, on which four hours were down, and a Saturday that was down all day.
+        ("03-14", (20.0, 4.0), Some((0.0, 0.0))),
+        ("03-17", (0.0, 24.0), Some((0.0, 0.0))),
+        ("03-18", (24.0, 0.0), Some((0.0, 0.0))),
+        // Today, an hour before it opens.
+        ("03-19", (8.0, 0.0), Some((0.0, 0.0))),
+        // A Tuesday, on which nothing was measured yet.
+        ("02-20", (0.0, 0.0), None),
+    ] {
+        let day = day_of(&around_the_clock, date)?;
+        assert_eq!((hours_in(&day, up), hours_in(&day, down)), all_day, "{day}");
+        let day = day_of(&days, date)?;
+        let counted = (hours_in(&day, up), hours_in(&day, down));
+        assert_eq!(counted, in_service.unwrap_or_default(), "{day}");
+        let service = in_service.map(|(up, down)| json!((up + down) * 3_600.0));
+        let told = day.get("serviceSeconds").and_then(Value::as_f64);
+        assert_eq!(told, service.as_ref().and_then(Value::as_f64), "{day}");
+        assert_eq!(
+            day["coveredSeconds"].as_f64(),
+            Some((counted.0 + counted.1) * 3_600.0)
+        );
+    }
+    Ok(())
+}
+
+/// The days of a page's history are its reader's own, but for a page with service hours: a day it
+/// is closed on is one day for every reader, wherever they are.
+#[tokio::test]
+async fn the_days_of_a_page_with_service_hours_are_those_of_their_time_zone() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let shop = ShopPage::new(pool).await?;
+    let zones = |overview: &Value| {
+        ["uptimeDailyAggregate", "monitorGroupUptimeDailyAggregate"]
+            .map(|days| overview[days]["timezone"].clone())
+    };
+    let readers = ["Pacific/Auckland", "America/Detroit", "UTC"];
+    for reader in readers {
+        let overview = shop.overview_in(reader).await?;
+        assert_eq!(zones(&overview), [json!(reader), json!(reader)]);
+    }
+
+    shop.measured_on("America/Detroit", &OFFICE, None).await?;
+    let mut drawn = Vec::new();
+    for reader in readers {
+        let overview = shop.overview_in(reader).await?;
+        let detroit = json!("America/Detroit");
+        assert_eq!(zones(&overview), [detroit.clone(), detroit], "{reader}");
+        drawn.push(shop.days_of_the_shop(&overview)?);
+    }
+    assert!(drawn.iter().all(|days| *days == drawn[0]), "{drawn:?}");
+
+    // Detroit's Saturday the 17th, all of it, and its Friday, open from nine to five.
+    for (starts_at, hours) in [
+        ("2046-03-17T04:00:00.000Z", 0),
+        ("2046-03-16T04:00:00.000Z", 8),
+    ] {
+        let day = drawn[0].iter().find(|day| day["bucketStart"] == starts_at);
+        let day = day.ok_or_else(|| format!("no {starts_at}"))?;
+        assert_eq!(day["daySeconds"].as_f64(), Some(86_400.0), "{day}");
+        assert_eq!(
+            day["serviceSeconds"].as_f64(),
+            Some(f64::from(hours) * 3_600.0)
+        );
+    }
+    Ok(())
+}
+
+/// A page measured in every hour of the week draws and tells what one without service hours does.
+#[tokio::test]
+async fn service_hours_that_never_close_change_no_figure_of_a_page() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let shop = ShopPage::new(pool).await?;
+    let ranges = [("12 00:00", "19 00:00"), ("14 11:22", "15 17:33")];
+    let mut expected = Vec::new();
+    for (start, end) in ranges {
+        expected.push(shop.uptime(start, end).await?.0);
+    }
+    let (_, expected_days) = shop.overview().await?;
+
+    let days = [
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+        "Sunday",
+    ];
+    let next = days.iter().cycle().skip(1);
+    let whole_days: Vec<Window> = days
+        .iter()
+        .zip(next)
+        .map(|(day, next)| (*day, "00:00", *next, "00:00"))
+        .collect();
+    shop.measured_in(&whole_days, None).await?;
+    for ((start, end), expected) in ranges.into_iter().zip(expected) {
+        assert_eq!(shop.uptime(start, end).await?.0, expected, "{start}");
+    }
+    let (_, mut days) = shop.overview().await?;
+    for day in &mut days {
+        let service = day
+            .as_object_mut()
+            .and_then(|day| day.remove("serviceSeconds"));
+        if let Some(service) = service {
+            assert_eq!(service, day["daySeconds"], "{day}");
+        }
+    }
+    assert_eq!(days, expected_days);
     Ok(())
 }

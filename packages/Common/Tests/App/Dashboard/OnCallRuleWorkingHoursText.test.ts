@@ -10,16 +10,18 @@ import {
   createTranslator,
 } from "../../../UI/Utils/TranslateTemplate";
 import {
+  HoursTextOptions,
+  WORKING_HOURS_RANGE_DASH,
+  describeDays,
+  formatClock,
+} from "../../../UI/Utils/HoursText";
+import {
   OnCallRuleRecord,
   WORKING_HOURS_HOLIDAYS_NOTE,
-  WORKING_HOURS_RANGE_DASH,
   WORKING_HOURS_ROW_SUMMARY_WITHOUT_HOLIDAYS,
   WORKING_HOURS_SUMMARIES,
   WorkingHoursOfRule,
-  WorkingHoursTextOptions,
-  describeDays,
   describeWorkingHours,
-  formatClock,
   getWorkingHoursRowSummary,
   getWorkingHoursSummary,
   hasHolidayCalendar,
@@ -72,11 +74,11 @@ const persian: Translator = createTranslator(
   "fa",
 );
 
-const ON_24: WorkingHoursTextOptions = {
+const ON_24: HoursTextOptions = {
   translator: english,
   use12HourFormat: false,
 };
-const ON_12: WorkingHoursTextOptions = {
+const ON_12: HoursTextOptions = {
   translator: english,
   use12HourFormat: true,
 };

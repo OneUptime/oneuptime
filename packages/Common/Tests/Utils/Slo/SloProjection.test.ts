@@ -112,6 +112,15 @@ describe("getRollingWindowFillFraction", () => {
     ).toBeNull();
   });
 
+  test("does not apply to an SLO of service hours, the only time its budget is made of", () => {
+    expect(
+      getRollingWindowFillFraction({ ...base, hasServiceHours: true }),
+    ).toBeNull();
+    expect(
+      getRollingWindowFillFraction({ ...base, hasServiceHours: false }),
+    ).toBeCloseTo(0.25, 9);
+  });
+
   test.each([
     ["missing", undefined],
     ["null", null],
@@ -581,6 +590,91 @@ describe("getSloBudgetRunway", () => {
         "Until exhausted, at the burn rate of the last 1h",
       );
     });
+  });
+
+  /*
+   * An SLO measured during service hours (#1599): its budget is of service
+   * time, and so is its runway. Here a quarter of the week counts, so 30 days
+   * hold 7.5 days of it and the 15.5 days until the reset 3.875.
+   */
+  describe("service hours", () => {
+    test("a full budget at 1x lasts the window, whose service hours it is made of", () => {
+      const fullBudget: Partial<SloBudgetRunwayData> = {
+        errorBudgetRemainingSeconds: 0.001 * 7.5 * DAY_SECONDS,
+        currentBurnRate: 1,
+      };
+
+      expect(runway({ ...fullBudget, shareOfTimeCounted: 0.25 })).toEqual({
+        kind: SloBudgetRunwayKind.Sustainable,
+        tone: SloProjectionTone.Good,
+        value: "Sustainable",
+        description:
+          "Outlasts the 30-day window, at the burn rate of the last 1h",
+        runwaySeconds: expect.closeTo(7.5 * DAY_SECONDS, 3),
+        secondsUntilReset: null,
+      });
+      // The same seconds are 7.5 days of an SLO that is measured all day.
+      expect(runway(fullBudget).kind).toBe(SloBudgetRunwayKind.RunsOut);
+    });
+
+    test("a budget that runs out says that the time is of service hours", () => {
+      const result: SloBudgetRunway = runway({
+        errorBudgetRemainingSeconds: 324,
+        currentBurnRate: 1,
+        shareOfTimeCounted: 0.25,
+      });
+
+      expect(result.kind).toBe(SloBudgetRunwayKind.RunsOut);
+      expect(result.value).toBe("~3d 18h");
+      expect(result.description).toBe(
+        "Of service hours until exhausted, at the burn rate of the last 1h",
+      );
+    });
+
+    test("a calendar month is compared with the service hours it has left", () => {
+      const month: Partial<SloBudgetRunwayData> = {
+        windowType: SloWindowType.CalendarMonth,
+        currentBurnRate: 1,
+        shareOfTimeCounted: 0.25,
+      };
+
+      expect(runway({ ...month, errorBudgetRemainingSeconds: 340 }).kind).toBe(
+        SloBudgetRunwayKind.LastsUntilReset,
+      );
+
+      const runsOut: SloBudgetRunway = runway({
+        ...month,
+        errorBudgetRemainingSeconds: 330,
+      });
+
+      expect(runsOut.kind).toBe(SloBudgetRunwayKind.RunsOut);
+      expect(runsOut.description).toBe(
+        "Of service hours until exhausted, at the burn rate of the last 1h · resets in 15d 12h",
+      );
+      expect(runsOut.secondsUntilReset).toBe(SECONDS_UNTIL_UTC_RESET);
+    });
+
+    test.each([undefined, null, 1])(
+      "around the clock (%p) it is what it always was",
+      (shareOfTimeCounted: number | null | undefined) => {
+        for (const windowType of [
+          SloWindowType.Rolling,
+          SloWindowType.CalendarMonth,
+        ]) {
+          for (const errorBudgetRemainingSeconds of [-10, 40, 1300, 2592]) {
+            const data: Partial<SloBudgetRunwayData> = {
+              windowType,
+              errorBudgetRemainingSeconds,
+              currentBurnRate: 1,
+            };
+
+            expect(runway({ ...data, shareOfTimeCounted })).toEqual(
+              runway(data),
+            );
+          }
+        }
+      },
+    );
   });
 });
 

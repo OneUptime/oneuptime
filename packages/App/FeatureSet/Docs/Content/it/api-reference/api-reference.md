@@ -342,6 +342,8 @@ I `workingHours` di una regola di reperibilità e gli `activeHours` del criterio
 workingHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the rule's time zone, but its startDay is Monday. A window of working hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
 ```
 
+I `serviceHours` di uno SLO e di una pagina di stato contengono le stesse fasce e sono vincolati ai loro giorni nel `serviceHoursTimezone`. `null` misura 24 ore su 24, e un orario che non apre mai viene rifiutato.
+
 ### Dove è stato acquistato un progetto
 
 Il rivenditore, il piano del rivenditore e la licenza del rivenditore di un progetto (`resellerId`, `resellerPlanId`, `resellerLicenseId`, e le relazioni `reseller` e `resellerPlan`) li imposta solo OneUptime: quando un progetto viene creato con il codice promozionale di un rivenditore, e quando il rivenditore cambia il piano. Una creazione o una modifica di un progetto che ne invia uno viene rifiutata con un `400` che nomina il campo, chiunque la invii:

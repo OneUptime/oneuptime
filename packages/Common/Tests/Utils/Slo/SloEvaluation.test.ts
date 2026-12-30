@@ -228,15 +228,21 @@ describe("SLO evaluation cadence constants", () => {
      * are these, and it measures and schedules with them alone.
      */
     test("the Rust SLO evaluation worker's cadence and burn rate window are these", () => {
-      for (const [name, minutes] of [
-        ["SLO_EVALUATION_CADENCE_MINUTES", SLO_EVALUATION_CADENCE_MINUTES],
+      for (const [name, minutes, use] of [
+        [
+          "SLO_EVALUATION_CADENCE_MINUTES",
+          SLO_EVALUATION_CADENCE_MINUTES,
+          "Duration::minutes(SLO_EVALUATION_CADENCE_MINUTES)",
+        ],
+        // The last minutes that count: of its service hours, if it has any.
         [
           "SLO_CURRENT_BURN_RATE_WINDOW_MINUTES",
           SLO_CURRENT_BURN_RATE_WINDOW_MINUTES,
+          "measurement.last(SLO_CURRENT_BURN_RATE_WINDOW_MINUTES)",
         ],
-      ] as Array<[string, number]>) {
+      ] as Array<[string, number, string]>) {
         expect(WORKER_SOURCE).toContain(`pub const ${name}: i64 = ${minutes};`);
-        expect(WORKER_SOURCE).toContain(`Duration::minutes(${name})`);
+        expect(WORKER_SOURCE).toContain(use);
       }
 
       // No number of its own beside "now": each lookback and next run is named.

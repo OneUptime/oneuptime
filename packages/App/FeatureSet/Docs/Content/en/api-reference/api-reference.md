@@ -342,6 +342,8 @@ An on-call rule's `workingHours` and a monitor criteria's `activeHours` hold wee
 workingHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the rule's time zone, but its startDay is Monday. A window of working hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
 ```
 
+An SLO's and a status page's `serviceHours` hold the same windows and are held to their days in the `serviceHoursTimezone`. `null` measures around the clock, and hours that never open are refused.
+
 ### Where a project was bought
 
 A project's reseller, reseller plan and reseller license (`resellerId`, `resellerPlanId`, `resellerLicenseId`, and the relations `reseller` and `resellerPlan`) are set by OneUptime alone: when a project is created with a reseller's promo code, and when the reseller changes the plan. A create or a change of a project that sends one of them is refused with a `400` that names the field, whoever sends it:
