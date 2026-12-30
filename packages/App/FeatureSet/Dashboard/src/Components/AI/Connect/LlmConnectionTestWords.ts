@@ -8,6 +8,10 @@ import {
   LlmConnectionTestCounts,
   LlmConnectionTestResult,
 } from "Common/Types/LlmObservability/LlmConnectionTest";
+import {
+  formatReaderCount,
+  formatReaderFigure,
+} from "Common/Types/DateLanguage";
 import { JSONObject, JSONValue } from "Common/Types/JSON";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 import { formatLlmCost } from "../../LlmConversations/LlmConversationFormat";
@@ -247,20 +251,21 @@ export function getLlmConnectionReadFailureWords(data: {
   return { headline: words.headline, advice: words.advice };
 }
 
+// "12.3K", "1,204": the figure as the page's language writes it, the scale as written.
 function formatWhole(value: number): string {
   if (value >= 1_000_000_000) {
-    return `${(value / 1_000_000_000).toFixed(1)}B`;
+    return `${formatReaderFigure(value / 1_000_000_000, { decimals: 1 })}B`;
   }
 
   if (value >= 1_000_000) {
-    return `${(value / 1_000_000).toFixed(1)}M`;
+    return `${formatReaderFigure(value / 1_000_000, { decimals: 1 })}M`;
   }
 
   if (value >= 10_000) {
-    return `${(value / 1_000).toFixed(1)}K`;
+    return `${formatReaderFigure(value / 1_000, { decimals: 1 })}K`;
   }
 
-  return Math.round(value).toLocaleString("en-US");
+  return formatReaderCount(Math.round(value));
 }
 
 /*

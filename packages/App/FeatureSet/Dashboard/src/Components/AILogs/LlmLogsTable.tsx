@@ -14,6 +14,7 @@ import ProjectUtil from "Common/UI/Utils/Project";
 import Filter from "Common/UI/Components/ModelFilter/Filter";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import IconProp from "Common/Types/Icon/IconProp";
+import { formatReaderDollars } from "Common/Types/DateLanguage";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Query from "Common/Types/BaseDatabase/Query";
 import UserElement from "../User/User";
@@ -178,8 +179,7 @@ const LlmLogsTable: FunctionComponent<LlmLogsTableProps> = (
               if (cents === undefined || cents === null) {
                 return <TableEmptyValue />;
               }
-              const usd: number = cents / 100;
-              return <p>${usd.toFixed(4)}</p>;
+              return <p>{formatReaderDollars(cents / 100, { decimals: 4 })}</p>;
             },
           },
         ]

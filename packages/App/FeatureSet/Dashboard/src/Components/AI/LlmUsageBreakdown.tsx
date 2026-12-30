@@ -15,6 +15,7 @@ import Service from "Common/Models/DatabaseModels/Service";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
 import ObjectID from "Common/Types/ObjectID";
 import OneUptimeDate from "Common/Types/Date";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 import ProjectUtil from "Common/UI/Utils/Project";
 import Icon from "Common/UI/Components/Icon/Icon";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -621,7 +622,7 @@ const LlmUsageBreakdown: FunctionComponent = (): ReactElement => {
           />
         </div>
         <span className="w-12 text-right text-xs text-gray-600">
-          {share.toFixed(1)}%
+          {formatReaderFigure(share, { decimals: 1, isPercent: true })}
         </span>
       </div>
     );

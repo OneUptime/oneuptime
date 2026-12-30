@@ -7,6 +7,10 @@ import FieldType from "Common/UI/Components/Types/FieldType";
 import ResellerPlanNotice from "../../Components/Billing/ResellerPlanNotice";
 import Pill from "Common/UI/Components/Pill/Pill";
 import { Green } from "Common/Types/BrandColors";
+import {
+  formatReaderDollars,
+  formatReaderFigure,
+} from "Common/Types/DateLanguage";
 import LlmCostBudget from "Common/Models/DatabaseModels/LlmCostBudget";
 import Service from "Common/Models/DatabaseModels/Service";
 import LlmBudgetSpendSource from "Common/Types/LlmObservability/LlmBudgetSpendSource";
@@ -208,7 +212,9 @@ const LlmBudgetsPage: FunctionComponent<PageComponentProps> = (
           getElement: (item: LlmCostBudget): ReactElement => {
             return (
               <span className="text-sm text-gray-900">
-                {`$${(item.dailyBudgetInUSD || 0).toFixed(2)}`}
+                {formatReaderDollars(item.dailyBudgetInUSD || 0, {
+                  decimals: 2,
+                })}
               </span>
             );
           },
@@ -230,10 +236,13 @@ const LlmBudgetsPage: FunctionComponent<PageComponentProps> = (
 
             return (
               <span className="text-sm text-gray-900">
-                {`$${spend.toFixed(2)}`}
+                {formatReaderDollars(spend, { decimals: 2 })}
                 {budget > 0 && (
                   <span className="text-xs text-gray-500 ml-1">
-                    {`${Math.floor((spend / budget) * 100)}%`}
+                    {formatReaderFigure(Math.floor((spend / budget) * 100), {
+                      decimals: 0,
+                      isPercent: true,
+                    })}
                   </span>
                 )}
               </span>
