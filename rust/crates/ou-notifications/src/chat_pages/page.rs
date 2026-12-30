@@ -5,6 +5,8 @@ use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_markdown::{cut_to_length, FeedMarkdown, MarkdownArg};
 use ou_model_hooks::feed::names_in_lines;
 use serde_json::json;
+use std::collections::BTreeSet;
+use uuid::Uuid;
 
 use super::about::{unreadable, PageSubject};
 use super::answer::{paged, Shown};
@@ -88,7 +90,10 @@ impl ChatPages<'_> {
         })?;
         let record = self.record_of(&result.record);
         let shown = match page.place {
-            Some(place) => self.show(pages, &result, &record, place).await,
+            Some(place) => {
+                let is_new = matches!(page.subject, PageSubject::New { .. });
+                self.show(pages, &result, (&record, is_new), place).await
+            }
             None => Shown::Nowhere,
         };
         // Shown there, the run of the people paged says how it went for them, and nothing of the
@@ -149,21 +154,25 @@ impl ChatPages<'_> {
 
     /// Shows the page's progress where it was asked for: the place is kept for the record, so
     /// every run about it is shown there too, and the page's own runs are posted there now. A
-    /// policy pages at once: nothing may be left to happen to its run that would post it. A place
+    /// policy pages at once: nothing may be left to happen to its run that would post it. So does
+    /// one that a rule starts for a new alert, which is there before the place is kept. A place
     /// that cannot be kept only means that the page is not followed there.
     async fn show(
         &self,
         pages: &dyn OnCallPages,
         result: &PageResult,
-        record: &WorkspaceRecord,
+        (record, is_new): (&WorkspaceRecord, bool),
         place: PagePlace<'_>,
     ) -> Shown {
         if let Err(error) = self.keep_place(record, place).await {
             tracing::error!(%error, "Could not keep where a page from a chat was asked for.");
         }
         let of_policies = result.started_policies.iter().map(|policy| policy.run_id);
-        let runs = of_policies.chain([result.run_id]).flatten();
-        join_all(runs.map(|run_id| pages.show_run(run_id))).await;
+        let mut runs: BTreeSet<Uuid> = of_policies.chain([result.run_id]).flatten().collect();
+        if is_new {
+            runs.extend(pages.runs_about(&result.record).await);
+        }
+        join_all(runs.into_iter().map(|run_id| pages.show_run(run_id))).await;
         let Some(run_id) = result.run_id else {
             return Shown::NotHere;
         };
