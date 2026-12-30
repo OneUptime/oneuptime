@@ -37,6 +37,9 @@ import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
  *   - Every read sends the one filter, under "owners", for the server to
  *     answer - never ids the page worked out.
  *   - The chips survive a reload, and clearing them lists every schedule.
+ *   - A chip opened with the keyboard is left with it: Escape closes it with
+ *     the focus back on it and keeps what was picked, and Tab goes through it
+ *     and on to the next chip (#22133).
  *   - At a 390px phone's width, the chips and their list fit the screen and
  *     still filter; in German and in dark mode they read. The header's
  *     buttons keep their words on one line once a chip brings Saved Views.
@@ -1063,6 +1066,70 @@ test.describe("On-Call Schedules, filtered by its owners", () => {
     await closePopover(page);
     await expectListed(page, ["SRE Weekends", "Nights"]);
     await expectNoSidewaysScroll(page);
+  });
+
+  test("a chip opened with the keyboard is left with it: Escape gives the focus back and keeps what was picked, Tab goes on to the next chip", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openPage(page);
+
+    const owner: Locator = chip(page, "Owner");
+    const popover: Locator = page.getByRole("dialog", { name: "Owner" });
+    const search: Locator = popover.getByRole("textbox");
+
+    await owner.focus();
+    await page.keyboard.press("Enter");
+    await expect(search).toBeFocused();
+    await expect(offered(popover)).toHaveCount(OWNER_CHOICES);
+
+    // Nothing picked, nothing changed.
+    await page.keyboard.press("Escape");
+    await expect(popover).toHaveCount(0);
+    await expect(owner).toBeFocused();
+    await expectListed(page, SCHEDULES);
+
+    // Past the last person and team: closed, and on the next chip.
+    await page.keyboard.press("Enter");
+    await expect(search).toBeFocused();
+    await expect(offered(popover)).toHaveCount(OWNER_CHOICES);
+
+    for (let choice: number = 0; choice < OWNER_CHOICES; choice++) {
+      await page.keyboard.press("Tab");
+      await expect(offered(popover).nth(choice)).toBeFocused();
+    }
+
+    await page.keyboard.press("Tab");
+    await expect(popover).toHaveCount(0);
+    await expect(chip(page, "Labels")).toBeFocused();
+
+    // Found, picked and left without the mouse: the pick stays.
+    await page.keyboard.press("Shift+Tab");
+    await expect(owner).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(search).toBeFocused();
+    await page.keyboard.type("payments");
+    await expect(offered(popover)).toHaveCount(1);
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Space");
+    await expect(owner).toContainText("Payments");
+
+    // Its own Clear goes once pressed, and the keyboard stays in the popover.
+    await page.keyboard.press("Tab");
+    await expect(popover.getByRole("button", { name: "Clear" })).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(search).toBeFocused();
+    await expect(owner).toHaveText("Owner");
+
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Space");
+    await expect(owner).toContainText("Payments");
+    await page.keyboard.press("Escape");
+    await expect(popover).toHaveCount(0);
+    await expect(owner).toBeFocused();
+    await expect(owner).toContainText("Payments");
+    await expectListed(page, ["Payments Primary"]);
   });
 
   test("when the people and teams cannot be read, the chip says so, and Try again reads them", async ({

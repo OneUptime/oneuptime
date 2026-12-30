@@ -213,9 +213,7 @@ function openFacet(label: string): HTMLElement {
   if (chip.getAttribute("aria-expanded") !== "true") {
     fireEvent.click(chip);
   }
-  return chip
-    .closest('[data-testid="filter-chip"]')!
-    .parentElement!.querySelector('[role="dialog"]') as HTMLElement;
+  return screen.getByRole("dialog", { name: label });
 }
 
 // Opens the chip and waits for the server's choices to be drawn.

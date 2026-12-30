@@ -1,4 +1,5 @@
 import { Instance, LifecycleHooks, Plugin } from "tippy.js";
+import { isInsideComponent } from "../../Types/UseComponentOutsideClick";
 import { wasLastInputFromKeyboard } from "../../Utils/InputModality";
 
 /*
@@ -78,7 +79,10 @@ export const getFrontmostEscapeLayer: (
 
 /*
  * Whether a tooltip's trigger is in front: on the page with nothing open
- * over it, or inside the frontmost dialog or menu.
+ * over it, or inside the frontmost dialog or menu. A trigger in a menu that
+ * is drawn on the tooltip layer (LayeredPopover) is where that menu's own
+ * control is: the calendar of a date filter, opened in a dialog's filter,
+ * is the dialog's (#22133).
  */
 export const isInFrontmostEscapeLayer: (reference: Element) => boolean = (
   reference: Element,
@@ -87,7 +91,7 @@ export const isInFrontmostEscapeLayer: (reference: Element) => boolean = (
     reference.ownerDocument,
   );
 
-  return !layer || layer.contains(reference);
+  return !layer || isInsideComponent(layer, reference);
 };
 
 /*

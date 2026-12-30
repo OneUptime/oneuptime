@@ -1,8 +1,14 @@
 import "@testing-library/jest-dom";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import React, { ReactElement } from "react";
+import React, { ReactElement, useState } from "react";
 import FacetFilterBar from "../../../../App/FeatureSet/Dashboard/src/Components/ResourceOwners/FacetFilterBar";
 import FilterChipDateRange from "../../../../App/FeatureSet/Dashboard/src/Components/ResourceOwners/FilterChipDateRange";
 import FilterChipDropdown from "../../../../App/FeatureSet/Dashboard/src/Components/ResourceOwners/FilterChipDropdown";
@@ -227,6 +233,44 @@ describe("a chip says whether it holds a filter", () => {
         return chip.getAttribute("data-filter-chip-set");
       }),
     ).toEqual(["true", "false"]);
+  });
+
+  /*
+   * A folded row draws the chips that hold a filter. One whose only pick is
+   * taken away in its popover would leave the row under the thumb, and the
+   * popover with nothing to hang from.
+   */
+  test("one whose last pick is taken away stays in the row until its popover is closed", () => {
+    function LabelsChip(): ReactElement {
+      const [labels, setLabels] = useState<Array<string>>(["night"]);
+
+      return (
+        <FilterChipDropdown
+          label="Labels"
+          options={[{ value: "night", label: "night-shift" }]}
+          isMultiSelect={true}
+          value={labels}
+          onChange={(next: string | Array<string> | null): void => {
+            setLabels(next as Array<string>);
+          }}
+        />
+      );
+    }
+
+    render(<LabelsChip />);
+
+    const pill: HTMLElement = screen.getByTestId("filter-chip");
+
+    fireEvent.click(screen.getByRole("button", { name: /^Labels/ }));
+    fireEvent.click(screen.getByRole("option", { name: "night-shift" }));
+
+    expect(screen.queryByText("1 selected")).toBeNull();
+    expect(pill).toHaveAttribute("data-filter-chip-set", "true");
+
+    fireEvent.mouseDown(document.body);
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(pill).toHaveAttribute("data-filter-chip-set", "false");
   });
 });
 

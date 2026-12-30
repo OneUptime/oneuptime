@@ -499,11 +499,13 @@ work out, starts from a default for everything else, and folds what most people 
   and scrolling, where neither side has it all, and slid along inside the window's sides. A busy
   day's "+N more" list opened past a short window's top until it was drawn there too (#9911). Tab
   goes through a popup as if it sat after its control, Escape closes it and is spent there, and a
-  press outside closes it. A field's popup, such as a search's suggestions, is drawn there with
-  `isFieldPopup`, which leaves Tab, Escape and a press to the field. The popup's own classes are
-  its look only, never a place: no `absolute`, `top-full` or margin under its control. The popups
-  still drawn in place are listed with why each is not cut off today, and the list only shrinks
-  (#10162). Enforced by
+  press outside closes it. A list's filters, drawn in place, opened with the keyboard and did not
+  close with it (#22133). A popup opened from a control in another one, such as the calendar in a
+  date filter, is part of that one, and Escape closes the one on top first. A field's popup, such
+  as a search's suggestions, is drawn there with `isFieldPopup`, which leaves Tab, Escape and a
+  press to the field. The popup's own classes are its look only, never a place: no `absolute`,
+  `top-full` or margin under its control. The popups still drawn in place are listed with why each
+  is not cut off today, and the list only shrinks (#10162). Enforced by
   [HandRolledPopupsGuard](../../packages/Common/Tests/UI/Components/HandRolledPopupsGuard.test.ts).
 - **Nothing is pressed with a mouse alone.** Anything that does something on a click is a
   `<button type="button">` or a link, which Tab reaches, Enter and Space press, and which shows the
