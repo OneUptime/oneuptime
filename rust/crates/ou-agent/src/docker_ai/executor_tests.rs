@@ -15,7 +15,7 @@ use crate::resource_ai::{
     evaluate_resource_argv, never_ran, refusal_prefix, tokenize_resource_command, GuardedCommand,
     PrepareGuard, ResourceAiConfig, ResourceCommandExecutionResult, ResourceCommandJob,
 };
-use crate::test_support::write_script;
+use crate::test_support::{environment_given, write_script};
 use ou_config::EnvSource;
 use ou_resource_policy::{AiResourceType, ResourceCommandTier};
 use serde_json::{json, Value};
@@ -1337,15 +1337,9 @@ async fn a_look_up_asks_the_engine_of_the_change_with_nothing_of_the_agents_envi
     ]);
     let result = carry_out(&engine.executor(DOCKER, &env), &config, &guarded).await;
     assert!(!result.success, "{result:?}");
-    let seen = fs::read_to_string(engine.dir.path().join("env"))?;
-    let mut names: Vec<&str> = seen
-        .lines()
-        .filter_map(|line| line.split_once('=').map(|(name, _)| name))
-        .filter(|name| !matches!(*name, "PWD" | "OLDPWD" | "SHLVL" | "_"))
-        .collect();
-    names.sort_unstable();
+    let seen = environment_given(&fs::read_to_string(engine.dir.path().join("env"))?);
     assert_eq!(
-        names,
+        seen.keys().collect::<Vec<_>>(),
         [
             "DOCKER_API_VERSION",
             "DOCKER_CLI_HINTS",
@@ -1355,9 +1349,9 @@ async fn a_look_up_asks_the_engine_of_the_change_with_nothing_of_the_agents_envi
             "NO_COLOR",
             "PATH",
         ],
-        "{seen}"
+        "{seen:?}"
     );
-    assert!(seen.contains("DOCKER_HOST=tcp://10.0.0.5:2375\n"), "{seen}");
+    assert_eq!(seen["DOCKER_HOST"], "tcp://10.0.0.5:2375");
     Ok(())
 }
 
