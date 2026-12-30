@@ -41,8 +41,7 @@
     "signOut": "Выйти"
   },
   "overview": {
-    "uptimeSuffix": "% времени работы",
-    "uptimePercent": "Время работы: {{percent}}",
+    "uptimePercent": "Доступность: {{percent}}",
     "operational": "Работает",
     "notMonitored": "Не отслеживается",
     "notMonitoredYet": "Ещё не отслеживается",

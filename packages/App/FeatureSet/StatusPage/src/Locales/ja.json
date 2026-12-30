@@ -41,7 +41,6 @@
     "signOut": "サインアウト"
   },
   "overview": {
-    "uptimeSuffix": "% 稼働率",
     "uptimePercent": "稼働率 {{percent}}",
     "operational": "稼働中",
     "notMonitored": "未監視",

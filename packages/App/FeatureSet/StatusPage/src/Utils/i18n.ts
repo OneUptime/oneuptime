@@ -1,6 +1,12 @@
-import i18n, { BackendModule, ReadCallback, ResourceKey } from "i18next";
+import i18n, {
+  BackendModule,
+  FormatterModule,
+  ReadCallback,
+  ResourceKey,
+} from "i18next";
 import LanguageDetector from "i18next-browser-languagedetector";
 import { initReactI18next } from "react-i18next";
+import { getNumberLocale } from "Common/Types/DateLanguage";
 import { toDetectedLanguage } from "Common/Types/ReaderLanguage";
 import { withNoBreakSpacesInLocale } from "Common/Types/NoBreakSpaces";
 import { productNamePostProcessor } from "Common/UI/Utils/ProductNameTranslation";
@@ -122,6 +128,40 @@ const lazyLocaleBackend: BackendModule = {
 };
 
 /*
+ * A count placed into a sentence, as the sentence's language writes it:
+ * "همه ۱۲ سرویس" on a Persian page, whose uptime beside it is "۹۹٫۹۵٪"
+ * (UptimeFigure), "1.234 Dienste" on a German one, Latin digits in Arabic. A
+ * value that is text already - a name, a date, a figure written elsewhere -
+ * stays as it is.
+ */
+export const writeCountInSentence: (
+  value: unknown,
+  format: string | undefined,
+  language: string | undefined,
+) => string = (
+  value: unknown,
+  _format: string | undefined,
+  language: string | undefined,
+): string => {
+  return typeof value === "number"
+    ? value.toLocaleString(getNumberLocale(language) || DEFAULT_LANGUAGE)
+    : (value as string);
+};
+
+/*
+ * i18next asks it for every value it places into a sentence (alwaysFormat).
+ * It takes the place of i18next's own, which only formats what a sentence
+ * asks for by name - "{{total, number}}" - and none does.
+ */
+const countsInSentences: FormatterModule = {
+  type: "formatter",
+  init: (): void => {},
+  add: (): void => {},
+  addCached: (): void => {},
+  format: writeCountInSentence,
+};
+
+/*
  * Initialization is asynchronous now that non-English locales are fetched on
  * demand: Index.tsx awaits this promise before the first render, so a reader
  * whose language is (say) Japanese never sees raw translation keys. For
@@ -132,6 +172,7 @@ const lazyLocaleBackend: BackendModule = {
 export const i18nReady: Promise<void> = i18n
   .use(LanguageDetector)
   .use(lazyLocaleBackend)
+  .use(countsInSentences)
   .use(initReactI18next)
   .use(productNamePostProcessor)
   .use(codeReadsAsWrittenPostProcessor)
@@ -150,6 +191,7 @@ export const i18nReady: Promise<void> = i18n
     load: "currentOnly",
     interpolation: {
       escapeValue: false,
+      alwaysFormat: true,
     },
     detection: {
       order: ["localStorage", "navigator", "htmlTag"],

@@ -41,7 +41,6 @@
     "signOut": "Afmelden"
   },
   "overview": {
-    "uptimeSuffix": "% uptime",
     "uptimePercent": "{{percent}} beschikbaarheid",
     "operational": "Operationeel",
     "notMonitored": "Niet bewaakt",
