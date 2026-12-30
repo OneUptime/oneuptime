@@ -280,7 +280,7 @@ describe("createIncidentNote", () => {
 
   test("lets a failed create reach the caller so the screen can own up to it", async () => {
     /*
-     * The detail screen relies on this rejection to say "Failed to add note"
+     * The detail screen relies on this rejection to say why it was not added
      * and keep the composer open with the text still in it. Swallowed, the
      * modal closes on a note the server never stored and the responder
      * believes the thread has it.

@@ -26,6 +26,7 @@ import {
   responseActionIcons,
   type ResponseAction,
 } from "../components/ResponseDetailLayout";
+import { alertError } from "../utils/errorAlert";
 
 /*
  * "Escalate" on a detail screen, for the person being paged about it.
@@ -153,9 +154,9 @@ export function usePassOnAction(data: {
         queryClient.invalidateQueries({ queryKey: ["oncall", "my-pages"] }),
         answer.passedOn && onPassedOn ? onPassedOn() : undefined,
       ]);
-    } catch {
+    } catch (err: unknown) {
       await errorFeedback();
-      Alert.alert("Error", PASS_ON_TEXT.failed);
+      alertError(PASS_ON_TEXT.failedTitle, err);
     } finally {
       setPassingOn(false);
     }
