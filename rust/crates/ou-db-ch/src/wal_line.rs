@@ -20,10 +20,7 @@ use tokio::sync::oneshot;
 const LONGEST_REST: Duration = Duration::from_millis(50);
 
 /// How an append went.
-type Written = Result<(), ClickHouseError>;
-
-/// Who waits for an append, and what to tell them.
-pub(crate) type Answer = (oneshot::Sender<Written>, Written);
+pub(crate) type Written = Result<(), ClickHouseError>;
 
 /// The rows of an append, which count as waiting ([`LogFiles::waiting_bytes`]) until this is
 /// dropped: they are in memory until the disk has them.
@@ -121,6 +118,7 @@ pub(crate) async fn append(
     if needs_writer {
         let writer = LineWriter {
             files: Arc::clone(files),
+            group: Vec::new(),
             finished: false,
         };
         tokio::task::spawn_blocking(move || writer.run());
@@ -135,6 +133,9 @@ pub(crate) async fn append(
 /// The one thread that writes what waits.
 struct LineWriter {
     files: Arc<LogFiles>,
+    /// What it writes just now. A panic lets go of it last, when the line has no writer any more:
+    /// whoever hears of it and appends again at once starts another.
+    group: Vec<WaitingAppend>,
     finished: bool,
 }
 
@@ -146,12 +147,15 @@ impl LineWriter {
             let Some(group) = group else {
                 break;
             };
+            self.group = group;
             let begun = Instant::now();
-            let answers = self.files.write_group(group);
+            let answers = self.files.write_group(&mut self.group);
             let took = begun.elapsed();
-            for (waiting, answer) in answers {
+            for (append, answer) in self.group.drain(..).zip(answers) {
+                // Before the answer, so that whoever has it finds nothing of it still waiting.
+                drop(append.rows);
                 // Whoever stopped waiting needs no answer.
-                let _ = waiting.send(answer);
+                let _ = append.written.send(answer);
             }
             // Four times as long as the write took: on a fast disk nobody waits for that.
             std::thread::sleep(took.saturating_mul(4).min(LONGEST_REST));
