@@ -221,7 +221,15 @@ selfMonitoring:
   heartbeatSecret: YOUR_SECRET
 ```
 
-یا آن را زیر کلید `heartbeatSecret` در یک Secret خودتان نگه دارید، و نام آن Secret را در `selfMonitoring.existingSecret.name` بنویسید. بدون راز، یا با رازی نادرست، چنین پروژه‌ای پاسخ `401` می‌دهد، و **سلامت OneUptime** آن را نشان می‌دهد.
+بدون راز، یا با رازی نادرست، چنین پروژه‌ای پاسخ `401` می‌دهد، و **سلامت OneUptime** آن را نشان می‌دهد.
+
+این URL کلید مانیتور را در خود دارد، پس چارت آن را، مانند راز، در یک Secret نگه می‌دارد، و پادهای OneUptime هر دو را از آنجا می‌خوانند. برای استفاده از یک Secret خودتان به‌جای آن، URL را زیر کلید `heartbeatUrl` و راز را، اگر هست، زیر `heartbeatSecret` در آن بگذارید. سپس فقط نام آن Secret را بنویسید:
+
+```yaml title="values.yaml"
+selfMonitoring:
+  existingSecret:
+    name: oneuptime-heartbeat
+```
 
 هدف یک مانیتور HTTP را هم `https://<host>/status/health` بگذارید. تا وقتی در **سلامت OneUptime** چیزی به رفع نیاز ندارد `200` پاسخ می‌دهد، و تا وقتی چیزی نیاز دارد، یا OneUptime نمی‌تواند تشخیص دهد، `503`. به ورود نیازی ندارد، پس چیزی بیش از `ok`، `degraded` یا `unknown` نمی‌گوید. `/status/database`، `/status/global-cache` و `/status/analytics-database` تا وقتی PostgreSQL، Valkey و ClickHouse پاسخ می‌دهند `200` پاسخ می‌دهند.
 

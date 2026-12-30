@@ -221,7 +221,15 @@ selfMonitoring:
   heartbeatSecret: YOUR_SECRET
 ```
 
-O guárdalo bajo la clave `heartbeatSecret` en un Secret tuyo, e indica el nombre de ese Secret en `selfMonitoring.existingSecret.name`. Sin secreto, o con uno incorrecto, un proyecto así responde `401`, y **Estado de OneUptime** lo indica.
+Sin secreto, o con uno incorrecto, un proyecto así responde `401`, y **Estado de OneUptime** lo indica.
+
+La URL contiene la clave del monitor, así que el chart la guarda en un Secret, igual que el secreto, y los pods de OneUptime leen ambos ahí. Para usar en su lugar un Secret tuyo, pon en él la URL bajo la clave `heartbeatUrl` y el secreto, si lo hay, bajo `heartbeatSecret`. Luego indica solo ese Secret:
+
+```yaml title="values.yaml"
+selfMonitoring:
+  existingSecret:
+    name: oneuptime-heartbeat
+```
 
 Apunta también un monitor HTTP a `https://<host>/status/health`. Responde `200` mientras nada en **Estado de OneUptime** necesita arreglo, y `503` mientras algo lo necesita, o mientras OneUptime no puede saberlo. No necesita iniciar sesión, así que no dice más que `ok`, `degraded` o `unknown`. `/status/database`, `/status/global-cache` y `/status/analytics-database` responden `200` mientras PostgreSQL, Valkey y ClickHouse responden.
 

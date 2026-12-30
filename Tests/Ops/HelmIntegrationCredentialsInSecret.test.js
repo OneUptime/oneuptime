@@ -183,6 +183,7 @@ const INTEGRATION_CREDENTIALS = [
   inIntegrations("marketing.webhook.secret", "MARKETING_WEBHOOK_SECRET"),
   inIntegrations("inboundEmail.webhookSecret", "INBOUND_EMAIL_WEBHOOK_SECRET"),
   inIntegrations("expo.accessToken", "EXPO_ACCESS_TOKEN"),
+  inIntegrations("selfMonitoring.heartbeatUrl", "SELF_HEARTBEAT_URL"),
   inIntegrations("selfMonitoring.heartbeatSecret", "SELF_HEARTBEAT_SECRET"),
   inIntegrations("queueDashboard.secret", "QUEUE_DASHBOARD_SECRET"),
   inIntegrations(

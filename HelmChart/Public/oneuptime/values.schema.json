@@ -5129,7 +5129,7 @@
                 },
                 "existingSecret": {
                     "type": "object",
-                    "description": "A Secret of yours that holds the heartbeat's secret, in place of heartbeatSecret (#16330).",
+                    "description": "A Secret of yours that holds the heartbeat's URL (#22198) and, for a monitor that requires one, its secret (#16330), in place of heartbeatUrl and heartbeatSecret.",
                     "properties": {
                         "name": {
                             "type": [
@@ -5137,12 +5137,19 @@
                                 "null"
                             ]
                         },
+                        "heartbeatUrlKey": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The key that holds the URL. Empty: heartbeatUrl."
+                        },
                         "heartbeatSecretKey": {
                             "type": [
                                 "string",
                                 "null"
                             ],
-                            "description": "The key that holds it. Empty: heartbeatSecret."
+                            "description": "The key that holds the secret. Empty: heartbeatSecret."
                         }
                     },
                     "additionalProperties": false

@@ -3053,6 +3053,8 @@ instanceCheckIn:
 # at any service that alerts when the calls stop, and someone outside hears
 # when OneUptime, its databases or its workers stop. Each call is a POST of the
 # OneUptime version it runs, nothing else. Leave it empty to make no call.
+# A monitor's URL holds its secret key, so the chart keeps the URL in the Secret
+# <release>-integrations, and the pods read it there.
 # See https://oneuptime.com/docs/installation/kubernetes#watch-oneuptime-from-outside
 selfMonitoring:
   heartbeatUrl:
@@ -3060,10 +3062,13 @@ selfMonitoring:
   # project that requires a secret on every request does. Each call carries
   # it, as "Authorization: Bearer", and no other address is ever sent it.
   heartbeatSecret:
-  # A Secret of yours that holds it instead, under heartbeatSecretKey (empty:
-  # heartbeatSecret). Takes the place of heartbeatSecret when name is set.
+  # A Secret of yours that holds both instead: the URL under heartbeatUrlKey
+  # (empty: heartbeatUrl), and the secret, if the monitor asks for one, under
+  # heartbeatSecretKey (empty: heartbeatSecret). Takes the place of both values
+  # above when name is set.
   existingSecret:
     name:
+    heartbeatUrlKey:
     heartbeatSecretKey:
 
 # How many reverse proxies that YOU run sit in front of OneUptime and append to

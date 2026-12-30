@@ -221,7 +221,15 @@ selfMonitoring:
   heartbeatSecret: YOUR_SECRET
 ```
 
-または、自分の Secret のキー `heartbeatSecret` に保存し、その Secret の名前を `selfMonitoring.existingSecret.name` に指定します。シークレットがない場合や誤っている場合、そのようなプロジェクトは `401` を返し、**OneUptime のヘルス** にそのことが表示されます。
+シークレットがない場合や誤っている場合、そのようなプロジェクトは `401` を返し、**OneUptime のヘルス** にそのことが表示されます。
+
+URL にはモニターのキーが含まれるため、チャートはシークレットと同じように URL も Secret に保存し、OneUptime のポッドはどちらもそこから読み取ります。代わりに自分の Secret を使うには、URL をそのキー `heartbeatUrl` に、シークレットがあればキー `heartbeatSecret` に入れます。そのうえで、その Secret の名前だけを指定します:
+
+```yaml title="values.yaml"
+selfMonitoring:
+  existingSecret:
+    name: oneuptime-heartbeat
+```
 
 あわせて、HTTP モニターを `https://<host>/status/health` に向けてください。**OneUptime のヘルス** に直すべきものがなければ `200` を、あれば、または OneUptime が判断できなければ `503` を返します。サインインは不要なので、伝えるのは `ok`、`degraded`、`unknown` だけです。`/status/database`、`/status/global-cache`、`/status/analytics-database` は、PostgreSQL、Valkey、ClickHouse が応答していれば `200` を返します。
 

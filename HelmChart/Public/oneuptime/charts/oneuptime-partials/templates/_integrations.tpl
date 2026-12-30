@@ -4,7 +4,8 @@ App, Slack, Microsoft Teams, Zoom, Google Meet, the sign-in apps, Cloud
 Connect, the cloud marketplaces, Twilio, email, billing), the headers of
 OneUptime's own telemetry, and the server's keys and secrets for web push
 (VAPID), Let's Encrypt and another ACME server (ssl.acme), CAPTCHA, Google
-Analytics, the marketing and inbound email webhooks, Expo, the heartbeat
+Analytics, the marketing and inbound email webhooks, Expo, the heartbeat's
+address, which holds the key of the monitor it calls, and its secret
 (selfMonitoring), the queue dashboard and the e2e cron's test user.
 
 Set inline, each was rendered as a plain `value:` in the spec of every pod
@@ -140,9 +141,11 @@ and the valueFrom below in its env entry.
 {{- $expo := $values.expo | default dict -}}
 {{- $credentials = append $credentials (list "EXPO_ACCESS_TOKEN" $expo.accessToken false (include "oneuptime.integrations.named" $expo.existingSecret)) -}}
 
-{{- /* What the monitor that watches this OneUptime from outside asks for (#16330). */ -}}
+{{- /* The address of the monitor that watches this OneUptime from outside, which holds its key (#22198), and the secret it asks for (#16330). */ -}}
 {{- $selfMonitoring := $values.selfMonitoring | default dict -}}
-{{- $credentials = append $credentials (list "SELF_HEARTBEAT_SECRET" $selfMonitoring.heartbeatSecret true (include "oneuptime.integrations.named" $selfMonitoring.existingSecret)) -}}
+{{- $own = include "oneuptime.integrations.named" $selfMonitoring.existingSecret -}}
+{{- $credentials = append $credentials (list "SELF_HEARTBEAT_URL" $selfMonitoring.heartbeatUrl true $own) -}}
+{{- $credentials = append $credentials (list "SELF_HEARTBEAT_SECRET" $selfMonitoring.heartbeatSecret true $own) -}}
 
 {{- $queueDashboard := $values.queueDashboard | default dict -}}
 {{- $credentials = append $credentials (list "QUEUE_DASHBOARD_SECRET" $queueDashboard.secret false (include "oneuptime.integrations.named" $queueDashboard.existingSecret)) -}}
@@ -264,18 +267,23 @@ The env entry of a credential read from a Secret of yours, when its
 existingSecret names one, else nothing:
   {{- with include "oneuptime.integrations.existingSecretRef" (dict "Secret" $.Values.billing.existingSecret "KeyOf" "privateKeyKey" "Key" "privateKey") }}
 Secret is the existingSecret block, KeyOf the setting that names the key, and
-Key the key read when that setting is empty. For the blocks that took no
-existingSecret before #12865: gitHubApp, billing, openTelemetryExporter,
-captcha, analytics.googleAnalytics, marketing.webhook, inboundEmail, expo,
-queueDashboard and cronJobs.e2e; and for selfMonitoring.
+Key the key read when that setting is empty. With Optional, a Secret without
+Key does not keep the pod from starting, unless the setting names the key. For
+the blocks that took no existingSecret before #12865: gitHubApp, billing,
+openTelemetryExporter, captcha, analytics.googleAnalytics, marketing.webhook,
+inboundEmail, expo, queueDashboard and cronJobs.e2e; and for selfMonitoring.
 */}}
 {{- define "oneuptime.integrations.existingSecretRef" -}}
 {{- $secret := .Secret | default dict -}}
 {{- $name := trim (toString (default "" $secret.name)) -}}
 {{- if $name -}}
+{{- $key := trim (toString (default "" (index $secret .KeyOf))) -}}
 valueFrom:
   secretKeyRef:
     name: {{ $name | quote }}
-    key: {{ trim (toString (default "" (index $secret .KeyOf))) | default .Key | quote }}
+    key: {{ $key | default .Key | quote }}
+    {{- if and .Optional (not $key) }}
+    optional: true
+    {{- end }}
 {{- end -}}
 {{- end -}}

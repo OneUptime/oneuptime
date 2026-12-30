@@ -96,6 +96,11 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   fails, and OneUptime Health lists why, and what the doctor needs. There is
   nothing to do for the upgrade. See
   [The scheduled doctor](troubleshooting.md#the-scheduled-doctor).
+- **Unreleased (after 19.0.0)** — **The heartbeat's URL is kept in a Secret.**
+  `selfMonitoring.heartbeatUrl` holds the key of the monitor it calls, and
+  whoever could read OneUptime's Deployments could read it there. The chart now
+  keeps it in the Secret `<release>-integrations`, with nothing to set, or reads
+  it from a Secret of yours. See [Heartbeat](configuration.md#heartbeat).
 - **Unreleased (after 19.0.0)** — **The chart's containers run with the least
   rights, with nothing to set.** OneUptime's services, nginx, PgBouncer and
   Valkey run as a user of their own, never as root, with no capabilities, no
