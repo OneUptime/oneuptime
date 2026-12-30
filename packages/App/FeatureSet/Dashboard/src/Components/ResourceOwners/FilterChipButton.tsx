@@ -36,8 +36,6 @@ export interface ComponentProps {
   isExpanded: boolean;
   // The chip's own button, which its popover hangs from (FilterChipPopover).
   buttonRef: RefObject<HTMLButtonElement>;
-  // What the chip opens: a list of options, or a popover of its own.
-  popupKind: "listbox" | "dialog";
   onToggle: () => void;
   // What the chip says: its icon, label and value.
   children: ReactNode;
@@ -75,7 +73,7 @@ const FilterChipButton: FunctionComponent<ComponentProps> = (
         onClick={props.onToggle}
         className={FILTER_CHIP_TRIGGER_CLASSES}
         aria-expanded={props.isExpanded}
-        aria-haspopup={props.popupKind}
+        aria-haspopup="dialog"
       >
         {props.children}
         {canClear && (

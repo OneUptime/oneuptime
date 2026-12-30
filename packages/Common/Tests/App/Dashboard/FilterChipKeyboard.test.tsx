@@ -259,6 +259,18 @@ const CHIPS: Array<ChipKind> = [
 ];
 
 describe.each(CHIPS)("$kind", ({ label, draw, field }: ChipKind) => {
+  test("says that it opens a dialog, and what it opens is one, named by its filter", () => {
+    render(draw());
+
+    expect(chip(label)).toHaveAttribute("aria-haspopup", "dialog");
+    expect(chip(label)).toHaveAttribute("aria-expanded", "false");
+
+    openWithKeyboard(label);
+
+    expect(screen.getByRole("dialog", { name: label })).toBeInTheDocument();
+    expect(chip(label)).toHaveAttribute("aria-expanded", "true");
+  });
+
   test("Escape closes its popover, the focus is back on it, and it holds what it held", () => {
     render(draw());
     openWithKeyboard(label);

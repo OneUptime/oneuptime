@@ -639,7 +639,6 @@ const FilterChipDropdown: FunctionComponent<ComponentProps> = (
         buttonRef={chipRef}
         isActive={isChipActive}
         isExpanded={isOpen}
-        popupKind="listbox"
         onToggle={togglePopover}
         clearLabel={translator.translateTemplate("Clear {{label}} filter", {
           label: translatableTerm(props.label),
