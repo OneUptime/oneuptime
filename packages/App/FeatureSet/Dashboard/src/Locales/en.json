@@ -19244,7 +19244,7 @@
   "Grafana's transformations of the results ({{names}}) are not applied.": "Grafana's transformations of the results ({{names}}) are not applied.",
   "Grafana's unit {{unit}} is not kept: the values are shown as numbers.": "Grafana's unit {{unit}} is not kept: the values are shown as numbers.",
   "Grafana's value mappings, which show some values as text, are not kept.": "Grafana's value mappings, which show some values as text, are not kept.",
-  "Grafana's {{type}} panel is drawn as OneUptime's {{chart}} chart.": "Grafana's {{type}} panel is drawn as OneUptime's {{chart}} chart.",
+  "Grafana's {{type}} panel is drawn as OneUptime's {{chart}}.": "Grafana's {{type}} panel is drawn as OneUptime's {{chart}}.",
   "Grafana's {{type}} panel shows Grafana's own records, not data.": "Grafana's {{type}} panel shows Grafana's own records, not data.",
   "Grant Admin Consent": "Grant Admin Consent",
   "Grant CAP_NET_RAW or set net.ipv4.ping_group_range on the probe container so ping monitors use native ICMP.": "Grant CAP_NET_RAW or set net.ipv4.ping_group_range on the probe container so ping monitors use native ICMP.",
@@ -70934,5 +70934,17 @@
   "You do not have permission to dismiss suggestions.": "You do not have permission to dismiss suggestions.",
   "You do not have permission to restore findings.": "You do not have permission to restore findings.",
   "You do not have permission to restore suggestions.": "You do not have permission to restore suggestions.",
-  "Your permissions do not reach this record.": "Your permissions do not reach this record."
+  "Your permissions do not reach this record.": "Your permissions do not reach this record.",
+  "Past 1 Minute": "Past 1 Minute",
+  "Past 10 Minutes": "Past 10 Minutes",
+  "Past 12 Hours": "Past 12 Hours",
+  "Past 14 Days": "Past 14 Days",
+  "Past 180 Days": "Past 180 Days",
+  "Past 3 Days": "Past 3 Days",
+  "Past 30 Days": "Past 30 Days",
+  "Past 365 Days": "Past 365 Days",
+  "Past 6 Hours": "Past 6 Hours",
+  "Past 60 Days": "Past 60 Days",
+  "Past 7 Days": "Past 7 Days",
+  "Past 90 Days": "Past 90 Days"
 }

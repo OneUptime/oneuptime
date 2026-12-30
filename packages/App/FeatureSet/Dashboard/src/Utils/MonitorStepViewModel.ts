@@ -1751,6 +1751,8 @@ export default class MonitorStepViewModel {
         valueType: MonitorStepViewValueType.Text,
         value: toText(monitorStepData.rollingTime),
         placeholder: RollingTime.Past1Minute,
+        // One of ROLLING_TIME_LABELS: the interface's words for a window.
+        translateValue: true,
       },
       optional({
         key: "metricTelemetryServices",
@@ -1791,6 +1793,7 @@ export default class MonitorStepViewModel {
           valueType: MonitorStepViewValueType.Text,
           value: toText(data.metricMonitor?.rollingTime),
           placeholder: RollingTime.Past1Minute,
+          translateValue: true,
         },
         optional({
           key: "metricTelemetryServices",

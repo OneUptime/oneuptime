@@ -33,11 +33,11 @@ flowchart TB
 :::steps
 ### Den Dashboard-Import öffnen
 
-Öffnen Sie **Produkte → Dashboards**, dann **Weitere Optionen → Import from Grafana or Datadog**.
+Öffnen Sie **Produkte → Dashboards**, dann **Weitere Optionen → Aus Grafana oder Datadog importieren**.
 
 ### Das Dashboard einfügen
 
-Kopieren Sie in Grafana das JSON-Modell aus den Einstellungen des Dashboards. Exportieren Sie in Datadog das JSON des Dashboards. Fügen Sie es ein oder wählen Sie **Upload a File**, dann wählen Sie **Vorschau**.
+Kopieren Sie in Grafana das JSON-Modell aus den Einstellungen des Dashboards. Exportieren Sie in Datadog das JSON des Dashboards. Fügen Sie es ein oder wählen Sie **Datei hochladen**, dann wählen Sie **Vorschau**.
 
 ### Das Dashboard erstellen
 
@@ -51,7 +51,7 @@ Das PromQL von Grafana bleibt, wie es geschrieben ist: OneUptime setzt `$__inter
 :::steps
 ### Den Warnungs-Import öffnen
 
-Öffnen Sie **Produkte → Monitore**, dann **Weitere Optionen → Import Alerts**.
+Öffnen Sie **Produkte → Monitore**, dann **Weitere Optionen → Warnungen importieren**.
 
 ### Die Regeln einfügen
 
@@ -59,7 +59,7 @@ Fügen Sie eine Prometheus-Regeldatei oder eine PrometheusRule-Ressource, den Ex
 
 ### Die Monitore erstellen
 
-Entfernen Sie das Häkchen bei jeder Regel, die Sie nicht möchten, wählen Sie unter **When a rule fires**, was eine auslösende Regel öffnet, und wählen Sie **Monitore erstellen**.
+Entfernen Sie das Häkchen bei jeder Regel, die Sie nicht möchten, wählen Sie unter **Wenn eine Regel auslöst**, was eine auslösende Regel öffnet, und wählen Sie **Monitore erstellen**.
 :::
 
 Jede Regel wird zu einem Metrics-Monitor mit einer PromQL-Abfrage, der Bedingung der Regel und ihrem Zeitfenster. Er öffnet eine Warnung oder einen Vorfall für jede Serie, die den Grenzwert überschreitet, und löst die Warnung oder den Vorfall auf, wenn sich die Serie erholt. Titel und Beschreibung stammen aus der Zusammenfassung oder Nachricht der Regel, mit den Labels der Serie eingesetzt.
@@ -70,15 +70,15 @@ Ein Anomalie- oder Prognose-Monitor von Datadog wird zu einem Metrics-Monitor mi
 
 | Status | Was er bedeutet |
 | --- | --- |
-| **Converted exactly** | Es liest dieselben Daten und zeigt sie auf dieselbe Weise. |
-| **Converted approximately** | Es wird erstellt, und seine Hinweise sagen, was abweicht. |
-| **Not converted** | Dafür wird nichts erstellt, und seine Hinweise sagen, warum. |
+| **Genau umgewandelt** | Es liest dieselben Daten und zeigt sie auf dieselbe Weise. |
+| **Ungefähr umgewandelt** | Es wird erstellt, und seine Hinweise sagen, was abweicht. |
+| **Nicht umgewandelt** | Dafür wird nichts erstellt, und seine Hinweise sagen, warum. |
 
 Aufzeichnungsregeln, Warnungsregeln von Prometheus und Grafana über Logs, Datadog-Widgets, die Traces oder Ereignisse lesen, die Ausreißer- und Änderungs-Monitore von Datadog und seine Monitore für alles außer Metriken und Logs werden nicht umgewandelt.
 
 ## Eine Abfrage mit OneUptime AI umwandeln
 
-Eine Abfrage, die keine Regel umwandelt, zeigt **Convert with OneUptime AI**; dafür muss KI für das Projekt eingeschaltet sein. Nur diese Abfrage, mit den Namen der Variablen des Dashboards, geht an den [LLM-Anbieter](/docs/ai/llm-provider) Ihres Projekts. Die Antwort wird wie jede Abfrage geprüft und Ihnen gezeigt: Wählen Sie **Use This Query**, um sie zu verwenden. Nichts wird erstellt, bevor Sie das Dashboard oder die Monitore erstellen.
+Eine Abfrage, die keine Regel umwandelt, zeigt **Mit OneUptime AI umwandeln**; dafür muss KI für das Projekt eingeschaltet sein. Nur diese Abfrage, mit den Namen der Variablen des Dashboards, geht an den [LLM-Anbieter](/docs/ai/llm-provider) Ihres Projekts. Die Antwort wird wie jede Abfrage geprüft und Ihnen gezeigt: Wählen Sie **Diese Abfrage verwenden**, um sie zu verwenden. Nichts wird erstellt, bevor Sie das Dashboard oder die Monitore erstellen.
 
 ## Nächste Schritte
 

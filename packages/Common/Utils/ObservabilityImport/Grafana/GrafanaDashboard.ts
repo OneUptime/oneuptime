@@ -176,7 +176,7 @@ export const PANEL_BAR_GAUGE_AS_TABLE: string = translationKey(
 );
 
 export const PANEL_PIE_FROM_CHART: string = translationKey(
-  "Grafana's {{type}} panel is drawn as OneUptime's {{chart}} chart.",
+  "Grafana's {{type}} panel is drawn as OneUptime's {{chart}}.",
 );
 
 export const PANEL_ROW_FOLDED: string = translationKey(
@@ -1677,7 +1677,8 @@ const convertPanel: (data: {
       notes.push({
         kind: ImportNoteKind.Approximation,
         text: PANEL_PIE_FROM_CHART,
-        values: { type, chart: chart.chartType },
+        values: { type },
+        chose: { chart: chart.chartType },
       });
     }
 
@@ -1821,7 +1822,8 @@ const readTimeRange: (
   notes.push({
     kind: ImportNoteKind.Approximation,
     text: DASHBOARD_TIME_RANGE_NEAREST,
-    values: { from, to, range: nearest.range },
+    values: { from, to },
+    chose: { range: nearest.range },
   });
 
   return nearest.range;
