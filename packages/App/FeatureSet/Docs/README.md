@@ -329,8 +329,14 @@ oneuptime:
 ### Screenshots
 
 A picture of the real screen, drawn from the Dashboard's own pages by the
-offline fixtures in every docs language (#6823). Name the shot as the
-address of a Markdown image, and describe it in the page's own words:
+offline fixtures in every docs language (#6823). Show one where words fall
+short: whether the reader is on the right screen, a map, how things are at
+a glance. A list or a card whose fields a sentence can name needs none.
+Never make a picture by hand: it is in one language for every reader, and
+nothing says when it is out of date (#22147, `DocsScreenList` fails it).
+
+Name the shot as the address of a Markdown image, and describe it in the
+page's own words:
 
 ```markdown
 ### Enter the address

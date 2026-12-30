@@ -10,7 +10,7 @@ npm install --ignore-scripts
 npm run docs-screens
 ```
 
-It starts the fixtures it needs on ports of their own (6823 and 6824), so a fixture another
+It starts the fixtures it needs on ports of their own (6823 to 6826), so a fixture another
 suite left running is never reused. It opens each shot's page, does its steps by the words on
 screen, and draws it. It rewrites only the shots whose page changed, so an unchanged shot keeps
 its file byte for byte and the history does not grow with each run. Then it writes the manifest
@@ -33,11 +33,17 @@ the docs read and prints what it wrote and what the pictures weigh.
 | The pictures | `packages/App/FeatureSet/Docs/Static/images/screens/<language>/<shot>.webp` |
 | The manifest: each shot's size in each language it is drawn in | `packages/App/FeatureSet/Docs/Static/images/screens/manifest.json` |
 | Each picture's fingerprint | `packages/E2E/DocsScreens/Fingerprints/<language>.json` |
-| The renderer | `DocsScreens.spec.ts` (a test per language), `ScreenDriver.ts` (the steps, the fingerprint and the crop; `ScreenDriver.spec.ts` tests when it takes a page as ready) |
+| The renderer | `DocsScreens.spec.ts` (a test per language), `ScreenDriver.ts` (the steps, the fingerprint and the crop; `ScreenDriver.spec.ts` tests when it takes a page as ready, and what a shot of two cards holds) |
 | The staleness issue | `ReportStale.js`, run by `.github/workflows/docs-screens.yml` |
 | The release's gate | The `docs-screens` job of `.github/workflows/release.yml`, which `push-release-tags` needs |
 
 ## Showing a shot on a docs page
+
+First ask whether the page needs one. A picture earns its place where words fall short: whether
+the reader is on the right screen, a map, how a whole vCenter is doing at a glance. A list or a
+card whose fields the sentence beside it can name needs none: write the sentence. A picture made
+by hand is never the answer, as it is in one language for every reader and nothing says when it
+is out of date (#22147).
 
 A docs page names the shot as the address of a Markdown image, with alt text written in the
 page's own language:
@@ -64,7 +70,7 @@ The docs tests hold this:
 - `DocsScreenList.test.ts`: every shot on the list is shown by a page in every language, every
   screenshot a page shows is on the list, and every shot names a fixture and a Dashboard page
   that exist; every screenshot has alt text, no translation copies the English, and a page that
-  shows one has no sentence left in English;
+  shows one has no sentence left in English; no page shows a picture made by hand;
 - `DocsScreenFiles.test.ts`: every shot has its picture in every language it is drawn in, the
   pictures, the manifest and the fingerprints agree, and the pictures stay within the weight
   below.
@@ -74,7 +80,9 @@ The docs tests hold this:
 1. Add it to `DOCS_SCREENS` in `DocsScreenList.ts`. Give it a fixture, the page by its
    `PageMap` key and its `RouteMap` address, the state to reach (the Dashboard's English words,
    as `Journeys/Journey.ts` writes a journey's steps), a width, a crop (a CSS selector, as tight
-   as the card that matters) and the button to ring. A shot whose state starts with all of the
+   as the card that matters) and the button to ring. Where the card right below it belongs to
+   the picture too, name it in `cropTo`: an overview says how a vCenter is doing in its first
+   card, and what needs attention in its second. A shot whose state starts with all of the
    previous shot's goes on from that page instead of opening it again, so list a guided
    setup's steps in order.
 2. Run `DOCS_SCREENS_ONLY=<name> DOCS_SCREENS_LANGUAGES=en npm run docs-screens` and look at
@@ -89,8 +97,11 @@ branch over a project made a minute ago, and loads every Dashboard language thro
 Dashboard's own locale loader: the docs screens set the language where the Dashboard keeps it
 (`oneuptimeLang`). The incident shots use the event overview fixture, told by `?lang=`, and by
 `?dir=auto` to draw a language that reads from right to left that way, as the Dashboard does by
-itself. A fixture that loads only some languages lists them in `languages`, and the rest show
-its English picture.
+itself. The shots of a vCenter and of an OpenStack cloud use the fixtures of those pages' suites,
+told by `?lang=` as well: the suites draw two or three languages, and the page fetches any other
+from its server (`SuiteHelpers/FixtureLocales.js`). A fixture that loads only some languages
+lists them in `languages`, and the rest show its English picture. Every fixture here serves
+Vazirmatn, the font the product draws Persian in.
 
 A shot is taken when its page is at rest: nothing on it changed for a moment, no part of it is
 loading, and all the code it asked for has come. A part of the page whose code comes late shows
