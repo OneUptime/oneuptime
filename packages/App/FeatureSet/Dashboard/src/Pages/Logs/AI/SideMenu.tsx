@@ -38,7 +38,7 @@ const LogsAISideMenu: FunctionComponent = (): ReactElement => {
               RouteMap[PageMap.LOGS_AI_ACTIVITY] as Route,
             ),
           },
-          icon: IconProp.QueueList,
+          icon: IconProp.Bolt,
         },
         {
           link: {

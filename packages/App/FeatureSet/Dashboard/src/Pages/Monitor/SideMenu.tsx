@@ -206,7 +206,7 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
               RouteMap[PageMap.MONITORS_SETTINGS_RULES_AUDIT_LOGS] as Route,
             ),
           },
-          icon: IconProp.List,
+          icon: IconProp.ClipboardDocumentList,
         },
       ],
     },

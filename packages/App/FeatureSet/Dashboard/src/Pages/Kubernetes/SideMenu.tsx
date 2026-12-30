@@ -86,7 +86,7 @@ const KubernetesSideMenu: FunctionComponent = (): ReactElement => {
               RouteMap[PageMap.KUBERNETES_SETTINGS_RULES_AUDIT_LOGS] as Route,
             ),
           },
-          icon: IconProp.List,
+          icon: IconProp.ClipboardDocumentList,
         },
       ],
     },

@@ -68,7 +68,7 @@ import Permission from "../../Types/Permission";
   tableName: "HostCollectorConfig",
   singularName: "Collector Config",
   pluralName: "Collector Configs",
-  icon: IconProp.Code,
+  icon: IconProp.DocumentText,
   tableDescription:
     "The OpenTelemetry Collector config OneUptime sends to the hosts it manages, by system and label.",
 })

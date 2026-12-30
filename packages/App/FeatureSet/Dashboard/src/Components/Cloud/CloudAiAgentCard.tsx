@@ -109,7 +109,7 @@ const CloudAiAgentCard: FunctionComponent<ComponentProps> = (
         ) : (
           <div className="flex items-start gap-3">
             <Icon
-              icon={IconProp.Automation}
+              icon={IconProp.Brain}
               className="mt-0.5 h-5 w-5 flex-shrink-0 text-gray-400"
             />
             <p
@@ -155,7 +155,7 @@ const CloudAiAgentCard: FunctionComponent<ComponentProps> = (
         <div>
           <Button
             title="Let AI fix problems"
-            icon={IconProp.Automation}
+            icon={IconProp.Brain}
             buttonStyle={ButtonStyleType.PRIMARY}
             dataTestId={`${CLOUD_AI_AGENT_CARD_TEST_ID}-set-up`}
             onClick={() => {

@@ -71,7 +71,7 @@ import EnableDocumentation from "../../Types/Database/EnableDocumentation";
   tableName: "WorkspaceNotificationRule",
   singularName: "Workspace Notification Rule",
   pluralName: "Workspace Notification Rules",
-  icon: IconProp.Logs,
+  icon: IconProp.Filter,
   tableDescription: "Notification Rule for Third Party Workspaces",
 })
 class WorkspaceNotificationRule extends BaseModel {

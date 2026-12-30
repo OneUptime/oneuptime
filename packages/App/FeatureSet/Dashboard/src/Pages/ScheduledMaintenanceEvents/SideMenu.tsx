@@ -165,7 +165,7 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
               ] as Route,
             ),
           },
-          icon: IconProp.List,
+          icon: IconProp.ClipboardDocumentList,
         },
       ],
     },
@@ -242,7 +242,7 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
               ] as Route,
             ),
           },
-          icon: IconProp.Clock,
+          icon: IconProp.Gauge,
         },
         /*
          * The calendars from outside the project the Maintenance Calendar
@@ -259,7 +259,7 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
               ] as Route,
             ),
           },
-          icon: IconProp.Calendar,
+          icon: IconProp.AdjustmentHorizontal,
         },
         // How event numbers look (SM-42) and which comes next.
         {
