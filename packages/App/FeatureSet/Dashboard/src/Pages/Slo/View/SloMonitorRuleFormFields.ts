@@ -1,7 +1,6 @@
 import Label from "Common/Models/DatabaseModels/Label";
 import ServiceLevelObjectiveMonitorRule from "Common/Models/DatabaseModels/ServiceLevelObjectiveMonitorRule";
-import MonitorType from "Common/Types/Monitor/MonitorType";
-import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
+import getMonitorTypeConditionField from "../../../Utils/Form/MonitorTypeConditionField";
 import Fields from "Common/UI/Components/Forms/Types/Fields";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 
@@ -50,19 +49,7 @@ export default function getSloMonitorRuleFormFields(): Fields<ServiceLevelObject
       required: false,
       placeholder: "Select Monitor Labels",
     },
-    {
-      field: { monitorType: true },
-      title: "Monitor Type",
-      stepId: "match-criteria",
-      fieldType: FormFieldSchemaType.Dropdown,
-      dropdownOptions: Object.values(MonitorType).map(
-        (monitorType: MonitorType): DropdownOption => {
-          return { label: monitorType, value: monitorType };
-        },
-      ),
-      required: false,
-      placeholder: "Select Monitor Type",
-    },
+    getMonitorTypeConditionField<ServiceLevelObjectiveMonitorRule>(),
     {
       field: { monitorNamePattern: true },
       title: "Monitor Name",

@@ -96,15 +96,21 @@ function getSiblingGroups(): Map<string, Array<string>> {
  *
  * So can the label rules of an incident and an alert (#13775): the label
  * says what kind of trouble it is - "certificate" for what an SSL monitor
- * found - and a state can be offered to that label alone. Their owner,
- * on-call and privacy rules match on what they always did.
+ * found - and a state can be offered to that label alone. And so can their
+ * owner and privacy rules (#22162), which run before the label rules and so
+ * never see the label one of those adds. Their on-call rules run after them,
+ * and match on what they always did.
  */
 const MATCHED_BEYOND_ITS_SIBLINGS: Readonly<
   Record<string, ReadonlyArray<string>>
 > = {
   AlertGroupingRule: ["monitorType"],
   AlertLabelRule: ["monitorType"],
+  AlertOwnerRule: ["monitorType"],
+  AlertPrivacyRule: ["monitorType"],
   IncidentLabelRule: ["monitorType"],
+  IncidentOwnerRule: ["monitorType"],
+  IncidentPrivacyRule: ["monitorType"],
 };
 
 // A rule kind's fields, less those it matches on beyond its siblings.

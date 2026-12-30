@@ -40,7 +40,7 @@ Ouvrez la page **Règles d'étiquettes** ou **Règles de propriétaire** du prod
 
 ### Choisir ce à quoi la règle correspond
 
-À l'étape **Correspondance**, **S'applique à** démarre sur toute nouvelle ressource, par exemple **Tous les hôtes** pour une règle d'hôte. Pour restreindre la règle, choisissez **Uniquement les hôtes qui correspondent aux conditions** et remplissez la condition qui s'ouvre ; cliquez sur **Ajouter une condition** pour chaque autre condition que la ressource doit remplir. Avec deux conditions ou plus, choisissez **Toutes requises** ou **Au moins une requise**. Une règle d'étiquettes d'incident ou d'alerte peut aussi porter sur le **Type de moniteur**, pour que tout ce que signalent vos moniteurs de certificats reçoive la même étiquette.
+À l'étape **Correspondance**, **S'applique à** démarre sur toute nouvelle ressource, par exemple **Tous les hôtes** pour une règle d'hôte. Pour restreindre la règle, choisissez **Uniquement les hôtes qui correspondent aux conditions** et remplissez la condition qui s'ouvre ; cliquez sur **Ajouter une condition** pour chaque autre condition que la ressource doit remplir. Avec deux conditions ou plus, choisissez **Toutes requises** ou **Au moins une requise**. Une règle d'incident ou d'alerte peut aussi porter sur le **Type de moniteur**, pour que tout ce que signalent vos moniteurs de certificats reçoive la même étiquette ou les mêmes propriétaires.
 
 ### Choisir ce que la règle ajoute
 

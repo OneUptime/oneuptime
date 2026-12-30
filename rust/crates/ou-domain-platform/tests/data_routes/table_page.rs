@@ -32,12 +32,12 @@ async fn a_tables_page_says_what_it_holds_who_breaks_it_and_what_reads_it() -> T
             &format!(
                 r#"INSERT INTO "DataAsset" ("_id", "version", "projectId", "dataStoreId", "assetKey", "schemaName",
                                             "name", "columns", "lastCollectedAt", "lastChangedAt",
-                                            "updateIntervalInSeconds", "writeCredits")
+                                            "updateIntervalInSeconds", "lateAt", "writeCredits")
                    VALUES ('{orders}', 1, '{{project}}', '{store}', 'public.orders', 'public', 'orders',
                            '[{{"name": "id", "type": "uuid"}}, {{"name": "contact", "type": "text"}}, {{"name": "email", "type": "text"}}]',
-                           now(), now() - interval '5 hours', 3600, 12.5),
+                           now(), now() - interval '5 hours', 3600, now() - interval '3 hours', 12.5),
                           ('{revenue}', 1, '{{project}}', '{store}', 'public.revenue', 'public', 'revenue', '[]',
-                           now(), now(), 3600, NULL)"#
+                           now(), now(), 3600, now() + interval '2 hours', NULL)"#
             ),
             &format!(
                 r#"INSERT INTO "DataStoreFinding" ("version", "projectId", "dataStoreId", "findingKey", "location",

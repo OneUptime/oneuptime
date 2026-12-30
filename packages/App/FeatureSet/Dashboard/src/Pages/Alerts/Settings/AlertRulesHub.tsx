@@ -124,6 +124,7 @@ const AlertRulesHub: FunctionComponent<
             alertDescriptionPattern: true,
             monitorNamePattern: true,
             monitorDescriptionPattern: true,
+            monitorType: true,
           },
           sort: { name: SortOrder.Ascending },
         }),
@@ -146,6 +147,7 @@ const AlertRulesHub: FunctionComponent<
             alertDescriptionPattern: true,
             monitorNamePattern: true,
             monitorDescriptionPattern: true,
+            monitorType: true,
             ownerTeams: { _id: true, name: true },
             ownerUsers: { _id: true, name: true, email: true },
           },
@@ -338,6 +340,7 @@ const AlertRulesHub: FunctionComponent<
           descriptionPattern: rule.alertDescriptionPattern,
           monitorNamePattern: rule.monitorNamePattern,
           monitorDescriptionPattern: rule.monitorDescriptionPattern,
+          monitorType: rule.monitorType,
         };
       });
 
@@ -357,6 +360,7 @@ const AlertRulesHub: FunctionComponent<
             descriptionPattern: rule.alertDescriptionPattern,
             monitorNamePattern: rule.monitorNamePattern,
             monitorDescriptionPattern: rule.monitorDescriptionPattern,
+            monitorType: rule.monitorType,
             ownerTeamNames: (rule.ownerTeams || []).map(
               (team: Team): string => {
                 return team.name || "";

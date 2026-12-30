@@ -164,25 +164,29 @@ describe.each(STATES_PAGES)(
 );
 
 describe("the rules that can match a monitor's type", () => {
-  test("are the label and grouping rules of alerts, and the label rules of incidents", () => {
+  test("are the label, owner and privacy rules of alerts and incidents, and the grouping rules of alerts", () => {
     expect(rulesThatMatchMonitorType("Alert")).toEqual([
       "AlertGroupingRule",
       "AlertLabelRule",
+      "AlertOwnerRule",
+      "AlertPrivacyRule",
     ]);
     expect(rulesThatMatchMonitorType("Incident")).toEqual([
       "IncidentLabelRule",
+      "IncidentOwnerRule",
+      "IncidentPrivacyRule",
     ]);
   });
 
   test("are the ones the English pages name", () => {
     expect(readPage("en", "alerts/settings")).toContain(
-      "| **Monitor Type**, in label and grouping rules |",
+      "| **Monitor Type**, in label, owner, privacy and grouping rules |",
     );
     expect(readPage("en", "incidents/settings")).toContain(
-      "A label rule can match by **Monitor Type** too: an incident matches when one of its monitors is of that type.",
+      "Label, owner and privacy rules can match by **Monitor Type** too: an incident matches when one of its monitors is of that type.",
     );
     expect(readPage("en", "configuration/label-and-owner-rules")).toContain(
-      "An incident or alert label rule can match by **Monitor Type** too",
+      "An incident or alert rule can match by **Monitor Type** too",
     );
   });
 

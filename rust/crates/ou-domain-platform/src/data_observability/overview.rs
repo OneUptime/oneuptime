@@ -2,26 +2,26 @@
 //! (`getOverview` and `getIssues` of Node's `DataObservabilityAPI.ts`,
 //! `DataObservabilityIssues.ts` and `DataObservabilityQualityReader.ts`, at `9d77202ce4e`).
 //!
-//! The Overview and the Issues page read what needs someone the same way ([`attention`]); the
-//! Issues page filters it - by kind, database, owner and whether an alert is open - and pages
-//! through it. Everything is of what the reader may read.
+//! The Overview and the Issues page read what needs someone where Home and the numbers beside the
+//! menu entries do ([`needs_someone`]); the Issues page filters it - by kind, database, owner and
+//! whether an alert is open - and pages through it. Everything is of what the reader may read.
 //!
-//! [`attention`]: crate::data_observability::attention
+//! [`needs_someone`]: crate::data_observability::attention::needs_someone
 
-use crate::data_observability::attention::{
-    read_attention, read_late_tables, Attention, AttentionItem, AttentionKind, LateTable,
-};
+use crate::data_observability::attention::needs_someone::read_attention;
+use crate::data_observability::attention::{count, worst_first, AttentionItem, AttentionKind};
 use crate::data_observability::read_scope::{
     any_of, db, iso, page_asked_for, query, row, table, ReadScope,
 };
 use crate::data_observability::stores::{compare_names, store_summaries, StoreSummary};
 use chrono::{DateTime, Duration, Utc};
 use ou_database_agent::js::is_js_uuid;
+use ou_db_pg::data_check_health::DBT_TEST_CHECK_TYPE;
 use ou_db_pg::last_collected::last_collected_sql;
 use ou_db_pg::{DbError, InteractionProps, PgRow, PgService};
 use serde_json::{json, Value};
 use sqlx::{AssertSqlSafe, PgPool, Row};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use uuid::Uuid;
 
 /// The most items the Overview lists; the count says how many there are in all.
@@ -54,31 +54,6 @@ const MAX_OWNER_ROWS_READ: u32 = 5_000;
 const QUALITY_WINDOW_IN_DAYS: i64 = 30;
 const MAX_QUALITY_ALERTS_READ: i64 = 5_000;
 const MAX_REPORTS_READ: i64 = 1_000;
-
-/// What needs someone, with what it was worked out from (`readAttentionState`).
-pub(super) struct State {
-    stores: Vec<StoreSummary>,
-    late_tables: Vec<LateTable>,
-    pub(super) attention: Attention,
-}
-
-pub(super) async fn read_state(
-    service: &PgService,
-    pool: &PgPool,
-    scope: &ReadScope<'_>,
-    now: DateTime<Utc>,
-) -> Result<State, DbError> {
-    let (late_tables, stores) = tokio::try_join!(
-        read_late_tables(service, scope, now),
-        store_summaries(service, pool, scope, None, now),
-    )?;
-    let attention = read_attention(service, pool, scope, &stores, &late_tables, now).await;
-    Ok(State {
-        stores,
-        late_tables,
-        attention,
-    })
-}
 
 /// The tables a narrowed reader may read, dropped ones among them; none for one who may read
 /// every table.
@@ -175,18 +150,16 @@ pub async fn overview(
         .await
         .map_err(db)
     };
-    let (state, tables, change_count, recent_changes, owners) = tokio::try_join!(
-        read_state(service, pool, scope, now),
+    let (attention, stores, tables, change_count, recent_changes, set_up) = tokio::try_join!(
+        read_attention(service, pool, scope, now),
+        store_summaries(service, pool, scope, None, now),
         tables,
         change_count,
         recent_changes,
-        async { Ok(owner_counts(pool, project).await) },
+        async { Ok(set_up_counts(service, pool, scope).await) },
     )?;
-    let State {
-        stores,
-        late_tables,
-        attention,
-    } = state;
+    let mut late_tables: Vec<&AttentionItem> = attention.of(AttentionKind::TableLate).collect();
+    late_tables.sort_by(|a, b| worst_first(a, b));
     // A database nobody watches needs no alerts: the ones watched do.
     let watched: Vec<&StoreSummary> = stores.iter().filter(|store| store.is_watched).collect();
     let without_alerts: Vec<&&StoreSummary> = watched
@@ -219,14 +192,11 @@ pub async fn overview(
             tables.try_get("unusedSize").map_err(db)?
         ),
         "schemaChangeCount": change_count,
-        "failingStoreCount": watched
-            .iter()
-            .filter(|store| store.status.as_deref() == Some("Failed"))
-            .count(),
+        "failingStoreCount": attention.of(AttentionKind::CollectionFailed).count(),
         "lateAssets": late_tables
-            .iter()
+            .into_iter()
             .take(OVERVIEW_LIST_LENGTH)
-            .map(LateTable::to_json)
+            .map(late_table)
             .collect::<Vec<_>>(),
         "recentChanges": changes,
         "stores": stores.iter().map(|store| &store.json).collect::<Vec<_>>(),
@@ -238,34 +208,95 @@ pub async fn overview(
             .collect::<Vec<_>>(),
         "attentionCount": attention.items.len(),
         "dismissedAttentionCount": attention.dismissed.len(),
-        "failingCheckCount": attention.failing_check_count,
+        "failingCheckCount": attention.of(AttentionKind::CheckFailing).count(),
         "setup": {
             "storeCount": watched.len(),
             "storesWithAlertsCount": watched.len() - without_alerts.len(),
             "firstStoreWithoutAlertsId": without_alerts.first().map(|store| store.id.to_string()),
-            "checkCount": attention.check_count,
-            "pipelineCount": attention.pipeline_count,
-            "tableOwnerCount": owners.0,
-            "ownerRuleCount": owners.1,
+            "checkCount": set_up.checks,
+            "pipelineCount": set_up.pipelines,
+            "tableOwnerCount": set_up.table_owners,
+            "ownerRuleCount": set_up.owner_rules,
         },
     }))
 }
 
-/// The owners named on tables - people and teams - and the owner rules (`getOwnerCounts`): what
-/// cannot be counted counts none.
-async fn owner_counts(pool: &PgPool, project_id: Uuid) -> (i64, i64) {
-    let counted: Result<(i64, i64), sqlx::Error> = sqlx::query_as(
+/// A late table, as the Overview lists it.
+fn late_table(late: &AttentionItem) -> Value {
+    json!({
+        "dataAssetId": late.data_asset_id.map(|id| id.to_string()),
+        "assetKey": late.name,
+        "dataStoreId": late.data_store_id.map(|id| id.to_string()),
+        "dataStoreName": late.place.as_deref().unwrap_or_default(),
+        "lastChangedAt": late.since.map(iso),
+        "updateIntervalInSeconds": late.update_interval_in_seconds,
+        "overdueBySeconds": late.overdue_by_seconds,
+    })
+}
+
+/// What a project has set up in Data Observability, beside its databases.
+#[derive(Debug, Default)]
+struct SetUp {
+    /// The checks a person made: a reconciliation's own two, and dbt's tests, are not counted.
+    checks: u64,
+    /// The pipelines the reader may read.
+    pipelines: u64,
+    /// The people and teams named as owners of tables.
+    table_owners: i64,
+    owner_rules: i64,
+}
+
+/// Counts what is set up: what cannot be counted counts none.
+async fn set_up_counts(service: &PgService, pool: &PgPool, scope: &ReadScope<'_>) -> SetUp {
+    let project = json!(scope.project_id.to_string());
+    let checks = count(
+        service,
+        "DataCheck",
+        query([
+            ("projectId", project.clone()),
+            ("dataReconciliationId", json!({ "_type": "IsNull" })),
+            (
+                "checkType",
+                json!({ "_type": "NotEqual", "value": DBT_TEST_CHECK_TYPE }),
+            ),
+        ]),
+        scope.check_props(),
+    );
+    let pipelines = count(
+        service,
+        "DataPipeline",
+        query([("projectId", project)]),
+        scope.pipeline_props(),
+    );
+    let (checks, pipelines, owners) =
+        tokio::join!(checks, pipelines, owner_counts(pool, scope.project_id));
+    let (table_owners, owner_rules) = or_nothing("table owners", owners);
+    SetUp {
+        checks: or_nothing("checks", checks),
+        pipelines: or_nothing("pipelines", pipelines),
+        table_owners,
+        owner_rules,
+    }
+}
+
+fn or_nothing<T: Default>(what: &str, counted: Result<T, DbError>) -> T {
+    counted.unwrap_or_else(|error| {
+        tracing::error!("Data Observability: could not count {what}: {error}");
+        T::default()
+    })
+}
+
+/// The owners named on tables - people and teams - and the owner rules (`getOwnerCounts`).
+async fn owner_counts(pool: &PgPool, project_id: Uuid) -> Result<(i64, i64), DbError> {
+    sqlx::query_as(
         r#"SELECT (SELECT COUNT(*) FROM "DataAssetOwnerUser" WHERE "projectId" = $1 AND "deletedAt" IS NULL)
                   + (SELECT COUNT(*) FROM "DataAssetOwnerTeam" WHERE "projectId" = $1 AND "deletedAt" IS NULL),
                   (SELECT COUNT(*) FROM "DataAssetOwnerRule" WHERE "projectId" = $1 AND "deletedAt" IS NULL)"#,
     )
     .bind(project_id)
     .fetch_one(pool)
-    .await;
-    counted.unwrap_or_else(|error| {
-        tracing::error!("Data Observability: could not count table owners: {error}");
-        (0, 0)
-    })
+    .await
+    .map_err(db)
 }
 
 // ---- Issues -----------------------------------------------------------------
@@ -346,21 +377,12 @@ impl IssuesRequest {
     }
 
     /// Whether an item matches every filter.
-    fn takes(
-        &self,
-        item: &AttentionItem,
-        store_by_check: &HashMap<Uuid, Uuid>,
-        owners: Option<&OwnersByKey>,
-    ) -> bool {
+    fn takes(&self, item: &AttentionItem, owners: Option<&OwnersByKey>) -> bool {
         self.kinds
             .as_ref()
             .is_none_or(|kinds| kinds.contains(&item.kind))
             && self.data_store_id.is_none_or(|store| {
-                item.data_store_id == Some(store)
-                    || item
-                        .data_check_id
-                        .and_then(|check| store_by_check.get(&check))
-                        == Some(&store)
+                [item.data_store_id, item.store_of_check].contains(&Some(store))
             })
             && self.has_alert.is_none_or(|has| item.alert.is_some() == has)
             && self.owner.as_ref().is_none_or(|owner| {
@@ -600,8 +622,11 @@ pub async fn issues(
     request: &IssuesRequest,
     now: DateTime<Utc>,
 ) -> Result<Value, DbError> {
-    let state = read_state(service, pool, scope, now).await?;
-    let (open, dismissed) = (&state.attention.items, &state.attention.dismissed);
+    let (attention, stores) = tokio::try_join!(
+        read_attention(service, pool, scope, now),
+        store_summaries(service, pool, scope, None, now),
+    )?;
+    let (open, dismissed) = (&attention.items, &attention.dismissed);
     let items = if request.is_dismissed {
         dismissed
     } else {
@@ -611,7 +636,7 @@ pub async fn issues(
     let owners = read_owners(service, open.iter().chain(dismissed), scope.reader()).await;
     let matching: Vec<&AttentionItem> = items
         .iter()
-        .filter(|item| request.takes(item, &state.attention.store_by_check, owners.as_ref()))
+        .filter(|item| request.takes(item, owners.as_ref()))
         .collect();
     // Everyone who owns something, each once, by name.
     let mut seen = HashSet::new();
@@ -634,7 +659,7 @@ pub async fn issues(
         "dismissedCount": dismissed.len(),
         "skip": request.skip,
         "limit": request.limit,
-        "stores": state.stores.iter().map(|store| &store.json).collect::<Vec<_>>(),
+        "stores": stores.iter().map(|store| &store.json).collect::<Vec<_>>(),
         "owners": choices.iter().map(|owner| owner.to_json()).collect::<Vec<_>>(),
     }))
 }
@@ -882,25 +907,9 @@ mod tests {
     #[test]
     fn an_item_is_found_by_its_owner() {
         let table = Uuid::from_u128(1);
-        let item = |id: Uuid| {
-            let mut item = AttentionItem {
-                kind: AttentionKind::TableLate,
-                name: "public.orders".to_string(),
-                place: None,
-                message: None,
-                overdue_by_seconds: 1,
-                since: None,
-                data_store_id: None,
-                data_asset_id: None,
-                data_pipeline_id: None,
-                data_check_id: None,
-                data_product_id: None,
-                data_reconciliation_id: None,
-                alert: None,
-                dismissal: None,
-            };
-            item.data_asset_id = Some(id);
-            item
+        let item = |id: Uuid| AttentionItem {
+            data_asset_id: Some(id),
+            ..AttentionItem::new(AttentionKind::TableLate, "public.orders")
         };
         let ada = Owner {
             is_team: false,
@@ -917,11 +926,10 @@ mod tests {
             owner: Some(owner.to_string()),
             ..IssuesRequest::default()
         };
-        let checks = HashMap::new();
-        assert!(by(&ada.key()).takes(&item(table), &checks, Some(&owners)));
-        assert!(!by(NO_OWNER).takes(&item(table), &checks, Some(&owners)));
-        assert!(by(NO_OWNER).takes(&item(Uuid::from_u128(3)), &checks, Some(&owners)));
+        assert!(by(&ada.key()).takes(&item(table), Some(&owners)));
+        assert!(!by(NO_OWNER).takes(&item(table), Some(&owners)));
+        assert!(by(NO_OWNER).takes(&item(Uuid::from_u128(3)), Some(&owners)));
         // Owners that could not be read: never called ownerless.
-        assert!(!by(NO_OWNER).takes(&item(table), &checks, None));
+        assert!(!by(NO_OWNER).takes(&item(table), None));
     }
 }

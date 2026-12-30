@@ -478,29 +478,39 @@ async fn rules_about_one_monitor() -> TestResult {
     Ok(())
 }
 
-/// A label rule for one type of monitor labels what the monitors of that type open and nothing
-/// else, by a condition and by its setting, and Setup Health says the same: here an on-call rule
-/// is for the records it labels, since a label is what a rule after it, and a state, can be for.
+/// A label, an owner or a privacy rule for one type of monitor is for what the monitors of that
+/// type open and nothing else, by a condition and by its setting, and Setup Health says the same:
+/// here an on-call rule is for the records the label rule labels, since a label is what a rule
+/// after it, and a state, can be for. A rule that names no type is for them all.
 #[test]
-fn a_label_rule_is_for_one_type_of_monitor_pg() -> TestResult {
-    on_a_deep_stack(label_rules_about_the_type_of_a_monitor)
+fn a_rule_is_for_one_type_of_monitor_pg() -> TestResult {
+    on_a_deep_stack(rules_about_the_type_of_a_monitor)
 }
 
-async fn label_rules_about_the_type_of_a_monitor() -> TestResult {
+async fn rules_about_the_type_of_a_monitor() -> TestResult {
     let (_database, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     seed(&pool).await?;
     let service = service(&pool, &Arc::default(), &Arc::default())?;
     let state = state_of(&pool, Arc::new(ManualClock::new(Utc::now())));
-    let does = ["Label", "OnCall"];
-    for asks in [
-        all_of(&[("monitorType", "Equals", json!("SSL Certificate"))]),
-        all_of(&[("monitorType", "NotEquals", json!("Website"))]),
-        json!({ "monitorType": "SSL Certificate" }),
+    let does = ["Label", "OnCall", "Owner", "Privacy"];
+    for (asks, is_for_all) in [
+        (
+            all_of(&[("monitorType", "Equals", json!("SSL Certificate"))]),
+            false,
+        ),
+        (
+            all_of(&[("monitorType", "NotEquals", json!("Website"))]),
+            false,
+        ),
+        (json!({ "monitorType": "SSL Certificate" }), false),
+        (json!({}), true),
     ] {
         let project = a_project(&pool).await?;
         let certificates = json!([project["Label"]]);
         for (kind, labels) in [("Incident", "incidentLabels"), ("Alert", "alertLabels")] {
-            add_rule(&service, &project, (kind, "Label"), asks.clone(), "").await?;
+            for rule in ["Label", "Owner", "Privacy"] {
+                add_rule(&service, &project, (kind, rule), asks.clone(), "").await?;
+            }
             let labelled = all_of(&[(labels, "HasAnyOf", certificates.clone())]);
             add_rule(&service, &project, (kind, "OnCall"), labelled, "").await?;
         }
@@ -522,12 +532,13 @@ async fn label_rules_about_the_type_of_a_monitor() -> TestResult {
         let resolved =
             resolve_project(&pool, &state, &server, project["Project"], &monitors, None).await?;
         for (monitor, chain) in monitors.iter().zip(&resolved.chains) {
-            let applies = monitor.monitor_type == "SSL Certificate";
+            let applies = is_for_all || monitor.monitor_type == "SSL Certificate";
             let events = &chain.criteria[0].events;
             assert_eq!(events.len(), 2);
             for event in events {
-                let pages: &[&str] = if applies { &["OnCall"] } else { &[] };
-                assert_eq!(said(event), pages, "{asks} {}", monitor.monitor_type);
+                // It says nothing of the labels of a record.
+                let expected = if applies { &does[1..] } else { &[] };
+                assert_eq!(said(event), expected, "{asks} {}", monitor.monitor_type);
             }
             for (kind, about) in [
                 ("Incident", json!({ "monitors": [monitor.id] })),

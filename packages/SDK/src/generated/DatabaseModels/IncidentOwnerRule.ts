@@ -41,6 +41,7 @@ export interface IncidentOwnerRule {
   lastModifiedByUserId?: string | null;
   monitorDescriptionPattern?: string | null;
   monitorNamePattern?: string | null;
+  monitorType?: string | null;
   name?: string;
   notifyOwners?: boolean;
   projectId?: string;
@@ -84,6 +85,7 @@ export type IncidentOwnerRuleColumn =
   | "lastModifiedByUserId"
   | "monitorDescriptionPattern"
   | "monitorNamePattern"
+  | "monitorType"
   | "name"
   | "notifyOwners"
   | "projectId"
@@ -160,6 +162,7 @@ export const IncidentOwnerRuleDescriptor: DatabaseModelDescriptor<
     lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     monitorDescriptionPattern: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     monitorNamePattern: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    monitorType: { type: "Monitor Type", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     name: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     notifyOwners: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },

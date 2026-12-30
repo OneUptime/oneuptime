@@ -17,8 +17,6 @@ pub(crate) struct LabelRuleTableSpec {
     pub(crate) label_to_add_join: &'static str,
     monitor_join: Option<&'static str>,
     monitor_label_join: Option<&'static str>,
-    /// Whether the rule can name the type of the monitor.
-    has_monitor_type: bool,
     has_inheritance: bool,
     record_label_join: &'static str,
     record_fk: &'static str,
@@ -37,7 +35,6 @@ impl LabelRuleTableSpec {
                 label_to_add_join: "IncidentLabelRuleLabelToAdd",
                 monitor_join: Some("IncidentLabelRuleMonitor"),
                 monitor_label_join: Some("IncidentLabelRuleMonitorLabel"),
-                has_monitor_type: true,
                 has_inheritance: true,
                 record_label_join: "IncidentLabel",
                 record_fk: "incidentId",
@@ -52,7 +49,6 @@ impl LabelRuleTableSpec {
                 label_to_add_join: "AlertLabelRuleLabelToAdd",
                 monitor_join: Some("AlertLabelRuleMonitor"),
                 monitor_label_join: Some("AlertLabelRuleMonitorLabel"),
-                has_monitor_type: true,
                 has_inheritance: true,
                 record_label_join: "AlertLabel",
                 record_fk: "alertId",
@@ -70,7 +66,6 @@ impl LabelRuleTableSpec {
                 label_to_add_join: "IncidentEpisodeLabelRuleLabelToAdd",
                 monitor_join: None,
                 monitor_label_join: None,
-                has_monitor_type: false,
                 has_inheritance: false,
                 record_label_join: "IncidentEpisodeLabel",
                 record_fk: "incidentEpisodeId",
@@ -85,7 +80,6 @@ impl LabelRuleTableSpec {
                 label_to_add_join: "AlertEpisodeLabelRuleLabelToAdd",
                 monitor_join: None,
                 monitor_label_join: None,
-                has_monitor_type: false,
                 has_inheritance: false,
                 record_label_join: "AlertEpisodeLabel",
                 record_fk: "alertEpisodeId",
@@ -100,7 +94,6 @@ impl LabelRuleTableSpec {
                 label_to_add_join: "ScheduledMaintenanceLabelRuleLabelToAdd",
                 monitor_join: Some("ScheduledMaintenanceLabelRuleMonitor"),
                 monitor_label_join: Some("ScheduledMaintenanceLabelRuleMonitorLabel"),
-                has_monitor_type: false,
                 has_inheritance: true,
                 record_label_join: "ScheduledMaintenanceLabel",
                 record_fk: "scheduledMaintenanceId",
@@ -151,12 +144,6 @@ pub(crate) async fn apply_chosen_label_rules(
              FALSE AS "inhDocker", FALSE AS "inhSvc", FALSE AS "inhPodman""#
     };
 
-    let monitor_type = if spec.has_monitor_type {
-        r#""monitorType""#
-    } else {
-        r#"NULL::text AS "monitorType""#
-    };
-
     let sql = format!(
         r#"SELECT "_id", "name", "criteria",
                   "{title}" AS "titlePattern",
@@ -171,6 +158,7 @@ pub(crate) async fn apply_chosen_label_rules(
            ORDER BY "createdAt" ASC, "_id" ASC"#,
         title = spec.title_col,
         desc = spec.desc_col,
+        monitor_type = kind.monitor_type_column(),
         table = spec.rule_table,
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
@@ -626,7 +614,8 @@ impl PrivacyRules {
         let sql = format!(
             r#"SELECT "_id", "name", "criteria",
                       "{title}" AS "titlePattern",
-                      "{desc}" AS "descPattern"
+                      "{desc}" AS "descPattern",
+                      {monitor_type}
                       {monitor_cols}
                FROM "{table}"
                WHERE "projectId" = $1
@@ -636,6 +625,7 @@ impl PrivacyRules {
                ORDER BY "createdAt" ASC, "_id" ASC"#,
             title = spec.title_col,
             desc = spec.desc_col,
+            monitor_type = kind.monitor_type_column(),
             table = spec.rule_table,
         );
         let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
@@ -698,6 +688,7 @@ impl PrivacyRules {
                     description_pattern: text(row, "descPattern"),
                     monitor_name_pattern: text(row, "monitorNamePattern"),
                     monitor_description_pattern: text(row, "monitorDescriptionPattern"),
+                    monitor_type: text(row, "monitorType"),
                     ..LegacyRuleFilter::default()
                 };
                 PrivacyRule {

@@ -7,13 +7,10 @@
 //! one begins, and a dismissal made before that time is over: the next problem is told of without
 //! anybody having to restore anything.
 //!
-//! Three reads say what needs someone - the product's pages, the header's count and Home's list -
-//! and all three ask here what to leave out.
-//!
 //! [`attention`]: crate::data_observability::attention
 
+use crate::data_observability::attention::needs_someone::read_attention;
 use crate::data_observability::attention::{AttentionItem, AttentionKind};
-use crate::data_observability::overview::read_state;
 use crate::data_observability::read_scope::{
     any_of, db, iso, query, table, DatabaseUse, ReadScope,
 };
@@ -83,7 +80,7 @@ const fn one_problem(kind: AttentionKind) -> &'static [AttentionKind] {
 }
 
 /// The table that holds what an issue of this kind is about.
-const fn table_of(kind: AttentionKind) -> &'static str {
+pub(super) const fn table_of(kind: AttentionKind) -> &'static str {
     use AttentionKind as Kind;
     match kind {
         Kind::CollectionFailed => "DataStore",
@@ -262,7 +259,7 @@ pub async fn dismiss(
     issues: &[IssueId],
     now: DateTime<Utc>,
 ) -> Result<Value, DbError> {
-    let attention = read_state(service, pool, scope, now).await?.attention;
+    let attention = read_attention(service, pool, scope, now).await?;
     let (open, mut outcomes) = to_change(
         service,
         scope,
@@ -310,7 +307,7 @@ pub async fn restore(
     issues: &[IssueId],
     now: DateTime<Utc>,
 ) -> Result<Value, DbError> {
-    let attention = read_state(service, pool, scope, now).await?.attention;
+    let attention = read_attention(service, pool, scope, now).await?;
     let (dismissed, mut outcomes) = to_change(
         service,
         scope,
