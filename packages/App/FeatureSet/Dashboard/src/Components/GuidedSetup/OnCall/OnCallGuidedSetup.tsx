@@ -130,7 +130,6 @@ import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchem
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import {
-  SERVER_EMAIL_COPY,
   ServerEmail,
   cannotSendEmail,
   getAdminServerSetupUrl,
@@ -140,6 +139,10 @@ import Route from "Common/Types/API/Route";
 import Email from "Common/Types/Email";
 import ObjectID from "Common/Types/ObjectID";
 import InvitationLinkModal from "Common/UI/Components/InvitationLink/InvitationLinkModal";
+import {
+  getAddToTeamDescription,
+  useJoinsWithoutInvitation,
+} from "Common/UI/Components/InvitationLink/JoinWithoutInvitation";
 import {
   WELCOME_STEP_MINUTES,
   WelcomeStep,
@@ -272,6 +275,8 @@ const OnCallGuidedSetup: FunctionComponent = (): ReactElement => {
   const mobileAppOffer: MobileAppOffer | null =
     getMobileAppOffer(useHelpAndSupport());
   const serverEmail: ServerEmail = useServerEmail();
+  // Whether people join at once here, with no invitation to accept (#14611).
+  const joinsWithoutInvitation: boolean = useJoinsWithoutInvitation();
   const sendingStatus: ServerSendingStatusAnswer | null =
     useServerSendingStatus();
   /*
@@ -1987,11 +1992,13 @@ const OnCallGuidedSetup: FunctionComponent = (): ReactElement => {
         data-testid="on-call-setup-invite-description"
       >
         {translator.translateText(
-          cannotSendEmail(serverEmail)
-            ? serverEmail.isMasterAdmin
-              ? SERVER_EMAIL_COPY.inviteEmailDescriptionForAdmin
-              : SERVER_EMAIL_COPY.inviteEmailDescription
-            : ON_CALL_SETUP_COPY.inviteDescription,
+          getAddToTeamDescription({
+            joinsWithoutInvitation: joinsWithoutInvitation,
+            cannotSendEmail: cannotSendEmail(serverEmail),
+            isMasterAdmin: serverEmail.isMasterAdmin,
+            inviteDescription: ON_CALL_SETUP_COPY.inviteDescription,
+            joinDescription: ON_CALL_SETUP_COPY.joinDescription,
+          }),
         )}
       </p>
       {inviteServerError ? (
@@ -2007,7 +2014,11 @@ const OnCallGuidedSetup: FunctionComponent = (): ReactElement => {
       )}
       <div className={ACTIONS_CLASS_NAME}>
         <Button
-          title={ON_CALL_SETUP_COPY.inviteSend}
+          title={
+            joinsWithoutInvitation
+              ? ON_CALL_SETUP_COPY.joinSend
+              : ON_CALL_SETUP_COPY.inviteSend
+          }
           type={ButtonType.Submit}
           buttonStyle={ButtonStyleType.NORMAL}
           isLoading={isInviting}
@@ -2244,7 +2255,9 @@ const OnCallGuidedSetup: FunctionComponent = (): ReactElement => {
                   data-testid="on-call-setup-invited"
                 >
                   {translator.translateTemplate(
-                    ON_CALL_SETUP_COPY.invited,
+                    joinsWithoutInvitation
+                      ? ON_CALL_SETUP_COPY.joined
+                      : ON_CALL_SETUP_COPY.invited,
                     { email: email },
                     { setsValuesApart: true },
                   )}

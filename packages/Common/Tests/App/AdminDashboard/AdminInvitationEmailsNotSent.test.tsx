@@ -187,6 +187,7 @@ import URL from "../../../Types/API/URL";
 import Email from "../../../Types/Email";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
+import { standInForGlobalConfig } from "../../Helpers/GlobalConfigStandIn";
 import { INVITATION_EMAILS_NOT_SENT_IN_PROJECTS_ROUTE } from "../../../Types/Team/InvitationEmailsNotSent";
 import { RESEND_INVITATION_ROUTE_END } from "../../../Types/Team/ResendInvitation";
 
@@ -261,6 +262,7 @@ function asks(): Array<Request> {
 beforeEach(() => {
   mockCanSendEmail = true;
   mockTables.length = 0;
+  standInForGlobalConfig();
   notSentInvitees = [
     { projectId: ACME, userId: GRACE, statusMessage: REFUSAL },
   ];

@@ -89,7 +89,7 @@ resource "oneuptime_monitor_user_owner" "api" {
 }
 ```
 
-`terraform apply`는 대시보드에서 하는 초대처럼 Alice를 이메일로 초대합니다. 계정이 없으면 OneUptime이 만들어 줍니다. `has_accepted_invitation`은 수락할 때까지 `false`로 남으며, 수락해도 플랜의 변경이 되지 않습니다. 이미 프로젝트에 있는 사람은 새 팀에 바로 들어갑니다.
+`terraform apply`는 대시보드에서 하는 초대처럼 Alice를 이메일로 초대합니다. 계정이 없으면 OneUptime이 만들어 줍니다. `has_accepted_invitation`은 수락할 때까지 `false`로 남으며, 수락해도 플랜의 변경이 되지 않습니다. 이미 프로젝트에 있는 사람은 새 팀에 바로 들어가며, [초대 없이 사람을 추가하는](/docs/permissions/inviting-people#초대-없이-사람-추가하기) 자체 호스팅 서버에서는 누구나 그렇습니다.
 
 이 구성이 초대하는 사람을 온콜에 넣거나 소유자로 만들려면 `user_id = oneuptime_team_member.<name>.user_id`로 그 사람의 멤버십을 참조하세요. 그러면 Terraform은 다른 곳에서 지정하기 전에 그 사람을 초대합니다. 프로젝트의 누구도 가지지 않은 주소는 플랜에서는 경고, 적용에서는 오류가 됩니다.
 

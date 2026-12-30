@@ -89,7 +89,7 @@ resource "oneuptime_monitor_user_owner" "api" {
 }
 ```
 
-`terraform apply` は、ダッシュボードからの招待と同じように Alice をメールで招待します。アカウントがなければ OneUptime が作成します。`has_accepted_invitation` は承諾するまで `false` のままで、承諾してもプランの変更にはなりません。すでにプロジェクトにいる人は、新しいチームにすぐ加わります。
+`terraform apply` は、ダッシュボードからの招待と同じように Alice をメールで招待します。アカウントがなければ OneUptime が作成します。`has_accepted_invitation` は承諾するまで `false` のままで、承諾してもプランの変更にはなりません。すでにプロジェクトにいる人は、新しいチームにすぐ加わります。[招待なしでメンバーを追加する](/docs/permissions/inviting-people#招待なしでメンバーを追加する)セルフホストのサーバーでは、誰でもすぐに加わります。
 
 この構成で招待する人をオンコールに入れたりオーナーにしたりするには、`user_id = oneuptime_team_member.<name>.user_id` でその人のメンバーシップを参照します。こうすると Terraform は、ほかの場所で指定する前にその人を招待します。プロジェクトの誰も持たないアドレスは、プランでは警告、適用ではエラーになります。
 

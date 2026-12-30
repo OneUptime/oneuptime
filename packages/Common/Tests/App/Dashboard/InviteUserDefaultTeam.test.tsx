@@ -132,6 +132,7 @@ import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "../../../UI/Utils/Navigation";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
 import ProjectUtil from "../../../UI/Utils/Project";
+import Toast, { ToastItem } from "../../../UI/Utils/Toast";
 import { getJestSpyOn } from "../../Spy";
 import { standInForGlobalConfig } from "../../Helpers/GlobalConfigStandIn";
 
@@ -576,6 +577,115 @@ describe("Invite User picks nothing", () => {
     ).toBeInTheDocument();
     expect(createOrUpdateMock).not.toHaveBeenCalled();
   });
+});
+
+/*
+ * A server whose master admin has people added without an invitation
+ * (#14611): Invite User keeps its name, and says that whoever it is given
+ * joins, before and after it is pressed.
+ */
+describe("Invite User where people join without an invitation", () => {
+  const INVITED: string =
+    "Enter one or more email addresses separated by commas or newlines. We email them an invitation to the selected team.";
+  const JOINS: string =
+    "Enter one or more email addresses separated by commas or newlines. They join the selected team at once, and get an email that says so.";
+
+  function toasts(): Array<string> {
+    return Toast.getToasts().map((toast: ToastItem): string => {
+      return `${toast.type}: ${toast.title}`;
+    });
+  }
+
+  async function invite(emails: string): Promise<HTMLElement> {
+    const modal: HTMLElement = await openInviteModal();
+
+    await waitFor(() => {
+      expect(selectedTeamChip(modal, "Members")).not.toBeNull();
+    });
+    await typeEmail(modal, emails);
+    await submit(modal);
+
+    return modal;
+  }
+
+  afterEach(() => {
+    Toast.dismissAll();
+  });
+
+  test.each([
+    { joins: false, says: INVITED, not: JOINS },
+    { joins: true, says: JOINS, not: INVITED },
+  ])(
+    "joins at once: $joins - the box for their email says '$says'",
+    async ({
+      joins,
+      says,
+      not,
+    }: {
+      joins: boolean;
+      says: string;
+      not: string;
+    }) => {
+      standInForGlobalConfig({ addTeamMembersWithoutInvitation: joins });
+
+      const modal: HTMLElement = await openInviteModal();
+
+      expect(within(modal).getByText(says)).toBeInTheDocument();
+      expect(within(modal).queryByText(not)).toBeNull();
+    },
+  );
+
+  test.each([
+    { joins: false, says: "success: Invited new.person@example.com" },
+    { joins: true, says: "success: Added new.person@example.com" },
+  ])(
+    "joins at once: $joins - one person is '$says'",
+    async ({ joins, says }: { joins: boolean; says: string }) => {
+      standInForGlobalConfig({ addTeamMembersWithoutInvitation: joins });
+
+      await invite("new.person@example.com");
+
+      await waitFor(() => {
+        expect(toasts()).toEqual([says]);
+      });
+    },
+  );
+
+  test.each([
+    {
+      joins: false,
+      says: [
+        "success: Invited 2 users.",
+        "error: 1 invitation could not be sent.",
+      ],
+    },
+    {
+      joins: true,
+      says: ["success: Added 2 users.", "error: 1 user could not be added."],
+    },
+  ])(
+    "joins at once: $joins - several people, one refused, are '$says'",
+    async ({ joins, says }: { joins: boolean; says: Array<string> }) => {
+      standInForGlobalConfig({ addTeamMembersWithoutInvitation: joins });
+      createOrUpdateMock.mockImplementation(
+        async (request: any): Promise<any> => {
+          if (request.miscDataProps.email === "refused@example.com") {
+            throw new Error("Refused");
+          }
+
+          return {
+            data: { _id: ObjectID.generate().toString(), userId: NEW_USER_ID },
+          };
+        },
+      );
+
+      await invite("one@example.com, two@example.com, refused@example.com");
+
+      await waitFor(() => {
+        expect(toasts().sort()).toEqual([...says].sort());
+      });
+    },
+  );
 });
 
 describe("while Invite User looks the team up", () => {

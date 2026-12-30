@@ -21,7 +21,7 @@ flowchart TB
 ```
 
 - **Teamet bestemmer, hvad personen må.** Ingen har egne tilladelser: en person må det, de teams, personen er med i, tillader. Se [Brugere, teams og tilladelser](/docs/permissions/index).
-- **Intet gives, før personen accepterer.** En ventende invitation vises som **Invitation sendt** og giver ingen adgang til projektet.
+- **Intet gives, før personen accepterer.** En ventende invitation vises som **Invitation sendt** og giver ingen adgang til projektet. På en selvhostet server kan en masteradministrator [lade folk komme med uden invitation](#tilføj-personer-uden-invitation).
 - **Én accept gælder hele projektet.** Når en invitation accepteres, accepteres alle personens andre invitationer til samme projekt også. Et medlem, du senere tilføjer til et andet team, er med med det samme, uden noget at acceptere.
 
 ## Før du går i gang
@@ -75,6 +75,30 @@ Den, der logger ind eller tilmelder sig på en anden måde, accepterer et af to 
 | Allerede i et andet projekt | Den ventende invitation ved klokken øverst til højre, som åbner **Projektinvitationer** | **Accepter** eller **Afvis** |
 
 Når personen accepterer, er den med i projektet med det samme, med teamets tilladelser og den notifikationsopsætning, alle medlemmer starter med: se [Det, du starter med](/docs/notifications/index#det-starter-du-med). Afvisning sletter invitationen, så det kræver en ny at komme med senere.
+
+## Tilføj personer uden invitation
+
+På en selvhostet server, som kun én organisation bruger, kan en masteradministrator lade alle komme med med det samme: den, der tilføjes til et team, er straks med i det, i alle projekter, uden en invitation at acceptere. Det er slået fra, indtil en masteradministrator slår det til, og OneUptime Cloud har det ikke.
+
+:::steps
+### Åbn indstillingerne for login
+
+Gå til **Indstillinger → Godkendelse** i Admin Dashboard.
+
+### Slå det til
+
+Slå **Føj personer til teams uden invitation** til, og klik på **Tilføj uden invitation**. OneUptime beder dig først [bekræfte, at det er dig](/docs/introduction/your-account#bekræft-at-det-er-dig): ingen API-nøgle kan slå det til.
+:::
+
+Fra da af gælder det for alle, der tilføjes til et team, i dashboardet, via API'et, med Terraform eller af Spørg AI:
+
+- **De kommer med med det samme.** De vises som **Medlem**, og en e-mail fortæller dem, hvilket projekt de er tilføjet til. Den, der inden for en time tilføjes til flere af et projekts teams, får én e-mail.
+- **De behøver ikke have en konto endnu.** OneUptime opretter en til adressen og sender den linket til at gøre kontoen færdig, også mens tilmelding er slået fra. Kun den, der kan læse adressens e-mails, kan bruge kontoen.
+- **Alt andet gælder stadig.** Du kan kun tilføje folk til et team, hvis tilladelser du selv har, og et projekt, der kræver SSO, beder stadig om det, før det lukker dem ind.
+- **Tidligere sendte invitationer venter stadig.** Personen accepterer dem som før. De bliver også accepteret, når du tilføjer personen til et andet af projektets teams.
+
+> [!WARNING]
+> Lad det være slået fra, hvis serveren huser mere end én organisation. Ellers kan alle, der må tilføje folk til et team, hente enhver konto på serveren ind i deres projekt uden at spørge dens ejer. Projektet ser personens navn og billede, og dets regler for login, for eksempel krav om SSO, gælder for personen.
 
 ## Se, hvem der er i projektet
 

@@ -1,12 +1,13 @@
 /*
  * Offline fixture server for Server setup (#7027): the Admin Dashboard's
- * Server setup page and its Settings > Emails and Settings > Call and SMS,
- * and the Dashboard's "This server is not finished" card, each bundled from
- * this branch with the app's esbuild config, in the Community Edition, and
- * drawn with the Tailwind runtime, its reading-direction config, Theme.css
- * and the product's font. Only the data boundary is replaced
- * (Fixture/Checklist.js): the server's answers, in memory. No app or API
- * server, no database, no sign-in, nothing from the network.
+ * Server setup page and its Settings > Emails, Settings > Call and SMS and
+ * Settings > Authentication, and the Dashboard's "This server is not
+ * finished" card, each bundled from this branch with the app's esbuild
+ * config, in the Community Edition, and drawn with the Tailwind runtime, its
+ * reading-direction config, Theme.css and the product's font. Only the data
+ * boundary is replaced (Fixture/Checklist.js): the server's answers, in
+ * memory. No app or API server, no database, no sign-in, nothing from the
+ * network.
  *
  *   /admin/...       the Admin Dashboard's pages (Fixture/Admin.js)
  *   /dashboard/...   the Dashboard's card (Fixture/Card.js)

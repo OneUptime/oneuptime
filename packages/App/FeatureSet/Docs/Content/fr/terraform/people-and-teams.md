@@ -89,7 +89,7 @@ resource "oneuptime_monitor_user_owner" "api" {
 }
 ```
 
-`terraform apply` invite Alice par e-mail, comme le fait une invitation depuis le tableau de bord. OneUptime lui crée un compte si elle n'en a pas. `has_accepted_invitation` reste `false` jusqu'à ce qu'elle accepte, et son acceptation n'est pas un changement dans le plan. Une personne déjà dans le projet rejoint aussitôt une nouvelle équipe.
+`terraform apply` invite Alice par e-mail, comme le fait une invitation depuis le tableau de bord. OneUptime lui crée un compte si elle n'en a pas. `has_accepted_invitation` reste `false` jusqu'à ce qu'elle accepte, et son acceptation n'est pas un changement dans le plan. Une personne déjà dans le projet rejoint aussitôt une nouvelle équipe, et c'est le cas de tout le monde sur un serveur auto-hébergé qui [ajoute des personnes sans invitation](/docs/permissions/inviting-people#ajouter-des-personnes-sans-invitation).
 
 Pour mettre d'astreinte une personne que cette configuration invite, ou en faire un propriétaire, faites référence à son adhésion avec `user_id = oneuptime_team_member.<name>.user_id` : Terraform l'invite alors avant de la désigner ailleurs. Une adresse que personne n'a dans le projet est un avertissement dans le plan, et une erreur dans l'apply.
 

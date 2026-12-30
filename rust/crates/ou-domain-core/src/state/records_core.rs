@@ -1191,6 +1191,10 @@ pub struct GlobalConfigState {
     /// Whether to suggest server accounts when inviting (`suggestServerAccountsWhenInviting`).
     #[serde(default)]
     pub suggest_server_accounts_when_inviting: bool,
+    /// Whether people added to a team join at once, without an invitation to accept
+    /// (`addTeamMembersWithoutInvitation`): as saved, never applied on OneUptime Cloud.
+    #[serde(default)]
+    pub add_team_members_without_invitation: bool,
     /// Why email is not set up, if it is not (`ServerChannelSetup.getEmailSetUpProblem`): the
     /// email channel's status is "not set up" by this alone, as Node's was.
     #[serde(default)]
@@ -1291,6 +1295,7 @@ impl Default for GlobalConfigState {
             max_alert_retention_in_days: None,
             max_telemetry_retention_in_days: None,
             suggest_server_accounts_when_inviting: false,
+            add_team_members_without_invitation: false,
             email_set_up_problem: None,
             sms_set_up_problem: None,
             call_set_up_problem: None,

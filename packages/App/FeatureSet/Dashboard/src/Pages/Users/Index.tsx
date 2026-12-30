@@ -85,7 +85,8 @@ import {
   RevenueFunnelStage,
 } from "Common/Types/Analytics/RevenueEvent";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
+import { PluralTemplate } from "Common/Types/Translator";
 import {
   InviteTeam,
   canSignedInUserInviteToEveryTeam,
@@ -104,6 +105,10 @@ import { canReadInvitationEmailsNotSent } from "../../Utils/InvitationEmailsNotS
 import InvitationLinkModal, {
   getInvitationLinkRowAction,
 } from "Common/UI/Components/InvitationLink/InvitationLinkModal";
+import {
+  getAddToTeamDescription,
+  useJoinsWithoutInvitation,
+} from "Common/UI/Components/InvitationLink/JoinWithoutInvitation";
 import { getResendInvitationRowAction } from "Common/UI/Components/InvitationLink/ResendInvitation";
 import {
   MembersNotSignedUp,
@@ -129,6 +134,30 @@ import MEMBER_SAVED_SIGN_IN_SETTINGS_COPY, {
 } from "../../Components/User/MemberSavedSignInSettingsCopy";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
 
+/*
+ * What the toasts say of the people Invite User was given: that they were
+ * invited, or that they were added, on a server that adds people without an
+ * invitation (#14611).
+ */
+const PERSON_INVITED: string = translationKey("Invited {{email}}");
+const PERSON_ADDED: string = translationKey("Added {{email}}");
+const PEOPLE_INVITED: PluralTemplate = {
+  one: "Invited {{count}} user.",
+  other: "Invited {{count}} users.",
+};
+const PEOPLE_ADDED: PluralTemplate = {
+  one: "Added {{count}} user.",
+  other: "Added {{count}} users.",
+};
+const INVITATIONS_NOT_SENT: PluralTemplate = {
+  one: "{{count}} invitation could not be sent.",
+  other: "{{count}} invitations could not be sent.",
+};
+const PEOPLE_NOT_ADDED: PluralTemplate = {
+  one: "{{count}} user could not be added.",
+  other: "{{count}} users could not be added.",
+};
+
 const Users: FunctionComponent<PageComponentProps> = (
   props: PageComponentProps,
 ): ReactElement => {
@@ -150,6 +179,8 @@ const Users: FunctionComponent<PageComponentProps> = (
    * leaves them on this list (no viewPageRoute).
    */
   const serverEmail: ServerEmail = useServerEmail();
+  // Whether people join at once here, with no invitation to accept (#14611).
+  const joinsWithoutInvitation: boolean = useJoinsWithoutInvitation();
   const [invitationLinkFor, setInvitationLinkFor] = React.useState<{
     teamMemberId: ObjectID;
     viewPageRoute: Route | null;
@@ -940,10 +971,7 @@ const Users: FunctionComponent<PageComponentProps> = (
                 } else if (emails.length > 1) {
                   Toast.success(
                     translator.translatePlural(
-                      {
-                        one: "Invited {{count}} user.",
-                        other: "Invited {{count}} users.",
-                      },
+                      joinsWithoutInvitation ? PEOPLE_ADDED : PEOPLE_INVITED,
                       succeededEmails.size || 1,
                     ),
                   );
@@ -951,9 +979,14 @@ const Users: FunctionComponent<PageComponentProps> = (
                   const invitedEmail: string = emails[0] || "";
                   Toast.success(
                     invitedEmail
-                      ? translator.translateTemplate("Invited {{email}}", {
-                          email: invitedEmail,
-                        })
+                      ? translator.translateTemplate(
+                          joinsWithoutInvitation
+                            ? PERSON_ADDED
+                            : PERSON_INVITED,
+                          {
+                            email: invitedEmail,
+                          },
+                        )
                       : translator.translateText("Invitation sent") ||
                           "Invitation sent",
                     userId
@@ -972,10 +1005,9 @@ const Users: FunctionComponent<PageComponentProps> = (
                 if (failedCount > 0) {
                   Toast.error(
                     translator.translatePlural(
-                      {
-                        one: "{{count}} invitation could not be sent.",
-                        other: "{{count}} invitations could not be sent.",
-                      },
+                      joinsWithoutInvitation
+                        ? PEOPLE_NOT_ADDED
+                        : INVITATIONS_NOT_SENT,
                       failedCount,
                     ),
                   );
@@ -994,11 +1026,15 @@ const Users: FunctionComponent<PageComponentProps> = (
                   user: true,
                 },
                 title: "Email",
-                description: cannotSendEmail(serverEmail)
-                  ? serverEmail.isMasterAdmin
-                    ? SERVER_EMAIL_COPY.inviteEmailDescriptionForAdmin
-                    : SERVER_EMAIL_COPY.inviteEmailDescription
-                  : "Enter one or more email addresses separated by commas or newlines. We email them an invitation to the selected team.",
+                description: getAddToTeamDescription({
+                  joinsWithoutInvitation: joinsWithoutInvitation,
+                  cannotSendEmail: cannotSendEmail(serverEmail),
+                  isMasterAdmin: serverEmail.isMasterAdmin,
+                  inviteDescription:
+                    "Enter one or more email addresses separated by commas or newlines. We email them an invitation to the selected team.",
+                  joinDescription:
+                    "Enter one or more email addresses separated by commas or newlines. They join the selected team at once, and get an email that says so.",
+                }),
                 /*
                  * The form's text box, which suggests people as it is typed
                  * in, each with where they stand for the team picked below

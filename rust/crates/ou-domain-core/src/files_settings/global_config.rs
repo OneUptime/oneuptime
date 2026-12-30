@@ -16,7 +16,8 @@ use super::*;
 /// version the server runs: Node tells it to master admins alone, since it
 /// says which published security issues the server still has. Projects choose
 /// their call voice only on a self-hosted server whose master admin, or whose
-/// environment, let them (`ProjectCallVoice.areOffered`).
+/// environment, let them (`ProjectCallVoice.areOffered`), and people join
+/// the teams they are added to at once only on one whose master admin has it so.
 pub(super) async fn global_config_vars(
     State(state): State<Arc<CoreDomainState>>,
 ) -> Result<Json<Value>, DomainError> {
@@ -25,12 +26,15 @@ pub(super) async fn global_config_vars(
         Some(cfg.let_projects_choose_call_voice),
         state.config.billing_enabled,
     );
+    let adds_without_invitation =
+        cfg.add_team_members_without_invitation && !state.config.billing_enabled;
     Ok(Json(json!({
         "disableUserProjectCreation": cfg.disable_user_project_creation,
         "disablePushNotifications": cfg.disable_push_notifications,
         "canSendEmail": cfg.email_configured,
         "canSendSmsOrCall": cfg.twilio_configured,
         "canProjectsChooseCallVoice": can_choose_voice,
+        "addTeamMembersWithoutInvitation": adds_without_invitation,
     })))
 }
 

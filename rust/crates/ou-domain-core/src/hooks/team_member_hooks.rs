@@ -14,6 +14,7 @@ use ou_db_pg::hooks::people_limit::ProjectPeopleLimit;
 use ou_db_pg::owned_scope::owned_only_team_ids_for_permissions;
 use ou_db_pg::{effective_column_permissions, DatabaseRequestType, PostgresErrorTranslator};
 use ou_model_hooks::account_addresses::cloud_account_refusal;
+use ou_model_hooks::global_config::adds_without_invitation;
 use ou_model_hooks::on_call_now::ON_CALL_FOR_RULES;
 use ou_model_hooks::state_changes::in_background;
 use sqlx::AssertSqlSafe;
@@ -33,7 +34,8 @@ pub(crate) const SCIM_FEATURE: &str = "scim";
 ///   the Free-plan 1-seat cap when billing is enabled (#14332).
 /// - When billing is enabled, makes no account at an address that may not sign up either.
 /// - Auto-accepts invitations for users who already hold an accepted membership
-///   in the project; otherwise forces `hasAcceptedInvitation = false` for non-root
+///   in the project, and everybody's while a self-hosted server adds people without an
+///   invitation (#14611); otherwise forces `hasAcceptedInvitation = false` for non-root
 ///   / non-master-admin callers.
 /// - Refreshes cached user permissions via [`PermissionRefreshRelay`] on create,
 ///   update, and delete.
@@ -131,6 +133,19 @@ impl TeamMemberHooks {
     ) -> Self {
         self.schedule_roster_refresher = refresher;
         self
+    }
+
+    /// Whether whoever `props` adds to a team joins at once, without an invitation to accept
+    /// ([`adds_without_invitation`]). OneUptime's own memberships say themselves who has joined.
+    async fn joins_at_once(
+        &self,
+        ctx: &HookContext<'_>,
+        props: &InteractionProps,
+    ) -> Result<bool, DbError> {
+        if props.is_root || self.is_billing_enabled(ctx) {
+            return Ok(false);
+        }
+        adds_without_invitation(ctx.service).await
     }
 
     /// Builds somebody's permissions in a project again after a membership of theirs changed, so
@@ -496,18 +511,21 @@ impl ModelHooks for TeamMemberHooks {
 
         // Only root and master admins may create pre-accepted invitations for users not
         // yet in the project; anyone already accepted in the project is auto-accepted
-        // into additional teams.
+        // into additional teams, and everybody is while the server adds people without an
+        // invitation.
         let can_create_accepted = create_by.props.is_root || create_by.props.is_master_admin;
         if !can_create_accepted {
             create_by
                 .data
                 .insert("hasAcceptedInvitation".to_string(), Value::Bool(false));
         }
+        let joins_at_once =
+            !is_accepted(&create_by) && self.joins_at_once(&ctx, &create_by.props).await?;
         let is_member = match (&project_id, &target_user_id) {
             (Some(project), Some(user)) => is_in_project(&ctx, project, user, false).await?,
             _ => false,
         };
-        if is_member {
+        if is_member || joins_at_once {
             create_by
                 .data
                 .insert("hasAcceptedInvitation".to_string(), Value::Bool(true));
@@ -522,7 +540,9 @@ impl ModelHooks for TeamMemberHooks {
                 .is_emailed(&ctx, &create_by, project, is_member)
                 .await?;
             if is_emailed {
-                invitation = self.plan_invitation(&create_by, project, &invitee).await?;
+                invitation = self
+                    .plan_invitation(&create_by, project, &invitee, joins_at_once)
+                    .await?;
             }
         }
 

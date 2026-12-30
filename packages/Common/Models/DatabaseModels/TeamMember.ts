@@ -328,7 +328,7 @@ export default class TeamMember extends BaseModel {
     type: TableColumnType.Boolean,
     title: "Has Accepted Invitation",
     description:
-      "Whether the person has joined: false while their invitation waits, true once they accept it. Someone in the project already joins at once.",
+      "Whether the person has joined: false while their invitation waits, true once they accept it. Someone in the project already joins at once, and so does everyone on a server whose master admin has people added without an invitation.",
     defaultValue: false,
     example: true,
   })

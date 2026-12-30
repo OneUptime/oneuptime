@@ -275,6 +275,38 @@ mod tests {
         Ok(())
     }
 
+    /// Its last line says where to get help. Whoever was added is not told that they were invited.
+    #[test]
+    fn whoever_was_added_asks_who_added_them_for_help() -> Result<(), EmailSendError> {
+        let ada = ada(None);
+        let with_an_address = EmailRenderSettings {
+            server_support_email: Some("help@example.com".to_string()),
+            ..EmailRenderSettings::default()
+        };
+        for (settings, or) in [
+            (
+                EmailRenderSettings::default(),
+                "or your server&#x27;s admin.",
+            ),
+            (
+                with_an_address,
+                "or write to <a href=\"mailto:help@example.com\"",
+            ),
+        ] {
+            for (is_accepted, who) in [(false, "who invited you"), (true, "who added you")] {
+                let email = TeamInvitationEmail {
+                    is_accepted,
+                    ..invitation(ada.as_ref(), InvitationAction::SignIn(SIGN_IN))
+                };
+                let html = render_email(&email.outgoing()?.envelope, &settings, false)?.body;
+                let line = format!("Need help? Ask Ada Walker, {who}, {or}");
+                assert!(html.contains(&line), "{line} {html}");
+                assert_eq!(html.contains("invited you"), !is_accepted, "{html}");
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn the_subject_says_who_invites_in_the_language_of_its_reader() -> Result<(), EmailSendError> {
         let nameless = InvitationInviter::new("", "ada@example.com", None);

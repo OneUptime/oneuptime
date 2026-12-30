@@ -124,7 +124,7 @@ impl Acme {
     }
 
     /// `is_hosted`: on OneUptime's cloud.
-    async fn start_on(pool: PgPool, is_hosted: bool) -> TestResult<Self> {
+    pub(super) async fn start_on(pool: PgPool, is_hosted: bool) -> TestResult<Self> {
         let mail = MailServer::default();
         let emails = mail_through(mail.clone());
         let limits = Arc::new(MessageLimits::new(
@@ -237,7 +237,7 @@ impl Acme {
     }
 
     /// The project manages its people's sign-in with a provider of its own.
-    async fn manage_sign_in(&self) -> TestResult {
+    pub(super) async fn manage_sign_in(&self) -> TestResult {
         sqlx::query(
             r#"UPDATE "Project" SET "requireSsoForLogin" = true, "manageSignInWithSso" = true
                WHERE "_id" = $1"#,
@@ -259,12 +259,12 @@ impl Acme {
         Ok(())
     }
 
-    fn olive(&self) -> InteractionProps {
+    pub(super) fn olive(&self) -> InteractionProps {
         owner(self.olive.id, self.scene.project)
     }
 
     /// Adds somebody to `team` as `by` asks for it: their membership.
-    async fn add(
+    pub(super) async fn add(
         &self,
         by: InteractionProps,
         team: Uuid,
@@ -273,7 +273,7 @@ impl Acme {
         self.add_as(by, team, whom, false).await
     }
 
-    async fn add_as(
+    pub(super) async fn add_as(
         &self,
         by: InteractionProps,
         team: Uuid,
@@ -328,7 +328,7 @@ impl Acme {
     }
 
     /// Takes a membership away, as `by` asks for it.
-    async fn remove(&self, by: InteractionProps, membership: Uuid) -> TestResult {
+    pub(super) async fn remove(&self, by: InteractionProps, membership: Uuid) -> TestResult {
         let removed = self
             .service
             .delete_by(memberships()?, DeleteBy::by_id(membership, by))
@@ -381,7 +381,7 @@ pub(super) fn resend_route(membership: Uuid) -> String {
     format!("/api/team-member/{membership}/resend-invitation")
 }
 
-fn address_of(name: &str) -> String {
+pub(super) fn address_of(name: &str) -> String {
     format!("{}@example.com", name.to_lowercase())
 }
 

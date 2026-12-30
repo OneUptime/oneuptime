@@ -8,6 +8,7 @@ import {
 } from "./AuthenticationSwitchesCopy";
 import BlockedEmailDomainsCard from "./BlockedEmailDomainsCard";
 import InviteSuggestionsCard from "./InviteSuggestionsCard";
+import JoinWithoutInvitationCard from "./JoinWithoutInvitationCard";
 import MasterAdminTwoFactorCard from "./MasterAdminTwoFactorCard";
 import { SIGN_UP_WHILE_SSO_REQUIRED } from "../SSO/SsoSettingsCopy";
 import PageMap from "../../../Utils/PageMap";
@@ -24,7 +25,7 @@ import React, { FunctionComponent, ReactElement, ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 /*
- * Settings > Authentication: five instance-wide switches, each saving the
+ * Settings > Authentication: six instance-wide switches, each saving the
  * moment it is flipped (the shared ModelSwitchCard, through AdminModelAPI),
  * and the email domains nobody signs up with. Each switch used to be a card
  * whose Edit dialog held the one switch.
@@ -58,6 +59,12 @@ import { useTranslation } from "react-i18next";
  *     alone. Off until turned on, and turning it on asks first, saying who
  *     it shows what to. A card of its own (InviteSuggestionsCard), drawn
  *     only off OneUptime Cloud, where the server never applies it.
+ *   - Adding People to Teams: "Add people to teams without an invitation",
+ *     on while GlobalConfig.addTeamMembersWithoutInvitation is true
+ *     (#14611): whoever is added to a team joins at once and is told so by
+ *     email. Off until turned on, and turning it on asks first, saying what
+ *     it allows. A card of its own (JoinWithoutInvitationCard), drawn only
+ *     off OneUptime Cloud, where the server refuses it.
  *
  * Require SSO to Sign In, which was the card between them, is on Settings >
  * Single Sign-On now, under the providers it depends on (../SSO).
@@ -196,6 +203,8 @@ const Settings: FunctionComponent = (): ReactElement => {
       />
 
       <InviteSuggestionsCard />
+
+      <JoinWithoutInvitationCard />
     </Page>
   );
 };

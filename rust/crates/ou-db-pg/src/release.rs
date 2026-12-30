@@ -406,6 +406,7 @@ fn newest_migrations() -> Vec<SqlMigration> {
             sql: include_str!("../migrations/1809359070000-KeepServiceHours.sql").to_string(),
             non_transactional: true,
         },
+        migration!(timestamp: 1_809_359_080_000, name: "AddTeamMembersWithoutInvitation"),
         migration!(timestamp: 1_809_359_100_000, name: "KeepPriorityAndLinkOfActionItems"),
         migration!(timestamp: 1_809_359_120_000, name: "KeepWhenHealthOfChecksChanged"),
         migration!(timestamp: 1_809_359_160_000, name: "KeepSinceWhenWorkflowsFail"),

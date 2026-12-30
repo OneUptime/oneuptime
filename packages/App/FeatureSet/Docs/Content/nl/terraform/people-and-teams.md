@@ -89,7 +89,7 @@ resource "oneuptime_monitor_user_owner" "api" {
 }
 ```
 
-`terraform apply` nodigt Alice per e-mail uit, zoals een uitnodiging vanuit het dashboard dat doet. OneUptime maakt een account voor haar aan als ze er geen heeft. `has_accepted_invitation` blijft `false` tot ze accepteert, en dat ze accepteert is geen wijziging in het plan. Wie al in het project zit, komt meteen in een nieuw team.
+`terraform apply` nodigt Alice per e-mail uit, zoals een uitnodiging vanuit het dashboard dat doet. OneUptime maakt een account voor haar aan als ze er geen heeft. `has_accepted_invitation` blijft `false` tot ze accepteert, en dat ze accepteert is geen wijziging in het plan. Wie al in het project zit, komt meteen in een nieuw team, en op een zelfgehoste server die [mensen zonder uitnodiging toevoegt](/docs/permissions/inviting-people#mensen-zonder-uitnodiging-toevoegen), geldt dat voor iedereen.
 
 Om iemand die deze configuratie uitnodigt bereikbaar te maken, of eigenaar, verwijs je naar diens lidmaatschap met `user_id = oneuptime_team_member.<name>.user_id`: dan nodigt Terraform hem uit voordat het hem ergens anders noemt. Een adres dat niemand in het project heeft, is een waarschuwing in het plan en een fout in de apply.
 
