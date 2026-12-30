@@ -3,6 +3,7 @@ import AppLink from "../AppLink/AppLink";
 import ProbeVersionElement from "../Probe/ProbeVersion";
 import {
   FLEET_CONSOLE_COPY,
+  FLEET_KINDS,
   FLEET_STATUS_LABELS,
   FLEET_STATUS_TONES,
   FLEET_TROUBLESHOOT_STEPS,
@@ -24,14 +25,12 @@ import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement, useState } from "react";
 
 /*
- * 1-click Upgrade / Troubleshoot modal for any Fleet Console row (#11670).
+ * What to do about a row of Fleet (#11670).
  *
- * When opened on an outdated agent that has an AgentKind + latestVersion and
- * the caller asks for upgrade instructions, delegates directly to the shared
- * AgentUpgradeModal (the exact commands from each agent's setup guide). For
- * disconnected / failing / healthy rows (or connectors / probes), renders a
- * concise diagnostic summary and targeted checklist with deep links to the
- * resource and its setup guide.
+ * How to upgrade an outdated agent is the shared AgentUpgradeModal, with the
+ * commands of that agent's own setup guide. Everything else - what is not
+ * connected or failed, and an outdated probe - is told here: how it is doing,
+ * the error it reported, what to check, and the way to its page and guide.
  */
 
 export interface ComponentProps {
@@ -71,6 +70,7 @@ const FleetTroubleshootModal: FunctionComponent<ComponentProps> = (
         currentVersion={props.item.version}
         latestVersion={props.item.latestVersion}
         setupGuideRoute={props.item.setupGuideRoute}
+        upgradeGuideContext={props.item.upgradeGuideContext}
         onClose={props.onClose}
       />
     );
@@ -89,13 +89,13 @@ const FleetTroubleshootModal: FunctionComponent<ComponentProps> = (
     { name: props.item.name },
   );
   const steps: ReadonlyArray<string> =
-    FLEET_TROUBLESHOOT_STEPS[props.item.troubleshootKind];
+    FLEET_TROUBLESHOOT_STEPS[FLEET_KINDS[props.item.kind].troubleshootKind];
 
   return (
     <Modal
       title={title}
       isTitleTranslated={true}
-      description={translate(props.item.typeLabel)}
+      description={translate(FLEET_KINDS[props.item.kind].label)}
       onClose={props.onClose}
       closeButtonText="Close"
       modalWidth={ModalWidth.Medium}
@@ -147,16 +147,11 @@ const FleetTroubleshootModal: FunctionComponent<ComponentProps> = (
 
         {/* Status & Heartbeat summary */}
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-gray-200 bg-gray-50 px-4 py-3">
-          <div className="flex items-center gap-2.5">
-            <Pill
-              text={FLEET_STATUS_LABELS[props.item.status]}
-              tone={FLEET_STATUS_TONES[props.item.status]}
-              size={PillSize.Small}
-            />
-            <span className="text-xs font-medium text-gray-600">
-              {translate(props.item.typeLabel)}
-            </span>
-          </div>
+          <Pill
+            text={FLEET_STATUS_LABELS[props.item.status]}
+            tone={FLEET_STATUS_TONES[props.item.status]}
+            size={PillSize.Small}
+          />
           {props.item.lastSeenAt ? (
             <span className="text-xs text-gray-600">
               {translator.translateTemplate(LABEL_WITH_COLON, {
@@ -180,7 +175,10 @@ const FleetTroubleshootModal: FunctionComponent<ComponentProps> = (
             <p className="text-xs font-semibold text-red-800">
               {translate(FLEET_CONSOLE_COPY.troubleshootErrorLabel)}
             </p>
-            <p className="mt-1 break-words font-mono text-xs text-red-700">
+            <p
+              dir="auto"
+              className="mt-1 w-fit max-w-full break-words font-mono text-xs text-red-700"
+            >
               {props.item.statusDetail}
             </p>
           </div>
@@ -203,7 +201,7 @@ const FleetTroubleshootModal: FunctionComponent<ComponentProps> = (
               <h4 className="text-sm font-semibold text-gray-900">
                 {translate(FLEET_CONSOLE_COPY.probeUpgradeStepsTitle)}
               </h4>
-              <ol className="mt-2.5 list-decimal space-y-2 pl-5 text-sm text-gray-700">
+              <ol className="mt-2.5 list-decimal space-y-2 ps-5 text-sm text-gray-700">
                 {FLEET_CONSOLE_COPY.probeUpgradeSteps.map(
                   (step: string, index: number): ReactElement => {
                     return <li key={index}>{translate(step)}</li>;
@@ -218,7 +216,7 @@ const FleetTroubleshootModal: FunctionComponent<ComponentProps> = (
             <h4 className="text-sm font-semibold text-gray-900">
               {translate(FLEET_CONSOLE_COPY.troubleshootStepsTitle)}
             </h4>
-            <ol className="mt-2.5 list-decimal space-y-2 pl-5 text-sm text-gray-700">
+            <ol className="mt-2.5 list-decimal space-y-2 ps-5 text-sm text-gray-700">
               {steps.map((step: string, index: number): ReactElement => {
                 return <li key={index}>{translate(step)}</li>;
               })}
