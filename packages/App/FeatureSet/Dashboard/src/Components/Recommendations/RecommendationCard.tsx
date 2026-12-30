@@ -326,7 +326,7 @@ const RecommendationCard: FunctionComponent<ComponentProps> = (
             })}
             title={translator.translateText("Dismiss this recommendation")}
             layoutClassName="pointer-events-auto relative z-20 ml-2 flex-shrink-0 opacity-0 transition-opacity focus:opacity-100 group-hover:opacity-100"
-            className="rounded p-1 text-gray-300 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            className="rounded p-1 text-gray-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
             hoverClassName="hover:bg-gray-100 hover:text-gray-600"
             onClick={() => {
               props.onDismiss();
