@@ -164,6 +164,29 @@ describe("the final schedule's 'on call right now' and 'up next'", () => {
     expect(strip).not.toHaveTextContent("Next in the rotation");
   });
 
+  /*
+   * "Override runs ... → ..." is a sentence, and was drawn at 11px, which is
+   * for a chip's word (Docs/ux/README.md, #22204).
+   */
+  test.each([
+    ["on-call-now-override", "Away "],
+    ["up-next-override", "Override runs "],
+  ])(
+    "from when until when is in small print's own size: %s",
+    (testId: string, sentence: string) => {
+      renderSummary();
+
+      const strip: HTMLElement = screen.getByTestId(testId);
+      const dates: HTMLElement = strip.querySelector(
+        ".basis-full",
+      ) as HTMLElement;
+
+      expect(dates).toHaveTextContent(new RegExp(`^${sentence}.+ → .+$`));
+      expect(strip).toHaveClass("text-xs");
+      expect(dates.className).not.toContain("text-[");
+    },
+  );
+
   test("on a phone the two cards share one column no wider than the screen, and a long name is cut short", () => {
     renderSummary();
 
