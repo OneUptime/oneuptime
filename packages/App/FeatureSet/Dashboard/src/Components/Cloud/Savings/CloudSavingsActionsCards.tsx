@@ -78,7 +78,7 @@ export const CHANGES_EMPTY: string = translationKey(
   "No changes made yet. Apply a saving above, and it is listed here.",
 );
 export const APPROVE: string = translationKey("Approve");
-export const DISMISS: string = translationKey("Dismiss");
+export const DISMISS: string = translationKey("Dismiss (turn down)");
 export const UNDO: string = translationKey("Undo");
 export const APPROVE_TITLE: string = translationKey("Approve This Change?");
 export const DISMISS_TITLE: string = translationKey("Dismiss This Change?");

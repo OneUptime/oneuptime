@@ -515,7 +515,7 @@ const SuggestedDataChecks: FunctionComponent<ComponentProps> = (
                   )}
                   {dismissGate.isAllowed || dismissGate.disabledReason ? (
                     <Button
-                      title="Dismiss"
+                      title="Dismiss (turn down)"
                       buttonStyle={ButtonStyleType.OUTLINE}
                       disabled={
                         !dismissGate.isAllowed || working.has(suggestion.id)

@@ -253,7 +253,7 @@ As **Verificações sugeridas**, na mesma aba, oferecem as verificações que as
 - Um status mantém os seus valores habituais.
 - Uma tabela dividida por locatário é contada por locatário.
 
-Adicione uma, adicione todas ou descarte uma de vez.
+Adicione uma, adicione todas ou dispense uma de vez.
 
 **Segmentar por** executa uma verificação uma vez por valor de uma coluna, como um locatário ou uma região: uma série e um alerta para cada um, para os 100 maiores segmentos. Um número de linhas segmentado alerta quando um locatário para de enviar dados.
 

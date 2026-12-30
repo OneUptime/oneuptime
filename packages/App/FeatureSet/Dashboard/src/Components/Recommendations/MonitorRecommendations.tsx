@@ -1375,7 +1375,7 @@ const MonitorRecommendations: FunctionComponent<ComponentProps> = (
               />
             </div>
           }
-          submitButtonText="Dismiss"
+          submitButtonText="Dismiss (turn down)"
           submitButtonType={ButtonStyleType.DANGER}
           isLoading={isDismissing}
           onSubmit={() => {
