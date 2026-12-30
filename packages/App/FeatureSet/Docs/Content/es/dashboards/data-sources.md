@@ -181,6 +181,10 @@ La consulta no empieza por `SELECT`, `WITH`, `SHOW`, `EXPLAIN`, `DESCRIBE` o `DE
 Una palabra que escribe aparece fuera de una cadena, a menudo como nombre de columna, como `delete` o `set`. Ponla entre comillas como lo hace la base de datos: `"delete"` en PostgreSQL, `[delete]` en SQL Server, y entre acentos graves en MySQL y ClickHouse.
 :::
 
+:::details Un widget dice que no tiene datos
+Con **Métricas de este proyecto (PromQL)**, el widget dice por qué: una métrica o una etiqueta que no existe, o nada en el intervalo de tiempo. Sus ajustes lo dicen debajo de la consulta, donde puedes corregirla: consulta [Cuando una consulta no encuentra nada](/docs/telemetry/promql#cuando-una-consulta-no-encuentra-nada). Si es un sistema externo, ejecuta la consulta en ese sistema.
+:::
+
 :::details El gráfico sigue vacío, pero la tabla muestra filas
 La consulta devuelve filas, pero no series temporales. Llama `time` a la columna de tiempo y `value` al número en SQL, añade una agregación `date_histogram` en Elasticsearch, o convierte una consulta de registros de Loki en una consulta de métricas con `rate()` o `count_over_time()`.
 :::

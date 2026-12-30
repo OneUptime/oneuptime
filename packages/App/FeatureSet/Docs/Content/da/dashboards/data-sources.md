@@ -181,6 +181,10 @@ Forespørgslen starter ikke med `SELECT`, `WITH`, `SHOW`, `EXPLAIN`, `DESCRIBE` 
 Et ord, der skriver, står uden for en streng, ofte som kolonnenavn, for eksempel `delete` eller `set`. Sæt det i anførselstegn, som databasen gør: `"delete"` i PostgreSQL, `[delete]` i SQL Server og i backticks i MySQL og ClickHouse.
 :::
 
+:::details En widget siger, at den ikke har nogen data
+Med **Dette projekts metrikker (PromQL)** siger widgetten hvorfor: en metrik eller en etiket, der ikke findes, eller ingenting i tidsrummet. I dens indstillinger står årsagen under forespørgslen, hvor du kan rette den: se [Når en forespørgsel ikke finder noget](/docs/telemetry/promql#når-en-forespørgsel-ikke-finder-noget). Er det et eksternt system, så kør forespørgslen i det system.
+:::
+
 :::details Diagrammet forbliver tomt, men tabellen viser rækker
 Forespørgslen returnerer rækker, men ingen tidsserier. Kald tidskolonnen `time` og tallet `value` i SQL, tilføj en aggregering `date_histogram` i Elasticsearch, eller gør en Loki-logforespørgsel til en metrikforespørgsel med `rate()` eller `count_over_time()`.
 :::

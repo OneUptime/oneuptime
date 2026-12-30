@@ -247,7 +247,7 @@ Klik in **Te bewaken metriek** op **PromQL**. **Querybouwer** brengt u terug naa
 
 ### De expressie schrijven
 
-Typ haar, bijvoorbeeld `sum by (job) (rate(http_requests_total{status=~"5.."}[5m]))`, of begin bij **Een metriekenaam toevoegen**. De grafiek eronder tekent elke reeks over het tijdvenster en zegt wat er mis is met een expressie die niet draait.
+Typ haar, bijvoorbeeld `sum by (job) (rate(http_requests_total{status=~"5.."}[5m]))`, of begin bij **Een metriekenaam toevoegen**. De grafiek eronder tekent elke reeks over het tijdvenster en zegt wat er mis is met een expressie die niet draait, en [waarom een expressie niets vindt](/docs/telemetry/promql#wanneer-een-query-niets-vindt).
 
 ### De regel instellen
 

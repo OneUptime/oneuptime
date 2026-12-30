@@ -247,7 +247,7 @@ In **Metric to watch**, click **PromQL**. **Query Builder** goes back to metric 
 
 ### Write the expression
 
-Type it, such as `sum by (job) (rate(http_requests_total{status=~"5.."}[5m]))`, or start from **Add a metric name**. The chart under it draws each series over the time window, and says what is wrong with an expression that does not run.
+Type it, such as `sum by (job) (rate(http_requests_total{status=~"5.."}[5m]))`, or start from **Add a metric name**. The chart under it draws each series over the time window, says what is wrong with an expression that does not run, and [why one finds nothing](/docs/telemetry/promql#when-a-query-finds-nothing).
 
 ### Set the rule
 
