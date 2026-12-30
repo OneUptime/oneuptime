@@ -94,9 +94,10 @@ class ConversationPdfBuilder {
     });
 
     this.pdf.paragraph(
-      `Exported from OneUptime on ${OneUptimeDate.getDateAsLocalFormattedString(
-        options.exportedAt,
-      )}`,
+      `Exported from OneUptime on ${inEnglishDates((): string => {
+        // The export is English throughout.
+        return OneUptimeDate.getDateAsLocalFormattedString(options.exportedAt);
+      })}`,
       { size: 8, color: PDF_COLORS.faint },
     );
 
