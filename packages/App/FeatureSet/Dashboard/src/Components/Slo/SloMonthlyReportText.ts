@@ -1,11 +1,17 @@
 import OneUptimeDate from "Common/Types/Date";
-import { translationKey, Translator } from "Common/Types/Translator";
+import {
+  createTranslator,
+  translationKey,
+  Translator,
+} from "Common/Types/Translator";
 import { StatusBadgeType } from "Common/UI/Components/StatusBadge/StatusBadge";
+import { describeServiceHours } from "Common/UI/Utils/ServiceHoursText";
 import {
   SLO_MONTHLY_REPORT_DEFAULT_MONTHS,
   SLO_MONTHLY_REPORT_EARLIEST_YEAR,
   SLO_MONTHLY_REPORT_MAX_MONTHS,
   SloMonthVerdict,
+  SloMonthlyReport,
   SloMonthlyReportPeriod,
   SloMonthlyReportPeriodKind,
   SloMonthlyReportUnavailableReason,
@@ -24,7 +30,8 @@ import { formatSloPercent } from "Common/Utils/Slo/SloWidgetFormat";
  *   - a month named as the reader's language names it, in the zone the
  *     report cut it in ("März 2026");
  *   - an SLI written FLOORED to three decimals: a month at 99.8996% against
- *     a 99.9% target missed it, and must not read "99.9%".
+ *     a 99.9% target missed it, and must not read "99.9%";
+ *   - the service hours a report is measured over, as its CSV file says them.
  */
 
 export const SLO_MONTHLY_REPORT_MONTHS_QUERY_PARAM: string = "months";
@@ -324,4 +331,26 @@ export const getSloReportMonthName: (data: {
     format: data.isShort ? "MMM YYYY" : "MMMM YYYY",
     timezone: data.timezone,
   });
+};
+
+// The file is English, as its headers are.
+const FILE_TRANSLATOR: Translator = createTranslator(undefined);
+
+const WORD_JOINERS: RegExp = /\u2060/g;
+const DASHES: RegExp = /–/g;
+
+/*
+ * The service hours of a report for its CSV file, in the plain hyphens every
+ * spreadsheet reads: "Mon-Fri 09:00-17:00 (Europe/London)". Null for a
+ * report that is measured around the clock.
+ */
+export const getSloMonthlyReportServiceHoursForFile: (
+  report: SloMonthlyReport,
+) => string | null = (report: SloMonthlyReport): string | null => {
+  const hours: string | null = describeServiceHours(report.serviceHours, {
+    translator: FILE_TRANSLATOR,
+    use12HourFormat: false,
+  });
+
+  return hours && hours.replace(WORD_JOINERS, "").replace(DASHES, "-");
 };

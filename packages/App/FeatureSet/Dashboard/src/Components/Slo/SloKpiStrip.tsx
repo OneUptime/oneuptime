@@ -8,6 +8,10 @@ import IconProp from "Common/Types/Icon/IconProp";
 import StatusBadge, {
   StatusBadgeType,
 } from "Common/UI/Components/StatusBadge/StatusBadge";
+import {
+  getShareOfTimeCounted,
+  isMeasuredInServiceHours,
+} from "Common/Utils/ServiceHours";
 import { formatDurationCompactInLanguage } from "Common/Utils/Slo/SloDuration";
 import {
   SLO_CURRENT_BURN_RATE_COMPARABLE_LONG_WINDOW_MINUTES,
@@ -95,6 +99,7 @@ const SloKpiStrip: FunctionComponent<ComponentProps> = (
 ): ReactElement => {
   const translator: Translator = useTranslator();
   const slo: ServiceLevelObjective = props.slo;
+  const hasServiceHours: boolean = isMeasuredInServiceHours(slo);
 
   // ---- SLI -----------------------------------------------------------------
 
@@ -170,6 +175,7 @@ const SloKpiStrip: FunctionComponent<ComponentProps> = (
         targetPercentage: slo.targetPercentage,
         errorBudgetTotalSeconds: slo.errorBudgetTotalSeconds,
         multiMonitorMode: slo.multiMonitorMode,
+        hasServiceHours: hasServiceHours,
       });
 
   let budgetFallbackText: string = translator.translateTemplate(
@@ -291,11 +297,13 @@ const SloKpiStrip: FunctionComponent<ComponentProps> = (
    * over the time its counts cover, as if that share were time - which it
    * is at steady traffic (getRequestBudgetRemainingSecondsEquivalent).
    */
+  const shareOfTimeCounted: number = getShareOfTimeCounted(slo);
   const runwayRemainingSeconds: number | undefined | null = isRequestSlo
     ? getRequestBudgetRemainingSecondsEquivalent({
         ...requestCounting,
         targetPercentage: slo.targetPercentage,
         errorBudgetRemainingPercentage: slo.errorBudgetRemainingPercentage,
+        shareOfTimeCounted: shareOfTimeCounted,
       })
     : slo.errorBudgetRemainingSeconds;
 
@@ -307,6 +315,7 @@ const SloKpiStrip: FunctionComponent<ComponentProps> = (
     multiMonitorMode: isRequestSlo ? undefined : slo.multiMonitorMode,
     errorBudgetRemainingSeconds: runwayRemainingSeconds,
     currentBurnRate: slo.currentBurnRate,
+    shareOfTimeCounted: shareOfTimeCounted,
     now: props.now,
   });
 
@@ -315,6 +324,7 @@ const SloKpiStrip: FunctionComponent<ComponentProps> = (
       runway: runway,
       errorBudgetRemainingSeconds: runwayRemainingSeconds,
       windowDays: slo.windowDays,
+      hasServiceHours: hasServiceHours,
     },
     translator,
     NOTE_OPTIONS,

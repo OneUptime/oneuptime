@@ -114,9 +114,11 @@ import DashboardViewConfig from "../../../Types/Dashboard/DashboardViewConfig";
 import { JSONObject, ObjectType } from "../../../Types/JSON";
 import JSONFunctions from "../../../Types/JSONFunctions";
 import ObjectID from "../../../Types/ObjectID";
+import WorkingHours from "../../../Types/OnCallDutyPolicy/WorkingHours";
 import SloStatus from "../../../Types/ServiceLevelObjective/SloStatus";
 import RangeStartAndEndDateTime from "../../../Types/Time/RangeStartAndEndDateTime";
 import TimeRange from "../../../Types/Time/TimeRange";
+import Timezone from "../../../Types/Timezone";
 
 interface LineChartStubProps {
   data: Array<{ seriesName: string; data: Array<{ x: Date; y: number }> }>;
@@ -292,6 +294,7 @@ describe("SLO widget on a public dashboard", () => {
 
     expect(await screen.findByText("99.95%")).toBeInTheDocument();
     expect(screen.getByText("target 99.9%")).toBeInTheDocument();
+    expect(screen.queryByTestId("service-hours-note")).toBeNull();
     expect(
       screen.queryByText(/not available on public dashboards/i),
     ).not.toBeInTheDocument();
@@ -472,8 +475,39 @@ describe("SLO widget on an authenticated dashboard", () => {
       sloStatus: true,
       sliType: true,
       errorBudgetRemainingEvents: true,
+      // The hours its numbers are measured over (#1599).
+      serviceHours: true,
+      serviceHoursTimezone: true,
     });
   });
+
+  test.each([SloWidgetDisplayType.Tile, SloWidgetDisplayType.Chart])(
+    "says beside what is measured during service hours that it is (%s)",
+    async (displayType: SloWidgetDisplayType) => {
+      aggregateMock.mockResolvedValue({
+        data: [{ timestamp: START_DATE, value: 99.9 }],
+      } as AggregatedResult);
+      getItemMock.mockResolvedValue(
+        buildSlo({
+          serviceHours: WorkingHours.getDefaultHours({ timezone: "UTC" }),
+          serviceHoursTimezone: Timezone.UTC,
+        }),
+      );
+
+      renderWidget({
+        serviceLevelObjectiveId: SLO_ID.toString(),
+        sloMetric: SloWidgetMetric.Sli,
+        displayType: displayType,
+      });
+
+      const note: HTMLElement = await screen.findByTestId("service-hours-note");
+
+      expect(note).toHaveTextContent("During service hours");
+      expect(note.getAttribute("title")).toMatch(
+        /^Measured during service hours: Mon\u2060–\u2060Fri /,
+      );
+    },
+  );
 
   test("keeps aggregating history through the private analytics route", async () => {
     aggregateMock.mockResolvedValue({

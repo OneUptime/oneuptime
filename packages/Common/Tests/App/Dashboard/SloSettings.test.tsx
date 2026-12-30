@@ -44,6 +44,7 @@ import Color from "../../../Types/Color";
 import { JSONObject } from "../../../Types/JSON";
 import Link from "../../../Types/Link";
 import ObjectID from "../../../Types/ObjectID";
+import WorkingHours from "../../../Types/OnCallDutyPolicy/WorkingHours";
 import Permission from "../../../Types/Permission";
 import SliType from "../../../Types/ServiceLevelObjective/SliType";
 import SloMultiMonitorMode from "../../../Types/ServiceLevelObjective/SloMultiMonitorMode";
@@ -107,6 +108,7 @@ const CARD_TITLES_IN_ORDER: Array<string> = [
   "What It Measures",
   "Objective",
   "Compliance Period",
+  "Service Hours",
   "Downtime Calculation",
   "Evaluation",
 ];
@@ -115,6 +117,7 @@ const DETAIL_IDS: Array<string> = [
   "slo-settings-measures",
   "slo-settings-objective",
   "slo-settings-period",
+  "model-detail-service-hours",
   "slo-settings-downtime",
   "slo-settings-evaluation",
 ];
@@ -273,7 +276,7 @@ afterEach(() => {
 });
 
 describe("SLO Settings page", () => {
-  test("stacks the five settings cards, then the archive card", async () => {
+  test("stacks the six settings cards, then the archive card", async () => {
     openSettings();
 
     await findText("Archive SLO");
@@ -334,6 +337,36 @@ describe("SLO Settings page", () => {
   });
 
   /*
+   * #1599: how much downtime a share of the service hours is depends on the
+   * weekends and holidays of the window, so it is the share that is said.
+   */
+  test("an SLO of service hours says them, and that its error budget is of them", async () => {
+    serveSlo({
+      serviceHours: WorkingHours.getDefaultHours({ timezone: "UTC" }),
+      serviceHoursTimezone: "UTC",
+    });
+
+    openSettings();
+
+    expect(await findText("0.1% of the service hours")).toBeInTheDocument();
+    expect(
+      // Without the marks that keep a range on one line.
+      (await screen.findByTestId("service-hours-shown")).textContent?.replace(
+        /\u2060/g,
+        "",
+      ),
+    ).toMatch(/^Mon–Fri /);
+  });
+
+  test("an SLO that is measured around the clock says so on its card", async () => {
+    openSettings();
+
+    expect(await screen.findByTestId("service-hours-shown")).toHaveTextContent(
+      "Around the clock",
+    );
+  });
+
+  /*
    * ModelDetail selects only the keys of each row's `field`. The Error
    * Budget row also needs the window, and the status chips need each
    * status's colour and order.
@@ -355,6 +388,8 @@ describe("SLO Settings page", () => {
         targetPercentage: true,
         windowType: true,
         windowDays: true,
+        serviceHours: true,
+        serviceHoursTimezone: true,
       }),
     );
 
@@ -1160,6 +1195,8 @@ describe("SLO Settings page - a request SLO", () => {
       "What It Measures",
       "Objective",
       "Compliance Period",
+      // Its requests count during them too.
+      "Service Hours",
       "Evaluation",
       "Archive SLO",
     ]);

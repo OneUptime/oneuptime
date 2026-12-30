@@ -19,6 +19,7 @@ import {
   getSloMonthlyReportPeriodChoices,
   getSloMonthlyReportPeriodSearch,
   getSloMonthlyReportPeriodValue,
+  getSloMonthlyReportServiceHoursForFile,
   getSloReportMonthName,
   readSloMonthlyReportPeriod,
 } from "./SloMonthlyReportText";
@@ -33,6 +34,7 @@ import EmptyFigure from "Common/UI/Components/EmptyFigure/EmptyFigure";
 import FilterButtons, {
   FilterButtonOption,
 } from "Common/UI/Components/FilterButtons/FilterButtons";
+import ServiceHoursNote from "Common/UI/Components/ServiceHours/ServiceHoursNote";
 import API from "Common/UI/Utils/API/API";
 import downloadFile from "Common/UI/Utils/DownloadFile";
 import Navigation from "Common/UI/Utils/Navigation";
@@ -209,7 +211,10 @@ const SloMonthlyReportElement: FunctionComponent<ComponentProps> = (
     }
 
     downloadFile({
-      content: buildSloMonthlyReportCsv(report),
+      content: buildSloMonthlyReportCsv(
+        report,
+        getSloMonthlyReportServiceHoursForFile(report),
+      ),
       filename: getSloMonthlyReportFilename({
         sloName: report.sloName,
         period: report.period,
@@ -290,6 +295,8 @@ const SloMonthlyReportElement: FunctionComponent<ComponentProps> = (
 
     return (
       <Fragment>
+        <ServiceHoursNote record={report.serviceHours} className="mb-4" />
+
         {getSummary(report, summary)}
 
         {summary.leadingMonthsWithoutData > 0 ? (
@@ -492,6 +499,7 @@ const SloMonthlyReportElement: FunctionComponent<ComponentProps> = (
         title="By Monitor"
         description="Each monitor's own SLI in every month, counting the same statuses as downtime. The monitor that cost the SLO most is first."
       >
+        <ServiceHoursNote record={report.serviceHours} className="mb-4" />
         <SloMonthlyReportMonitorsTable
           report={report}
           monthIndexes={monthIndexes}

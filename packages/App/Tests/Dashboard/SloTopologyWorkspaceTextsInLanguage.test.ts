@@ -147,6 +147,14 @@ function everyHeadlineInput(): Array<SloHeadlineData> {
     }
   }
 
+  // It waits for its service hours, not for a first check (#1599).
+  inputs.push({
+    sloStatus: SloStatus.Waiting,
+    isWaitingForServiceHours: true,
+    lastEvaluatedAt: new Date(),
+    monitorCount: 3,
+  });
+
   // A status the type does not list yet.
   inputs.push({
     sloStatus: "Some Future Status" as SloStatus,

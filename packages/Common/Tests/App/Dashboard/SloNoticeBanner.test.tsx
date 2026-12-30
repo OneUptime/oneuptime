@@ -28,6 +28,7 @@ import HTTPResponse from "../../../Types/API/HTTPResponse";
 import IconProp from "../../../Types/Icon/IconProp";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
+import WorkingHours from "../../../Types/OnCallDutyPolicy/WorkingHours";
 import SliType from "../../../Types/ServiceLevelObjective/SliType";
 import SloMultiMonitorMode from "../../../Types/ServiceLevelObjective/SloMultiMonitorMode";
 import SloStatus from "../../../Types/ServiceLevelObjective/SloStatus";
@@ -204,6 +205,8 @@ describe("SloNoticeBanner", () => {
           targetPercentage: true,
           lastEvaluatedAt: true,
           monitors: { _id: true, ...SLO_MONITOR_FIRST_CHECK_SELECT },
+          serviceHours: true,
+          serviceHoursTimezone: true,
         }),
       }),
     );
@@ -422,6 +425,37 @@ describe("SloNoticeBanner", () => {
     expect(screen.getByRole("link", { name: "View monitors" })).toHaveAttribute(
       "href",
       MONITORS_PATH,
+    );
+  });
+
+  // #1599: made in the evening, measured from the morning on.
+  test("says a Waiting SLO whose monitors are checked waits for its service hours", async () => {
+    serveSlo({
+      sloStatus: SloStatus.Waiting,
+      serviceHours: WorkingHours.getDefaultHours({ timezone: "Europe/London" }),
+      serviceHoursTimezone: "Europe/London",
+      monitors: [
+        makeCheckedMonitor("44444444-0000-4000-8000-000000000001", {
+          firstMeasuredAt: new Date("2026-09-01T00:00:00Z"),
+        }),
+      ],
+    });
+
+    render(<SloNoticeBanner sloId={SLO_ID} />);
+
+    const banner: HTMLElement = await findBanner();
+
+    expect(banner).toHaveAttribute("role", "status");
+    expect(screen.getByText("Waiting for service hours")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Nothing has been measured during this SLO's service hours yet. It is measured from the next ones.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(FIRST_CHECK_TITLE)).toBeNull();
+    expect(screen.getByRole("link", { name: "Open Settings" })).toHaveAttribute(
+      "href",
+      SETTINGS_PATH,
     );
   });
 
