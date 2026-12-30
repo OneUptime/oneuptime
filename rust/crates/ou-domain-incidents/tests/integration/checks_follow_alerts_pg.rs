@@ -232,16 +232,16 @@ async fn a_check_says_that_it_has_no_alert_once_its_monitor_is_deleted() -> Test
 }
 
 /// An alert in a state of the project's own is open while that state stands above the resolved one,
-/// so its check goes along when somebody gives the state another place, or deletes it.
+/// so its check goes along when the project's states change places.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_check_follows_the_place_of_the_state_its_alert_is_in() -> TestResult {
     let c = ou_testkit::or_skip!(Checked::new().await?);
     let (rates, of_rates) = c.check("No empty rates").await?;
     let (stock, of_stock) = c.check("No negative stock").await?;
     let resolved = Kind::Alert.state(State::Resolved);
-    let waiting = json!({
-        "projectId": PROJECT, "name": "Waiting for the bank", "color": "#0ea5e9", "order": 4,
-    });
+    // Without a number, as Settings creates one: the server puts it right above the resolved state.
+    let waiting =
+        json!({ "projectId": PROJECT, "name": "Waiting for the bank", "color": "#0ea5e9" });
     let waiting = c.w.create_row("AlertState", waiting).await?;
 
     let alert = c.open(of_rates).await?;
@@ -266,12 +266,16 @@ async fn a_check_follows_the_place_of_the_state_its_alert_is_in() -> TestResult 
         .await?;
     c.assert_stand(&[(rates, PASSING), (stock, FAILING)], "given a number")
         .await?;
-    c.w.change("AlertState", waiting, json!({ "order": 3 }))
+    c.w.change("AlertState", waiting, json!({ "order": 4 }))
         .await?;
     c.assert_stand(&[(rates, FAILING)], "above once more")
         .await?;
-    c.w.delete("AlertState", waiting).await?;
-    c.assert_stand(&[(rates, PASSING), (stock, FAILING)], "deleted")
+
+    // Of two resolved states, as older projects may have, the upper one counts.
+    let upper = Kind::Alert.state(State::Investigating);
+    c.w.change("AlertState", upper, json!({ "isResolvedState": true }))
+        .await?;
+    c.assert_stand(&[(rates, PASSING), (stock, FAILING)], "below a second one")
         .await?;
     Ok(())
 }

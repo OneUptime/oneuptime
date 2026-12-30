@@ -6,8 +6,8 @@
 //! alert opens, moves to another state or monitor, is made private or public, or is deleted, and
 //! when the monitor itself is. Alerts that move along with others run no hook of their own: whoever
 //! moves them asks for it (`announce_moves`). An alert is open while its state stands above the
-//! resolved one in the project's list, so a state that takes another place there, or goes, does it
-//! too.
+//! resolved one in the project's list, so a change of that list does it too: a state's place, or its
+//! mark. A state that an alert has cannot be deleted.
 //!
 //! Nothing here fails the write of an alert, a monitor or a state.
 
@@ -177,16 +177,6 @@ impl ModelHooks for ChecksFollowStates {
     ) -> Result<(), DbError> {
         let moved: Option<Uuid> = id_of(row, "_id").parse().ok();
         refresh_checks_of_alert_states(&self.0, moved.as_slice()).await;
-        Ok(())
-    }
-
-    async fn on_delete_success(
-        &self,
-        _ctx: HookContext<'_>,
-        _on_delete: &mut OnDelete,
-        deleted_ids: &[Uuid],
-    ) -> Result<(), DbError> {
-        refresh_checks_of_alert_states(&self.0, deleted_ids).await;
         Ok(())
     }
 }

@@ -8,9 +8,8 @@
 //! of its monitor is open, could not run when its query failed, ...), and
 //! written to `DataCheck.health` and `healthRank` whenever what it is worked
 //! out from changes: the check runs, dbt reports its test, an alert of its
-//! monitor opens, moves or goes, the state such an alert is in takes another
-//! place among the project's, it is turned on or off, or its alert is set up or
-//! removed.
+//! monitor opens, moves or goes, the project's alert states change places, it is
+//! turned on or off, or its alert is set up or removed.
 //!
 //! Only an alert every reader may see counts (read as no one: the alerts that
 //! are not private), so a check whose open alert is private is listed as its
@@ -365,8 +364,8 @@ pub async fn refresh_checks_of_alerts(pool: &PgPool, alert_ids: &[Uuid]) -> usiz
 }
 
 /// Works out again the health of the checks in the projects of the alert states `state_ids`, which
-/// were just moved, changed or deleted: which alerts are open goes by where a project's states
-/// stand in their list. Never fails, as [`refresh_checks`].
+/// were just moved or changed: which alerts are open goes by where a project's states stand in
+/// their list. Never fails, as [`refresh_checks`].
 pub async fn refresh_checks_of_alert_states(pool: &PgPool, state_ids: &[Uuid]) -> usize {
     let checks = sqlx::query_scalar(
         r#"SELECT "_id" FROM "DataCheck"

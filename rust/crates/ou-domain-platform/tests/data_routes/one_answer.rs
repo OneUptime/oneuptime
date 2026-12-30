@@ -129,7 +129,7 @@ async fn stock(
             &format!(
                 r#"INSERT INTO "Monitor" ("version", "projectId", "name", "slug", "monitorType",
                                           "currentMonitorStatusId")
-                   SELECT 1, '{project}', checked.name, checked.name, 'Metrics', '{status}'
+                   SELECT 1, '{project}', checked.name, checked.name || '-{project}', 'Metrics', '{status}'
                    FROM unnest(ARRAY['orders_not_null', 'orders_passing', 'orders_off', 'orders_salary',
                                      'orders_timed_out', 'orders_compared', 'entries_balance',
                                      'entries_salary']) AS checked(name)"#
