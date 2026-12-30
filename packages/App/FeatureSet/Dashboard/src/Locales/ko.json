@@ -70912,6 +70912,7 @@
   "Your permissions do not reach this record.": "권한이 이 레코드에는 미치지 않습니다.",
   "Daily Uptime — Last {{count}} Days": "일별 가동률 — 최근 {{count}}일",
   "Daily Uptime — Last {{count}} Days_one": "Daily Uptime — Last {{count}} Day",
+  "Grafana's $__rate_interval is four minutes here, long enough for a metric sent once a minute.": "Grafana의 $__rate_interval은 여기서 4분입니다. 1분에 한 번 전송되는 메트릭에도 충분한 길이입니다.",
   "Past 1 Minute": "지난 1분",
   "Past 10 Minutes": "지난 10분",
   "Past 12 Hours": "지난 12시간",

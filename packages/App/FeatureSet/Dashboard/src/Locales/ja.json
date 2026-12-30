@@ -70912,6 +70912,7 @@
   "Your permissions do not reach this record.": "あなたの権限はこのレコードには及びません。",
   "Daily Uptime — Last {{count}} Days": "日別の稼働率 — 過去 {{count}} 日間",
   "Daily Uptime — Last {{count}} Days_one": "Daily Uptime — Last {{count}} Day",
+  "Grafana's $__rate_interval is four minutes here, long enough for a metric sent once a minute.": "Grafana の $__rate_interval は、ここでは 4 分です。1 分に 1 回送信されるメトリクスにも十分な長さです。",
   "Past 1 Minute": "過去 1 分",
   "Past 10 Minutes": "過去 10 分",
   "Past 12 Hours": "過去 12 時間",

@@ -70912,6 +70912,7 @@
   "Your permissions do not reach this record.": "Ваши права не распространяются на этот объект.",
   "Daily Uptime — Last {{count}} Days": "Доступность по дням — последние {{count}} дн.",
   "Daily Uptime — Last {{count}} Days_one": "Доступность по дням — последний {{count}} день",
+  "Grafana's $__rate_interval is four minutes here, long enough for a metric sent once a minute.": "$__rate_interval из Grafana здесь равен четырём минутам: этого достаточно для метрики, которая отправляется раз в минуту.",
   "Past 1 Minute": "Последняя минута",
   "Past 10 Minutes": "Последние 10 минут",
   "Past 12 Hours": "Последние 12 часов",

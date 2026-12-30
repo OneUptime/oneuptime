@@ -45,8 +45,8 @@ impl Default for StoredMetricsCache {
 }
 
 /// What is remembered of the projects' metrics from one query to the next: their catalogues, and
-/// the names that only their points tell. Without it, each query for a metric that is not there
-/// reads all names a project has.
+/// what only their points tell, the names of some and how often each is sent. Without it, each
+/// query for a metric that is not there reads all names a project has.
 #[derive(Debug, Clone, Default)]
 pub struct KnownMetrics {
     pub(crate) catalogues: StoredMetricsCache,

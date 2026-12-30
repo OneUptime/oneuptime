@@ -116,6 +116,10 @@ Grafana で **Connections → Data sources → Add data source** を開き、**P
 
 **HTTP headers** でヘッダー `Authorization` を追加し、値には `Bearer`、スペース 1 つ、API キーを続けて入力します。Basic 認証も使えます。ユーザー名は何でもよく、パスワードに API キーを指定します。
 
+### スクレイプ間隔を設定する
+
+**Interval behavior** の **Scrape interval** に、メトリクスが送信される間隔を設定します。OpenTelemetry の SDK なら、特に指定していないかぎり `60s` です。Grafana は 15 秒と見なすため、そこでは `$__rate_interval` が 1 分になり、毎分 1 回送信されるメトリクスでは `rate()` が見つける点が足りません。
+
 ### 保存してテストする
 
 **Save & test** をクリックします。Grafana がクエリを実行し、データソースが動作していることを知らせます。

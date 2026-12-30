@@ -141,6 +141,8 @@ Prometheus y Loki reciben el intervalo de tiempo del panel con cada petición, a
 
 Las macros SQL se escriben en UTC, así que ejecuta las sesiones de tu base de datos en UTC, o haz la conversión en la consulta.
 
+PromQL también admite `$__interval`, `$__rate_interval` y `$__range` de Grafana. Desde la 19.1.0, `rate(http_requests_total[$__rate_interval])` mira atrás, en las métricas de este proyecto, al menos cuatro veces lo que separa los puntos de la métrica, así que encuentra suficientes en cualquier intervalo de tiempo. En un Prometheus propio se supone que están separados 15 segundos, como en Grafana. Una vez por hora, OneUptime comprueba cada cuánto se envía una métrica de este proyecto. Durante más o menos una hora después de cambiarlo, sus gráficos usan la ventana anterior y pueden tener huecos si la métrica se envía ahora con menos frecuencia.
+
 ### Variables del panel
 
 Escribe `{{name}}` en cualquier parte de una consulta, y el widget pone ahí el valor de la variable antes de enviar la consulta. Una consulta sobre las métricas de este proyecto o sobre un Prometheus se completa como la completa la fuente de datos Prometheus de Grafana: en `job=~"{{job}}"`, los distintos valores de una variable de selección múltiple coinciden con cualquiera de ellos, cada uno tal como está escrito, y una variable sin nada elegido coincide con todos los valores. En cualquier otra consulta, los distintos valores se unen con `|`, que es lo que necesita un selector de expresión regular de LogQL, y una variable sin nada elegido deja el marcador tal como está escrito, así que el error lo nombra. [Variables y filtros del panel](/docs/dashboards/variables) explica cómo añadir una.

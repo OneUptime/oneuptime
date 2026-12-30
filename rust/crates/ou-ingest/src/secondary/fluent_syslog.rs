@@ -407,15 +407,40 @@ pub(super) async fn syslog_http_ingest(
     check_project_signal_shed_429(&state.shedding, &policy, IngestSignal::Logs)?;
 
     let decoded = read_body_http(&headers, &body, LARGE_BODY_LIMIT, false).await?;
-    let text = String::from_utf8_lossy(&decoded);
+    let mut messages = 0;
+    let read = async {
+        let text = String::from_utf8_lossy(&decoded);
+        let (logs, held) = read_syslog(&state, &policy.project_id, &headers, &text).await?;
+        messages = held;
+        Ok(Some(logs))
+    };
+    ingest_otlp_logs(
+        &state,
+        &policy,
+        &headers,
+        read,
+        decoded.len() as u64,
+        OverBudget::Refused(TelemetryIngestSurface::Syslog),
+    )
+    .await?;
+    Ok((StatusCode::OK, Json(json!({ "ingested": messages }))).into_response())
+}
+
+/// The logs that a request's syslog messages are, and how many messages it holds.
+async fn read_syslog(
+    state: &TelemetryState,
+    project_id: &str,
+    headers: &HeaderMap,
+    text: &str,
+) -> Result<(OtlpLogsRequest, usize), Response> {
     let received_at = Utc::now();
     let mut grouped: BTreeMap<(String, String), Vec<OtlpLogRecord>> = BTreeMap::new();
-    let read = || read_syslog_messages(&headers, &text);
+    let read = || read_syslog_messages(headers, text);
     let messages = out_of_the_way(text.len(), read).await?;
 
     // Each message with the network device of the project it names, if the project has it.
-    let project_id = Uuid::parse_str(policy.project_id.trim()).ok();
-    let named_service = service_name_header(&headers);
+    let project_id = Uuid::parse_str(project_id.trim()).ok();
+    let named_service = service_name_header(headers);
     let mut turns = Turns::start();
     for parsed in &messages {
         turns.next().await;
@@ -453,15 +478,5 @@ pub(super) async fn syslog_http_ingest(
         })
         .collect();
 
-    let req = OtlpLogsRequest { resource_logs };
-    ingest_otlp_logs(
-        &state,
-        &policy,
-        &headers,
-        req,
-        decoded.len() as u64,
-        OverBudget::Refused(TelemetryIngestSurface::Syslog),
-    )
-    .await?;
-    Ok((StatusCode::OK, Json(json!({ "ingested": messages.len() }))).into_response())
+    Ok((OtlpLogsRequest { resource_logs }, messages.len()))
 }

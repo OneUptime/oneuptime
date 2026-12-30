@@ -70912,6 +70912,7 @@
   "Your permissions do not reach this record.": "Dina behörigheter når inte den här posten.",
   "Daily Uptime — Last {{count}} Days": "Daglig drifttid — senaste {{count}} dagarna",
   "Daily Uptime — Last {{count}} Days_one": "Daglig drifttid — senaste {{count}} dagen",
+  "Grafana's $__rate_interval is four minutes here, long enough for a metric sent once a minute.": "Grafanas $__rate_interval är fyra minuter här, vilket räcker för ett mätvärde som skickas en gång per minut.",
   "Past 1 Minute": "Senaste minuten",
   "Past 10 Minutes": "Senaste 10 minuterna",
   "Past 12 Hours": "Senaste 12 timmarna",

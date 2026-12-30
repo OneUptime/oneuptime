@@ -70912,6 +70912,7 @@
   "Your permissions do not reach this record.": "مجوزهای شما به این رکورد نمی‌رسد.",
   "Daily Uptime — Last {{count}} Days": "زمان کارکرد روزانه — {{count}} روز گذشته",
   "Daily Uptime — Last {{count}} Days_one": "زمان کارکرد روزانه — {{count}} روز گذشته",
+  "Grafana's $__rate_interval is four minutes here, long enough for a metric sent once a minute.": "مقدار $__rate_interval در Grafana اینجا چهار دقیقه است و برای متریکی که دقیقه‌ای یک بار فرستاده می‌شود کافی است.",
   "Past 1 Minute": "۱ دقیقه گذشته",
   "Past 10 Minutes": "۱۰ دقیقه گذشته",
   "Past 12 Hours": "۱۲ ساعت گذشته",

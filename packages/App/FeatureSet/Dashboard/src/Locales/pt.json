@@ -70912,6 +70912,7 @@
   "Your permissions do not reach this record.": "Suas permissões não alcançam este item.",
   "Daily Uptime — Last {{count}} Days": "Tempo de atividade diário — últimos {{count}} dias",
   "Daily Uptime — Last {{count}} Days_one": "Tempo de atividade diário — último {{count}} dia",
+  "Grafana's $__rate_interval is four minutes here, long enough for a metric sent once a minute.": "O $__rate_interval do Grafana é de quatro minutos aqui, o bastante para uma métrica enviada uma vez por minuto.",
   "Past 1 Minute": "Último minuto",
   "Past 10 Minutes": "Últimos 10 minutos",
   "Past 12 Hours": "Últimas 12 horas",

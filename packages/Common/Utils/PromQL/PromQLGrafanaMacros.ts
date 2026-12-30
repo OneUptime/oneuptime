@@ -23,6 +23,11 @@ import { DataSourceLimitsUtil } from "../../Types/DataSource/DataSourceLimits";
  * The scrape interval is Grafana's default for a Prometheus data source,
  * 15 seconds. ${__interval}, Grafana's other spelling, is read too. A
  * query with none of them is returned exactly as it came.
+ *
+ * That is how a query is filled to check it, and to read what it is made
+ * of. The server fills one it runs, and over the project's own metrics
+ * $__rate_interval goes by how often they are sent instead of 15 seconds
+ * (issue #22196, metric_pace.rs): four minutes for one sent once a minute.
  */
 
 // Grafana's default scrape interval for a Prometheus data source.

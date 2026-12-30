@@ -73,7 +73,7 @@ const SlaTimer: FunctionComponent<SlaTimerProps> = (
 
   if (!props.deadline) {
     return (
-      <div className="text-gray-400 text-sm">
+      <div className="text-gray-500 text-sm">
         <TranslatedSentence
           template="{{label}}: Not configured"
           slots={{
@@ -245,7 +245,7 @@ const NoteReminderTimer: FunctionComponent<NoteReminderTimerProps> = (
 
   if (!props.intervalMinutes) {
     return (
-      <div className="text-gray-400 text-sm">
+      <div className="text-gray-500 text-sm">
         <TranslatedSentence
           template="{{label}}: Not configured"
           slots={{

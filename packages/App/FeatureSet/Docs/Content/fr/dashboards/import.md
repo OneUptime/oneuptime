@@ -44,7 +44,9 @@ Dans Grafana, copiez le modèle JSON depuis les paramètres du tableau de bord. 
 Vérifiez ce que devient chaque panneau et chaque variable, nommez le tableau de bord et choisissez **Créer un tableau de bord**. Le nouveau tableau de bord s'ouvre.
 :::
 
-Le PromQL de Grafana est gardé tel qu'il est écrit : OneUptime remplit `$__interval`, `$__rate_interval` et `$__range` comme le fait Grafana, et une variable sur All correspond à toutes les valeurs. Une requête Datadog devient du PromQL sur les métriques que le Datadog Agent a envoyées : `avg:system.cpu.user{host:web-1}` lit `system_cpu_user{resource_host_name="web-1"}`, et `.as_count()` ramène un comptage que l'Agent a envoyé sous forme de taux au nombre compté dans chaque intervalle. Un widget Datadog qui liste des journaux devient un **Flux de journaux**, et une série temporelle qui les compte un **Graphique de journaux**, tous deux sur les journaux que le Datadog Agent a envoyés et filtrés par la recherche de Datadog.
+Le PromQL de Grafana est gardé tel qu'il est écrit : OneUptime remplit `$__interval`, `$__rate_interval` et `$__range` comme le fait Grafana, et une variable sur All correspond à toutes les valeurs. À partir de la 19.1.0, `$__rate_interval` suit la fréquence d'envoi d'une métrique, qu'il faut indiquer à Grafana : il remonte d'au moins une minute pour une métrique envoyée toutes les 15 secondes, et d'au moins quatre minutes pour une métrique envoyée une fois par minute.
+
+Une requête Datadog devient du PromQL sur les métriques que le Datadog Agent a envoyées : `avg:system.cpu.user{host:web-1}` lit `system_cpu_user{resource_host_name="web-1"}`, et `.as_count()` ramène un comptage que l'Agent a envoyé sous forme de taux au nombre compté dans chaque intervalle. Un widget Datadog qui liste des journaux devient un **Flux de journaux**, et une série temporelle qui les compte un **Graphique de journaux**, tous deux sur les journaux que le Datadog Agent a envoyés et filtrés par la recherche de Datadog.
 
 ## Importer des règles d'alerte
 
@@ -62,7 +64,7 @@ Collez un fichier de règles Prometheus ou une ressource PrometheusRule, l'expor
 Décochez les règles dont vous ne voulez pas, choisissez sous **Quand une règle se déclenche** ce qu'ouvre une règle qui se déclenche, puis choisissez **Créer des moniteurs**.
 :::
 
-Chaque règle devient un moniteur Metrics avec une requête PromQL, la condition de la règle et sa fenêtre. Il ouvre une alerte, ou un incident, pour chaque série qui dépasse le seuil, et le résout quand la série se rétablit. Son titre et sa description viennent du résumé ou du message de la règle, avec les étiquettes de la série remplies.
+Chaque règle devient un moniteur Metrics avec une requête PromQL, la condition de la règle et sa fenêtre. Il ouvre une alerte, ou un incident, pour chaque série qui dépasse le seuil, et le résout quand la série se rétablit. Son titre et sa description viennent du résumé ou du message de la règle, avec les étiquettes de la série remplies. Dans une règle Grafana, `$__rate_interval` devient `240s`, ce qui suffit pour une métrique envoyée une fois par minute.
 
 Un moniteur d'anomalies ou de prévisions de Datadog devient un moniteur Metrics avec la condition d'anomalie ou de prévision de OneUptime, et un moniteur de journaux de Datadog un moniteur Logs qui compte les journaux que sa recherche trouve.
 

@@ -15,9 +15,9 @@ use crate::security_project_turns::{give_turns, Turn};
 use chrono::{DateTime, TimeDelta, Utc};
 use ou_cache::ValkeyCacheBackend;
 use ou_db_pg::milestones::normalized_clickhouse_table;
+use ou_wire::{ndjson_rows, text_of_row};
 use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
-use serde::Deserialize;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
@@ -130,21 +130,13 @@ impl SecurityDataArrivals {
 
 /// The projects of `rows`, lines of JSON.
 fn projects_of(rows: &[u8]) -> HashSet<Uuid> {
-    #[derive(Deserialize)]
-    struct Row<'a> {
-        #[serde(borrow, rename = "projectId")]
-        project_id: Cow<'a, str>,
-    }
     let mut projects = HashSet::new();
     // The rows of one insert are mostly one project's.
     let mut last = Cow::Borrowed("");
-    for line in rows.split(|byte| *byte == b'\n') {
-        let Ok(row) = serde_json::from_slice::<Row<'_>>(line) else {
-            continue;
-        };
-        if row.project_id != last {
-            projects.extend(Uuid::parse_str(&row.project_id));
-            last = row.project_id;
+    for project_id in ndjson_rows(rows).filter_map(|row| text_of_row(row, "projectId")) {
+        if project_id != last {
+            projects.extend(Uuid::parse_str(&project_id));
+            last = project_id;
         }
     }
     projects
@@ -276,7 +268,7 @@ mod tests {
 
     #[test]
     fn the_projects_of_stored_rows_are_found_and_nothing_a_row_says_passes_for_one() {
-        let [a, b, c] = [1, 2, 3].map(Uuid::from_u128);
+        let [a, b, c, d] = [1, 2, 3, 4].map(Uuid::from_u128);
         let rows = format!(
             concat!(
                 r#"{{"_id":"1","projectId":"{a}","body":"in"}}"#,
@@ -291,13 +283,16 @@ mod tests {
                 "\n",
                 r#"{{"projectId":"{a}"}}"#,
                 "\n",
+                r#"{{"projectId":"{d}","body":nobody reads this}}"#,
+                "\n",
                 r#"{{"projectId":"{c}""#,
             ),
             a = a,
             b = b,
-            c = c
+            c = c,
+            d = d
         );
-        assert_eq!(projects_of(rows.as_bytes()), HashSet::from([a, b]));
+        assert_eq!(projects_of(rows.as_bytes()), HashSet::from([a, b, d]));
         assert_eq!(projects_of(b""), HashSet::new());
     }
 

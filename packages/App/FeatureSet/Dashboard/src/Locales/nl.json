@@ -70912,6 +70912,7 @@
   "Your permissions do not reach this record.": "Uw rechten gelden niet voor dit record.",
   "Daily Uptime — Last {{count}} Days": "Dagelijkse uptime — afgelopen {{count}} dagen",
   "Daily Uptime — Last {{count}} Days_one": "Dagelijkse uptime — afgelopen {{count}} dag",
+  "Grafana's $__rate_interval is four minutes here, long enough for a metric sent once a minute.": "De $__rate_interval van Grafana is hier vier minuten, lang genoeg voor een metriek die één keer per minuut wordt verzonden.",
   "Past 1 Minute": "Afgelopen minuut",
   "Past 10 Minutes": "Afgelopen 10 minuten",
   "Past 12 Hours": "Afgelopen 12 uur",

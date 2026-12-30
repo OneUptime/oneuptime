@@ -267,7 +267,7 @@ fn wal_records_go_to_clickhouse_in_inserts_of_at_most_telemetry_fanin_max_batch_
             .iter()
             .map(|batch| {
                 (
-                    ndjson_rows(&batch.payload),
+                    ndjson_rows(&batch.payload).count(),
                     batch.rows,
                     batch.source_records,
                 )
@@ -533,7 +533,7 @@ async fn live_clickhouse_operations_errors_and_timeouts_record_db_metrics() {
     );
 }
 
-async fn spawn_custom_ch_server<F>(
+pub(super) async fn spawn_custom_ch_server<F>(
     responder: F,
 ) -> Result<(String, tokio::task::JoinHandle<()>), Box<dyn std::error::Error>>
 where

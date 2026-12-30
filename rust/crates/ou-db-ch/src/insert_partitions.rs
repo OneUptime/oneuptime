@@ -11,7 +11,7 @@ use crate::client::collection_name;
 use crate::settings::DEFAULT_MAX_PARTITIONS_PER_INSERT_BLOCK;
 use chrono::NaiveDate;
 use ou_schema_ir::find_ch_table;
-use serde_json::Value;
+use ou_wire::{ndjson_rows, text_of_row};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
@@ -141,149 +141,6 @@ fn partitions_between(earliest: &str, latest: &str, unit: PartitionUnit) -> Opti
     }
 }
 
-/// Advances `pos` past JSON ASCII whitespace.
-fn skip_ws(bytes: &[u8], pos: &mut usize) {
-    while let Some(&b) = bytes.get(*pos) {
-        if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
-            *pos += 1;
-        } else {
-            break;
-        }
-    }
-}
-
-/// Scans a JSON string literal starting at `bytes[*pos] == b'"'`, returning `(inner_slice, has_escape)`.
-fn scan_json_string<'a>(bytes: &'a [u8], pos: &mut usize) -> Option<(&'a [u8], bool)> {
-    if bytes.get(*pos) != Some(&b'"') {
-        return None;
-    }
-    *pos += 1;
-    let start = *pos;
-    let mut has_escape = false;
-    while let Some(&b) = bytes.get(*pos) {
-        if b == b'\\' {
-            has_escape = true;
-            *pos += 2;
-            if *pos > bytes.len() {
-                return None;
-            }
-        } else if b == b'"' {
-            let slice = &bytes[start..*pos];
-            *pos += 1;
-            return Some((slice, has_escape));
-        } else {
-            *pos += 1;
-        }
-    }
-    None
-}
-
-/// Skips one JSON value (string, nested object/array, or primitive token) starting at `*pos`.
-fn skip_json_value(bytes: &[u8], pos: &mut usize) -> bool {
-    skip_ws(bytes, pos);
-    let Some(&first) = bytes.get(*pos) else {
-        return false;
-    };
-    match first {
-        b'"' => scan_json_string(bytes, pos).is_some(),
-        b'{' | b'[' => {
-            let mut depth = 0usize;
-            while let Some(&b) = bytes.get(*pos) {
-                match b {
-                    b'"' => {
-                        if scan_json_string(bytes, pos).is_none() {
-                            return false;
-                        }
-                    }
-                    b'{' | b'[' => {
-                        depth += 1;
-                        *pos += 1;
-                    }
-                    b'}' | b']' => {
-                        depth = depth.saturating_sub(1);
-                        *pos += 1;
-                        if depth == 0 {
-                            return true;
-                        }
-                    }
-                    _ => *pos += 1,
-                }
-            }
-            false
-        }
-        _ => {
-            let start = *pos;
-            while let Some(&b) = bytes.get(*pos) {
-                if matches!(b, b',' | b'}' | b']' | b' ' | b'\t' | b'\r' | b'\n') {
-                    break;
-                }
-                *pos += 1;
-            }
-            *pos > start
-        }
-    }
-}
-
-/// Extracts top-level JSON string field `column` from one NDJSON object line without allocating
-/// on unescaped timestamps and without confusing nested keys inside `body` or `attributes`.
-fn extract_top_level_string_field<'a>(line: &'a [u8], column: &str) -> Option<Cow<'a, str>> {
-    let target = column.as_bytes();
-    let mut pos = 0usize;
-    skip_ws(line, &mut pos);
-    if line.get(pos) != Some(&b'{') {
-        return None;
-    }
-    pos += 1;
-    loop {
-        skip_ws(line, &mut pos);
-        match line.get(pos) {
-            Some(&b'}') | None => return None,
-            Some(&b'"') => {}
-            _ => return None,
-        }
-        let (key_bytes, key_escaped) = scan_json_string(line, &mut pos)?;
-        let key_matches = if !key_escaped {
-            key_bytes == target
-        } else {
-            // Fall back to serde_json if a key uses escapes.
-            return serde_json::from_slice::<Value>(line)
-                .ok()?
-                .get(column)
-                .and_then(Value::as_str)
-                .map(|s| Cow::Owned(s.to_string()));
-        };
-        skip_ws(line, &mut pos);
-        if line.get(pos) != Some(&b':') {
-            return None;
-        }
-        pos += 1;
-        skip_ws(line, &mut pos);
-        if key_matches {
-            if line.get(pos) != Some(&b'"') {
-                return None;
-            }
-            let (val_bytes, val_escaped) = scan_json_string(line, &mut pos)?;
-            if !val_escaped {
-                return std::str::from_utf8(val_bytes).ok().map(Cow::Borrowed);
-            }
-            return serde_json::from_slice::<Value>(line)
-                .ok()?
-                .get(column)
-                .and_then(Value::as_str)
-                .map(|s| Cow::Owned(s.to_string()));
-        }
-        if !skip_json_value(line, &mut pos) {
-            return None;
-        }
-        skip_ws(line, &mut pos);
-        match line.get(pos) {
-            Some(&b',') => pos += 1,
-            Some(&b'}') | None => return None,
-            _ => return None,
-        }
-    }
-}
-
 fn partition_prefix(time: &str, key_len: usize) -> String {
     time.chars().take(key_len).collect()
 }
@@ -312,13 +169,9 @@ pub fn slice_ndjson_by_partition(
     let mut latest: Option<Cow<'_, str>> = None;
     let mut has_non_text = false;
 
-    for raw in ndjson.split(|&b| b == b'\n') {
-        let line = raw.trim_ascii();
-        if line.is_empty() {
-            continue;
-        }
+    for row in ndjson_rows(ndjson) {
         row_count += 1;
-        let Some(time) = extract_top_level_string_field(line, partition.column) else {
+        let Some(time) = text_of_row(row, partition.column) else {
             has_non_text = true;
             continue;
         };
@@ -345,16 +198,12 @@ pub fn slice_ndjson_by_partition(
 
     let key_len = partition.key_len();
     let mut by_partition: BTreeMap<String, Vec<&[u8]>> = BTreeMap::new();
-    for raw in ndjson.split(|&b| b == b'\n') {
-        let line = raw.trim_ascii();
-        if line.is_empty() {
-            continue;
-        }
-        let key = match extract_top_level_string_field(line, partition.column) {
+    for row in ndjson_rows(ndjson) {
+        let key = match text_of_row(row, partition.column) {
             Some(time) => partition_prefix(&time, key_len),
             None => String::new(),
         };
-        by_partition.entry(key).or_default().push(line);
+        by_partition.entry(key).or_default().push(row);
     }
 
     if by_partition.len() <= mergeable_max_partitions {
@@ -390,16 +239,12 @@ pub(crate) fn split_ndjson_by_partition_halves(
 ) -> Option<(Vec<u8>, Vec<u8>)> {
     let key_len = partition.key_len();
     let mut by_partition: BTreeMap<String, Vec<&[u8]>> = BTreeMap::new();
-    for raw in ndjson.split(|&b| b == b'\n') {
-        let line = raw.trim_ascii();
-        if line.is_empty() {
-            continue;
-        }
-        let key = match extract_top_level_string_field(line, partition.column) {
+    for row in ndjson_rows(ndjson) {
+        let key = match text_of_row(row, partition.column) {
             Some(time) => partition_prefix(&time, key_len),
             None => String::new(),
         };
-        by_partition.entry(key).or_default().push(line);
+        by_partition.entry(key).or_default().push(row);
     }
     if by_partition.len() <= 1 {
         return None;
@@ -479,22 +324,6 @@ mod tests {
     }
 
     #[test]
-    fn extractor_ignores_nested_time_keys_inside_body_or_attributes() {
-        let line = br#"{"body":"nested \"time\":\"1970-01-01 00:00:00\"","attributes":{"time":"1980-01-01"},"time":"2026-06-15 08:30:00.000000000"}"#;
-        assert_eq!(
-            extract_top_level_string_field(line, "time").as_deref(),
-            Some("2026-06-15 08:30:00.000000000")
-        );
-        let escaped = br#"{"time":"2026\u002d06\u002d15 08:30:00"}"#;
-        assert_eq!(
-            extract_top_level_string_field(escaped, "time").as_deref(),
-            Some("2026-06-15 08:30:00")
-        );
-        let non_text = br#"{"time":123456}"#;
-        assert_eq!(extract_top_level_string_field(non_text, "time"), None);
-    }
-
-    #[test]
     fn normal_and_sparse_batches_stay_on_fast_mergeable_path() {
         let part = RowsPartition {
             column: "time",
@@ -543,7 +372,7 @@ mod tests {
         assert_eq!(slices.len(), 2);
         let counts: Vec<usize> = slices
             .iter()
-            .map(|s| s.split(|&b| b == b'\n').filter(|l| !l.is_empty()).count())
+            .map(|slice| ndjson_rows(slice).count())
             .collect();
         assert_eq!(counts, [2_000, 500]);
 
@@ -580,16 +409,12 @@ mod tests {
         let split = split_ndjson_by_partition_halves(payload.as_bytes(), part);
         assert!(split.is_some());
         if let Some((left, right)) = split {
-            let left_days: std::collections::BTreeSet<String> = left
-                .split(|&b| b == b'\n')
-                .filter(|l| !l.is_empty())
-                .filter_map(|l| extract_top_level_string_field(l, "time"))
+            let left_days: std::collections::BTreeSet<String> = ndjson_rows(&left)
+                .filter_map(|row| text_of_row(row, "time"))
                 .map(|t| partition_prefix(&t, 10))
                 .collect();
-            let right_days: std::collections::BTreeSet<String> = right
-                .split(|&b| b == b'\n')
-                .filter(|l| !l.is_empty())
-                .filter_map(|l| extract_top_level_string_field(l, "time"))
+            let right_days: std::collections::BTreeSet<String> = ndjson_rows(&right)
+                .filter_map(|row| text_of_row(row, "time"))
                 .map(|t| partition_prefix(&t, 10))
                 .collect();
             assert_eq!(left_days.len(), 5);

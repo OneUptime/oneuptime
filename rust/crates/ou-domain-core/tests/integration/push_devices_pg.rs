@@ -35,6 +35,15 @@ async fn register(scene: &Scene, person: &Person, said: Value) -> TestResult<Val
     Ok(reply)
 }
 
+/// A browser's subscription, as it registers with it.
+fn subscription(id: &str) -> String {
+    json!({
+        "endpoint": format!("https://fcm.googleapis.com/fcm/send/{id}"),
+        "keys": { "p256dh": "a-public-key", "auth": "a-secret" }
+    })
+    .to_string()
+}
+
 /// The id a registration answered with.
 fn device_of(reply: &Value) -> TestResult<Uuid> {
     Ok(Uuid::parse_str(
@@ -102,7 +111,11 @@ async fn a_registered_device_is_known_by_its_name() -> TestResult {
     let browser = register(
         &scene,
         &olive,
-        json!({ "deviceToken": "a subscription", "deviceType": "web", "deviceName": "Firefox" }),
+        json!({
+            "deviceToken": subscription("firefox"),
+            "deviceType": "web",
+            "deviceName": "Firefox"
+        }),
     )
     .await?;
     assert_eq!(
@@ -144,7 +157,7 @@ async fn a_device_stored_without_a_name_takes_the_one_it_says() -> TestResult {
     let (olive, _) = scene.person(false, &[members]).await?;
     for (token, kind, name) in [
         ("ExponentPushToken[old-phone]", "android", "Pixel 9"),
-        ("an old subscription", "web", "Firefox"),
+        (&*subscription("firefox"), "web", "Firefox"),
     ] {
         let said = json!({ "deviceToken": token, "deviceType": kind, "deviceName": name });
         let device = device_of(&register(&scene, &olive, said.clone()).await?)?;
@@ -798,13 +811,6 @@ async fn a_browsers_new_subscription_is_used_in_every_project() -> TestResult {
     let members = scene.team("ProjectMember").await?;
     let (olive, _) = scene.person(false, &[members]).await?;
     let projects = projects_of(&scene, &olive, 3).await?;
-    let subscription = |id: &str| {
-        json!({
-            "endpoint": format!("https://fcm.googleapis.com/fcm/send/{id}"),
-            "keys": { "p256dh": "a-public-key", "auth": "a-secret" }
-        })
-        .to_string()
-    };
     let (old, new) = (subscription("old"), subscription("new"));
     let mut devices = Vec::new();
     for project in &projects {

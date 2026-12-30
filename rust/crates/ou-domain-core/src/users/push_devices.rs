@@ -145,8 +145,11 @@ impl Registration {
         let kind = payload.get("deviceType").and_then(Value::as_str);
         let kind = kind.filter(|kind| DEVICE_KINDS.contains(kind));
         let kind = kind.ok_or_else(|| DomainError::BadData(unknown_kind()))?;
-        if kind == UNIFIED_PUSH {
-            assert_is_unified_push_subscription(token)?;
+        match kind {
+            UNIFIED_PUSH => assert_is_unified_push_subscription(token)?,
+            // One of a push service no page goes to would be registered and never paged.
+            BROWSER => assert_is_web_push_subscription(token)?,
+            _ => {}
         }
         let is_phone = is_phone(kind);
         Ok(Self {
@@ -252,16 +255,22 @@ fn assert_is_unified_push_subscription(token: &str) -> Result<(), DomainError> {
         .map_err(|_| refused("The UnifiedPush p256dh key is not a valid P-256 curve point."))
 }
 
-/// A browser's new subscription, refused by what is wrong with it when no notification could be
-/// sent to it (Node's `PushNotificationService.assertIsWebPushSubscription`): it names one of
-/// the browsers' own push services, and the keys a notification is encrypted with.
+/// A browser's new subscription, as text.
 fn web_push_subscription(raw: &Value) -> Result<&str, DomainError> {
+    let token = raw.as_str().map(str::trim).unwrap_or_default();
+    if token.is_empty() {
+        let required = "A web push subscription is required.";
+        return Err(DomainError::BadData(required.to_string()));
+    }
+    assert_is_web_push_subscription(token)?;
+    Ok(token)
+}
+
+/// Refuses, by what is wrong with it, a browser's subscription no notification could be sent to
+/// (Node's `PushNotificationService.assertIsWebPushSubscription`): it names one of the browsers'
+/// own push services, and the keys a notification is encrypted with.
+fn assert_is_web_push_subscription(token: &str) -> Result<(), DomainError> {
     let refused = |what: &str| DomainError::BadData(what.to_string());
-    let token = raw
-        .as_str()
-        .map(str::trim)
-        .filter(|token| !token.is_empty())
-        .ok_or_else(|| refused("A web push subscription is required."))?;
     let subscription: Value = serde_json::from_str(token)
         .map_err(|_| refused("The web push subscription is not JSON."))?;
     let subscription = subscription
@@ -296,7 +305,7 @@ fn web_push_subscription(raw: &Value) -> Result<&str, DomainError> {
             "The web push subscription is missing the keys notifications are encrypted with.",
         ));
     }
-    Ok(token)
+    Ok(())
 }
 
 /// Who asks: somebody signed in, on a credential that may make changes.
