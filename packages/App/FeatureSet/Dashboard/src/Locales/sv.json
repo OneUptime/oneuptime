@@ -71020,7 +71020,7 @@
   "{{cover}} is not a member of the project, so the pages still go to {{name}}.": "{{cover}} är inte medlem i projektet, så larmen går fortfarande till {{name}}.",
   "Accepted by {{name}}.": "Mottaget av {{name}}.",
   "Error occurred while paging the people this page names.": "Ett fel uppstod när personerna som larmet anger skulle larmas.",
-  "Execution stopped because the on-call duty policy was deleted.": "Exekveringen stoppades eftersom jourpolicyn togs bort.",
+  "Execution stopped because the on-call policy was deleted.": "Exekveringen stoppades eftersom jourpolicyn togs bort.",
   "It did not answer in time.": "Det kom inget svar i tid.",
   "It is not known whether this arrived.": "Det är inte känt om detta kom fram.",
   "It is not known whether this arrived. OneUptime sends it again until the page is answered.": "Det är inte känt om detta kom fram. OneUptime skickar det igen tills larmet har besvarats.",

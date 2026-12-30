@@ -71020,7 +71020,7 @@
   "{{cover}} is not a member of the project, so the pages still go to {{name}}.": "{{cover}} n'est pas membre du projet, donc les appels continuent d'arriver à {{name}}.",
   "Accepted by {{name}}.": "Accepté par {{name}}.",
   "Error occurred while paging the people this page names.": "Une erreur s'est produite lors de l'appel des personnes que cet appel désigne.",
-  "Execution stopped because the on-call duty policy was deleted.": "Exécution arrêtée, car la politique d'astreinte a été supprimée.",
+  "Execution stopped because the on-call policy was deleted.": "Exécution arrêtée, car la politique d'astreinte a été supprimée.",
   "It did not answer in time.": "Aucune réponse n'est arrivée à temps.",
   "It is not known whether this arrived.": "On ne sait pas si ceci est arrivé.",
   "It is not known whether this arrived. OneUptime sends it again until the page is answered.": "On ne sait pas si ceci est arrivé. OneUptime le renvoie jusqu'à ce que quelqu'un réponde à l'appel.",

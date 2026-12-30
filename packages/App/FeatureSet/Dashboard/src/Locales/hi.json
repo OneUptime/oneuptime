@@ -71020,7 +71020,7 @@
   "{{cover}} is not a member of the project, so the pages still go to {{name}}.": "{{cover}} इस प्रोजेक्ट के सदस्य नहीं हैं, इसलिए पेज {{name}} को ही जाते हैं।",
   "Accepted by {{name}}.": "{{name}} ने स्वीकार किया।",
   "Error occurred while paging the people this page names.": "इस पेज में बताए गए लोगों को पेज करते समय त्रुटि हुई।",
-  "Execution stopped because the on-call duty policy was deleted.": "निष्पादन रोक दिया गया क्योंकि ऑन-कॉल नीति हटा दी गई।",
+  "Execution stopped because the on-call policy was deleted.": "निष्पादन रोक दिया गया क्योंकि ऑन-कॉल नीति हटा दी गई।",
   "It did not answer in time.": "समय पर उत्तर नहीं मिला।",
   "It is not known whether this arrived.": "यह पता नहीं है कि यह पहुँचा या नहीं।",
   "It is not known whether this arrived. OneUptime sends it again until the page is answered.": "यह पता नहीं है कि यह पहुँचा या नहीं। पेज का उत्तर मिलने तक OneUptime इसे फिर से भेजता है।",

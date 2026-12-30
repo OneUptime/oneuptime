@@ -71020,7 +71020,7 @@
   "{{cover}} is not a member of the project, so the pages still go to {{name}}.": "{{cover}} не является участником проекта, поэтому вызовы по-прежнему получает {{name}}.",
   "Accepted by {{name}}.": "Принято: {{name}}.",
   "Error occurred while paging the people this page names.": "Произошла ошибка при вызове людей, указанных в этом вызове.",
-  "Execution stopped because the on-call duty policy was deleted.": "Выполнение остановлено, потому что политика дежурства была удалена.",
+  "Execution stopped because the on-call policy was deleted.": "Выполнение остановлено, потому что политика дежурства была удалена.",
   "It did not answer in time.": "Ответ не пришёл вовремя.",
   "It is not known whether this arrived.": "Неизвестно, дошло ли это.",
   "It is not known whether this arrived. OneUptime sends it again until the page is answered.": "Неизвестно, дошло ли это. OneUptime отправляет это снова, пока на вызов не ответят.",

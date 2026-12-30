@@ -231,9 +231,10 @@ function keptApiNamesOfModels(): Set<string> {
 }
 
 /*
- * The files whose enums are values a workspace notification rule stores and
- * matches on: renaming one would stop saved rules from matching, so each is
- * shown through a label of its own instead.
+ * The files that hold values as they are stored, each shown through words of
+ * its own instead: the enums a workspace notification rule stores and matches
+ * on, where renaming one would stop saved rules from matching, and the lines
+ * of a message's log as the server wrote them.
  */
 const STORED_VALUES: Record<string, string> = {
   "Common/Types/Workspace/NotificationRules/NotificationRuleConditionCheckOn.ts":
@@ -242,6 +243,8 @@ const STORED_VALUES: Record<string, string> = {
     "the event a rule is for, shown by NotificationRuleCopy",
   "Common/Types/StatusPage/StatusPageEventType.ts":
     "the event types a subscriber picks, kept on StatusPageSubscriber, shown by StatusPageUtil's labels",
+  "App/FeatureSet/Dashboard/src/Components/NotificationLogs/MessageLineWords.ts":
+    "a line of a message's log, shown by the sentences it says beside it",
 };
 
 function sourceLinesOf(file: string): Array<string> {
@@ -257,8 +260,8 @@ function sourceLineOf(file: string, piece: string): number {
   );
 }
 
-// An enum member: `Name = "value",`.
-const ENUM_MEMBER: RegExp = /^\s*\w+\s*=\s*"[^"]*",?\s*$/;
+// An enum member, `Name = "value",`, or a stored line, `line: "...",`.
+const STORED_VALUE: RegExp = /^\s*(?:\w+\s*=|line:)\s*"[^"]*",?\s*$/;
 
 function isStoredValue(text: FoundText): boolean {
   if (!STORED_VALUES[text.file]) {
@@ -267,7 +270,7 @@ function isStoredValue(text: FoundText): boolean {
 
   const line: string = sourceLinesOf(text.file)[text.line - 1] || "";
 
-  return ENUM_MEMBER.test(line);
+  return STORED_VALUE.test(line);
 }
 
 const SEARCH_KEYWORD_FILES: ReadonlyArray<string> = [
@@ -557,10 +560,10 @@ describe("what the server sends never uses a retired name", () => {
    * Every string literal of the server, the emails and the front ends, as
    * the menu path guards read them. Three kinds keep an old name, each
    * recognised from its own source rather than listed: a renamed model's
-   * kept API name (its apiSingularName or apiPluralName), a value a
-   * workspace rule stores and matches on (an enum member of a file in
-   * STORED_VALUES, shown through a label of its own), and a Search keyword
-   * (in a keywords list of the Search index or the products menu).
+   * kept API name (its apiSingularName or apiPluralName), a value kept as it
+   * is stored (an enum member or a log's line of a file in STORED_VALUES,
+   * shown through words of its own), and a Search keyword (in a keywords list
+   * of the Search index or the products menu).
    */
   test("no string the server, the emails or a front end write does, but a kept API name, a stored value or a Search keyword", () => {
     const keptApiNames: Set<string> = keptApiNamesOfModels();
@@ -601,6 +604,22 @@ describe("what the server sends never uses a retired name", () => {
         text: "On Call Duty Policy Name",
       }),
     ).toBe(true);
+    // A line that rows of a message's log keep, and not what is drawn for it.
+    const logLines: string =
+      "App/FeatureSet/Dashboard/src/Components/NotificationLogs/MessageLineWords.ts";
+
+    expect(
+      [
+        "Execution stopped because the on-call duty policy was deleted.",
+        "Execution stopped because the on-call policy was deleted.",
+      ].map((text: string): boolean => {
+        return isStoredValue({
+          file: logLines,
+          line: sourceLineOf(logLines, `"${text}"`),
+          text: text,
+        });
+      }),
+    ).toEqual([true, false]);
     // The Slack app's shortcut, as every installed app shows it.
     expect(KEPT_EXTERNAL_NAMES).toContain("Create Scheduled Event");
     expect(

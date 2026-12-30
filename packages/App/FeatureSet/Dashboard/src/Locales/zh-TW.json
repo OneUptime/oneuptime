@@ -71020,7 +71020,7 @@
   "{{cover}} is not a member of the project, so the pages still go to {{name}}.": "{{cover}} 不是該專案的成員，因此呼叫仍會發給 {{name}}。",
   "Accepted by {{name}}.": "已由 {{name}} 接受。",
   "Error occurred while paging the people this page names.": "呼叫此次呼叫所指定的人員時發生錯誤。",
-  "Execution stopped because the on-call duty policy was deleted.": "由於待命策略已刪除，執行已停止。",
+  "Execution stopped because the on-call policy was deleted.": "由於待命策略已刪除，執行已停止。",
   "It did not answer in time.": "對方未及時回應。",
   "It is not known whether this arrived.": "不確定這則訊息是否已送達。",
   "It is not known whether this arrived. OneUptime sends it again until the page is answered.": "不確定這則訊息是否已送達。在呼叫得到回應之前，OneUptime 會重新傳送。",

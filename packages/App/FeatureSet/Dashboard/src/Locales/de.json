@@ -71020,7 +71020,7 @@
   "{{cover}} is not a member of the project, so the pages still go to {{name}}.": "{{cover}} ist kein Mitglied des Projekts, daher gehen die Alarmierungen weiter an {{name}}.",
   "Accepted by {{name}}.": "Von {{name}} angenommen.",
   "Error occurred while paging the people this page names.": "Beim Alarmieren der Personen, die diese Alarmierung nennt, ist ein Fehler aufgetreten.",
-  "Execution stopped because the on-call duty policy was deleted.": "Ausführung gestoppt, weil die Bereitschaftsrichtlinie gelöscht wurde.",
+  "Execution stopped because the on-call policy was deleted.": "Ausführung gestoppt, weil die Bereitschaftsrichtlinie gelöscht wurde.",
   "It did not answer in time.": "Es kam nicht rechtzeitig eine Antwort.",
   "It is not known whether this arrived.": "Es ist nicht bekannt, ob dies angekommen ist.",
   "It is not known whether this arrived. OneUptime sends it again until the page is answered.": "Es ist nicht bekannt, ob dies angekommen ist. OneUptime sendet es erneut, bis die Alarmierung beantwortet ist.",
