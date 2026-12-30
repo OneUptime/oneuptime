@@ -187,7 +187,7 @@ Valkey가 다운되면 페이지가 프로세스를 나열할 수 없으며, One
 | --- | --- | --- |
 | 이메일(SMTP 또는 SendGrid의 API) | 알림과 초대 | [SMTP](/docs/emails/smtp) |
 | Twilio | SMS와 전화 | [Twilio 연동](/docs/self-hosted/twilio-integration) |
-| OneUptime의 푸시 릴레이 또는 Expo | 모바일 푸시 알림 | [푸시 알림](/docs/self-hosted/push-notifications) |
+| OneUptime의 푸시 릴레이, Expo 또는 Google 없는 휴대폰의 푸시 서버 | 모바일 푸시 알림 | [푸시 알림](/docs/self-hosted/push-notifications) |
 | Slack과 Microsoft Teams | 워크스페이스 알림과 작업 | [Slack 연동](/docs/self-hosted/slack-integration) |
 | OpenAI, Anthropic, Microsoft Foundry 또는 직접 실행하는 모델 같은 LLM 공급자 | OneUptime AI | [LLM 공급자](/docs/ai/llm-provider) |
 | `oneuptime.com` | Enterprise 라이선스 온라인 활성화 | [엔터프라이즈 에디션](/docs/self-hosted/enterprise) |

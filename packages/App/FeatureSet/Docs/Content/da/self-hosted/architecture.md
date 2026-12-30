@@ -187,7 +187,7 @@ Alt andet forbinder sig kun udad, når du slår det til, og hver har en side, de
 | --- | --- | --- |
 | E-mail (SMTP eller SendGrids API) | Notifikationer og invitationer | [SMTP](/docs/emails/smtp) |
 | Twilio | Sms og telefonopkald | [Twilio-integration](/docs/self-hosted/twilio-integration) |
-| OneUptimes push-relay eller Expo | Mobile push-notifikationer | [Push-notifikationer](/docs/self-hosted/push-notifications) |
+| OneUptimes push-relay, Expo eller push-serveren for en telefon uden Google | Mobile push-notifikationer | [Push-notifikationer](/docs/self-hosted/push-notifications) |
 | Slack og Microsoft Teams | Notifikationer og handlinger i arbejdsområdet | [Slack-integration](/docs/self-hosted/slack-integration) |
 | En LLM-udbyder som OpenAI, Anthropic, Microsoft Foundry eller en model, du selv kører | OneUptime AI | [LLM-udbydere](/docs/ai/llm-provider) |
 | `oneuptime.com` | Aktivering af en Enterprise-licens online | [Enterprise Edition](/docs/self-hosted/enterprise) |

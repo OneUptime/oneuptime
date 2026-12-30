@@ -20,9 +20,11 @@ import { ThemeProvider, darkColors, lightColors } from "../theme";
 import {
   clearOfflineMutationQueue,
   enqueueOfflineMutation,
+  executeOrQueueMutation,
   flushOfflineMutationQueue,
   setNetworkOnline,
   setOfflineMutationExecutor,
+  type OfflineMutationPayload,
 } from "../api/offlineMutationQueue";
 
 let mockSystemScheme: "light" | "dark" | null = "light";
@@ -307,5 +309,96 @@ describe("Retrying stalled offline sync", () => {
       expect(executor).toHaveBeenCalledTimes(2);
     });
     setOfflineMutationExecutor(null);
+  });
+});
+
+/*
+ * An air-gapped site, or Wi-Fi that has not been signed in to: a network, and
+ * no internet on it. Only trying says whether the OneUptime server answers.
+ */
+describe("On a network without the internet", () => {
+  const acknowledge: OfflineMutationPayload = {
+    type: "incident-state-change",
+    projectId: "proj-1",
+    incidentId: "inc-1",
+    incidentStateId: "acknowledged",
+    stateName: "Acknowledged",
+  };
+
+  const notReached: Error = Object.assign(new Error("Network Error"), {
+    isAxiosError: true,
+  });
+
+  const send: jest.Mock<() => Promise<void>> = jest.fn<() => Promise<void>>();
+
+  function theNetworkHas(internet: boolean): void {
+    mockNetworkStatus.current = {
+      isConnected: true,
+      isInternetReachable: internet,
+    };
+  }
+
+  beforeEach(() => {
+    theNetworkHas(false);
+    send.mockReset().mockResolvedValue(undefined);
+    setOfflineMutationExecutor(send);
+  });
+
+  afterEach(() => {
+    clearOfflineMutationQueue();
+    setNetworkOnline(true);
+    setOfflineMutationExecutor(null);
+  });
+
+  test("an acknowledgement goes to the server at once", async () => {
+    await render(<OfflineBanner />);
+
+    expect(await executeOrQueueMutation(acknowledge, send)).toEqual({
+      status: "completed",
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  test("what waited for a network goes out on it", async () => {
+    mockNetworkStatus.current = {
+      isConnected: false,
+      isInternetReachable: false,
+    };
+    const banner: Awaited<ReturnType<typeof render>> = await render(
+      <OfflineBanner />,
+    );
+    await executeOrQueueMutation(acknowledge, send);
+    expect(send).not.toHaveBeenCalled();
+
+    theNetworkHas(false);
+    await banner.rerender(<OfflineBanner />);
+
+    await waitFor(() => {
+      expect(screen.getByText("No internet connection")).toBeTruthy();
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  test("what does not arrive can be sent again by hand, and goes out by itself once there is internet", async () => {
+    send.mockRejectedValue(notReached);
+    const banner: Awaited<ReturnType<typeof render>> = await render(
+      <OfflineBanner />,
+    );
+
+    expect((await executeOrQueueMutation(acknowledge, send)).status).toBe(
+      "queued",
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("offline-retry-banner")).toBeTruthy();
+    });
+
+    send.mockReset().mockResolvedValue(undefined);
+    theNetworkHas(true);
+    await banner.rerender(<OfflineBanner />);
+
+    await waitFor(() => {
+      expect(send).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.queryByTestId("offline-retry-banner")).toBeNull();
   });
 });

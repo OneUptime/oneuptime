@@ -37,7 +37,7 @@ flowchart TB
     WebPush -->|"varsling"| Desktop
 ```
 
-Mobilappen logger inn på ditt OneUptime og registrerer telefonen i hvert prosjekt du er medlem av. Deretter sender OneUptime telefonens push-varslinger, blant dem vaktvarslingene, gjennom Expos push-tjeneste, som gir dem videre til Apple eller Google for levering. Som standard sender et selvdriftet OneUptime dem gjennom OneUptimes push-relé, så det trenger ingen egen konto hos Apple, Google eller Expo: se [Push-varslinger](/docs/self-hosted/push-notifications).
+Mobilappen logger inn på ditt OneUptime og registrerer telefonen i hvert prosjekt du er medlem av. Deretter sender OneUptime telefonens push-varslinger, blant dem vaktvarslingene, gjennom Expos push-tjeneste, som gir dem videre til Apple eller Google for levering. Som standard sender et selvdriftet OneUptime dem gjennom OneUptimes push-relé, så det trenger ingen egen konto hos Apple, Google eller Expo: se [Push-varslinger](/docs/self-hosted/push-notifications). En Android-telefon uten push-tjenesten fra Google får dem i stedet gjennom en push-app: se [Nå telefoner uten Google](/docs/self-hosted/push-notifications#air-gapped-push-med-unifiedpush).
 
 Skrivebordsappen er selve dashbordet i et eget vindu. Den viser varslinger når du har registrert nettleseren dens for push-varslinger: sidene om Windows, macOS og Linux viser hvordan.
 

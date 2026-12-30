@@ -399,6 +399,21 @@ the previous release rang, do not publish. Taking the module out is not a way
 back by itself, because `app.json` names its channel and JavaScript no longer
 makes the old ones: revert the change that added it.
 
+### Android phones without Google: the UnifiedPush module
+
+Since the release after 1.8.0 Android builds also link `modules/unified-push`,
+which brings pages to a phone without Google's push service through a push app
+such as ntfy (#22155). Up to 1.8.0 such a phone got none, in the de-Googled
+build either. On every other phone nothing changes. A server up to 19.0.0 sends
+these pages as ordinary notifications, without the buttons.
+
+The module brings UnifiedPush's own library
+(`org.unifiedpush.android:connector`, Apache-2.0), no permission a person is
+asked for, and no declaration in Play Console. Before the first release that
+ships it, and before any release that changes it, go through
+[the module's device checks](modules/unified-push/README.md#on-a-device) on a
+phone or an emulator without Google.
+
 ### Foldables: Xcode 27.1, the scene life cycle and Android continuity
 
 Since the foldables release (October 2026) two build settings matter for
@@ -971,7 +986,7 @@ Google Play Services.
 - Node.js (matching the repository engine version) and a mirrored npm cache /
   private registry (`npm ci --offline`)
 - JDK 17, Android SDK (Platform matching `app.json` / `expo-build-properties`),
-  Android NDK r27+, and a pre-warmed `$GRADLE_USER_HOME/caches` or internal
+  Android NDK r27+, and a pre-warmed `$GRADLE_USER_HOME` or internal
   Nexus / Artifactory Maven mirror
 - Your organization's internal Android release signing keystore (`.jks` or `.p12`)
 
@@ -980,25 +995,32 @@ Google Play Services.
 ```bash
 cd packages/MobileApp
 npm ci
-# Optional: omit google-services.json and default Android push to UnifiedPush
-EXPO_ANDROID_DEGOOGLED=true npx expo prebuild --platform android --clean --no-install
+# Only for the de-Googled build (step 3)
+export EXPO_ANDROID_DEGOOGLED=true
+npx expo prebuild --platform android --clean --no-install
 cd android
 ./gradlew assembleRelease bundleRelease
 ```
 
 Copy the locked `node_modules` (or npm cache), `packages/Common/build/dist`,
-and `$GRADLE_USER_HOME/caches` (or mirror the resolved Maven artifacts into your
-internal repository) across into the air-gapped build environment.
+and from `$GRADLE_USER_HOME` the folders `wrapper` (Gradle itself) and `caches`
+(or mirror the resolved Maven artifacts into your internal repository) across
+into the air-gapped build environment.
 
 ### 3. Build completely offline inside the air-gapped environment
 
-For a **de-Googled MDM build** (omits `google-services.json`, does not require
-Google Play Services / FCM, and prefers UnifiedPush distributors such as
-self-hosted `ntfy` or `NextPush`):
+For phones that have no Google push service, or can't reach it, make the
+**de-Googled build**. It omits `google-services.json` and gets its pages through
+a push app on the phone, such as `ntfy`, from a push server you run:
+[Air-Gapped Push with UnifiedPush](../App/FeatureSet/Docs/Content/en/self-hosted/push-notifications.md#air-gapped-push-with-unifiedpush)
+says how to set up both.
 
 ```bash
 cd packages/MobileApp
-EXPO_OFFLINE=1 EXPO_ANDROID_DEGOOGLED=true npx expo prebuild --platform android --clean --no-install
+export EXPO_OFFLINE=1
+# Gradle needs it as well: it writes into the app that this is the de-Googled build
+export EXPO_ANDROID_DEGOOGLED=true
+npx expo prebuild --platform android --clean --no-install
 cd android
 ./gradlew assembleRelease --offline --no-daemon
 # Or build an Android App Bundle:
@@ -1010,17 +1032,20 @@ cloud build servers), omit `EXPO_ANDROID_DEGOOGLED=true`.
 
 ### 4. Sign and verify the MDM release APK
 
-Sign the unsigned release APK with your organization's internal signing key and
+Gradle signs the release APK with the debug key of Expo's template, which
+everybody has. Sign it again with your organization's internal signing key and
 verify it with `apksigner` before publishing to your private MDM catalog:
 
 ```bash
+cd packages/MobileApp
 apksigner sign \
   --ks /path/to/internal-release.jks \
   --ks-key-alias oneuptime-mdm \
   --out oneuptime-oncall-mdm-signed.apk \
-  android/app/build/outputs/apk/release/app-release-unsigned.apk
+  android/app/build/outputs/apk/release/app-release.apk
 
-apksigner verify --verbose oneuptime-oncall-mdm-signed.apk
+# Names your organization's certificate, not "CN=Android Debug"
+apksigner verify --print-certs oneuptime-oncall-mdm-signed.apk
 sha256sum oneuptime-oncall-mdm-signed.apk
 ```
 

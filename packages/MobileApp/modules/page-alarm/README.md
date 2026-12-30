@@ -32,8 +32,8 @@ so that the lists on the screen show it.
 | `AlarmRules.kt`                     | The rules, in plain Kotlin: which sound a push means, when a page is posted as an alarm, and what would keep it quiet    |
 | `AlarmChannels.kt`                  | Makes the channels, keeps what the person had changed on the ones before them, and takes those away                      |
 | `PageMessagingService.kt`           | Stands before Expo's Firebase service: takes every push from Google's push service                                       |
-| `ArrivedPush.kt`                    | Shows a push as it arrives, and tells Expo of it while the app is open                                                   |
-| `PageNotificationsService.kt`       | Stands before Expo's notification service: draws the notifications the app posts itself (UnifiedPush, the preview)       |
+| `ArrivedPush.kt`                    | Shows a push as it arrives, and tells Expo of it while the app is open; `../unified-push` brings its pages here too      |
+| `PageNotificationsService.kt`       | Stands before Expo's notification service: draws the notifications the app posts itself (the preview of an alarm sound)  |
 | `PagePresentationDelegate.kt`       | Draws them all: Expo's builder, on the alarm channel, with the category                                                  |
 | `PageRinger.kt`                     | Keeps a critical page ringing until somebody answers it, for a person who turned that on                                 |
 | `PhoneReader.kt`, `PhoneWatcher.kt` | The phone's sound mode, Do Not Disturb and volumes, and when they change                                                 |

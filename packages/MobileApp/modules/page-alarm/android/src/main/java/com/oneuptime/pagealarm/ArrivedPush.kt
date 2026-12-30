@@ -23,7 +23,10 @@ private const val DRAWN = "oneuptimeDrawn"
  * nobody is asked. Expo is told all the same, for the screens that list what has just arrived.
  */
 object ArrivedPush {
-  /** Draws the push in [extras], which are the ones Firebase delivers, and posts it before this returns, or throws. */
+  /**
+   * Draws the push in [extras], which are the ones Firebase delivers, and posts it before this returns, or throws.
+   * modules/unified-push brings its pages here in the same form.
+   */
   fun show(context: Context, extras: Bundle) {
     val push = RemoteMessage(Bundle(extras))
     runBlocking { PagePresentationDelegate(context).present(toNotification(push), null) }
@@ -34,7 +37,10 @@ object ArrivedPush {
     }
   }
 
-  internal fun isAppOpen(context: Context): Boolean = ExpoHandlingDelegate(context).isAppInForeground()
+  /** Takes away the push that was shown as [id], if it is still there. */
+  fun dismiss(context: Context, id: String) = PagePresentationDelegate(context).dismissNotifications(listOf(id))
+
+  fun isAppOpen(context: Context): Boolean = ExpoHandlingDelegate(context).isAppInForeground()
 
   /** Whether [notification], which JavaScript answered to show, is a push that has been drawn already. */
   internal fun isDrawn(notification: Notification): Boolean {

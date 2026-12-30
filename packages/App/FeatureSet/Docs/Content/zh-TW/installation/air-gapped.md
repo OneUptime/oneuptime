@@ -194,7 +194,7 @@ IMAGE_REGISTRY=registry.example.com
 
 | 連線 | 時機 | 在隔離網路內 |
 | --- | --- | --- |
-| 行動應用程式推播 | 有人在這台伺服器上登入 OneUptime 行動應用程式：推播會經由 OneUptime 位於 `oneuptime.com` 的推播中繼，或使用你自己權杖的 Expo。 | 改為透過電子郵件、Webhook 或你網路內的聊天伺服器呼叫人員。請參閱[推播通知](/docs/self-hosted/push-notifications)。若要在隔離網路中向行動裝置發出警示，而不經由 APNs/FCM，也可以使用 Enterprise [自訂通知管道](/docs/self-hosted/custom-notification-channels#mqtt-代理傳輸)直接發布到內部的 MQTT 代理。請搭配可供稽核、完全不含 GMS、純 Kotlin 的 [Android MQTT On-Call Companion 範本](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion)，在由 MDM 管理的 Android 裝置上發出警示。 |
+| 行動應用程式推播 | 有人在這台伺服器上登入 OneUptime 行動應用程式：推播會經由 OneUptime 位於 `oneuptime.com` 的推播中繼，或使用你自己權杖的 Expo。 | 改為透過電子郵件、Webhook 或你網路內的聊天伺服器呼叫人員。請參閱[推播通知](/docs/self-hosted/push-notifications)。Android 手機上的應用程式可以透過你自己執行的推播伺服器接收呼叫：請參閱[呼叫沒有 Google 的手機](/docs/self-hosted/push-notifications#使用-unifiedpush-在隔離網路中推播)。若要在隔離網路中向行動裝置發出警示，而不經由 APNs/FCM，也可以使用 Enterprise [自訂通知管道](/docs/self-hosted/custom-notification-channels#mqtt-代理傳輸)直接發布到內部的 MQTT 代理。請搭配可供稽核、完全不含 GMS、純 Kotlin 的 [Android MQTT On-Call Companion 範本](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion)，在由 MDM 管理的 Android 裝置上發出警示。 |
 | DNS 監測器的 DNSSEC 檢查 | 沒有設定自己 DNS 伺服器的 DNS 監測器，會向 `8.8.8.8` 檢查 DNSSEC。 | 為每個 DNS 監測器設定你自己的 DNS 伺服器。 |
 | 網域監測器 | 它們會從透過 IANA 找到的各註冊管理機構 RDAP 伺服器讀取註冊資料。 | 不使用網域監測器。 |
 | 憑證撤銷檢查 | 對於 `https` 位址的監測器，探測器會依憑證中載明的位址，詢問其簽發者是否已撤銷該憑證。 | 對於你自己的憑證授權單位簽發的憑證，請保持開啟：它會在隔離網路內回應。對於公開授權單位簽發的憑證，請設定 `probes.one.certificateRevocationCheckEnabled: false`：否則探測器會為每個無法連到的簽發者等待幾秒。 |

@@ -32,6 +32,8 @@ Per un telefono senza Google Play. L'APK viene compilato dallo stesso codice per
 3. Apri OneUptime On-Call dalle tue app.
 
 Un APK non si aggiorna da solo: installa ogni tanto il più recente sopra quello che hai. Accesso e impostazioni restano.
+
+Un telefono senza il servizio push di Google riceve i suoi avvisi tramite un'app di push, come [ntfy](https://docs.ntfy.sh/subscribe/phone/): installane una, aprila una volta, poi apri OneUptime On-Call. Serve una versione successiva alla 1.8.0. Vedi [Avvisa i telefoni senza Google](/docs/self-hosted/push-notifications#push-nelle-reti-isolate-con-unifiedpush).
 :::
 
 ## Accedere
@@ -151,6 +153,7 @@ L'app non è riuscita a raggiungere `https://<your-oneuptime>/api/status`. Contr
 :::details Non arriva nessuna notifica
 - Controlla nelle impostazioni di Android che le notifiche dell'app siano attive, e che Non disturbare sia disattivato o gli avvisi critici attivi.
 - Controlla che il telefono compaia in **Notifiche push** in **Impostazioni utente → Metodi di notifica**, e inviagli una **Notifica di test**.
+- Su un telefono senza il servizio push di Google, apri **Settings** nell'app: dice se manca un'app di push, come ntfy.
 - Se il telefono è segnato **Non riceve notifiche**, apri l'app da connesso. Registra di nuovo il telefono; vedi [Quando un telefono deve registrarsi di nuovo](/docs/mobile-desktop-apps/faq-troubleshooting#quando-un-telefono-deve-registrarsi-di-nuovo).
 - Controlla le tue regole di reperibilità in **Impostazioni utente → Come contattarmi**.
 - Su un OneUptime self-hosted, controlla che il server raggiunga il suo relay push: vedi [Notifiche push](/docs/self-hosted/push-notifications#accesso-di-rete).

@@ -7,6 +7,7 @@ import {
   PUSH_TOKEN_KEY,
   unregisterPushToken,
 } from "./pushTokenUtils";
+import * as UnifiedPush from "../notifications/unifiedPush";
 import { describe, expect, test, beforeEach } from "@jest/globals";
 
 /*
@@ -82,6 +83,21 @@ describe("unregisterPushToken with a token on the device", () => {
     expect(unregisterSpy().mock.invocationCallOrder[0]).toBeLessThan(
       removeItemSpy().mock.invocationCallOrder[0],
     );
+  });
+
+  test("then leaves the push app, also when the server could not be told: nothing it still sends reaches a phone nobody is signed in on", async () => {
+    const leavePushApp: jest.SpyInstance = jest
+      .spyOn(UnifiedPush, "unregisterUnifiedPush")
+      .mockResolvedValue(undefined);
+    unregisterSpy().mockRejectedValueOnce(new Error("offline") as never);
+
+    await unregisterPushToken();
+
+    expect(leavePushApp).toHaveBeenCalledTimes(1);
+    expect(unregisterSpy().mock.invocationCallOrder[0]).toBeLessThan(
+      leavePushApp.mock.invocationCallOrder[0]!,
+    );
+    leavePushApp.mockRestore();
   });
 
   test("running twice is harmless, because the second pass finds nothing", async () => {

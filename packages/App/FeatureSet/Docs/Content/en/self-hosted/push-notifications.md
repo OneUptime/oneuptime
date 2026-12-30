@@ -8,6 +8,7 @@ OneUptime pages people on their phones through the **OneUptime On-Call** mobile 
 - [Ring through silent mode](#critical-on-call-alerts-overriding-silent-mode): Let on-call pages sound on a muted phone.
 - [Fix pushes that never arrive](#troubleshooting): What each of Expo's errors means.
 - [Turn push off](#turning-push-off-for-the-whole-server): Send nothing through Expo, the relay or browsers.
+- [Page phones without Google](#air-gapped-push-with-unifiedpush): Through a push app such as ntfy, on your own network.
 :::
 
 ## How It Works
@@ -101,8 +102,9 @@ Set `vapid.privateKey` or `vapid.existingSecret.name`, not both: the chart refus
 | OneUptime → Expo | `https://exp.host/--/api/v2/push/send`, `https://exp.host/--/api/v2/push/getReceipts` | HTTPS / TCP 443 | Direct mobile push when `EXPO_ACCESS_TOKEN` is set. |
 | OneUptime → browser push service | The HTTPS endpoint stored in the browser's push subscription | HTTPS / normally TCP 443 | Web push. |
 | Mobile app or browser → OneUptime | Your OneUptime hostname | HTTPS / TCP 443 | Sign in, register the device and open notification links. |
+| OneUptime and the phones → your push server for UnifiedPush | The address of the push server you run | HTTPS or HTTP / the port of the push server | Push to Android phones through UnifiedPush. |
 
-If you change `PUSH_NOTIFICATION_RELAY_URL`, allow its destination hostname and configured port. A custom relay must implement OneUptime's relay API. These defaults and the switch between relay and direct delivery are defined in [OneUptime's configuration](https://github.com/OneUptime/oneuptime/blob/main/config.example.env) and [push service](https://github.com/OneUptime/oneuptime/blob/main/packages/Common/Server/Services/PushNotificationService.ts). Direct Expo requests use the endpoint documented in [Expo's sending guide](https://docs.expo.dev/push-notifications/sending-notifications/). OneUptime reads delivery receipts from the relay at the same address with `/receipts` in place of `/send`. A relay without that route still delivers pushes; a device whose app was removed is then noticed only when a later push to it is refused.
+If you change `PUSH_NOTIFICATION_RELAY_URL`, allow its destination hostname and configured port. A custom relay must implement OneUptime's relay API. These defaults and the switch between relay and direct delivery are defined in [OneUptime's configuration](https://github.com/OneUptime/oneuptime/blob/main/config.example.env) and [push service](https://github.com/OneUptime/oneuptime/blob/main/rust/crates/ou-notifications/src/push_support.rs). Direct Expo requests use the endpoint documented in [Expo's sending guide](https://docs.expo.dev/push-notifications/sending-notifications/). OneUptime reads delivery receipts from the relay at the same address with `/receipts` in place of `/send`. A relay without that route still delivers pushes; a device whose app was removed is then noticed only when a later push to it is refused.
 
 A self-hosted OneUptime server relays pushes for other servers only with `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED=true` and its own `EXPO_ACCESS_TOKEN`; without the setting it answers 404 at that address. Turn it on only on the server your other OneUptime servers send through, and let only those servers reach that address.
 
@@ -130,7 +132,7 @@ If nothing may leave your network through Expo, the push relay or a browser's pu
 
 While push is off:
 
-- Nothing is pushed to phones or browsers, in any project.
+- Nothing is pushed to phones or browsers, in any project. That includes phones that get their pages through [UnifiedPush](#air-gapped-push-with-unifiedpush).
 - No device can be registered. Each person's **Push Notifications** tab under **User Settings > Notification Methods** says that push is off, and How to Reach Me offers no push devices.
 - A page through a push rule is not sent. The person's on-call log says `Push notification not sent: Push notifications are turned off on this server.`
 - On-call readiness counts push devices as unusable, and the fallback skips them. Someone whose only verified method is a push device shows as not reachable.
@@ -276,12 +278,22 @@ The Admin Dashboard says push is failing when the server's own push notification
 
 Browser Web Push (VAPID) still delivers through browser vendor cloud push servers (`fcm.googleapis.com`, `push.services.mozilla.com`, `web.push.apple.com`, and `notify.windows.com`), so browser Web Push is not air-gapped.
 
-For 100% air-gapped and de-Googled Android deployments without Google Play Services or outbound internet access, OneUptime supports UnifiedPush (`deviceType: "unifiedpush"`), backed by self-hosted distributors such as ntfy, NextPush, or an internal MQTT-to-UnifiedPush bridge:
+An Android phone without Google Play Services, or on a network with no way to the internet, can get its pages through [UnifiedPush](https://unifiedpush.org) instead. A push app on the phone, such as [ntfy](https://docs.ntfy.sh), does the work of Google's push service: it stays connected to a push server that you run, and OneUptime sends the pages to that server. The phone needs a version of OneUptime On-Call newer than 1.8.0.
 
-1. Deploy an internal UnifiedPush distributor (for example, self-hosted `ntfy`) inside your private network and install its distributor app on managed Android handsets.
-2. Enable private-network webhook egress (`webhooks.allowPrivateNetwork: true` in Helm or `ALLOW_PRIVATE_NETWORK_WEBHOOKS=true` in Docker Compose) and configure `ssl.trustedCaBundle` / `TRUSTED_CA_CERTIFICATES_FILE` if your distributor uses an internal PKI certificate authority.
-3. Build and distribute the de-Googled Android variant of `OneUptime On-Call` (`EXPO_ANDROID_DEGOOGLED=true`, see `packages/MobileApp/RELEASING.md`). When Google Play Services / FCM is unavailable (or UnifiedPush is preferred), the mobile app discovers the installed UnifiedPush distributor and registers its endpoint with OneUptime. OneUptime encrypts payloads end-to-end with RFC 8291 (`aes128gcm`), so the distributor cannot read alert text in transit.
-4. Incoming decrypted UnifiedPush pages trigger the same local Android critical notification channels and Acknowledge / Escalate actions as Expo Push. If a distributor returns HTTP `404` or `410`, OneUptime automatically marks the stale device as not receiving notifications while keeping its on-call rules intact.
+:::steps
+1. Run a push server, such as self-hosted `ntfy`, where OneUptime and the phones can reach it. Name your OneUptime server in its `visitor-request-limit-exempt-hosts`, so that it takes many pages at once.
+2. If access to your `ntfy` server is restricted, let anyone write to the topics it uses for UnifiedPush: `ntfy access '*' 'up*' write-only`. Add a user for the phones, who can read them: `ntfy user add phones` and `ntfy access phones 'up*' read-only`.
+3. If the push server has a private address, allow OneUptime to send to it: `webhooks.allowPrivateNetwork: true` in Helm or `ALLOW_PRIVATE_NETWORK_WEBHOOKS=true` in Docker Compose. If your own certificate authority signed its certificate, set `ssl.trustedCaBundle` or `TRUSTED_CA_CERTIFICATES_FILE` too.
+4. On each phone, install the `ntfy` app and open it once. In its settings, make your server the default server, and add the user if access is restricted. Turn off battery optimization for the app.
+5. Install OneUptime On-Call, sign in and allow notifications. On a phone without Google's push service, the app registers with the push app by itself. A phone that has Google's push service but can't reach it needs the app built without Google: `EXPO_ANDROID_DEGOOGLED=true`, see `packages/MobileApp/RELEASING.md`.
+6. Close the app and send the phone a test with **Test Notification**, under **User Settings > Notification Methods > Push Notifications**.
+:::
+
+Pages look and ring as they do through Google, with critical alerts and with buttons to acknowledge and escalate. A OneUptime server up to 19.0.0 sends them as ordinary notifications, without the buttons. After a restart, a phone gets no pages until it has been unlocked once.
+
+Every page is encrypted for the phone it goes to (RFC 8291, `aes128gcm`), so the push server and the push app can't read it. OneUptime sends no VAPID key, and a push server that requires one can't be used.
+
+If the push server answers HTTP `404` or `410`, OneUptime marks the device as not receiving notifications and keeps its on-call rules. If the push app is removed or ends the phone's registration, a notification on the phone says that pages no longer reach it, and what to do.
 
 For environments that prohibit cross-platform mobile runtimes altogether, pair Enterprise [Custom Notification Channels](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) over MQTT with the pure-Kotlin [Android MQTT On-Call Companion template](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion), or use an internal [SMS and Call Gateway](/docs/self-hosted/sms-and-call-gateway).
 

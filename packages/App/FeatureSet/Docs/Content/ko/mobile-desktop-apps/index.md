@@ -37,7 +37,7 @@ flowchart TB
     WebPush -->|"알림"| Desktop
 ```
 
-모바일 앱은 사용 중인 OneUptime에 로그인하고, 내가 속한 모든 프로젝트에 휴대폰을 등록합니다. 그 후 OneUptime은 온콜 호출을 포함한 휴대폰의 푸시 알림을 Expo 푸시 서비스로 보내고, Expo가 이를 Apple 또는 Google에 넘겨 전달합니다. 자체 호스팅 OneUptime은 기본적으로 OneUptime 푸시 릴레이를 통해 보내므로 자체 Apple, Google, Expo 계정이 필요 없습니다. [푸시 알림](/docs/self-hosted/push-notifications)을 참고하세요.
+모바일 앱은 사용 중인 OneUptime에 로그인하고, 내가 속한 모든 프로젝트에 휴대폰을 등록합니다. 그 후 OneUptime은 온콜 호출을 포함한 휴대폰의 푸시 알림을 Expo 푸시 서비스로 보내고, Expo가 이를 Apple 또는 Google에 넘겨 전달합니다. 자체 호스팅 OneUptime은 기본적으로 OneUptime 푸시 릴레이를 통해 보내므로 자체 Apple, Google, Expo 계정이 필요 없습니다. [푸시 알림](/docs/self-hosted/push-notifications)을 참고하세요. Google 푸시 서비스가 없는 Android 휴대폰은 대신 푸시 앱으로 알림을 받습니다. [Google 없는 휴대폰 호출하기](/docs/self-hosted/push-notifications#unifiedpush를-사용한-에어갭-푸시)를 참고하세요.
 
 데스크톱 앱은 별도의 창에서 열리는 대시보드 그 자체입니다. 그 브라우저를 푸시 알림용으로 등록하면 알림을 표시합니다. 등록 방법은 Windows, macOS, Linux 페이지에서 설명합니다.
 

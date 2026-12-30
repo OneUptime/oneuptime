@@ -72,11 +72,12 @@ jobs:
         run: cd packages/MobileApp && npx expo prebuild --platform android --no-install
 
       # :expo:compileReleaseKotlin compiles the list of modules Expo links into
-      # the app, which names both of these.
+      # the app, which names all of these.
       - name: Compile the modules and run their tests
         run: >-
           cd packages/MobileApp/android && ./gradlew
           :page-alarm:testReleaseUnitTest
+          :unified-push:testReleaseUnitTest
           :window-posture:testReleaseUnitTest
           :expo:compileReleaseKotlin
           --no-daemon --stacktrace

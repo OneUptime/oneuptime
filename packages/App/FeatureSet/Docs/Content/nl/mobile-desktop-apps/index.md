@@ -37,7 +37,7 @@ flowchart TB
     WebPush -->|"melding"| Desktop
 ```
 
-De mobiele app meldt zich aan bij uw OneUptime en registreert de telefoon in elk project waarvan u lid bent. Vanaf dan stuurt OneUptime de pushmeldingen van de telefoon, waaronder de dienstoproepen, via de pushdienst van Expo, die ze aan Apple of Google doorgeeft voor bezorging. Standaard stuurt een zelf gehost OneUptime ze via de push-relay van OneUptime, en heeft het dus geen eigen account bij Apple, Google of Expo nodig: zie [Pushmeldingen](/docs/self-hosted/push-notifications).
+De mobiele app meldt zich aan bij uw OneUptime en registreert de telefoon in elk project waarvan u lid bent. Vanaf dan stuurt OneUptime de pushmeldingen van de telefoon, waaronder de dienstoproepen, via de pushdienst van Expo, die ze aan Apple of Google doorgeeft voor bezorging. Standaard stuurt een zelf gehost OneUptime ze via de push-relay van OneUptime, en heeft het dus geen eigen account bij Apple, Google of Expo nodig: zie [Pushmeldingen](/docs/self-hosted/push-notifications). Een Android-telefoon zonder de pushdienst van Google krijgt ze in plaats daarvan via een push-app: zie [Telefoons zonder Google oproepen](/docs/self-hosted/push-notifications#push-zonder-internettoegang-met-unifiedpush).
 
 De desktop-app is het dashboard zelf, in een eigen venster. Het toont meldingen zodra u de browser ervan registreert voor pushmeldingen: de pagina's over Windows, macOS en Linux laten zien hoe.
 

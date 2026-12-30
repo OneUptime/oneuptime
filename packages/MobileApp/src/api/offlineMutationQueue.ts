@@ -1,5 +1,4 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import NetInfo, { type NetInfoState } from "@react-native-community/netinfo";
 import axios from "axios";
 import type { QueryClient } from "@tanstack/react-query";
 import { getFriendlyErrorMessage } from "../utils/error";
@@ -737,40 +736,4 @@ export function hasPendingMutationForRecord(
         return false;
     }
   });
-}
-
-/**
- * Starts listening to NetInfo connectivity changes, hydrates any queued
- * actions persisted from a prior run, and flushes FIFO whenever online.
- */
-export function startOfflineMutationSync(queryClient: QueryClient): () => void {
-  let active: boolean = true;
-
-  void hydrateOfflineMutationQueue().then(
-    (items: QueuedOfflineMutation[]): void => {
-      if (active && networkOnline && items.length > 0) {
-        void flushOfflineMutationQueue({ queryClient });
-      }
-    },
-  );
-
-  let unsubscribe: (() => void) | null = null;
-
-  if (typeof NetInfo?.addEventListener === "function") {
-    unsubscribe = NetInfo.addEventListener((state: NetInfoState): void => {
-      const online: boolean =
-        (state.isConnected ?? true) && state.isInternetReachable !== false;
-      const wasOffline: boolean = !networkOnline;
-      setNetworkOnline(online);
-
-      if (active && online && (wasOffline || queueItems.length > 0)) {
-        void flushOfflineMutationQueue({ queryClient });
-      }
-    });
-  }
-
-  return (): void => {
-    active = false;
-    unsubscribe?.();
-  };
 }

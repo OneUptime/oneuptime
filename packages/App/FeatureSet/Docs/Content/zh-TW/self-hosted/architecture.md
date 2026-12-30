@@ -187,7 +187,7 @@ Valkey 停止時，此頁面無法列出處理程序，OneUptime 健康狀態會
 | --- | --- | --- |
 | 電子郵件（SMTP，或 SendGrid 的 API） | 通知與邀請 | [SMTP](/docs/emails/smtp) |
 | Twilio | 簡訊與電話 | [Twilio 整合](/docs/self-hosted/twilio-integration) |
-| OneUptime 的推播中繼，或 Expo | 行動推播通知 | [推播通知](/docs/self-hosted/push-notifications) |
+| OneUptime 的推播中繼、Expo，或沒有 Google 的手機所用的推播伺服器 | 行動推播通知 | [推播通知](/docs/self-hosted/push-notifications) |
 | Slack 與 Microsoft Teams | 工作區通知與動作 | [Slack 整合](/docs/self-hosted/slack-integration) |
 | LLM 供應商，例如 OpenAI、Anthropic、Microsoft Foundry，或你自己執行的模型 | OneUptime AI | [LLM 供應商](/docs/ai/llm-provider) |
 | `oneuptime.com` | 線上啟用 Enterprise 授權 | [企業版](/docs/self-hosted/enterprise) |
