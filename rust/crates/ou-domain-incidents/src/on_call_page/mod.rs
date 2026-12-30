@@ -27,8 +27,8 @@ use async_trait::async_trait;
 use ou_db_pg::table_permission::{check_model_permissions, ModelPermissions};
 use ou_db_pg::{find_table, DatabaseRequestType, DbError, InteractionProps, PgRow, PgService};
 use ou_notifications::on_call_pages::{
-    OnCallPages, PageAbout, PageError, PageRecordKind, PageRequest, PageResult, StartedPolicy,
-    MAX_PAGE_TARGETS, OBSERVERS_NEED_A_RECORD,
+    OnCallPages, PageAbout, PageError, PageRecord, PageRecordKind, PageRequest, PageResult,
+    StartedPolicy, MAX_PAGE_TARGETS, OBSERVERS_NEED_A_RECORD,
 };
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
@@ -38,7 +38,9 @@ use uuid::Uuid;
 
 use crate::escalation::{DirectPageAsk, DirectPageRequest, DirectPageWorkflow, EscalationEngine};
 use crate::on_their_way;
-use crate::policy_runs::run_message::{refresh_on_call_policy_run_message_now, RunMessageConfig};
+use crate::policy_runs::run_message::{
+    refresh_on_call_policy_run_message_now, runs_of_record, RunMessageConfig,
+};
 use crate::state::DomainError;
 use words::{as_sentence, summary_of, NamedOutcome};
 
@@ -263,6 +265,19 @@ impl OnCallPages for DomainOnCallPages {
         schedule_ids: &[Uuid],
     ) -> Result<HashMap<Uuid, String>, PageError> {
         self.pager.on_call_now(project_id, schedule_ids).await
+    }
+
+    async fn runs_about(&self, record: &PageRecord) -> Vec<Uuid> {
+        let table = match record.kind {
+            PageRecordKind::Incident => "Incident",
+            PageRecordKind::Alert => "Alert",
+        };
+        runs_of_record(&self.pager.pool, table, record.id)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(record_id = %record.id, %error, "Could not read which runs page about a record that a page created");
+                Vec::new()
+            })
     }
 
     async fn show_run(&self, run_id: Uuid) {
