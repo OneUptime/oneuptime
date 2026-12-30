@@ -814,6 +814,41 @@ async fn a_page_tells_a_channel_nobodys_address() -> TestResult {
     Ok(())
 }
 
+/// An on-call rule starts a policy as soon as the new alert is there, and the policy may have
+/// paged before the channel is kept for the alert: the channel shows it all the same.
+#[tokio::test]
+async fn a_channel_shows_a_policy_that_paged_before_it_was_kept() -> TestResult {
+    let chat = ou_testkit::or_skip!(Chat::new().await?);
+    let w = &chat.on_call;
+    let kept_slowly = r#"CREATE FUNCTION slowly() RETURNS trigger LANGUAGE plpgsql AS
+            $$ BEGIN PERFORM pg_sleep(2); RETURN NEW; END $$;
+        CREATE TRIGGER slowly BEFORE INSERT ON "WorkspaceLiveMessage"
+            FOR EACH ROW WHEN (NEW."messageId" = '') EXECUTE FUNCTION slowly();"#;
+    run_sql(&w.pool, kept_slowly.to_string()).await?;
+    let policy = w.policy("Primary", &[(&[BOB], 5)]).await?;
+
+    chat.command("U0ADA", OPS, "page <@U0BOB|bob> Checkout is slow")
+        .await?;
+    let alert = w.alert_called("Checkout is slow").await?;
+    w.wait_for_people(Kind::Alert, alert, 1).await?;
+    w.start_policy(Kind::Alert, alert, policy, &InteractionProps::root())
+        .await?;
+    // Nothing more happens to the policy's run that would show it: Bob is paged already.
+    w.settle().await;
+
+    let shown = until("both runs", || async {
+        let shown = chat.slack.shown_in(OPS);
+        Ok((shown.len() == 2).then(|| shown.join("\n\n")))
+    })
+    .await?;
+    assert!(shown.contains("Bob Kahn: paged once · by email"), "{shown}");
+    assert!(
+        shown.contains("Bob Kahn: already paged by Ada Lovelace"),
+        "{shown}"
+    );
+    Ok(())
+}
+
 /// With somebody mentioned and a message the page goes out at once.
 #[tokio::test]
 async fn a_command_that_says_it_all_pages_at_once() -> TestResult {

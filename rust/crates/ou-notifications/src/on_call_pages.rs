@@ -173,6 +173,9 @@ pub trait OnCallPages: Send + Sync + fmt::Debug {
         schedule_ids: &[Uuid],
     ) -> Result<HashMap<Uuid, String>, PageError>;
 
+    /// The runs there are about the record, whoever started them.
+    async fn runs_about(&self, record: &PageRecord) -> Vec<Uuid>;
+
     /// Posts the run's message now where the run is shown, or brings it up to date there.
     async fn show_run(&self, run_id: Uuid);
 }
