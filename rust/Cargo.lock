@@ -4290,6 +4290,7 @@ dependencies = [
  "tokio-rustls",
  "url",
  "uuid",
+ "winsafe",
 ]
 
 [[package]]

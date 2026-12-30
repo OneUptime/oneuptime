@@ -9,7 +9,7 @@
 
 #[cfg(any(test, feature = "testkit"))]
 use std::collections::VecDeque;
-use std::io::{BufRead, Write};
+use std::io::{BufRead, Read, Write};
 use std::sync::Arc;
 #[cfg(any(test, feature = "testkit"))]
 use std::sync::Mutex;
@@ -376,7 +376,6 @@ pub fn read_secret_with(
     }
 }
 
-#[cfg(unix)]
 fn echo_on_stderr(text: &str) {
     let mut stderr = std::io::stderr().lock();
     let _ = stderr.write_all(text.as_bytes());
@@ -386,18 +385,13 @@ fn echo_on_stderr(text: &str) {
 /// Reads a secret from the terminal in raw mode, as `promptSecret` does, restoring the
 /// terminal's mode afterwards; without raw mode, a line with its escapes taken out.
 fn read_secret_from_terminal() -> Result<String, String> {
-    #[cfg(unix)]
-    {
-        use std::io::Read as _;
-
-        if let Some(raw) = raw_mode::RawMode::enter() {
-            let result = read_secret_with(
-                |buffer| std::io::stdin().lock().read(buffer),
-                echo_on_stderr,
-            );
-            drop(raw);
-            return result;
-        }
+    if let Some(raw) = raw_mode::RawMode::enter() {
+        let result = read_secret_with(
+            |buffer| std::io::stdin().lock().read(buffer),
+            echo_on_stderr,
+        );
+        drop(raw);
+        return result;
     }
     let line = TerminalPrompter::read_line();
     Ok(strip_control_and_escape_sequences(&line).trim().to_string())
@@ -427,6 +421,43 @@ mod raw_mode {
     impl Drop for RawMode {
         fn drop(&mut self) {
             let _ = tcsetattr(std::io::stdin(), OptionalActions::Now, &self.before);
+        }
+    }
+}
+
+#[cfg(windows)]
+mod raw_mode {
+    use winsafe::{co::CONSOLE, co::STD_HANDLE, HSTD};
+
+    /// What a console does with a key before a program gets it: it waits for Enter, shows the key
+    /// and ends the program on Ctrl-C.
+    const COOKED: [CONSOLE; 3] = [
+        CONSOLE::ENABLE_LINE_INPUT,
+        CONSOLE::ENABLE_ECHO_INPUT,
+        CONSOLE::ENABLE_PROCESSED_INPUT,
+    ];
+
+    /// The console in raw mode until dropped, when its mode before is put back.
+    pub(super) struct RawMode {
+        stdin: HSTD,
+        before: CONSOLE,
+    }
+
+    impl RawMode {
+        /// Raw mode on standard input, if it is a console.
+        pub(super) fn enter() -> Option<Self> {
+            // Its guard would close standard input for the whole program.
+            let stdin = HSTD::GetStdHandle(STD_HANDLE::INPUT).ok()?.leak();
+            let before = stdin.GetConsoleMode().ok()?;
+            let raw = COOKED.into_iter().fold(before, |mode, flag| mode & !flag);
+            stdin.SetConsoleMode(raw).ok()?;
+            Some(Self { stdin, before })
+        }
+    }
+
+    impl Drop for RawMode {
+        fn drop(&mut self) {
+            let _ = self.stdin.SetConsoleMode(self.before);
         }
     }
 }
