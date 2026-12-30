@@ -60,10 +60,10 @@ export const PROBE_READERS: Array<Permission> = [
  *
  * No product's role is added here: a team that blocks a permission of a list
  * loses the whole list, so a block on Network Viewer took the probes away
- * from monitors too. Whoever sets up something a probe works for, and is not
- * on this list - a Network Admin of a device, a VMware Member of a vCenter -
- * picks one through POST /probe/probes-to-pick, which asks for the
- * permission to set it up.
+ * from monitors too. Whoever sees or sets up something a probe works for, and
+ * is not on this list - a Network Admin with a device, a VMware Member with a
+ * vCenter - is told what the probes are called by POST /probe/probes-to-pick,
+ * which asks for the permission to that.
  */
 const PROBE_PICKER_READERS: Array<Permission> = [
   ...PROBE_READERS,

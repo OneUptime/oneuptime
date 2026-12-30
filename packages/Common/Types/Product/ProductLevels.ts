@@ -37,8 +37,8 @@ import { PRODUCT_RECORD_TABLES } from "./ProductRecordTables";
  * records: a team that blocks a permission of a table's list loses the
  * whole table, so a block on Network Viewer took the monitor statuses and
  * the probes away from the monitors too (#22213). Every member reads what a
- * status is called (MonitorStatus), and whoever sets up something a probe
- * works for picks one of the project's (POST /probe/probes-to-pick).
+ * status is called (MonitorStatus), and whoever sees or sets up something a
+ * probe works for what the project's are (POST /probe/probes-to-pick).
  *
  * THE RULE (withProductLevels): wherever a table of a product lets in the
  * role a level follows, it lets in the level - Viewer's lists take the
