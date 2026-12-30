@@ -154,6 +154,7 @@
     "test-kubernetes-pages-ui": "playwright test --config playwright.kubernetes-pages-ui.config.ts",
     "test-host-pages-ui": "playwright test --config playwright.host-pages-ui.config.ts",
     "test-vmware-pages-ui": "playwright test --config playwright.vmware-pages-ui.config.ts",
+    "test-fleet-ui": "playwright test --config playwright.fleet-ui.config.ts",
     "test-product-onboarding-ui": "playwright test --config playwright.product-onboarding-ui.config.ts",
     "test-security-page-ui": "playwright test --config playwright.security-page-ui.config.ts",
     "docs-screens": "playwright test --config playwright.docs-screens.config.ts",
