@@ -55,7 +55,8 @@ default width was chosen on: the board fits its column now, and beside the side 
 1280 its units are about 60px); the Sort setting saving the order everyone sees, kept
 by Save Changes and a reload; a click on a header in the Live Preview setting the Sort;
 on the public dashboard, the visitor's sort travelling as `widgetSort` with the
-server reading a pod list's phases rank by rank; and a honeycomb tile's tooltip
+server reading a pod list's phases rank by rank, and each row's name being words that a click
+does not follow (#22101); and a honeycomb tile's tooltip
 (`?view=honeycomb`, #6966): the gray tile of the monitor whose monitoring is off saying
 Disabled in a tooltip drawn on the page beside it, outside the widget's card, with nothing
 covering it, in the dark theme and in German, and on the board while the board is in full
@@ -63,7 +64,8 @@ screen, gone once it leaves full screen; and the gray tile reached with Tab: rin
 theme's focus color, named for its monitor and described by its tooltip, which Escape puts
 away while the focus stays on the tile. Phone (Pixel 5, 390px) Chromium runs what a phone
 changes: reaching and pressing the headers, inside OneUptime and on the public dashboard,
-and the honeycomb's tooltip in a phone's window, in the light and the dark theme. Screenshots are under
+a public row's name staying words, and the honeycomb's tooltip in a phone's window, in the light
+and the dark theme. Screenshots are under
 `output/playwright/dashboard-widget-sort-ui`.
 
 Each widget is drawn once, at its own size: every frame the page paints is recorded

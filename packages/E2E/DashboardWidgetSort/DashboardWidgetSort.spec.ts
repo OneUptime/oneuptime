@@ -2375,6 +2375,33 @@ test.describe("a list on a public dashboard", () => {
     await expectRows(monitorsTable(page), MONITORS_WORST_FIRST);
   });
 
+  /*
+   * Inside OneUptime a row's name opens its page (the Live Preview's test
+   * above clicks one). A visitor has no account to open it with, and the
+   * click left the dashboard for a "not found" (#22101).
+   */
+  test("the names are words, and a click on one stays on the dashboard", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openPublic(page);
+
+    for (const [table, name] of [
+      [monitorsTable(page), MONITORS_BY_NAME[0]!],
+      [podsTable(page), PODS_BY_NAMESPACE[0]!],
+    ] as Array<[Locator, string]>) {
+      const words: Locator = table.getByText(name, { exact: true });
+
+      await expect(words).toBeVisible();
+      await expect(table.locator("a")).toHaveCount(0);
+      await words.click();
+
+      await expect(page).toHaveURL(new RegExp(`${PUBLIC_PATH}$`));
+      await expect(words).toBeVisible();
+    }
+  });
+
   test("the server reads a pod list's phases rank by rank for the visitor", async ({
     page,
   }: {
