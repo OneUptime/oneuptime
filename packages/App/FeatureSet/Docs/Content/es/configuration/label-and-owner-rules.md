@@ -40,7 +40,7 @@ Abre la página **Reglas de etiquetas** o **Reglas del propietario** del product
 
 ### Elegir con qué coincide la regla
 
-En el paso **Coincidencia**, **Se aplica a** empieza en cualquier recurso nuevo, por ejemplo **Todos los hosts** en una regla de hosts. Para acotarla, elige **Solo los hosts que cumplen las condiciones** y rellena la condición que se abre; haz clic en **Añadir condición** por cada otra condición que deba cumplir el recurso. Con dos o más, elige **Coincidir con todas** o **Coincidir con cualquiera**. Una regla de etiquetas de incidentes o de alertas también puede coincidir por **Tipo de monitor**, para que todo lo que informan tus monitores de certificados reciba la misma etiqueta.
+En el paso **Coincidencia**, **Se aplica a** empieza en cualquier recurso nuevo, por ejemplo **Todos los hosts** en una regla de hosts. Para acotarla, elige **Solo los hosts que cumplen las condiciones** y rellena la condición que se abre; haz clic en **Añadir condición** por cada otra condición que deba cumplir el recurso. Con dos o más, elige **Coincidir con todas** o **Coincidir con cualquiera**. Una regla de incidentes o de alertas también puede coincidir por **Tipo de monitor**, para que todo lo que informan tus monitores de certificados reciba la misma etiqueta o los mismos propietarios.
 
 ### Elegir qué añade la regla
 
