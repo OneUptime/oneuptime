@@ -53,6 +53,7 @@ import {
   resolveMarkerLabels,
   truncateMarkerLabel,
 } from "../../FeatureSet/Dashboard/src/Components/NetworkSite/SiteMapViewModel";
+import { withDateDisplayLanguage } from "Common/Types/DateLanguage";
 import { MARKER_CLEARANCE } from "../../FeatureSet/Dashboard/src/Components/NetworkSite/Geo/MarkerLayout";
 import {
   MapLinkView,
@@ -381,6 +382,28 @@ describe("formatUptimePercent", () => {
     expect(formatUptimePercent(Number.NaN)).toBe("—");
     expect(formatUptimePercent(Number.POSITIVE_INFINITY)).toBe("—");
   });
+
+  /*
+   * A Persian page read "99.9%" in Latin digits beside a count in its own,
+   * and a German one a point where German has a comma (#22106).
+   */
+  test.each([
+    ["fa", 99.94, "۹۹٫۹٪"],
+    ["fa", 100, "۱۰۰٫۰٪"],
+    ["fa", null, "—"],
+    ["de", 99.94, "99,9\u00A0%"],
+    ["de", 0, "0,0\u00A0%"],
+    ["ja", 99.94, "99.9%"],
+  ])(
+    "%s writes %s as its readers do",
+    (language: string, percent: number | null, expected: string) => {
+      expect(
+        withDateDisplayLanguage(language, (): string => {
+          return formatUptimePercent(percent);
+        }),
+      ).toBe(expected);
+    },
+  );
 });
 
 /*

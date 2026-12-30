@@ -655,7 +655,7 @@ const SiteStatusHero: FunctionComponent<ComponentProps> = (
         <div>
           <SiteHeroTileTitle
             title={translator.translateTemplate("Uptime ({{hours}}h)", {
-              hours: DAILY_UPTIME_WINDOW_DAYS * 24,
+              hours: translator.formatNumber(DAILY_UPTIME_WINDOW_DAYS * 24),
             })}
             description={NETWORK_SITE_METRIC_DESCRIPTIONS.uptime24h}
           />
@@ -673,7 +673,7 @@ const SiteStatusHero: FunctionComponent<ComponentProps> = (
         <div>
           <SiteHeroTileTitle
             title={translator.translateTemplate("Uptime ({{days}}d)", {
-              days: UPTIME_WINDOW_DAYS,
+              days: translator.formatNumber(UPTIME_WINDOW_DAYS),
             })}
             description={NETWORK_SITE_METRIC_DESCRIPTIONS.uptime30d}
           />
