@@ -212,10 +212,7 @@ const openFacet: OpenFacetFunction = (label: string): HTMLElement => {
     fireEvent.click(chip);
   }
 
-  // The chip's pill (its button and clear button), then what holds its popover.
-  return chip
-    .closest('[data-testid="filter-chip"]')!
-    .parentElement!.querySelector('[role="dialog"]') as HTMLElement;
+  return screen.getByRole("dialog", { name: label });
 };
 
 type SelectOptionFunction = (label: string, option: string) => void;
