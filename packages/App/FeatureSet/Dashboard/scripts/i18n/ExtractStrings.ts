@@ -1106,6 +1106,20 @@ export const SOURCE_ROOTS: Array<SourceRoot> = [
     kind: "keys",
   },
   /*
+   * What a widget says when the dashboard variable it follows was removed,
+   * and what a list that follows a label variable says of a pick it does not
+   * offer: a public dashboard's visitors read both, in English on every
+   * board (#22194).
+   */
+  {
+    directory: "packages/Common/Utils/Dashboard/WidgetVariableWords.ts",
+    kind: "keys",
+  },
+  {
+    directory: "packages/Common/Utils/Dashboard/LabelVariable.ts",
+    kind: "keys",
+  },
+  /*
    * The banner at the top of an SLO's pages: each notice's title, its
    * sentence of what to do and its link (#8446). The banner looks them up;
    * the worker's statuses they are read from stay as written.

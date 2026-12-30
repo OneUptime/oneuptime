@@ -98,6 +98,11 @@ const EMPTY_MESSAGE: string = translationKey(
   "No network sites with coordinates. Add latitude and longitude to a site to pin it on the map.",
 );
 
+// The same on a public dashboard, whose visitor has no site to add them to (#22194).
+const PUBLIC_EMPTY_MESSAGE: string = translationKey(
+  "No network sites with coordinates.",
+);
+
 interface FetchedSites {
   rows: Array<NetworkSite>;
   // The fetch came back at the cap, so there may be sites it never saw.
@@ -286,6 +291,9 @@ const DashboardNetworkMapComponentElement: FunctionComponent<ComponentProps> = (
   }, [fetched.rows, translator.language]);
 
   const sites: Array<NetworkMapSite> = parsed.sites;
+  const emptyMessage: string = DashboardResourceList.isPublic()
+    ? PUBLIC_EMPTY_MESSAGE
+    : EMPTY_MESSAGE;
 
   const viewport: MapViewport = useMemo(() => {
     return fitNetworkMapViewport(sites, box);
@@ -391,7 +399,7 @@ const DashboardNetworkMapComponentElement: FunctionComponent<ComponentProps> = (
         isLoading={isLoading}
         error={error}
         isEmpty={sites.length === 0}
-        emptyMessage={EMPTY_MESSAGE}
+        emptyMessage={emptyMessage}
         emptyIcon={IconProp.Map}
         viewMode="list"
       >
@@ -446,7 +454,7 @@ const DashboardNetworkMapComponentElement: FunctionComponent<ComponentProps> = (
        */}
       {sites.length === 0 ? (
         <div className="flex-1 min-h-0 rounded-md border border-gray-100">
-          <DashboardWidgetEmpty icon={IconProp.Map} message={EMPTY_MESSAGE} />
+          <DashboardWidgetEmpty icon={IconProp.Map} message={emptyMessage} />
         </div>
       ) : (
         <NetworkMapWidgetPicture

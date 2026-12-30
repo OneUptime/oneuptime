@@ -93,16 +93,17 @@ export const SLO_WIDGET_MULTIPLE_SELECTION_TEXT: string = translationKey(
   "Choose a single SLO in the toolbar to see it here.",
 );
 
-export const SLO_WIDGET_VARIABLE_MISSING_TEXT: string = translationKey(
-  "The dashboard variable this widget follows was removed. Edit the widget to choose an SLO.",
-);
-
 const SLO_WIDGET_NOT_FOUND_TEMPLATE: string = translationKey(
   "No active SLO is named “{{name}}”.",
 );
 
 const SLO_WIDGET_AMBIGUOUS_TEMPLATE: string = translationKey(
-  "More than one SLO is named “{{name}}”. Rename one, or pin this widget to an SLO.",
+  "More than one SLO is named “{{name}}”.",
+);
+
+// Under it, for who edits the dashboard: a reader can do neither.
+export const SLO_WIDGET_AMBIGUOUS_NEXT_STEP_TEXT: string = translationKey(
+  "Rename one, or pin this widget to an SLO.",
 );
 
 /*

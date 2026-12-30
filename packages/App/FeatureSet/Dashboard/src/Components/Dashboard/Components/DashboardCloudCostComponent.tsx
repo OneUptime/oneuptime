@@ -64,6 +64,13 @@ import DashboardWidgetEmpty from "./DashboardWidgetEmpty";
 import DashboardWidgetError from "./DashboardWidgetError";
 import WidgetPlaceholder from "./WidgetPlaceholder";
 import DashboardWidgetLine from "./DashboardWidgetLine";
+import { useDashboardWidgetPlace } from "./DashboardWidgetPreview";
+import {
+  DASHBOARD_WIDGET_SETUP_LINE_TEST_ID,
+  DashboardWidgetPlace,
+  DashboardWidgetSetupNeed,
+  getDashboardWidgetSetupLine,
+} from "./DashboardWidgetSetupCopy";
 
 /*
  * THE CLOUD COST WIDGET (#11009): what the clouds cost, beside the health
@@ -82,9 +89,6 @@ export const CLOUD_COST_WIDGET_TEST_ID: string = "dashboard-cloud-cost";
 
 export const CLOUD_COST_NOT_ON_PUBLIC: string = translationKey(
   "Cloud costs are not available on public dashboards.",
-);
-export const CLOUD_COST_SETUP: string = translationKey(
-  "Pick the account, cost group or cost view this widget covers in its settings.",
 );
 export const CLOUD_COST_NOTHING: string = translationKey(
   "Nothing cost anything in this time range.",
@@ -322,15 +326,24 @@ const DashboardCloudCostComponentElement: FunctionComponent<ComponentProps> = (
   const period: InBetween<Date> = useProductAnalyticsWidgetPeriod(props);
   const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
 
-  const needsId: boolean =
-    (scope === CloudCostWidgetScope.Account && !accountId) ||
-    (scope === CloudCostWidgetScope.CostGroup && !groupId) ||
-    (scope === CloudCostWidgetScope.CostView && !viewId);
+  const place: DashboardWidgetPlace = useDashboardWidgetPlace(props.isEditMode);
+
+  // The account, cost group or cost view the widget is over, while none is picked.
+  let missing: DashboardWidgetSetupNeed | null = null;
+
+  if (scope === CloudCostWidgetScope.Account && !accountId) {
+    missing = DashboardWidgetSetupNeed.CloudAccount;
+  } else if (scope === CloudCostWidgetScope.CostGroup && !groupId) {
+    missing = DashboardWidgetSetupNeed.CloudCostGroup;
+  } else if (scope === CloudCostWidgetScope.CostView && !viewId) {
+    missing = DashboardWidgetSetupNeed.CloudCostView;
+  }
+
   /*
    * Nothing is read on a public dashboard, nor before the widget says what
    * it covers: a public page never asks for the project's costs (#11009).
    */
-  const canRead: boolean = !isPublic && !needsId && Boolean(projectId);
+  const canRead: boolean = !isPublic && !missing && Boolean(projectId);
 
   const read: ProductAnalyticsRead<CloudCostWidgetData | null> =
     useProductAnalyticsRead<CloudCostWidgetData | null>(
@@ -411,9 +424,13 @@ const DashboardCloudCostComponentElement: FunctionComponent<ComponentProps> = (
         message={CLOUD_COST_NOT_ON_PUBLIC}
       />
     );
-  } else if (needsId) {
+  } else if (missing) {
     body = (
-      <WidgetPlaceholder icon={IconProp.Billing} message={CLOUD_COST_SETUP} />
+      <WidgetPlaceholder
+        icon={IconProp.Billing}
+        message={getDashboardWidgetSetupLine(missing, place)}
+        messageTestId={DASHBOARD_WIDGET_SETUP_LINE_TEST_ID}
+      />
     );
   } else if (read.error) {
     body = <DashboardWidgetError icon={IconProp.Billing} error={read.error} />;

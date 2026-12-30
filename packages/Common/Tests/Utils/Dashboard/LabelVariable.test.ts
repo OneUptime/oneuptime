@@ -6,6 +6,11 @@ import DashboardVariable, {
 import JSONFunctions from "../../../Types/JSONFunctions";
 import ObjectID from "../../../Types/ObjectID";
 import DashboardLabelVariable from "../../../Utils/Dashboard/LabelVariable";
+import { WIDGET_VARIABLE_REMOVED_TEXT } from "../../../Utils/Dashboard/WidgetVariableWords";
+import {
+  DASHBOARD_LANGUAGES,
+  isWordedInDashboardLocale,
+} from "../../Helpers/DashboardLocales";
 
 const UNIT_660: string = "06600000-0000-4000-8000-000000000000";
 const UNIT_661: string = "06610000-0000-4000-8000-000000000000";
@@ -134,7 +139,45 @@ describe("project label dashboard variable filters", () => {
           labelVariableId: "unit",
           variables,
         });
-      }).toThrow(/label variable/);
+      }).toThrow(WIDGET_VARIABLE_REMOVED_TEXT);
+    }
+  });
+
+  /*
+   * A visitor of a public dashboard reads both: the first sent them to edit
+   * the widget, and both were English on every board (issue #22194).
+   */
+  test("what it says is for who reads the widget, in every language", () => {
+    const thrown: (variables: Array<DashboardVariable>) => string = (
+      variables: Array<DashboardVariable>,
+    ): string => {
+      try {
+        DashboardLabelVariable.getFilter({
+          labelVariableId: "unit",
+          variables,
+        });
+      } catch (error) {
+        return (error as Error).message;
+      }
+
+      return "";
+    };
+    const removed: string = thrown([]);
+    const notOffered: string = thrown([variable({ selectedValue: NETWORK })]);
+
+    expect(removed).toBe("This widget's variable was removed.");
+    // This one a reader can follow: the variable is in the toolbar over it.
+    expect(notOffered).toBe(
+      "Choose up to 100 labels offered by this dashboard variable, or select All.",
+    );
+
+    for (const text of [removed, notOffered]) {
+      expect(text).not.toMatch(/\b(edit|settings|widget to)\b/i);
+      expect(
+        DASHBOARD_LANGUAGES.filter((language: string): boolean => {
+          return !isWordedInDashboardLocale(text, language);
+        }),
+      ).toEqual([]);
     }
   });
 
@@ -295,7 +338,7 @@ describe("label filters read their ids in every encoding (issue #6328)", () => {
           labelVariableId: labelVariableId as unknown as string,
           variables: [variable()],
         });
-      }).toThrow("label variable is missing");
+      }).toThrow(WIDGET_VARIABLE_REMOVED_TEXT);
     }
   });
 

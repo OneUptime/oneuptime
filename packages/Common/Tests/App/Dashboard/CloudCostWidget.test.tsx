@@ -33,7 +33,8 @@ import { getJestSpyOn } from "../../Spy";
  * group or a cost view, for the dashboard's time range - read through the
  * same code as Cloud > Costs and a cost group's page, on the project's
  * basis unless the widget names one. A public dashboard reads nothing and
- * draws only its note; a widget that names nothing to cover asks for it.
+ * draws only its note; a widget that names nothing to cover says what it is
+ * missing (what it says in each place: WidgetSetupLineEveryPlace).
  */
 
 const aggregateMock: MockFunction = getJestMockFunction();
@@ -145,7 +146,6 @@ jest.mock(
 import DashboardCloudCostComponentElement, {
   CLOUD_COST_NOTHING,
   CLOUD_COST_NOT_ON_PUBLIC,
-  CLOUD_COST_SETUP,
   CLOUD_COST_WIDGET_TEST_ID,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardCloudCostComponent";
 import { DashboardBaseComponentProps } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardBaseComponent";
@@ -288,15 +288,15 @@ describe("where the widget reads nothing", () => {
   });
 
   test.each([
-    [CloudCostWidgetScope.Account],
-    [CloudCostWidgetScope.CostGroup],
-    [CloudCostWidgetScope.CostView],
+    [CloudCostWidgetScope.Account, "No account picked yet."],
+    [CloudCostWidgetScope.CostGroup, "No cost group picked yet."],
+    [CloudCostWidgetScope.CostView, "No cost view picked yet."],
   ])(
-    "covering %s without picking one: what to pick, and no read",
-    async (scope: CloudCostWidgetScope) => {
+    "covering %s without picking one: %s, and no read",
+    async (scope: CloudCostWidgetScope, missing: string) => {
       renderWidget({ display: CloudCostWidgetDisplay.Total, scope });
 
-      expect(screen.getByText(CLOUD_COST_SETUP)).toBeInTheDocument();
+      expect(screen.getByText(missing)).toBeInTheDocument();
       await new Promise<void>((resolve: () => void) => {
         setTimeout(resolve, 20);
       });

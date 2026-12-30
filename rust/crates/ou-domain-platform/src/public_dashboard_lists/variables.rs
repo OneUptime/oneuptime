@@ -538,7 +538,7 @@ pub(super) fn label_filter(
         [only] if only.is_project_label() => *only,
         _ => {
             return Err(bad(
-                "The monitor widget's label variable is missing or is not a project label variable. Edit the widget to select a label variable.",
+                "This widget's variable was removed.",
             ))
         }
     };

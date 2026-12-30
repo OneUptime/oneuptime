@@ -298,15 +298,31 @@ describe("MonitorList project label variables", () => {
     );
   });
 
-  test("a removed binding produces a configuration error without fetching all monitors", async () => {
-    render(
-      <DashboardMonitorListComponentElement {...props({ variables: [] })} />,
-    );
-    expect(
-      await screen.findByText(/label variable is missing/),
-    ).toBeInTheDocument();
-    expect(listMock).not.toHaveBeenCalled();
-  });
+  // It told a visitor of a public dashboard to edit the widget (#22194).
+  test.each([
+    ["on the project's own dashboard", null],
+    [
+      "on a public dashboard",
+      {
+        dashboardId: DASHBOARD_ID,
+        apiUrl: URL.fromString("http://localhost/public-dashboard-api"),
+        apiClient: PUBLIC_API_CLIENT,
+      } as unknown as PublicDashboardContext,
+    ],
+  ])(
+    "a removed binding says what is wrong without fetching all monitors, %s",
+    async (_where: string, context: PublicDashboardContext | null) => {
+      setPublicDashboardContext(context);
+      const { container } = render(
+        <DashboardMonitorListComponentElement {...props({ variables: [] })} />,
+      );
+      expect(
+        await screen.findByText("This widget's variable was removed."),
+      ).toBeInTheDocument();
+      expect(container).not.toHaveTextContent(/edit the widget/i);
+      expect(listMock).not.toHaveBeenCalled();
+    },
+  );
 
   test("a selection absent from published options is an error", async () => {
     render(
