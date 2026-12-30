@@ -79,6 +79,7 @@ import ProjectUtil from "../../../UI/Utils/Project";
 import TableFilterUrlState from "../../../UI/Utils/TableFilterUrlState";
 import TelemetryEntityNameResolver from "../../../UI/Utils/Telemetry/TelemetryEntityNames";
 import { getJestSpyOn } from "../../Spy";
+import { searchedWords } from "../../Helpers/SearchedWords";
 
 /*
  * THE TRACES, PROFILES AND AI CALLS TABLES' SERVICE FILTERS AND SERVICE
@@ -428,11 +429,9 @@ describe.each(CASES)("the $name table", (testCase: TableCase) => {
       },
     );
 
-    expect(
-      (searched[searched.length - 1]!.query["name"] as Search<string>)
-        .toString()
-        .trim(),
-    ).toBe("WB kiosk");
+    expect(searchedWords(searched[searched.length - 1]!.query, "name")).toEqual(
+      ["WB", "kiosk"],
+    );
 
     for (const call of searched) {
       expect(call.limit).toBeLessThanOrEqual(50);

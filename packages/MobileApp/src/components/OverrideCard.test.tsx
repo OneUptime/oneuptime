@@ -207,6 +207,24 @@ describe("OverrideCard state", () => {
 
     expect(screen.getByText("Database")).toBeTruthy();
   });
+
+  // #16273: the other schedules still page the person away.
+  test("an override for one schedule names it, and never reads as every policy", async (): Promise<void> => {
+    await render(
+      <OverrideCard
+        override={override({
+          onCallDutyPolicyScheduleId: "schedule-1",
+          onCallDutyPolicySchedule: { _id: "schedule-1", name: "Secondary" },
+        })}
+        state="active"
+        currentUserId={ME}
+        now={NOW}
+      />,
+    );
+
+    expect(screen.getByText("Only on the schedule Secondary")).toBeTruthy();
+    expect(screen.queryByText("All on-call policies")).toBeNull();
+  });
 });
 
 describe("OverrideCard cancelling", () => {

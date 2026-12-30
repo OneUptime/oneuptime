@@ -12,16 +12,20 @@ export interface ComponentProps {
   siblingRoute: Route;
 }
 
-interface SwitchOption {
+export interface SwitchOption {
   visibility: NoteVisibility;
   label: string;
   icon: IconProp;
 }
 
-const OPTIONS: Array<SwitchOption> = [
+// The two kinds of note, as this switch and the composer's own say them.
+export const NOTE_VISIBILITY_OPTIONS: ReadonlyArray<SwitchOption> = [
   { visibility: "private", label: "Private", icon: IconProp.Lock },
   { visibility: "public", label: "Public", icon: IconProp.Globe },
 ];
+
+export const NOTE_VISIBILITY_SWITCH_CLASS_NAME: string =
+  "inline-flex shrink-0 items-center rounded-lg bg-gray-100 p-0.5";
 
 /*
  * Private and public notes live on two pages of the same event. People pick
@@ -36,10 +40,10 @@ const NotesVisibilitySwitch: FunctionComponent<ComponentProps> = (
   return (
     <nav
       aria-label={translateString("Note type")}
-      className="inline-flex shrink-0 items-center rounded-lg bg-gray-100 p-0.5"
+      className={NOTE_VISIBILITY_SWITCH_CLASS_NAME}
       data-testid="notes-visibility-switch"
     >
-      {OPTIONS.map((option: SwitchOption) => {
+      {NOTE_VISIBILITY_OPTIONS.map((option: SwitchOption) => {
         const label: string = translateString(option.label) || option.label;
         const content: ReactElement = (
           <>

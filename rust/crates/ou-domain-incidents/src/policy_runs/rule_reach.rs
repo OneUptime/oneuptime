@@ -5,7 +5,7 @@
 
 use crate::escalation::schedule_layer_inputs;
 use crate::policy_runs::schedule_handoff::{db_err, read_members};
-use crate::schedule_math::{ScheduleResolution, UserOverrideRecord};
+use crate::schedule_math::{OverrideContext, ScheduleResolution, UserOverrideRecord};
 use crate::state::{DomainError, OnCallStore};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -253,10 +253,11 @@ pub(crate) async fn paged_through_schedule(
     };
     let layers = schedule_layer_inputs(store, &schedule).await?;
     let policy = policy.to_string();
+    let context = OverrideContext::in_schedule(&schedule.id).for_policy(Some(&policy));
     let paged = if next_in_rotation {
-        ScheduleResolution::next_in_rotation_user(&layers, overrides, Some(&policy), now)
+        ScheduleResolution::next_in_rotation_user(&layers, overrides, context, now)
     } else {
-        ScheduleResolution::current_on_call_user(&layers, overrides, Some(&policy), now)
+        ScheduleResolution::current_on_call_user(&layers, overrides, context, now)
     };
     Ok(paged.and_then(|person| Uuid::parse_str(person.trim()).ok()))
 }

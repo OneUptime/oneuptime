@@ -7,6 +7,10 @@ import ProbesAndIntervalCopy, {
 } from "../../../Components/Monitor/ProbesAndIntervalCopy";
 import ProbeStatusElement from "../../../Components/Probe/ProbeStatus";
 import ProbesTooOldWarning from "../../../Components/Monitor/ProbesTooOldWarning";
+import DiffersFromTemplateNotice, {
+  canReadTemplateOfMonitor,
+} from "../../../Components/Monitor/TemplateChange/DiffersFromTemplateNotice";
+import { MonitorTemplatePart } from "../../../Components/Monitor/TemplateChange/MonitorTemplateSyncDialog";
 import ProbeUtil from "../../../Utils/Probe";
 import PageComponentProps from "../../PageComponentProps";
 import BadDataException from "Common/Types/Exception/BadDataException";
@@ -81,6 +85,15 @@ const MonitorProbes: FunctionComponent<
 
   const [monitor, setMonitor] = useState<Monitor | null>(null);
 
+  // How many times the interval or the probe agreement was saved here.
+  const [savedCount, setSavedCount] = useState<number>(0);
+
+  const onIntervalSaved: () => void = (): void => {
+    setSavedCount((count: number): number => {
+      return count + 1;
+    });
+  };
+
   // How many times the probes list was read: the warning reads with it.
   const [probesReadCount, setProbesReadCount] = useState<number>(0);
 
@@ -133,6 +146,9 @@ const MonitorProbes: FunctionComponent<
           monitorType: true,
           monitoringInterval: true,
           minimumProbeAgreement: true,
+          ...(canReadTemplateOfMonitor()
+            ? { monitorTemplate: { _id: true, templateName: true } }
+            : {}),
           // Whether its steps need one-time codes, which old probes cannot make.
           monitorSteps: true,
         },
@@ -420,11 +436,22 @@ const MonitorProbes: FunctionComponent<
 
     return (
       <Fragment>
+        <DiffersFromTemplateNotice
+          monitorId={modelId}
+          part={MonitorTemplatePart.Interval}
+          monitorTemplate={monitor.monitorTemplate}
+          refreshToggle={savedCount.toString()}
+          onSynced={() => {
+            void fetchItem();
+          }}
+        />
+
         <MonitoringIntervalCard
           key={`interval-${modelIdString}`}
           monitorId={modelId}
           monitorType={monitorType}
           initialInterval={monitor.monitoringInterval}
+          onSaved={onIntervalSaved}
         />
 
         {getProbesTable()}
@@ -433,6 +460,7 @@ const MonitorProbes: FunctionComponent<
           key={`agreement-${modelIdString}`}
           monitorId={modelId}
           initialValue={monitor.minimumProbeAgreement}
+          onSaved={onIntervalSaved}
         />
       </Fragment>
     );

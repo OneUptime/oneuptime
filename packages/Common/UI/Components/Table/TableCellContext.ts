@@ -112,3 +112,19 @@ export const useIsTableColumnFolded: (columnId: string) => boolean = (
 
   return Boolean(isTableCell && inView && inView.foldedIds.has(columnId));
 };
+
+/*
+ * What the list a cell is in is searched for, and "" while it is not: a row
+ * found by something it does not show says what that was. A search for an
+ * IP address lists the cloud resource that answers on it, whose name says
+ * nothing of the address.
+ */
+export const TableSearchedTextContext: React.Context<string> =
+  React.createContext<string>("");
+
+export const useTableSearchedText: () => string = (): string => {
+  const isTableCell: boolean = useContext(TableCellContext);
+  const searchedText: string = useContext(TableSearchedTextContext);
+
+  return isTableCell ? searchedText : "";
+};

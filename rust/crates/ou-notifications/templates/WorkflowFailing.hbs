@@ -1,0 +1,41 @@
+{{!--
+  A workflow started failing, or works again (#14848). Sent to its owners -
+  the project's owners when it has none - under their "Workflow failing"
+  notification setting: once of the first run that fails, and once when no
+  run has failed for an hour after one that went well. The words are made by
+  ou-workers' executors/workflow_failing: every value is a plain value,
+  escaped where it is shown, but statusChangedAt, the date in HTML, in the
+  reader's time zone.
+--}}
+{{> Start this}}
+
+
+{{> Logo this}}
+{{> EmailTitle title=title}}
+
+{{> InfoBlock plainInfo=summary }}
+
+{{> DetailBoxStart this }}
+{{> DetailBoxField title="Workflow:" plainText=workflowName }}
+{{#if isFailing}}
+{{> DetailBoxField title="Failed Step:" plainText=failedStep }}
+{{> DetailBoxField title="Reason:" plainText=reason }}
+{{> DetailBoxField title="Failed At:" text=statusChangedAt }}
+{{else}}
+{{> DetailBoxField title="Working Since:" text=statusChangedAt }}
+{{/if}}
+{{> DetailBoxField title="Project:" plainText=projectName }}
+{{> DetailBoxEnd this }}
+
+{{> ButtonBlock buttonUrl=viewRunsLink buttonText="View Runs"}}
+
+{{> LinkBlock linkUrl=viewRunsLink linkLabel="You can also copy and paste this link:"}}
+
+{{> InfoBlock info="You are told once when this workflow starts failing, and once when it works again."}}
+
+{{> OwnerInfo this }}
+{{> UnsubscribeOwnerEmail this }}
+
+{{> Footer this }}
+
+{{> End this}}

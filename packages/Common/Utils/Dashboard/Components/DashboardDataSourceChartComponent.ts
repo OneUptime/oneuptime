@@ -3,6 +3,7 @@ import { ObjectType } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import { PROJECT_METRICS_DATA_SOURCE_ID } from "../../../Types/DataSource/ProjectMetricsDataSource";
 import DashboardBaseComponentUtil from "./DashboardBaseComponent";
+import { getStatusMonitorArgument } from "./DashboardWidgetStateArguments";
 import {
   ComponentArgument,
   ComponentArgumentSection,
@@ -95,6 +96,7 @@ export default class DashboardDataSourceChartComponentUtil extends DashboardBase
         placeholder: "e.g. %, ms, Bytes, requests",
         section: DisplaySection,
       },
+      getStatusMonitorArgument({ sectionOrder: 4 }),
     ];
   }
 }

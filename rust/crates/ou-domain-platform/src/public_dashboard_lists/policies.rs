@@ -355,6 +355,41 @@ pub(super) fn build_monitor_policy(
     Ok(draft)
 }
 
+/// What a Value or a chart widget asks of the one monitor it follows (#16498): its status, while
+/// that is not an operational one. The rule of every Not Operational list
+/// (`NotOperationalMonitorQuery`), so an archived monitor and one whose monitoring is off say
+/// nothing.
+pub(super) fn build_followed_monitor_policy(
+    args: &Map<String, Value>,
+) -> Result<PolicyDraft, PlatformError> {
+    let id = args.get("statusMonitorId").and_then(read_id);
+    let id = id.as_deref().map(str::trim).filter(|id| !id.is_empty());
+    let id = valid_id(id.ok_or_else(|| bad(NO_FOLLOWED_MONITOR))?)?;
+    let query = query_of(vec![
+        ("_id", json!(id.to_string())),
+        ("isArchived", json!(false)),
+        ("disableActiveMonitoring", json!(false)),
+        (
+            "currentMonitorStatus",
+            json!({ "isOperationalState": false }),
+        ),
+    ]);
+    let mut draft = list_draft("monitor-status", query, args, 1);
+    draft.limit = 1;
+    Ok(draft)
+}
+
+/// The id a widget names its one record by.
+pub(super) fn valid_id(id: &str) -> Result<Uuid, PlatformError> {
+    let uuid = is_valid_uuid(id).then(|| Uuid::parse_str(id).ok());
+    uuid.flatten().ok_or_else(|| {
+        bad(format!(
+            "Invalid ID format: \"{}\". Expected a valid UUID (e.g., \"550e8400-e29b-41d4-a716-446655440000\").",
+            refused_value(id)
+        ))
+    })
+}
+
 pub(super) fn build_network_map_policy(
     args: &Map<String, Value>,
 ) -> Result<PolicyDraft, PlatformError> {
@@ -918,14 +953,7 @@ pub(super) fn read_slo_target(
             .map(|id| id.trim().to_string())
             .filter(|id| !id.is_empty())
             .ok_or_else(|| bad(SLO_WIDGET_NOT_CONFIGURED))?;
-        if !is_valid_uuid(&id) {
-            return Err(bad(format!(
-                "Invalid ID format: \"{}\". Expected a valid UUID (e.g., \"550e8400-e29b-41d4-a716-446655440000\").",
-                refused_value(&id)
-            )));
-        }
-        let uuid = Uuid::parse_str(&id).map_err(|_| bad(SLO_WIDGET_NOT_CONFIGURED))?;
-        return Ok(SloTarget::Pinned(uuid));
+        return Ok(SloTarget::Pinned(valid_id(&id)?));
     }
     let stored_variable_id = args.get("serviceLevelObjectiveVariableId");
     if is_unset_or_empty(stored_variable_id) {
@@ -1095,6 +1123,9 @@ pub(super) fn build_draft(
             "monitorId",
         ),
         "MonitorList" => build_monitor_policy(args, variables),
+        "Value" | "DataSourceValue" | "Chart" | "DataSourceChart" => {
+            build_followed_monitor_policy(args)
+        }
         "NetworkMap" => build_network_map_policy(args),
         "HostList" => build_host_policy(args),
         "KubernetesPodList" => build_kubernetes_policy(
@@ -1253,6 +1284,10 @@ pub(super) fn select_for_component(
                 "isOfflineState": true, "priority": true,
             },
         }),
+        // The status the widget says, and its color: not even which monitor has it.
+        "Value" | "DataSourceValue" | "Chart" | "DataSourceChart" => json!({
+            "currentMonitorStatus": { "name": true, "color": true },
+        }),
         "NetworkMap" => json!({
             "_id": true, "name": true, "networkSiteType": { "name": true },
             "latitude": true, "longitude": true,
@@ -1389,12 +1424,14 @@ pub(super) fn select_for_component(
             "startTime": true, "name": true, "statusCode": true, "durationUnixNano": true,
         }),
         "LogStream" => json!({ "time": true, "severityText": true, "body": true }),
-        // The SLO's headline numbers: its definition stays private.
+        // The SLO's headline numbers, and the hours they are measured over: the rest of its
+        // definition stays private.
         "Slo" => json!({
             "_id": true, "name": true, "targetPercentage": true,
             "currentSliPercentage": true, "errorBudgetRemainingPercentage": true,
             "errorBudgetRemainingSeconds": true, "currentBurnRate": true,
             "sloStatus": true, "sliType": true, "errorBudgetRemainingEvents": true,
+            "serviceHours": true, "serviceHoursTimezone": true,
         }),
         // The same per row, and whether the SLO is measured at all.
         "SloList" => json!({
@@ -1402,7 +1439,8 @@ pub(super) fn select_for_component(
             "currentSliPercentage": true, "errorBudgetRemainingPercentage": true,
             "errorBudgetRemainingSeconds": true, "currentBurnRate": true,
             "sloStatus": true, "isEnabled": true, "sliType": true,
-            "errorBudgetRemainingEvents": true,
+            "errorBudgetRemainingEvents": true, "serviceHours": true,
+            "serviceHoursTimezone": true,
         }),
         _ => return Err(bad("This dashboard widget cannot list public resources.")),
     };

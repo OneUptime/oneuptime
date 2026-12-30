@@ -17,6 +17,8 @@ import {
 } from "./SloFormFields";
 // The Metric SLO fields' controls, for the create form.
 import "./SloMetricQueryFieldElements";
+// Draws the service hours in the create form.
+import "../../Components/ServiceHours/ServiceHoursPicker";
 import SloStatusPill from "../../Components/Slo/SloStatusPill";
 import SloDeploymentsCell from "../../Components/Slo/SloDeploymentsCell";
 import SloBudgetRemainingCell from "../../Components/Slo/SloBudgetRemainingCell";
@@ -63,6 +65,7 @@ import Select from "Common/Types/BaseDatabase/Select";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import LabelsElement from "Common/UI/Components/Label/Labels";
 import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
+import ServiceHoursNote from "Common/UI/Components/ServiceHours/ServiceHoursNote";
 import Navigation from "Common/UI/Utils/Navigation";
 import ProjectUtil from "Common/UI/Utils/Project";
 import React, { Fragment, FunctionComponent, ReactElement } from "react";
@@ -90,7 +93,7 @@ An SLO is a reliability target, such as 99.9% uptime over 30 days. OneUptime mea
    - **Request success**: the share of its services' requests that do not fail, from their traces.
    - **Request latency**: the share of its services' requests served within a threshold you set, such as 300 ms.
    - **Metric**: the share of good events in a counter or a histogram your services send.
-2. Keep the suggested target of 99.9%, or set your own. It is measured over a rolling 30 days unless you change it.
+2. Keep the suggested target of 99.9%, or set your own. It is measured over a rolling 30 days unless you change it, and around the clock unless you give it **Service Hours**, such as Monday to Friday from 09:00 to 17:00: then only those hours count.
 3. For a Monitor uptime SLO, attach monitors on its **Monitors** page, or let its **Monitor Rules** attach them by label, type, name or description. Until it has a monitor, it shows **Misconfigured**.
 
 Every new SLO starts with three burn rate rules (**Fast burn**, **Slow burn** and **Slow leak**) that alert you when its budget is being spent too fast.
@@ -278,15 +281,18 @@ export const getSloTableColumns: GetSloTableColumnsFunction =
             target === undefined || target === null || sli >= target;
 
           return (
-            <span
-              className={
-                meetsTarget
-                  ? "text-sm font-medium text-emerald-700"
-                  : "text-sm font-medium text-red-700"
-              }
-            >
-              {getValueOrQuietDash(formatPercent(sli))}
-            </span>
+            <div>
+              <span
+                className={
+                  meetsTarget
+                    ? "text-sm font-medium text-emerald-700"
+                    : "text-sm font-medium text-red-700"
+                }
+              >
+                {getValueOrQuietDash(formatPercent(sli))}
+              </span>
+              <ServiceHoursNote record={item} isBrief={true} />
+            </div>
           );
         },
       },
@@ -450,6 +456,10 @@ export const SLO_TABLE_SELECT_MORE_FIELDS: Select<ServiceLevelObjective> = {
   errorBudgetTotalSeconds: true,
   errorBudgetRemainingEvents: true,
   errorBudgetTotalEvents: true,
+  // The hours its SLI, budget and burn rate are of (#1599).
+  serviceHours: true,
+  serviceHoursTimezone: true,
+  serviceHoursHolidayCalendarId: true,
   // What It Measures: a request SLO's services, in place of monitors.
   sliType: true,
   services: {

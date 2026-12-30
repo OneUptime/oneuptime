@@ -121,6 +121,7 @@ const MonitorPage: FunctionComponent<PageComponentProps> = (): ReactElement => {
         />
       </div>
       <MonitorTable
+        remembersFilters={true}
         query={{
           projectId: ProjectUtil.getCurrentProjectId()!,
         }}

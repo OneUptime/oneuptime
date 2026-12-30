@@ -38,6 +38,8 @@ const ALLOWED_PUBLIC_SLO_FIELDS: &[&str] = &[
     "sloStatus",
     "sliType",
     "errorBudgetRemainingEvents",
+    "serviceHours",
+    "serviceHoursTimezone",
 ];
 
 fn make_slo(project_id: &str, id: &str, name: &str, target: f64) -> SloRecord {

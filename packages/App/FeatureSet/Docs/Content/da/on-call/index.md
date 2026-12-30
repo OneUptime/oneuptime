@@ -109,7 +109,7 @@ Mens du har vagt for en politik, i et hvilket som helst af dine projekter, står
 :::
 
 :::details En person på ferie bliver stadig tilkaldt
-Tilføj en brugertilsidesættelse med personen under **Hvem er fraværende?**. En under **Vagt → Tidsplaner → Brugertilsidesættelser** gælder for alle politikker; en på en politiks egen side **Brugertilsidesættelser** gælder kun for den politik. Se [Brugertilsidesættelser](/docs/on-call/user-overrides).
+Tilføj en brugertilsidesættelse med personen under **Hvem er fraværende?**. En på en vagtplans side **Tilsidesættelser** gælder kun for den vagtplan; en under **Vagt → Tidsplaner → Brugertilsidesættelser** gælder for alle politikker; en på en politiks egen side **Brugertilsidesættelser** gælder kun for den politik. Se [Brugertilsidesættelser](/docs/on-call/user-overrides).
 :::
 
 ## Næste trin

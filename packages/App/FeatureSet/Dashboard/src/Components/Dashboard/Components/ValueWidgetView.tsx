@@ -1,4 +1,5 @@
 import React, {
+  CSSProperties,
   FunctionComponent,
   ReactElement,
   useCallback,
@@ -9,6 +10,19 @@ import React, {
   useState,
 } from "react";
 import { DashboardValueTrendDirection } from "Common/Types/Dashboard/DashboardComponents/DashboardValueComponent";
+import {
+  DashboardValueMapping,
+  DashboardValueMappings,
+} from "Common/Types/Dashboard/DashboardValueMapping";
+import {
+  findValueMapping,
+  readValueMappings,
+} from "Common/Utils/Dashboard/ValueMappings";
+import {
+  getStatusWashProps,
+  getTextOnStatusWashProps,
+} from "Common/UI/Utils/StatusColorStyle";
+import { getValueMappingWords } from "./DashboardMappedValue";
 import Icon from "Common/UI/Components/Icon/Icon";
 import EmptyFigure from "Common/UI/Components/EmptyFigure/EmptyFigure";
 import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
@@ -167,8 +181,10 @@ interface SparklineProps {
   data: Array<SparklinePoint>;
   width: number;
   height: number;
+  // "currentColor" for a line in the color of the words around it.
   color: string;
   fillColor: string;
+  fillOpacity?: number | undefined;
   /*
    * Fires while the cursor moves over the chart with the index, in
    * `data`, of the point under the cursor; fires with `null` once the
@@ -506,7 +522,11 @@ export const Sparkline: FunctionComponent<SparklineProps> = (
       onMouseUp={onMouseUp}
       onDoubleClick={props.onTimeRangeReset}
     >
-      <polygon points={fillPoints} fill={props.fillColor} />
+      <polygon
+        points={fillPoints}
+        fill={props.fillColor}
+        fillOpacity={props.fillOpacity}
+      />
       {selectionFromX !== null &&
       selectionToX !== null &&
       selectionToX > selectionFromX ? (
@@ -554,6 +574,23 @@ export const Sparkline: FunctionComponent<SparklineProps> = (
     </svg>
   );
 };
+
+// The status of the monitor a widget follows (UseFollowedMonitorStatus).
+export interface ValueWidgetFollowedStatus {
+  // In the reader's words.
+  name: string;
+  color: string | null;
+}
+
+/*
+ * What stands in the number's place: a mapping's words, or the status of the
+ * monitor the widget follows.
+ */
+interface ValueWidgetWords {
+  text: string;
+  // The number stays beside them, where a unit is.
+  isValueShown: boolean;
+}
 
 export interface ValueWidgetViewProps {
   // Tile geometry — drives the whole one-pass layout solve.
@@ -616,6 +653,19 @@ export interface ValueWidgetViewProps {
   warningThreshold: number | undefined;
   criticalThreshold: number | undefined;
   trendDirection: DashboardValueTrendDirection | undefined;
+  /*
+   * The words and the colors the number shows as (issue #16498), as stored:
+   * a value, a range or no data can say something in the number's place, or
+   * only color it. They win over the thresholds.
+   */
+  valueMappings?: DashboardValueMappings | undefined;
+  /*
+   * The status of the monitor the widget follows, while that is not an
+   * operational one; null or absent otherwise. It outranks everything the
+   * number says, and an error reading the number: a widget that follows a
+   * monitor says that it is down first.
+   */
+  followedStatus?: ValueWidgetFollowedStatus | null | undefined;
 
   /*
    * Drag across the sparkline: zooms the board to the window the dragged
@@ -675,6 +725,16 @@ const TREND_TONE_CLASS_NAMES: Record<ValueWidgetTrendTone, string> = {
   good: "text-emerald-700",
   bad: "text-red-600",
   neutral: "text-gray-500",
+};
+
+/*
+ * The same on a tile washed in a picked color (issue #16498), whose wash is
+ * a little darker than a threshold's tint: each still reaches 4.5:1.
+ */
+const TREND_TONE_ON_WASH_CLASS_NAMES: Record<ValueWidgetTrendTone, string> = {
+  good: "text-emerald-700",
+  bad: "text-red-700",
+  neutral: "text-gray-600",
 };
 
 const TREND_ARROWS: Record<ValueWidgetTrendDirection, string> = {
@@ -781,6 +841,8 @@ interface ValueWidgetTrendChipProps {
   tone: ValueWidgetTrendTone;
   // The number as the widget writes it, unit and all.
   formatValue: (value: number) => string;
+  // On a tile washed in a color someone picked.
+  isOnWash?: boolean | undefined;
 }
 
 /*
@@ -892,7 +954,11 @@ export const ValueWidgetTrendChip: FunctionComponent<
         role="img"
         aria-label={sentence}
         tabIndex={0}
-        className={`-mx-1 inline-flex cursor-default items-center gap-0.5 rounded px-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${TREND_TONE_CLASS_NAMES[props.tone]}`}
+        className={`-mx-1 inline-flex cursor-default items-center gap-0.5 rounded px-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+          (props.isOnWash
+            ? TREND_TONE_ON_WASH_CLASS_NAMES
+            : TREND_TONE_CLASS_NAMES)[props.tone]
+        }`}
       >
         <span>{TREND_ARROWS[trend.direction]}</span>
         <span className="font-medium tabular-nums">
@@ -990,6 +1056,10 @@ const ValueWidgetView: FunctionComponent<ValueWidgetViewProps> = (
    * of their renders.)
    */
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
+
+  const valueMappings: DashboardValueMappings | null = useMemo(() => {
+    return readValueMappings(props.valueMappings);
+  }, [props.valueMappings]);
 
   const handleHoverIndex: (index: number | null) => void = useCallback(
     (index: number | null): void => {
@@ -1196,7 +1266,62 @@ const ValueWidgetView: FunctionComponent<ValueWidgetViewProps> = (
     );
   }
 
-  if (props.error) {
+  const metricName: string = props.metricName;
+  const rawUnit: string = props.rawUnit;
+  const aggregatedValue: number | null = props.value;
+
+  /*
+   * Thresholds and mappings are compared in the scale the number is shown
+   * in. For fraction metrics arriving as [0, 1] that is the percent (0-100)
+   * value, so thresholds set in the natural percent scale work as expected.
+   */
+  const isFractionScale: boolean =
+    rawUnit.trim() === "1" && ValueFormatter.isFractionMetric(metricName);
+  const comparedValue: number | null =
+    aggregatedValue !== null && isFractionScale
+      ? aggregatedValue * 100
+      : aggregatedValue;
+
+  // What the widget says of its number: rounded as the number is shown.
+  const mapping: DashboardValueMapping | null = findValueMapping({
+    value: comparedValue,
+    mappings: valueMappings,
+    decimals:
+      comparedValue === null
+        ? undefined
+        : ValueFormatter.getShownDecimals(
+            comparedValue,
+            isFractionScale || ValueFormatter.isPercentUnit(rawUnit),
+          ),
+  });
+  const mappingWords: string | undefined = mapping
+    ? getValueMappingWords(mapping, translator)
+    : undefined;
+  const followedStatus: ValueWidgetFollowedStatus | null =
+    props.followedStatus || null;
+
+  /*
+   * A followed status keeps its number beside it, small: a service that is
+   * degraded still has one worth reading. A mapping's words stand for the
+   * number, unless it was asked to stay.
+   */
+  let words: ValueWidgetWords | null = null;
+
+  if (followedStatus) {
+    words = { text: followedStatus.name, isValueShown: true };
+  } else if (mappingWords !== undefined) {
+    words = {
+      text: mappingWords,
+      isValueShown: valueMappings?.isValueShown === true,
+    };
+  }
+
+  // The colour someone picked for what the tile says; none: the thresholds'.
+  const pickedColor: string | null = followedStatus
+    ? followedStatus.color
+    : mapping?.color || null;
+
+  if (props.error && !followedStatus) {
     /*
      * The error in the reader's language (issue #7330): a sentence the
      * widget set, looked up, and one nobody explained said as why and
@@ -1254,7 +1379,7 @@ const ValueWidgetView: FunctionComponent<ValueWidgetViewProps> = (
    * the very "0" this removes for the duration of every auto-refresh of a
    * query that is still empty.
    */
-  if (props.value === null) {
+  if (aggregatedValue === null && !words) {
     if (!isStateSaidInWords) {
       return getWordlessState({
         state: ValueWidgetState.NoData,
@@ -1306,10 +1431,6 @@ const ValueWidgetView: FunctionComponent<ValueWidgetViewProps> = (
     );
   }
 
-  const aggregatedValue: number = props.value;
-  const metricName: string = props.metricName;
-  const rawUnit: string = props.rawUnit;
-
   // Past the end of points that have since shrunk, no point is hovered.
   const hoveredPoint: SparklinePoint | null =
     hoveredIndex !== null ? sparklineData[hoveredIndex] ?? null : null;
@@ -1324,15 +1445,8 @@ const ValueWidgetView: FunctionComponent<ValueWidgetViewProps> = (
    * its output back apart — a lastIndexOf(" ") over "5 requests per Second"
    * put "requests per" in the big-number span. The compact variant also
    * renders the unit as a symbol ("°C", not "Celsius"), which is what makes
-   * long OpenTelemetry units affordable on a narrow tile. When the cursor is
-   * over the sparkline, format the hovered point's value instead so the big
-   * number tracks the chart.
-   */
-  const displayValue: number = hoveredPoint
-    ? hoveredPoint.value
-    : aggregatedValue;
-
-  /*
+   * long OpenTelemetry units affordable on a narrow tile.
+   *
    * In the reader's language (#7094): "73,40 %" in German, "۷۳٫۴۰٪" in
    * Persian, as the SLO tiles write theirs; a big number in the reader's
    * own scale (#7518): "1,2 Mio.", "۱٫۲ هزار", "120万", where English's K
@@ -1341,11 +1455,34 @@ const ValueWidgetView: FunctionComponent<ValueWidgetViewProps> = (
   const formatterOptions: ValueFormatterOptions =
     getValueFormatterOptionsForReader(translator, metricName);
 
-  const displayParts: FormattedValue = ValueFormatter.formatValueCompact(
-    displayValue,
-    rawUnit,
-    formatterOptions,
-  );
+  const getParts: (value: number) => FormattedValue = (
+    value: number,
+  ): FormattedValue => {
+    return ValueFormatter.formatValueCompact(value, rawUnit, formatterOptions);
+  };
+
+  /*
+   * The number as the widget writes it, for the halves the trend's tooltip
+   * lists and beside the words in its place: the same formatter, unit and
+   * scale as the big number.
+   */
+  const formatValue: (value: number) => string = (value: number): string => {
+    const parts: FormattedValue = getParts(value);
+
+    return props.hideUnit ? parts.value : parts.formatted;
+  };
+
+  /*
+   * When the cursor is over the sparkline, the hovered point's value takes
+   * the place of the aggregate, or of the words said in its place, so the
+   * big number tracks the chart.
+   */
+  const displayValue: number | null = hoveredPoint
+    ? hoveredPoint.value
+    : aggregatedValue;
+  const displayParts: FormattedValue | null =
+    displayValue === null ? null : getParts(displayValue);
+  const shownWords: ValueWidgetWords | null = hoveredPoint ? null : words;
 
   /*
    * Size against the AGGREGATED value, always — never the hovered one. The
@@ -1355,13 +1492,8 @@ const ValueWidgetView: FunctionComponent<ValueWidgetViewProps> = (
    * hover-invariant; a hovered point that happens to format longer is caught
    * by the value row's truncate.
    */
-  const sizingParts: FormattedValue = hoveredPoint
-    ? ValueFormatter.formatValueCompact(
-        aggregatedValue,
-        rawUnit,
-        formatterOptions,
-      )
-    : displayParts;
+  const sizingParts: FormattedValue | null =
+    aggregatedValue === null ? null : getParts(aggregatedValue);
 
   /*
    * As a line chart's tooltip names the bucket under the pointer: day first,
@@ -1371,17 +1503,6 @@ const ValueWidgetView: FunctionComponent<ValueWidgetViewProps> = (
   const hoveredTimestamp: string | null = hoveredPoint
     ? getDashboardBucketLabel(hoveredPoint.timestamp, bucketWidthMs)
     : null;
-
-  /*
-   * Threshold comparison uses the same scale as the displayed value.
-   * For fraction metrics arriving as [0, 1] we compare the percent (0-100)
-   * value so thresholds set in the natural percent scale work as expected.
-   */
-  const isFractionScale: boolean =
-    rawUnit.trim() === "1" && ValueFormatter.isFractionMetric(metricName);
-  const thresholdValue: number = isFractionScale
-    ? aggregatedValue * 100
-    : aggregatedValue;
 
   /*
    * Determine color based on thresholds. The tile's wash is a class, not an
@@ -1396,14 +1517,19 @@ const ValueWidgetView: FunctionComponent<ValueWidgetViewProps> = (
   const warningThreshold: number | undefined = props.warningThreshold;
   const criticalThreshold: number | undefined = props.criticalThreshold;
 
-  if (criticalThreshold !== undefined && thresholdValue >= criticalThreshold) {
+  if (
+    comparedValue !== null &&
+    criticalThreshold !== undefined &&
+    comparedValue >= criticalThreshold
+  ) {
     valueColorClass = "text-red-600";
     thresholdTintClass = "bg-red-50/50";
     sparklineColor = "#ef4444";
     sparklineFill = "rgba(239, 68, 68, 0.08)";
   } else if (
+    comparedValue !== null &&
     warningThreshold !== undefined &&
-    thresholdValue >= warningThreshold
+    comparedValue >= warningThreshold
   ) {
     valueColorClass = "text-amber-600";
     thresholdTintClass = "bg-amber-50/50";
@@ -1415,9 +1541,11 @@ const ValueWidgetView: FunctionComponent<ValueWidgetViewProps> = (
    * The trend the host worked out (getValueWidgetTrend): the second half of
    * the time range against the first. A flat one is drawn too - "about the
    * same" is an answer, where no arrow at all looked like a widget that had
-   * not computed one.
+   * not computed one. Words that stand alone have none: "DOWN → 0%" said
+   * how a number moved that the tile does not show.
    */
-  const trend: ValueWidgetTrend | null = props.trend || null;
+  const trend: ValueWidgetTrend | null =
+    words && !words.isValueShown ? null : props.trend || null;
 
   /*
    * One arithmetic pass decides the whole layout: how big the number can be on
@@ -1428,6 +1556,8 @@ const ValueWidgetView: FunctionComponent<ValueWidgetViewProps> = (
    * padding exists to avoid. `arePropsEqual` already busts on both px props,
    * so this re-runs on resize with no observer.
    */
+  const writtenValue: string =
+    aggregatedValue === null ? "" : formatValue(aggregatedValue);
   const layout: ValueWidgetLayout = getValueWidgetLayout({
     widthInPx: props.widthInPx,
     heightInPx: props.heightInPx,
@@ -1435,38 +1565,40 @@ const ValueWidgetView: FunctionComponent<ValueWidgetViewProps> = (
     hasTitle: Boolean(props.title?.trim()),
     hasTrend: trend !== null,
     hasSparklineData: sparklineData.length >= 2,
-    valueText: sizingParts.value || "0",
-    unitText: props.hideUnit ? "" : sizingParts.unit,
+    /*
+     * Words have a size of their own, and the number under the pointer the
+     * one it has without them. The rows are the same either way.
+     */
+    ...(shownWords
+      ? {
+          valueText: shownWords.text,
+          unitText: shownWords.isValueShown ? writtenValue : "",
+          isWords: true,
+        }
+      : {
+          valueText: sizingParts?.value || "0",
+          unitText: props.hideUnit ? "" : sizingParts?.unit || "",
+        }),
   });
 
-  const shownUnit: string =
-    layout.showUnit && displayParts.unit ? displayParts.unit : "";
+  // After the words, the number they stand for; after a number, its unit.
+  const shownUnit: string = !layout.showUnit
+    ? ""
+    : shownWords
+      ? writtenValue
+      : displayParts?.unit || "";
 
   /*
    * The number's line reads the way its unit's letters do: on an Arabic or
    * a Persian board a unit in Latin letters stays after its number -
    * "۱٫۹۶ MB/s", as the Gauge beside it writes it - where the space
    * between the two put the unit first: "MB/s ۱٫۹۶". A number alone, or
-   * with its percent sign, reads the board's way.
+   * with its percent sign, reads the board's way. Words read their own.
    */
   const valueLineDirection: ReadingDirection | undefined = getLineDirection(
-    shownUnit,
+    shownWords ? shownWords.text : shownUnit,
     getWidgetPageLanguage(translator.language),
   );
-
-  /*
-   * The number as the widget writes it, for the halves the trend's tooltip
-   * lists: the same formatter, unit and scale as the big number above it.
-   */
-  const formatValue: (value: number) => string = (value: number): string => {
-    const parts: FormattedValue = ValueFormatter.formatValueCompact(
-      value,
-      rawUnit,
-      formatterOptions,
-    );
-
-    return props.hideUnit ? parts.value : parts.formatted;
-  };
 
   /*
    * Trend indicator — colour depends on whether a rising value is good or bad
@@ -1481,8 +1613,14 @@ const ValueWidgetView: FunctionComponent<ValueWidgetViewProps> = (
         metricName: metricName,
       })}
       formatValue={formatValue}
+      isOnWash={pickedColor !== null}
     />
   ) : null;
+
+  // The tile's quiet words: a shade darker on a wash, to read as well there.
+  const quietTextClass: string = pickedColor
+    ? "text-gray-600"
+    : "text-gray-500";
 
   /*
    * The hovered timestamp takes the trend indicator's slot while the cursor is
@@ -1498,7 +1636,7 @@ const ValueWidgetView: FunctionComponent<ValueWidgetViewProps> = (
     <span
       data-testid={HOVERED_TIME_TEST_ID}
       dir="ltr"
-      className="text-gray-500 font-medium tabular-nums truncate"
+      className={`${quietTextClass} font-medium tabular-nums truncate`}
     >
       {hoveredTimestamp}
     </span>
@@ -1538,21 +1676,43 @@ const ValueWidgetView: FunctionComponent<ValueWidgetViewProps> = (
   const titleElement: ReactElement = (
     <IsolatedText
       text={props.title || ""}
-      className="font-medium text-gray-500 truncate uppercase tracking-wider"
+      className={`font-medium ${quietTextClass} truncate uppercase tracking-wider`}
       style={{ fontSize: `${layout.titleFontSizeInPx}px` }}
       title={props.title}
     />
   );
 
+  const tileStyle: CSSProperties = {
+    opacity: props.isLoading ? 0.5 : 1,
+    transition: "opacity 0.2s ease-in-out",
+  };
+  const valueLineStyle: CSSProperties = {
+    fontSize: `${layout.valueFontSizeInPx}px`,
+    lineHeight: VALUE_LINE_HEIGHT_RATIO,
+    // Digits read well this close together; bold capitals ran into another.
+    letterSpacing: shownWords ? "-0.01em" : "-0.03em",
+  };
+
   return (
     <div
       data-testid={VALUE_WIDGET_TEST_ID}
-      data-state={ValueWidgetState.Value}
-      className={`w-full h-full flex flex-col items-center justify-center rounded-md relative overflow-hidden ${thresholdTintClass}`}
-      style={{
-        opacity: props.isLoading ? 0.5 : 1,
-        transition: "opacity 0.2s ease-in-out",
-      }}
+      data-state={
+        aggregatedValue === null
+          ? ValueWidgetState.NoData
+          : ValueWidgetState.Value
+      }
+      className={`w-full h-full flex flex-col items-center justify-center rounded-md relative overflow-hidden ${
+        pickedColor ? "" : thresholdTintClass
+      } ${
+        aggregatedValue === null && props.onTimeRangeReset ? "select-none" : ""
+      }`}
+      // As the empty state: with no line to double-click, the tile takes it.
+      onDoubleClick={
+        aggregatedValue === null ? props.onTimeRangeReset : undefined
+      }
+      {...(pickedColor
+        ? getStatusWashProps(pickedColor, tileStyle)
+        : { style: tileStyle })}
     >
       {/* Header — on a short widget the title and the trend share one line so
           the height they would each claim goes to the number instead. */}
@@ -1595,22 +1755,31 @@ const ValueWidgetView: FunctionComponent<ValueWidgetViewProps> = (
         <div
           dir={valueLineDirection}
           data-testid={VALUE_WIDGET_NUMBER_TEST_ID}
-          className={`w-full text-center font-bold ${getNumberSpacingClassName(displayParts.value)} truncate ${valueColorClass}`}
-          style={{
-            fontSize: `${layout.valueFontSizeInPx}px`,
-            lineHeight: VALUE_LINE_HEIGHT_RATIO,
-            letterSpacing: "-0.03em",
-          }}
-          title={displayParts.formatted}
+          className={`w-full text-center font-bold ${
+            shownWords
+              ? ""
+              : getNumberSpacingClassName(displayParts?.value || "0")
+          } truncate ${pickedColor ? "" : valueColorClass}`}
+          title={
+            shownWords
+              ? [shownWords.text, writtenValue].filter(Boolean).join("\n")
+              : displayParts?.formatted
+          }
+          {...(pickedColor
+            ? getTextOnStatusWashProps(pickedColor, valueLineStyle)
+            : { style: valueLineStyle })}
         >
-          {displayParts.value || "0"}
+          {shownWords ? shownWords.text : displayParts?.value || "0"}
           {shownUnit && (
             <span
-              className="text-gray-500 font-normal"
+              className={`${quietTextClass} font-normal ${
+                shownWords ? "ms-1" : ""
+              }`}
               style={{ fontSize: `${layout.unitFontSizeInPx}px` }}
             >
               {/* "1.5 MB" and German's "73,40 %" leave a gap; "73.40%" none. */}
-              {ValueFormatter.isUnitSetApart(displayParts)
+              {shownWords ||
+              (displayParts && ValueFormatter.isUnitSetApart(displayParts))
                 ? ` ${shownUnit}`
                 : shownUnit}
             </span>
@@ -1641,11 +1810,15 @@ const ValueWidgetView: FunctionComponent<ValueWidgetViewProps> = (
           className="w-full shrink-0 overflow-hidden flex items-center justify-center"
           style={{ height: `${layout.sparklineRowHeightInPx}px` }}
         >
-          <div className="relative" dir="ltr">
+          <div
+            className="relative"
+            dir="ltr"
+            {...(pickedColor ? getTextOnStatusWashProps(pickedColor) : {})}
+          >
             {showSpanLabels && spanLabels ? (
               <span
                 data-testid={SPARKLINE_START_LABEL_TEST_ID}
-                className="pointer-events-none absolute right-full top-1/2 mr-1.5 -translate-y-1/2 whitespace-nowrap leading-none tabular-nums text-gray-500"
+                className={`pointer-events-none absolute right-full top-1/2 mr-1.5 -translate-y-1/2 whitespace-nowrap leading-none tabular-nums ${quietTextClass}`}
                 style={{ fontSize: `${SPAN_LABEL_FONT_SIZE_IN_PX}px` }}
               >
                 {spanLabels.start}
@@ -1657,8 +1830,9 @@ const ValueWidgetView: FunctionComponent<ValueWidgetViewProps> = (
               data={sparklineData}
               width={layout.sparklineWidthInPx}
               height={layout.sparklineHeightInPx}
-              color={sparklineColor}
-              fillColor={sparklineFill}
+              color={pickedColor ? "currentColor" : sparklineColor}
+              fillColor={pickedColor ? "currentColor" : sparklineFill}
+              fillOpacity={pickedColor ? 0.08 : undefined}
               onHoverIndex={handleHoverIndex}
               onTimeRangeSelect={props.onTimeRangeSelect}
               onTimeRangeReset={props.onTimeRangeReset}
@@ -1666,7 +1840,7 @@ const ValueWidgetView: FunctionComponent<ValueWidgetViewProps> = (
             {showSpanLabels && spanLabels ? (
               <span
                 data-testid={SPARKLINE_END_LABEL_TEST_ID}
-                className="pointer-events-none absolute left-full top-1/2 ml-1.5 -translate-y-1/2 whitespace-nowrap leading-none tabular-nums text-gray-500"
+                className={`pointer-events-none absolute left-full top-1/2 ml-1.5 -translate-y-1/2 whitespace-nowrap leading-none tabular-nums ${quietTextClass}`}
                 style={{ fontSize: `${SPAN_LABEL_FONT_SIZE_IN_PX}px` }}
               >
                 {spanLabels.end}

@@ -1,6 +1,7 @@
 import ChangeAlertState from "../../../Components/Alert/ChangeState";
 import ResolvedStateUtil from "Common/Utils/ResolvedState";
 import AcknowledgedStateUtil from "Common/Utils/AcknowledgedState";
+import { RecordLabels } from "Common/Utils/StateLabels";
 import { StateListType } from "Common/Utils/StateOrder";
 import { getAdvancedFormSection } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
 import LabelsElement from "Common/UI/Components/Label/Labels";
@@ -128,9 +129,9 @@ import {
 import AlertAffectedResources from "./AffectedResources";
 import Tabs from "Common/UI/Components/Tabs/Tabs";
 import { Tab, TabsVariant } from "Common/UI/Components/Tabs/Tab";
-import useHeroPostUpdate, {
-  HeroPostUpdateControls,
-} from "../../../Components/EventNotes/useHeroPostUpdate";
+import useFeedNoteComposer, {
+  FeedNoteComposerControls,
+} from "../../../Components/EventNotes/useFeedNoteComposer";
 import { getAlertPrivateNoteKind } from "../../../Components/EventNotes/NoteKinds/AlertNoteKinds";
 import DataAlertLineage from "../../../Components/DataObservability/DataAlertLineage";
 import MonitorSummarySnapshotCard from "../../../Components/Monitor/MonitorSummarySnapshotCard";
@@ -246,6 +247,8 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
     AlertStateTimeline[]
   >([]);
   const [alertStates, setAlertStates] = useState<AlertState[]>([]);
+  // Its labels: the header offers no state that is only for others (#13775).
+  const [alertLabels, setAlertLabels] = useState<RecordLabels>(undefined);
 
   // A failed FIRST load, which replaces the page.
   const [error, setError] = useState<string>("");
@@ -573,19 +576,6 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
     },
   });
 
-  /*
-   * Hero "Add Note" action (#11674): opens the shared private note composer
-   * from the top header in 1 click without scrolling down to the feed.
-   */
-  const heroPostUpdate: HeroPostUpdateControls = useHeroPostUpdate({
-    actionId: "alert-post-update-btn",
-    actionLabel: translationKey("Add Note"),
-    privateNoteKind: getAlertPrivateNoteKind({
-      alertId: modelId,
-    }),
-    onPosted: refreshFeed,
-  });
-
   // Programmatic overview tab jumps (e.g. from AI header notice or Remediation links).
   const [requestedOverviewTab, setRequestedOverviewTab] = useState<
     string | undefined
@@ -608,6 +598,22 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
       pendingTabActionRef.current = { tabName, run };
       setRequestedOverviewTab(tabName);
     }, []);
+
+  /*
+   * Where a note about the alert is written, at the top of its feed, and the
+   * header's "Add Note" that opens it there (#11674, #21625).
+   */
+  const noteComposer: FeedNoteComposerControls = useFeedNoteComposer({
+    actionId: "alert-post-update-btn",
+    actionLabel: translationKey("Add Note"),
+    privateNoteKind: getAlertPrivateNoteKind({
+      alertId: modelId,
+    }),
+    showFeed: (run: () => void): void => {
+      switchOverviewTabAndRun("Overview & Timeline", run);
+    },
+    onPosted: refreshFeed,
+  });
 
   const handleViewAIInvestigation: () => void = useCallback((): void => {
     switchOverviewTabAndRun("Telemetry & AI", () => {
@@ -735,6 +741,9 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
               name: true,
               color: true,
             },
+            labels: {
+              _id: true,
+            },
             // Whether the Affected Resources card may edit the monitor.
             isCreatedAutomatically: true,
             monitorId: true,
@@ -828,6 +837,7 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
       );
 
       setTelemetryQuery(telemetryQuery);
+      setAlertLabels(alert?.labels);
       if (alertStates) {
         setAlertStates(alertStates);
       }
@@ -1157,7 +1167,7 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
           facts={headerFacts}
           secondaryActions={[
             ...passOn.actions,
-            ...heroPostUpdate.actions,
+            ...noteComposer.actions,
             ...(joinVideoCallAction ? [joinVideoCallAction] : []),
             ...getOpenInChatActions(channelLinks),
           ]}
@@ -1166,14 +1176,13 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
           aiInvestigationVerdict={currentAIInvestigationVerdict}
           refreshToken={headerRefreshToken}
           onPostUpdate={
-            heroPostUpdate.canPostUpdate
-              ? heroPostUpdate.openComposer
-              : undefined
+            noteComposer.canPostUpdate ? noteComposer.openComposer : undefined
           }
           onViewAIInvestigation={handleViewAIInvestigation}
           // What this page read, so the header reads neither again (#12443).
           states={alertStates}
           stateTimeline={alertStateTimeline}
+          labels={alertLabels}
           onActionComplete={(): Promise<void> => {
             const refreshed: Promise<void> = refreshData();
             setDetailsRefresher((current: boolean): boolean => {
@@ -1188,7 +1197,6 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
           }}
         />
         {passOn.dialog}
-        {heroPostUpdate.dialog}
       </div>
 
       <EventStatBar
@@ -1315,6 +1323,7 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
                   <AlertFeedElement
                     alertId={modelId}
                     refreshToken={feedRefreshToken}
+                    noteComposer={noteComposer.composer}
                     // Execute On-Call Policy follows where the alert stands.
                     standing={standing}
                   />

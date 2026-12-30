@@ -24,6 +24,7 @@ import Card from "../components/Card";
 import IconBadge from "../components/IconBadge";
 import { alertError } from "../utils/errorAlert";
 import { describeEndNow, type EndNowQuestion } from "../oncall/overrideEndNow";
+import { getOverrideScope, getOverrideScopeIds } from "../oncall/overrideScope";
 import { useSelectedProjectId } from "../hooks/useProject";
 import {
   useOverrideTeamLimits,
@@ -86,31 +87,32 @@ export default function OnCallOverridesScreen(): React.JSX.Element {
    * the server refuses any change to an override that names anybody outside
    * those teams, so its card says why in place of Edit, End now and Cancel
    * (oncall/overrideTeamAccess). An edit and a delete, of a global override
-   * and of a policy's, may each be reached by different grants. Until the
-   * teams' members are known nothing is locked: the server decides.
+   * and of one on a policy or a schedule, may each be reached by different
+   * grants. Until the teams' members are known nothing is locked: the server
+   * decides.
    */
   const projectId: string | null = useSelectedProjectId();
   const teamLimitOf: OverrideTeamLimitOf = useOverrideTeamLimits(projectId);
   const teamLimits: Record<
     "update" | "delete",
-    { global: OverrideTeamLimit | null; policy: OverrideTeamLimit | null }
+    { global: OverrideTeamLimit | null; scoped: OverrideTeamLimit | null }
   > = {
     update: {
       global: teamLimitOf("update", true),
-      policy: teamLimitOf("update", false),
+      scoped: teamLimitOf("update", false),
     },
     delete: {
       global: teamLimitOf("delete", true),
-      policy: teamLimitOf("delete", false),
+      scoped: teamLimitOf("delete", false),
     },
   };
   const limitedTeamIds: Array<string> = Array.from(
     new Set<string>(
       [
         teamLimits.update.global,
-        teamLimits.update.policy,
+        teamLimits.update.scoped,
         teamLimits.delete.global,
-        teamLimits.delete.policy,
+        teamLimits.delete.scoped,
       ].flatMap((limit: OverrideTeamLimit | null): Array<string> => {
         return limit ? limit.teamIds : [];
       }),
@@ -118,9 +120,9 @@ export default function OnCallOverridesScreen(): React.JSX.Element {
   ).sort();
   const isTeamLimited: boolean = [
     teamLimits.update.global,
-    teamLimits.update.policy,
+    teamLimits.update.scoped,
     teamLimits.delete.global,
-    teamLimits.delete.policy,
+    teamLimits.delete.scoped,
   ].some((limit: OverrideTeamLimit | null): boolean => {
     return Boolean(limit);
   });
@@ -147,9 +149,9 @@ export default function OnCallOverridesScreen(): React.JSX.Element {
     }
 
     const limit: OverrideTeamLimit | null =
-      override.onCallDutyPolicyId || override.onCallDutyPolicy?._id
-        ? teamLimits[action].policy
-        : teamLimits[action].global;
+      getOverrideScope(getOverrideScopeIds(override)) === "global"
+        ? teamLimits[action].global
+        : teamLimits[action].scoped;
 
     return getOverrideTeamLock({
       action: action,

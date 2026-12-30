@@ -62,6 +62,26 @@ export const VALUE_UNIT_FONT_SCALE: number = 0.36;
 const VALUE_CHAR_WIDTH_RATIO: number = 0.62;
 const UNIT_CHAR_WIDTH_RATIO: number = 0.58;
 
+/**
+ * The same for words in the number's place (issue #16498): a value mapping's
+ * "DOWN", the status of a monitor the widget follows. Letters are far from
+ * one width: a bold capital takes three quarters of the font size, an M or a
+ * W all of it, an i or a space less than half, and a Chinese, Japanese or
+ * Korean character, or an emoji, a full square. Each is a little more than
+ * Inter's bold takes, so words, too, come out slightly small rather than cut
+ * short.
+ */
+const NARROW_CHARACTER_WIDTH_RATIO: number = 0.4;
+const LETTER_WIDTH_RATIO: number = 0.64;
+const CAPITAL_LETTER_WIDTH_RATIO: number = 0.78;
+const WIDE_CHARACTER_WIDTH_RATIO: number = 1.05;
+
+const NARROW_CHARACTERS: string = " \u00A0iIjlftr.,:;!|'’\"()[]-";
+const WIDE_CHARACTERS: string = "mwMW@%—…";
+const CAPITAL_LETTER: RegExp = /^\p{Lu}$/u;
+const FULL_WIDTH_CHARACTER: RegExp =
+  /^[\u1100-\u11FF\u2E80-\uA4CF\uAC00-\uD7AF\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\u{1F000}-\u{3FFFF}]$/u;
+
 /** Title row: font clamped to this range, at line-height 1.5 plus `mb-0.5`. */
 const TITLE_FONT_HEIGHT_FRACTION: number = 0.11;
 const MIN_TITLE_FONT_SIZE_IN_PX: number = 11;
@@ -86,6 +106,16 @@ const MAX_SPARKLINE_WIDTH_IN_PX: number = 120;
 
 export const MIN_VALUE_FONT_SIZE_IN_PX: number = 14;
 export const MAX_VALUE_FONT_SIZE_IN_PX: number = 96;
+
+/**
+ * Words may be drawn a little smaller than a number: a tile one column wide
+ * says "DOWN" at 10px, where 14 cut it short. The number that stays beside
+ * them, in the unit's place, never gets smaller than 11px, as a unit may:
+ * the words get smaller first, and under MIN_VALUE_FONT_SIZE_IN_PX they
+ * stand alone.
+ */
+export const MIN_WORDS_FONT_SIZE_IN_PX: number = 10;
+export const MIN_VALUE_BESIDE_WORDS_FONT_SIZE_IN_PX: number = 11;
 
 /**
  * Value-row heights we refuse to drop below in order to show an optional row.
@@ -196,6 +226,44 @@ export const getValueContentBox: GetValueContentBoxFunction = (data: {
   };
 };
 
+/** The unit after the value, in multiples of the unit's own font size. */
+type GetUnitWidthInUnitFontUnitsFunction = (unitText: string) => number;
+
+const getUnitWidthInUnitFontUnits: GetUnitWidthInUnitFontUnitsFunction = (
+  unitText: string,
+): number => {
+  // The unit is preceded by a space, drawn at the unit size.
+  return unitText.length > 0
+    ? (unitText.length + 1) * UNIT_CHAR_WIDTH_RATIO
+    : 0;
+};
+
+/** How wide words read in bold, in multiples of their font size. */
+type GetWordsWidthInFontUnitsFunction = (words: string) => number;
+
+export const getWordsWidthInFontUnits: GetWordsWidthInFontUnitsFunction = (
+  words: string,
+): number => {
+  let width: number = 0;
+
+  for (const character of words) {
+    if (NARROW_CHARACTERS.includes(character)) {
+      width += NARROW_CHARACTER_WIDTH_RATIO;
+    } else if (
+      WIDE_CHARACTERS.includes(character) ||
+      FULL_WIDTH_CHARACTER.test(character)
+    ) {
+      width += WIDE_CHARACTER_WIDTH_RATIO;
+    } else if (CAPITAL_LETTER.test(character)) {
+      width += CAPITAL_LETTER_WIDTH_RATIO;
+    } else {
+      width += LETTER_WIDTH_RATIO;
+    }
+  }
+
+  return width;
+};
+
 /**
  * How wide the value line reads, in multiples of the value font size — the
  * digits at full size plus the unit symbol at its reduced size. Used to size
@@ -208,17 +276,21 @@ export const getValueContentBox: GetValueContentBoxFunction = (data: {
 export type GetValueWidthInFontUnitsFunction = (data: {
   valueText: string;
   unitText: string;
+  // The value is words: each character takes its own width.
+  isWords?: boolean | undefined;
 }) => number;
 
 export const getValueWidthInFontUnits: GetValueWidthInFontUnitsFunction =
-  (data: { valueText: string; unitText: string }): number => {
-    // The unit is preceded by a space, drawn at the unit size.
-    const unitChars: number =
-      data.unitText.length > 0 ? data.unitText.length + 1 : 0;
-
+  (data: {
+    valueText: string;
+    unitText: string;
+    isWords?: boolean | undefined;
+  }): number => {
     return (
-      data.valueText.length * VALUE_CHAR_WIDTH_RATIO +
-      unitChars * UNIT_CHAR_WIDTH_RATIO * VALUE_UNIT_FONT_SCALE
+      (data.isWords
+        ? getWordsWidthInFontUnits(data.valueText)
+        : data.valueText.length * VALUE_CHAR_WIDTH_RATIO) +
+      getUnitWidthInUnitFontUnits(data.unitText) * VALUE_UNIT_FONT_SCALE
     );
   };
 
@@ -226,23 +298,39 @@ type GetWidthLimitedFontSizeFunction = (data: {
   widthBudgetInPx: number;
   valueText: string;
   unitText: string;
+  isWords: boolean;
 }) => number;
 
 const getWidthLimitedFontSizeInPx: GetWidthLimitedFontSizeFunction = (data: {
   widthBudgetInPx: number;
   valueText: string;
   unitText: string;
+  isWords: boolean;
 }): number => {
-  const widthInFontUnits: number = getValueWidthInFontUnits({
-    valueText: data.valueText,
-    unitText: data.unitText,
-  });
+  const widthInFontUnits: number = getValueWidthInFontUnits(data);
 
   if (widthInFontUnits <= 0) {
     return MAX_VALUE_FONT_SIZE_IN_PX;
   }
 
-  return data.widthBudgetInPx / widthInFontUnits;
+  const fontSizeInPx: number = data.widthBudgetInPx / widthInFontUnits;
+
+  if (
+    !data.isWords ||
+    data.unitText.length === 0 ||
+    fontSizeInPx * VALUE_UNIT_FONT_SCALE >=
+      MIN_VALUE_BESIDE_WORDS_FONT_SIZE_IN_PX
+  ) {
+    return fontSizeInPx;
+  }
+
+  // The number beside the words stops shrinking: they have what it leaves.
+  return (
+    (data.widthBudgetInPx -
+      getUnitWidthInUnitFontUnits(data.unitText) *
+        MIN_VALUE_BESIDE_WORDS_FONT_SIZE_IN_PX) /
+    getWordsWidthInFontUnits(data.valueText)
+  );
 };
 
 /**
@@ -259,6 +347,12 @@ export type GetValueWidgetLayoutFunction = (data: {
   hasSparklineData: boolean;
   valueText: string;
   unitText: string;
+  /**
+   * `valueText` is words that stand in the number's place, and `unitText` the
+   * number itself, where it stays beside them. The rows are the same as the
+   * number's own: none depends on what the value line says.
+   */
+  isWords?: boolean | undefined;
 }) => ValueWidgetLayout;
 
 export const getValueWidgetLayout: GetValueWidgetLayoutFunction = (data: {
@@ -270,7 +364,9 @@ export const getValueWidgetLayout: GetValueWidgetLayoutFunction = (data: {
   hasSparklineData: boolean;
   valueText: string;
   unitText: string;
+  isWords?: boolean | undefined;
 }): ValueWidgetLayout => {
+  const isWords: boolean = data.isWords === true;
   const contentBox: ValueContentBox = getValueContentBox(data);
   const contentHeightInPx: number = contentBox.heightInPx;
   const contentWidthInPx: number = contentBox.widthInPx;
@@ -438,6 +534,7 @@ export const getValueWidgetLayout: GetValueWidgetLayoutFunction = (data: {
     widthBudgetInPx: widthBudgetInPx,
     valueText: data.valueText,
     unitText: data.unitText,
+    isWords: isWords,
   });
 
   const showUnit: boolean =
@@ -449,11 +546,12 @@ export const getValueWidgetLayout: GetValueWidgetLayoutFunction = (data: {
         widthBudgetInPx: widthBudgetInPx,
         valueText: data.valueText,
         unitText: "",
+        isWords: isWords,
       });
 
   const valueFontSizeInPx: number = clamp(
     Math.min(heightLimitedFontInPx, widthLimitedFontInPx),
-    MIN_VALUE_FONT_SIZE_IN_PX,
+    isWords ? MIN_WORDS_FONT_SIZE_IN_PX : MIN_VALUE_FONT_SIZE_IN_PX,
     MAX_VALUE_FONT_SIZE_IN_PX,
   );
 
@@ -468,7 +566,12 @@ export const getValueWidgetLayout: GetValueWidgetLayoutFunction = (data: {
     titleFontSizeInPx: titleFontSizeInPx,
     statusFontSizeInPx: statusFontSizeInPx,
     valueFontSizeInPx: valueFontSizeInPx,
-    unitFontSizeInPx: valueFontSizeInPx * VALUE_UNIT_FONT_SCALE,
+    unitFontSizeInPx: isWords
+      ? Math.max(
+          valueFontSizeInPx * VALUE_UNIT_FONT_SCALE,
+          MIN_VALUE_BESIDE_WORDS_FONT_SIZE_IN_PX,
+        )
+      : valueFontSizeInPx * VALUE_UNIT_FONT_SCALE,
     headerRowHeightInPx: headerRowHeightInPx,
     titleRowHeightInPx: titleRowHeightInPx,
     statusRowHeightInPx: statusRowHeightInPx,

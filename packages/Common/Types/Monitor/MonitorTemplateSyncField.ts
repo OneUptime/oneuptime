@@ -9,6 +9,51 @@ export interface MonitorTemplateSyncField {
   description?: string;
 }
 
+/*
+ * The fields that say what a monitor watches, not how it is checked: an
+ * address, a host, a database. A template of a thousand Ping monitors names
+ * one address, so a sync asked for in the Dashboard leaves each monitor its
+ * own, and a monitor linked to a template brings its own (#16490). The server
+ * keeps the same list, and its test reads this one: TARGET_FIELDS in
+ * rust/crates/ou-model-hooks/src/monitor_of_template.rs.
+ */
+export const TARGET_FIELDS: ReadonlyArray<string> = [
+  "monitorDestination",
+  "monitorDestinationPort",
+  "dnsMonitor.queryName",
+  "domainMonitor.domainName",
+  "dnssecMonitor.domainName",
+  "sqlMonitor.connection",
+  "databaseMonitor.connection",
+  "externalStatusPageMonitor.statusPageUrl",
+  "externalStatusPageMonitor.provider",
+  "externalStatusPageMonitor.components",
+  "probeStatusMonitor.probeIds",
+  "kubernetesMonitor.clusterIdentifier",
+  "kubernetesMonitor.resources",
+  "dockerMonitor.hostIdentifier",
+  "dockerMonitor.containerFilters",
+  "hostMonitor.hostIdentifier",
+  "podmanMonitor.hostIdentifier",
+  "podmanMonitor.containerFilters",
+  "proxmoxMonitor.clusterIdentifier",
+  "proxmoxMonitor.resourceFilters",
+  "openstackMonitor.cloudIdentifier",
+  "openstackMonitor.resourceFilters",
+  "vmwareMonitor.vcenterIdentifier",
+  "vmwareMonitor.resourceFilters",
+  "xcpNgMonitor.poolIdentifier",
+  "xcpNgMonitor.resourceFilters",
+  "dockerSwarmMonitor.clusterIdentifier",
+  "dockerSwarmMonitor.resourceFilters",
+  "cephMonitor.clusterIdentifier",
+  "cephMonitor.resourceFilters",
+  "storageArrayMonitor.arrayIdentifier",
+  "storageArrayMonitor.resourceFilters",
+  "iotMonitor.fleetIdentifier",
+  "iotMonitor.resourceFilters",
+];
+
 /**
  * The shared catalogue for the template editor and sync service. Only these
  * named fields can be preserved; criteria and step identities always sync.
@@ -328,6 +373,17 @@ export default class MonitorTemplateSyncFieldUtil {
     }
 
     return fields;
+  }
+
+  // The fields of a type that say what its monitors watch; none for a script or a query.
+  public static getTargetFields(
+    monitorType: MonitorType,
+  ): Array<MonitorTemplateSyncField> {
+    return this.getFields(monitorType).filter(
+      (field: MonitorTemplateSyncField): boolean => {
+        return TARGET_FIELDS.includes(field.path);
+      },
+    );
   }
 
   public static parse(

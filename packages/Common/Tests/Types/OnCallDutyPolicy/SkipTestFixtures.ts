@@ -121,6 +121,7 @@ export function away(data: {
   until: string;
   cover?: string | undefined;
   policy?: string | undefined;
+  schedule?: string | undefined;
   tz?: string | undefined;
 }): UserOverrideRecord {
   const record: UserOverrideRecord = {
@@ -128,6 +129,7 @@ export function away(data: {
     startsAt: at(data.from, data.tz || UTC),
     endsAt: at(data.until, data.tz || UTC),
     onCallDutyPolicyId: data.policy || null,
+    onCallDutyPolicyScheduleId: data.schedule || null,
   };
 
   if (data.cover) {

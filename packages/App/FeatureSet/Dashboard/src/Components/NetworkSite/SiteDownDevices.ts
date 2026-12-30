@@ -68,8 +68,9 @@ export const SITE_DEVICE_NAME_SELECT: {
 /*
  * A site's health says what everything beneath it rolls up to, so an
  * Offline or Degraded site opens what is not operational under it: its own
- * devices that are down, then each child site that is not operational -
- * whose own hero says, in turn, what is wrong under it.
+ * devices that are down, its monitors that are not operational
+ * (SiteDownMonitors), then each child site that is not operational - whose
+ * own hero says, in turn, what is wrong under it.
  */
 export const SITE_HEALTH_HINT: string = translationKey("Show why");
 
@@ -78,12 +79,19 @@ export const SITE_HEALTH_TITLE: string = translationKey(
 );
 
 export const SITE_HEALTH_DESCRIPTION: string = translationKey(
-  "What is not operational under this site now: its devices that are down, then its child sites.",
+  "What is not operational under this site now: its devices, its monitors, then its child sites.",
 );
 
 export const SITE_HEALTH_EMPTY: string = translationKey(
   "Nothing under this site is down now. Its health is from its last rollup.",
 );
+
+// The kinds the health dialog lists, as it orders them within one urgency.
+export const SITE_HEALTH_KINDS: Array<string> = [
+  "Network Device",
+  "Monitor",
+  "Child Site",
+];
 
 export const CHILD_SITE_SENTENCE: string = translationKey(
   "Something under this child site is not operational. Open it to see what.",

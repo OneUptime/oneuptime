@@ -43,6 +43,8 @@ import React, {
  *     over. Whoever joins the layer later is off on them too.
  *   - An on-call rule that pages during working hours can leave them out:
  *     what it matches on a holiday is paged about on the next working day.
+ *   - An SLO's or a status page's service hours can leave them out: nothing
+ *     that happens on a holiday counts in their uptime (#1599).
  *
  * Adding one asks for its name; its link, under More fields, makes it follow
  * a public holiday calendar (read at once, then every day). Its page lists
@@ -84,7 +86,7 @@ const HolidayCalendars: FunctionComponent<
         cardProps={{
           title: "Holiday Calendars",
           description:
-            "The days your team does not work. Pick one in a schedule layer, and nobody in the layer is on call on its holidays. Pick one in an on-call rule's working hours, and it does not page on them.",
+            "The days your team does not work. Pick a calendar in a schedule layer, in an on-call rule's working hours or in service hours, and its holidays are left out.",
         }}
         noItemsMessage="No holiday calendars yet. Create one, add its holidays or a public holiday calendar's link, and pick it in your schedule layers."
         sortBy="name"

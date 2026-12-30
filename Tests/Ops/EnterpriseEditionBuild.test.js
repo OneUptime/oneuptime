@@ -678,6 +678,47 @@ describe("rust/Dockerfile.app: the production build", () => {
  * except the App's enterprise-build and enterprise stages. See
  * Utils/DockerfileContext.js for every way in it checks.
  */
+describe("what the Rust servers are optimized for", () => {
+  const EDITIONS = HAS_EE ? ["rust", "ee/Rust"] : ["rust"];
+
+  // The lines of a workspace's release profile, without its comments.
+  function releaseProfile(workspace) {
+    let isRelease = false;
+    return read(`${workspace}/Cargo.toml`)
+      .split("\n")
+      .filter((line) => {
+        if (line.startsWith("[")) {
+          isRelease = line.startsWith("[profile.release");
+        }
+        return isRelease && line !== "" && !line.startsWith("#");
+      });
+  }
+
+  test("is the same for both: with a profile of its own, the Enterprise one would be slower and share nothing of the build", () => {
+    const [community, ...others] = EDITIONS.map(releaseProfile);
+
+    expect(community).toContain('opt-level = "s"');
+    for (const other of others) {
+      expect(other).toEqual(community);
+    }
+  });
+
+  // Cargo only warns of a crate that is gone, and goes on without its line.
+  test.each(EDITIONS)("%s/Cargo.toml names crates that it has", (workspace) => {
+    const lock = read(`${workspace}/Cargo.lock`);
+    const names = releaseProfile(workspace).flatMap((line) => {
+      return /^\[profile\.release\.package\.(.+)\]$/.exec(line)?.[1] || [];
+    });
+
+    expect(names).toContain("serde_json");
+    expect(
+      names.filter((name) => {
+        return !lock.includes(`\nname = "${name}"\n`);
+      }),
+    ).toEqual([]);
+  });
+});
+
 describe("no image but the App's enterprise target can pick up ee/", () => {
   const leaksOf = (dockerfile, allowed) => {
     return findEnterpriseLeaks(parseStages(dockerfile), allowed || []);

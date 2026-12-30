@@ -7,7 +7,8 @@
  * and Delete. And for the runs that go through the shared bulk runner and
  * its progress dialog (fu-bulk-actions): the Admin Dashboard's Users list's
  * Require Two Factor Auth and Add to Project, and a status page's Add in
- * Bulk.
+ * Bulk. And a workflow that is failing (#14848), in the Workflows list and on
+ * its own page.
  *
  * Only the ModelAPI/API data boundary and the synthetic user's permission
  * snapshot are replaced. The pages, their ModelTable (the bulk bar, the
@@ -16,6 +17,7 @@
  *
  * Steered by the query string:
  *   - page=workflows    the Workflows list (the default)
+ *   - page=workflow     one workflow's own page (under /workflows/<id>)
  *   - page=monitors     the Monitors list, whose Enable and Disable write
  *                       Disable Monitoring the other way round
  *   - page=subscribers  a status page's Email Subscribers
@@ -39,6 +41,9 @@
  *   - lang=de|ja|fa     the Dashboard's (or the Admin Dashboard's) German,
  *                       Japanese or Persian words (Persian right to left)
  *   - theme=dark        dark mode (read by server.js's page)
+ *   - failing=1         runs of some of the workflows fail: one that is on,
+ *                       one with a long name, and one that was turned off
+ *                       since
  *   - hold=1            every create and two-factor post waits until the
  *                       spec lets it through (window.__fixture.releaseAll),
  *                       so a run can be seen, and stopped, while it goes on
@@ -62,6 +67,7 @@ import i18next from "i18next";
 import { followLanguageForDates } from "Common/UI/Utils/DateDisplayLanguage";
 import { initReactI18next } from "react-i18next";
 import WorkflowsPage from "../../../App/FeatureSet/Dashboard/src/Pages/Workflow/Workflows";
+import WorkflowPage from "../../../App/FeatureSet/Dashboard/src/Pages/Workflow/View/Index";
 import MonitorsPage from "../../../App/FeatureSet/Dashboard/src/Pages/Monitor/Monitors";
 import StatusPageSubscribersPage from "../../../App/FeatureSet/Dashboard/src/Pages/StatusPages/View/Subscribers";
 // The Admin Dashboard's shell, which renders the Enterprise screen where it is.
@@ -187,6 +193,21 @@ const workflows = [
     false,
   ),
 ];
+
+if (params.get("failing") === "1") {
+  const failingSince = new Date("2026-12-29T03:00:12.000Z");
+  workflows.push(
+    workflow(
+      "20000000-0000-4000-8000-000000000005",
+      "Copy every resolved incident with its postmortem and action items to the quality team's SharePoint",
+      "Every night at 3 AM",
+      true,
+    ),
+  );
+  for (const failing of [workflows[0], workflows[2], workflows[4]]) {
+    failing.failingSince = failingSince;
+  }
+}
 
 function monitorStatus(id, name, color) {
   const status = new MonitorStatus();
@@ -999,6 +1020,10 @@ document.documentElement.dir = language === "fa" ? "rtl" : "ltr";
 
 const PAGES = {
   workflows: { component: WorkflowsPage, trail: ["Workflows"] },
+  workflow: {
+    component: WorkflowPage,
+    trail: ["Workflows", "Page the on-call team"],
+  },
   monitors: { component: MonitorsPage, trail: ["Monitors"] },
   // The Subscribers page, on its first tab, Email (#9125).
   subscribers: {

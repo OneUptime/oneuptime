@@ -1,5 +1,5 @@
-//! The site that a metric is of (#22005): a chart can be filtered by it, or grouped into a line for
-//! each site, without a list of which device stands where.
+//! The site that a metric is of (#22005), a network device's or a monitor's (#22009): a chart can be
+//! filtered by it, or grouped into a line for each site, without a list of what stands where.
 
 use sqlx::postgres::PgRow;
 use sqlx::Row;
@@ -30,8 +30,13 @@ impl MetricSite {
         Ok(id.zip(name).map(|(id, name)| Self { id, name, code }))
     }
 
-    /// Names the site in the attributes of a metric. What it does not have is left out.
+    /// Names the site in the attributes of a metric, unless the metric names one itself, as those
+    /// that a script writes may. What the site does not have is left out.
     pub fn name_in(&self, attributes: &mut BTreeMap<String, String>) {
+        let names_one = |key: &&str| attributes.contains_key(*key);
+        if [SITE_ID, SITE_NAME, SITE_CODE].iter().any(names_one) {
+            return;
+        }
         attributes.insert(SITE_ID.to_string(), self.id.to_string());
         let code = self.code.as_deref().unwrap_or_default();
         for (key, value) in [(SITE_NAME, self.name.as_str()), (SITE_CODE, code)] {

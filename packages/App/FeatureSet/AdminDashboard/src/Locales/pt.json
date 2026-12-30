@@ -3103,7 +3103,7 @@
   "Deleting an alert episode also deletes its notes and state timeline. Its alerts stay.": "Excluir um episódio de alertas também exclui suas notas e sua linha do tempo de estado. Seus alertas permanecem.",
   "Deleting a monitor group takes it off status pages. Its monitors stay.": "Excluir um grupo de monitores o remove das páginas de status. Seus monitores permanecem.",
   "Deleting an on-call policy also deletes its escalation rules and user overrides, so nobody is paged through it any more.": "Excluir uma política de plantão também exclui suas regras de escalonamento e substituições de usuário, então ninguém mais é acionado por ela.",
-  "Deleting an on-call schedule also deletes its layers and takes it out of every escalation rule that pages it.": "Excluir uma escala de plantão também exclui suas camadas e a remove de todas as regras de escalonamento que a acionam.",
+  "Deleting an on-call schedule also deletes its layers and overrides, and takes it out of every escalation rule that pages it.": "Excluir uma escala de plantão também exclui suas camadas e substituições e a remove de todas as regras de escalonamento que a acionam.",
   "Deleting an incoming call policy also releases its phone numbers, so they can no longer be called, and deletes its escalation rules and call logs.": "Excluir uma política de chamadas recebidas também libera seus números de telefone, que não poderão mais ser chamados, e exclui suas regras de escalonamento e seus registros de chamadas.",
   "Deleting a workflow also deletes its variables and run logs.": "Excluir um fluxo de trabalho também exclui suas variáveis e seus logs de execução.",
   "Deleting a dashboard also deletes its custom domains.": "Excluir um painel também exclui seus domínios personalizados.",

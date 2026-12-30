@@ -146,7 +146,7 @@ export const VMWARE_METRIC_DESCRIPTIONS: Record<VMwareMetric, string> = {
 
   // ---- Overview: the hero's health and connection pills -------------------
   overviewVCenterHealth: translationKey(
-    "Unhealthy while something needs someone now (an ESXi host vCenter cannot reach, a critical alarm, a datastore more than 90% full, a VM the host swaps out now), Degraded while something needs a look. Needs attention lists each, the most urgent first; unknown while the vCenter is disconnected.",
+    "Unhealthy while something needs someone now (an ESXi host vCenter cannot reach, a critical problem it reports, a datastore more than 90% full, a VM the host swaps out now), Degraded while something needs a look. Needs attention lists each, the most urgent first; unknown while disconnected.",
   ),
   overviewAgentStatus: translationKey(
     "Whether data is arriving for this vCenter - from the probe that collects it, or from the OneUptime VMware agent; it switches to Disconnected about 15 to 20 minutes after data stops arriving. While it is disconnected the numbers on this page stop updating and may be out of date.",
@@ -279,7 +279,7 @@ export const VMWARE_METRIC_DESCRIPTIONS: Record<VMwareMetric, string> = {
 
   // ---- Hosts list -------------------------------------------------------
   hostListStatus: translationKey(
-    "Connected while vCenter reports the host's CPU and memory use, amber when something on it needs a look. Not responding when vCenter has lost contact with it; Powered off or In standby when someone or vSphere DPM turned it off; No usage reported when vCenter does not say which.",
+    "Connected while vCenter reports the host's CPU and memory use, amber or red, with why under it, when something needs a look. Not responding when vCenter has lost contact with it; Powered off or In standby when someone or vSphere DPM turned it off; No usage reported when vCenter does not say which.",
   ),
   hostListCpu: translationKey(
     "Share of each host's CPU capacity in use, from its latest report. N/A when the host has sent no data in the last 15 minutes.",
@@ -293,7 +293,7 @@ export const VMWARE_METRIC_DESCRIPTIONS: Record<VMwareMetric, string> = {
 
   // ---- Virtual machines list --------------------------------------------
   vmListStatus: translationKey(
-    "Running, Powered off or Template, inferred from whether the VM sent CPU data in the latest collection. Running turns amber or red, with why under it, while the host swaps, balloons or makes the VM wait for a CPU.",
+    "Running, Powered off or Template, inferred from whether the VM sent CPU data in the latest collection. Running turns amber or red, with why under it, while the host swaps, balloons or makes the VM wait for a CPU, or vCenter reports a critical problem on it.",
   ),
   vmListCpuReady: translationKey(
     "Share of time the VM was ready to run but waited for a physical CPU, from its last report, however old; above about 10% busy hosts are slowing it down. A VM that is now off keeps its last reading.",
@@ -312,7 +312,7 @@ export const VMWARE_METRIC_DESCRIPTIONS: Record<VMwareMetric, string> = {
 
   // ---- Clusters list ----------------------------------------------------
   clusterListStatus: translationKey(
-    "Unhealthy when a host of the cluster is not responding; Degraded when hosts are not effective (often maintenance mode) or the cluster could not take the VMs of its largest host; Healthy otherwise.",
+    "Unhealthy when a host of the cluster is not responding or vCenter reports a critical problem on the cluster; Degraded when hosts are not effective (often maintenance mode), the cluster could not take the VMs of its largest host or vCenter reports a warning on it; Healthy otherwise.",
   ),
   clusterListHosts: translationKey(
     "Hosts in the cluster that can run VMs, out of all its hosts, from its latest report. A host in maintenance mode or not responding counts toward the total but is not effective.",

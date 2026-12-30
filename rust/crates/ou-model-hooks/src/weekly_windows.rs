@@ -1,6 +1,6 @@
-//! The hours a write sends and a record holds: a schedule layer's restriction times and an
-//! on-call rule's working hours, both Node's `RestrictionTimes` (`RestrictionTimes.ts`,
-//! `WeeklyWindowDays.ts`).
+//! The hours a write sends and a record holds: a schedule layer's restriction times, an on-call
+//! rule's working hours and the service hours of an SLO or a status page, all Node's
+//! `RestrictionTimes` (`RestrictionTimes.ts`, `WeeklyWindowDays.ts`).
 //!
 //! A window of the week is `{startDay, startTime, endDay, endTime}`, and each end's time is a
 //! moment. What is on call, or pages, is read from the moments alone: the day of the week and
@@ -693,14 +693,14 @@ fn on_clock(at: DateTime<Utc>, tz: Tz) -> (Weekday, u32) {
 }
 
 /// A time's minute of the day on a zone's clock (`readTimeOnClock().minuteOfDay`).
-fn minute_of_day(value: Option<&Value>, tz: Tz) -> Option<i64> {
+pub(crate) fn minute_of_day(value: Option<&Value>, tz: Tz) -> Option<i64> {
     let (_, millisecond) = on_clock(read_time(value)?, tz);
     Some(i64::from(millisecond / 60_000))
 }
 
 /// A time's minute of the week on a zone's clock, from Monday 00:00
 /// (`readTimeOnClock().minuteOfWeek`): the day is the one the time is on.
-fn minute_of_week(value: Option<&Value>, tz: Tz) -> Option<i64> {
+pub(crate) fn minute_of_week(value: Option<&Value>, tz: Tz) -> Option<i64> {
     let (day, millisecond) = on_clock(read_time(value)?, tz);
     Some(i64::from(day.num_days_from_monday()) * MINUTES_IN_A_DAY + i64::from(millisecond / 60_000))
 }

@@ -46,6 +46,8 @@ Vad kontrollen läser beror på vad SLO:et mäter:
 - Ett [mätvärdesbaserat SLO](/docs/slo/request-slos#sloer-från-ett-mätvärde) bedöms utifrån mätvärdets händelser i fönstret, räknade så som dess SLI räknar dem, så `minimumRequestCount`, `goodRequestCount` och `totalRequestCount` är händelser. Med `serviceVersion` räknas bara de punkter i mätvärdet vars resursattribut `service.version` har det värdet: en OpenTelemetry-SDK sätter det på sina mätvärden precis som på sina spans.
 - Ett SLO för monitorernas drifttid bedöms utifrån dess monitorers statustidslinjer över fönstret. `minimumRequestCount` gäller inte för det, och en kontroll med `serviceVersion` avvisas: monitorer har inga versioner.
 
+En releasekontroll läser sitt fönster dygnet runt, oavsett SLO:ets [servicetid](/docs/slo/introduction#servicetid): en release som går ut på natten bedöms också.
+
 ## Innan du börjar
 
 Du behöver ett SLO som mäter det som releasen påverkar. Ett SLO för begäranden för den tjänst du släpper bedömer en canary bäst, eftersom det läser just den tjänstens egna begäranden.

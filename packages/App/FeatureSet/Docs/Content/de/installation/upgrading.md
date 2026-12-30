@@ -276,6 +276,10 @@ Das Zurückgehen auf das Release, das Sie vor einem Upgrade betrieben haben, set
 | Kubernetes mit Helm | `helm rollback my-oneuptime` | Die Datenbank, wie der Migrations-Job des neueren Releases sie hinterlassen hat, und jedes persistente Volume. | Wenn die Hinweise einer Hauptversion es sagen: Stellen Sie den Volume-Snapshot oder das PostgreSQL-Backup wieder her, das Sie vor dem Upgrade erstellt haben. |
 | Kubernetes mit Helm und CloudNativePG | `helm rollback my-oneuptime` | Der CloudNativePG-Cluster und seine Daten: Das Chart löscht seinen `Cluster` nie. | Wenn die Hinweise einer Hauptversion es sagen: CloudNativePG stellt einen Volume-Snapshot als neuen Cluster wieder her, der von ihm aus startet (`bootstrap.recovery`). |
 
+Ein Release, das Folgendes noch nicht kennt, behandelt es anders. Kümmern Sie sich darum, bevor Sie zurückgehen:
+
+- **Überschreibungen in einem einzelnen Bereitschaftsplan** gelten in einem Release vor 19.1.0 für jede Richtlinie und jeden Plan: Wer vertritt, bekommt alle Alarme der abwesenden Person, und wer ohne Vertretung übersprungen wird, wird bis zum Ende der Überschreibung gar nicht alarmiert. Löschen Sie unter **Überschreibungen** jedes Plans die, die noch nicht beendet sind, und fügen Sie die, die Sie weiter brauchen, stattdessen in einer Richtlinie hinzu.
+
 #### Zurückgehen mit Docker Compose
 
 ```bash

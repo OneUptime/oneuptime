@@ -914,6 +914,159 @@ async fn monitor_list_lists_its_monitors_worst_first_when_asked() -> TestResult 
         .await
 }
 
+/// #16498: a widget that follows a monitor says its status while it is down. The visitor learns
+/// that status and its color, and nothing else of the monitor. Of one that is up, and of one that
+/// is archived, turned off, deleted or another project's, they learn nothing at all: the widget
+/// shows its own value.
+#[tokio::test]
+async fn a_widget_reads_the_status_of_the_monitor_it_follows_while_it_is_down() -> TestResult {
+    let Some(fx) = Fixture::new().await? else {
+        return Ok(());
+    };
+    let status = async |project: Uuid, name: &str, order: i64, is_operational: bool| {
+        let flags = [("isOperationalState", json!(is_operational))];
+        ordered_status(&fx, "MonitorStatus", project, name, order, &flags).await
+    };
+    let operational = status(fx.project, "Operational", 1, true).await?;
+    let offline = status(fx.project, "Offline", 2, false).await?;
+    let elsewhere_offline = status(fx.other_project, "Offline", 1, false).await?;
+    let monitor = async |project: Uuid, status: Uuid, changed: Option<(&'static str, Value)>| {
+        let mut values = vec![
+            ("projectId", id(project)),
+            ("name", json!("Uplink of a customer")),
+            ("currentMonitorStatusId", id(status)),
+            ("isArchived", json!(false)),
+            ("disableActiveMonitoring", json!(false)),
+        ];
+        if let Some((column, value)) = changed {
+            values.retain(|(name, _)| *name != column);
+            values.push((column, value));
+        }
+        fx.insert("Monitor", &values).await
+    };
+    let down = monitor(fx.project, offline, None).await?;
+    let nothing_to_say = [
+        ("up", monitor(fx.project, operational, None).await?),
+        (
+            "archived",
+            monitor(fx.project, offline, Some(("isArchived", json!(true)))).await?,
+        ),
+        (
+            "turned off",
+            monitor(
+                fx.project,
+                offline,
+                Some(("disableActiveMonitoring", json!(true))),
+            )
+            .await?,
+        ),
+        (
+            "deleted",
+            monitor(
+                fx.project,
+                offline,
+                Some(("deletedAt", json!("2026-12-01T00:00:00Z"))),
+            )
+            .await?,
+        ),
+        (
+            "of another project",
+            monitor(fx.other_project, elsewhere_offline, None).await?,
+        ),
+        ("never there", Uuid::new_v4()),
+    ];
+    let offline_alone = json!([{
+        "currentMonitorStatus": {
+            "name": "Offline",
+            "color": { "_type": "Color", "value": "#ef4444" },
+        },
+    }]);
+
+    for component_type in ["Value", "DataSourceValue", "Chart", "DataSourceChart"] {
+        // Read from the project's metrics, or the page draws no data source widget.
+        let follows = |monitor: Uuid| {
+            let query = json!({ "dataSourceId": "oneuptime-metrics", "query": "if_util" });
+            let arguments = json!({
+                "statusMonitorId": monitor.to_string(), "query": query, "queries": [query],
+            });
+            widget(component_type, arguments)
+        };
+        let says = async |follows: &Value, asked: Value| {
+            let dashboard = fx.public_dashboard(std::slice::from_ref(follows)).await?;
+            let mut body = json!({ "componentId": follows["componentId"] });
+            if let (Some(body), Some(asked)) = (body.as_object_mut(), asked.as_object()) {
+                body.extend(asked.clone());
+            }
+            let (answer, body) = fx.list(dashboard, "monitor-status", body).await?;
+            assert_eq!(answer, StatusCode::OK, "{component_type}: {body}");
+            TestResult::Ok(body)
+        };
+        let answer = says(&follows(down), json!({})).await?;
+        assert_eq!(answer["data"], offline_alone, "{component_type}");
+        assert_eq!(answer["count"], 1);
+
+        for (what, followed) in &nothing_to_say {
+            let follows = follows(*followed);
+            let answer = says(&follows, json!({})).await?;
+            assert_eq!(answer["data"], json!([]), "{component_type}: {what}");
+            // An id in the request reaches no monitor, and says of none whether it is there.
+            for named in [down, Uuid::new_v4()] {
+                let asked = json!({
+                    "query": { "_id": named.to_string() },
+                    "select": { "_id": true, "name": true, "projectId": true },
+                    "statusMonitorId": named.to_string(),
+                    "monitorId": named.to_string(),
+                });
+                assert_eq!(says(&follows, asked).await?, answer, "{what}");
+            }
+        }
+    }
+
+    let follows = widget("Value", json!({ "statusMonitorId": down.to_string() }));
+    let follows_none = widget("Value", json!({ "statusMonitorId": "" }));
+    let dashboard = fx
+        .public_dashboard(&[follows.clone(), follows_none.clone()])
+        .await?;
+    // It is the status alone: the widget lists no monitors, and another widget has none to say.
+    for (resource_type, asking, message) in [
+        (
+            "monitor",
+            &follows,
+            "This resource is not part of this dashboard.",
+        ),
+        (
+            "monitor-status",
+            &follows_none,
+            "This dashboard widget follows no monitor.",
+        ),
+    ] {
+        let body = json!({
+            "componentId": asking["componentId"], "query": { "_id": down.to_string() },
+        });
+        let (answer, json) = fx.list(dashboard, resource_type, body).await?;
+        assert_eq!(answer, StatusCode::BAD_REQUEST, "{resource_type}: {json}");
+        assert_eq!(json["message"], message);
+    }
+    // The page is told which widget follows a monitor, and not which monitor.
+    for page in ["view-config", "overview"] {
+        let uri = format!("/api/dashboard/{page}/{dashboard}");
+        let answer = send_json(&fx.router, Method::POST, &uri, &[], &json!({})).await?;
+        assert_eq!(answer.status, StatusCode::OK, "{page}");
+        let body = answer.json()?;
+        let followed = |index: usize| {
+            body.pointer(&format!(
+                "/dashboardViewConfig/components/{index}/arguments/statusMonitorId"
+            ))
+            .cloned()
+        };
+        assert_eq!(followed(0), Some(json!("followed")), "{page}");
+        assert_eq!(followed(1), Some(Value::Null), "{page}");
+        assert!(!body.to_string().contains(&down.to_string()), "{page}");
+    }
+    fx.assert_refused_where_the_link_does_not_let_in(&follows, "monitor-status")
+        .await
+}
+
 #[tokio::test]
 async fn monitor_list_label_variable_narrows_within_the_widget_labels() -> TestResult {
     let Some(fx) = Fixture::new().await? else {
@@ -2352,6 +2505,8 @@ async fn slo_widget_shows_its_one_slo() -> TestResult {
             "sloStatus",
             "sliType",
             "errorBudgetRemainingEvents",
+            "serviceHours",
+            "serviceHoursTimezone",
         ])
     );
     assert_eq!(rows(&body)[0]["currentSliPercentage"], 99.95);

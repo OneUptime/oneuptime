@@ -8,7 +8,9 @@ import {
   SLO_TABLE_SELECT_MORE_FIELDS,
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/Slo/Slos";
 import ServiceLevelObjective from "../../../Models/DatabaseModels/ServiceLevelObjective";
+import WorkingHours from "../../../Types/OnCallDutyPolicy/WorkingHours";
 import SliType from "../../../Types/ServiceLevelObjective/SliType";
+import Timezone from "../../../Types/Timezone";
 import Column from "../../../UI/Components/ModelTable/Column";
 
 function makeSlo(overrides: {
@@ -171,5 +173,53 @@ describe("SloBudgetRemainingCell and inline SLO list budget bars (#11993)", () =
 
     render(budgetColumn!.getElement!(makeSlo({})));
     expect(screen.getByTestId("slo-budget-bar")).toBeInTheDocument();
+  });
+});
+
+// #1599: 99.9% of the opening hours is another promise than of every hour.
+describe("the list's Current SLI, of an SLO measured during service hours", () => {
+  function drawSli(slo: ServiceLevelObjective): void {
+    const column: Column<ServiceLevelObjective> = getSloTableColumns().find(
+      (candidate: Column<ServiceLevelObjective>): boolean => {
+        return candidate.title === "Current SLI";
+      },
+    )!;
+
+    render(column.getElement!(slo));
+  }
+
+  const HOURS: {
+    [K in keyof ServiceLevelObjective]?: ServiceLevelObjective[K] | undefined;
+  } = {
+    currentSliPercentage: 99.95,
+    serviceHours: WorkingHours.getDefaultHours({ timezone: "Europe/London" }),
+    serviceHoursTimezone: Timezone.EuropeLondon,
+  };
+
+  test("says so under the number, with the hours under the pointer", () => {
+    drawSli(makeSlo(HOURS));
+
+    const note: HTMLElement = screen.getByTestId("service-hours-note");
+
+    expect(screen.getByText("99.95%")).toBeInTheDocument();
+    expect(note).toHaveTextContent("During service hours");
+    expect(note.getAttribute("title")).toMatch(
+      /^Measured during service hours: .*\(Europe\/London\)/,
+    );
+  });
+
+  test("says nothing around the clock, nor beside a number there is none of", () => {
+    drawSli(makeSlo({ currentSliPercentage: 99.95 }));
+    drawSli(makeSlo({ ...HOURS, currentSliPercentage: undefined }));
+
+    expect(screen.queryByTestId("service-hours-note")).toBeNull();
+  });
+
+  test("is read with the list, without a request of its own", () => {
+    expect(SLO_TABLE_SELECT_MORE_FIELDS).toMatchObject({
+      serviceHours: true,
+      serviceHoursTimezone: true,
+      serviceHoursHolidayCalendarId: true,
+    });
   });
 });

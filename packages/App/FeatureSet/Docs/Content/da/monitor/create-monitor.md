@@ -32,7 +32,7 @@ En type, hvis tjek gælder én adresse, beder om den lige efter typen: et webste
 
 ### Navngiv monitoren
 
-Udfyld **Navn**. Efter en adresse udfyldes det af sig selv, for eksempel med `example.com`, indtil du skriver dit eget. Det bruges i advarsler og i hændelsers titler. **Beskrivelse** og **Etiketter** er valgfrie og venter under **Flere felter**.
+Udfyld **Navn**. Efter en adresse udfyldes det af sig selv, for eksempel med `example.com`, indtil du skriver dit eget. Det bruges i advarsler og i hændelsers titler. **Beskrivelse** og **Etiketter** er valgfrie og venter under **Flere felter**. I et projekt, der bruger Netværk, er **Netværkslokation** der også: den siger, hvor monitoren er, og [lokationens tilstand tæller den med](/docs/monitor/network-sites#monitorer-på-en-lokation).
 
 En **Manuel**-monitor behøver ikke mere, så **Opret monitor** ligger på dette trin. For alle andre typer klikker du på **Næste**.
 :::

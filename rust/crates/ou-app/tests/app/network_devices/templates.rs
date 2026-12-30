@@ -216,6 +216,15 @@ impl Api {
         Ok(runs)
     }
 
+    /// How many alerts a monitor opened.
+    async fn alerts_of(&self, monitor: Uuid) -> TestResult<i64> {
+        let alerts = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "Alert" WHERE "monitorId" = $1"#)
+            .bind(monitor)
+            .fetch_one(self.network.pool())
+            .await?;
+        Ok(alerts)
+    }
+
     /// What the resolved incidents of a monitor say of why they were.
     async fn why_resolved(&self, monitor: Uuid) -> TestResult<Vec<String>> {
         let why = sqlx::query_scalar(
@@ -422,6 +431,75 @@ fn a_monitor_that_gets_another_template_keeps_what_is_its_own() -> TestResult {
             let unlinked =
                 format!("The monitor **{name}** was unlinked from the template **Second**");
             assert!(why.iter().any(|why| why.starts_with(&unlinked)), "{why:?}");
+        }
+        Ok(())
+    })
+}
+
+/// Issue #16490: a template that opens an alert is made to open an incident as well. Its monitors
+/// have copies of it from before, and go on opening an alert alone. The template says how many of
+/// them differ, and a sync of them all, in the background, brings the incident.
+#[test]
+fn the_monitors_of_a_template_open_its_incident_once_they_are_synced() -> TestResult {
+    on_a_stack_of_its_own(|| async {
+        let Some(api) = Api::open().await? else {
+            return Ok(());
+        };
+        let network = &api.network;
+        let alert = json!({ "createAlerts": true, "alerts": [{
+            "id": Uuid::new_v4(), "title": "Down", "description": "Down",
+            "alertSeverityId": network.first("AlertSeverity", "TRUE").await?,
+            "autoResolveAlert": true, "onCallPolicyIds": [],
+        }] });
+        let incident = json!({ "createIncidents": true, "incidents": [{
+            "id": Uuid::new_v4(), "title": "Down", "description": "Down",
+            "incidentSeverityId": network.first("IncidentSeverity", "TRUE").await?,
+            "autoResolveIncident": true, "onCallPolicyIds": [],
+        }] });
+        let step = |device: Value| json!({ "networkDeviceMonitor": { "networkDeviceId": device } });
+        let steps = network.steps("Down", step(Value::Null), is_down(), alert.clone());
+        let template = json!({
+            "templateName": "Shops", "templateDescription": "Shops",
+            "monitorType": "Network Device", "monitorSteps": steps.await?,
+        });
+        let template = network.create("MonitorTemplate", template).await?;
+        let (mut devices, mut monitors) = (Vec::new(), Vec::new());
+        for address in ["10.63.0.1", "10.63.0.2"] {
+            let device = network.device(address, json!({})).await?;
+            let steps = network.steps("Down", step(json!(device)), is_down(), alert.clone());
+            let monitor = json!({
+                "name": address, "monitorType": "Network Device", "monitorSteps": steps.await?,
+                "monitorTemplateId": template,
+            });
+            monitors.push(network.create("Monitor", monitor).await?);
+            devices.push(device);
+        }
+        let differing = format!("/monitor-template/{template}/differences");
+        assert_eq!(api.get(&differing).await?["criteria"]["count"], 0);
+
+        let both = with(alert, incident);
+        let both = network.steps("Down", step(Value::Null), is_down(), both);
+        let edited = json!({ "monitorSteps": both.await? });
+        network
+            .update("MonitorTemplate", &[template], edited)
+            .await?;
+        assert_eq!(api.get(&differing).await?["criteria"]["count"], 2);
+        network.poll(&devices, DOWN).await?;
+        for monitor in &monitors {
+            assert_eq!(api.alerts_of(*monitor).await?, 1);
+            assert_eq!(network.incidents_of(*monitor).await?, [""; 0]);
+        }
+
+        let sync = json!({ "kind": "link", "sync": { "fields": ["monitorSteps"] } });
+        let change = json!({
+            "monitorTemplateId": template, "allLinkedToTemplate": true, "settings": sync,
+        });
+        let change = api.changed(change).await?;
+        assert_eq!(change["progress"]["changed"], 2, "{change}");
+        assert_eq!(api.get(&differing).await?["criteria"]["count"], 0);
+        network.poll(&devices, DOWN).await?;
+        for monitor in &monitors {
+            assert_eq!(network.incidents_of(*monitor).await?, ["Down"]);
         }
         Ok(())
     })
@@ -652,8 +730,8 @@ fn a_move_that_was_cut_short_is_finished_by_the_sweep() -> TestResult {
         api.sweep(&change).await?;
         let stopped = api.change(&change).await?;
         assert_eq!(stopped["status"], "Stopped", "{stopped}");
-        assert_eq!(stopped["lines"][1]["monitorId"], json!(left), "{stopped}");
-        assert_eq!(stopped["lines"][1]["reason"], "The change was stopped.");
+        assert_eq!(stopped["lines"][0]["monitorId"], json!(left), "{stopped}");
+        assert_eq!(stopped["lines"][0]["reason"], "The change was stopped.");
         for device in devices {
             let monitor = api.monitor_of(device).await?;
             let of_third = runs(Some(templates[2]), "Third", None);
@@ -673,7 +751,7 @@ fn a_move_that_was_cut_short_is_finished_by_the_sweep() -> TestResult {
         let unlink = format!("/monitor-template/{}/unlink-monitor/{left}", templates[0]);
         api.post(&unlink, json!({})).await?;
         api.sweep(&change).await?;
-        let skipped = &api.change(&change).await?["lines"][1];
+        let skipped = &api.change(&change).await?["lines"][0];
         assert_eq!(skipped["monitorId"], json!(left), "{skipped}");
         assert_eq!(skipped["outcome"], "skipped", "{skipped}");
         assert_eq!(api.runs(left).await?.0, None);

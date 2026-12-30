@@ -17,6 +17,8 @@ RUN apt-get update -qq \
         libssl-dev \
         pkg-config \
     && rm -rf /var/lib/apt/lists/*
+# Cargo's settings for rust/ and ee/Rust/.
+COPY .cargo/ ./.cargo/
 COPY rust/ ./rust/
 WORKDIR /src/rust
 # With Kerberos, for SQL Server monitors set to Windows Integrated Authentication. It needs

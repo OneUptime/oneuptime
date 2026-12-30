@@ -255,6 +255,7 @@ export const describeSloWindow: DescribeSloWindowFunction = (
 
 export interface SloErrorBudgetSummaryData extends SloWindowSummaryData {
   targetPercentage?: number | undefined | null;
+  hasServiceHours?: boolean | undefined;
 }
 
 export type DescribeSloErrorBudgetFunction = (
@@ -266,6 +267,11 @@ const ROLLING_ERROR_BUDGET: PluralTemplate = {
   one: translationKey("{{budget}} of downtime per {{count}}-day window"),
   other: translationKey("{{budget}} of downtime per {{count}}-day window"),
 };
+
+// How many hours a window has depends on its weekends and holidays.
+export const SLO_SERVICE_HOURS_ERROR_BUDGET_TEMPLATE: string = translationKey(
+  "{{percentage}} of the service hours",
+);
 
 export const SLO_CALENDAR_MONTH_ERROR_BUDGET_TEMPLATE: string = translationKey(
   "{{percentage}} of each month: {{budget}} of downtime in a {{days}}-day month",
@@ -282,7 +288,8 @@ export const SLO_CALENDAR_MONTH_ERROR_BUDGET_TEMPLATE: string = translationKey(
  * thing to show on a settings page.
  *
  * Calendar months are 28 to 31 days long, so their budget is given as a
- * share of the month with a 30-day month as the worked example.
+ * share of the month with a 30-day month as the worked example. An SLO that
+ * is measured during service hours is given its share of them.
  *
  * Null when the target cannot produce a budget, rather than a misleading
  * "0s".
@@ -313,6 +320,15 @@ export const describeSloErrorBudget: DescribeSloErrorBudgetFunction = (
     (100 - target).toFixed(ALLOWED_PERCENTAGE_DECIMALS),
   );
   const allowedFraction: number = allowedPercentage / 100;
+  const allowedShare: string =
+    formatSloPercent(allowedPercentage, ALLOWED_PERCENTAGE_DECIMALS, reader) ??
+    `${allowedPercentage}%`;
+
+  if (data.hasServiceHours) {
+    return reader.translateTemplate(SLO_SERVICE_HOURS_ERROR_BUDGET_TEMPLATE, {
+      percentage: allowedShare,
+    });
+  }
 
   if (data.windowType === SloWindowType.CalendarMonth) {
     const monthBudget: string = formatDurationCompactInLanguage(
@@ -321,12 +337,7 @@ export const describeSloErrorBudget: DescribeSloErrorBudgetFunction = (
     );
 
     return reader.translateTemplate(SLO_CALENDAR_MONTH_ERROR_BUDGET_TEMPLATE, {
-      percentage:
-        formatSloPercent(
-          allowedPercentage,
-          ALLOWED_PERCENTAGE_DECIMALS,
-          reader,
-        ) ?? `${allowedPercentage}%`,
+      percentage: allowedShare,
       budget: monthBudget,
       days:
         formatSloNumber(SLO_EXAMPLE_MONTH_DAYS, 0, reader) ??

@@ -114,9 +114,9 @@ import useRecordChannelLinks, {
 import usePassOnPage, {
   PassOnPageControls,
 } from "../../../Components/OnCallPolicy/PassOn/usePassOnPage";
-import useHeroPostUpdate, {
-  HeroPostUpdateControls,
-} from "../../../Components/EventNotes/useHeroPostUpdate";
+import useFeedNoteComposer, {
+  FeedNoteComposerControls,
+} from "../../../Components/EventNotes/useFeedNoteComposer";
 import {
   getIncidentEpisodePrivateNoteKind,
   getIncidentEpisodePublicNoteKind,
@@ -441,23 +441,26 @@ const IncidentEpisodeView: FunctionComponent<
 
   /*
    * Off when the episode was created without notifying status page
-   * subscribers; the feed's and hero's public note form then starts with
-   * "Notify Status Page Subscribers" unticked.
+   * subscribers; a new public note then starts with "Notify Status Page
+   * Subscribers" unticked.
    */
   const notifyStatusPageSubscribersByDefault: boolean =
     PublicNoteSubscriberNotificationDefault.shouldNotifyForIncidentEpisode(
       currentLoadedEpisode,
     );
 
-  // Hero "Post Update" action: parity with single Incident overview header.
-  const heroPostUpdate: HeroPostUpdateControls = useHeroPostUpdate({
+  /*
+   * Where a note about the episode is written, at the top of its feed, and
+   * the header's "Post Update" that opens it there, as on an incident.
+   */
+  const noteComposer: FeedNoteComposerControls = useFeedNoteComposer({
     actionId: "episode-post-update-btn",
     actionLabel: "Post Update",
-    dialogTitle: "Post Update",
     publicNoteKind: getIncidentEpisodePublicNoteKind({
       incidentEpisodeId: modelId,
       isNotifyingByDefault: notifyStatusPageSubscribersByDefault,
-      isPrivate: currentLoadedEpisode?.isPrivate === true,
+      isPrivate:
+        !PrivateRecordPublicNotes.takesPublicNotes(currentLoadedEpisode),
     }),
     privateNoteKind: getIncidentEpisodePrivateNoteKind({
       incidentEpisodeId: modelId,
@@ -676,7 +679,7 @@ const IncidentEpisodeView: FunctionComponent<
         peopleFacts={peopleFacts}
         secondaryActions={[
           ...passOn.actions,
-          ...heroPostUpdate.actions,
+          ...noteComposer.actions,
           ...getOpenInChatActions(channelLinks),
         ]}
         refreshToken={headerRefreshToken}
@@ -684,7 +687,7 @@ const IncidentEpisodeView: FunctionComponent<
         states={incidentStates}
         stateTimeline={episodeStateTimeline}
         onPostUpdate={
-          heroPostUpdate.canPostUpdate ? heroPostUpdate.openComposer : undefined
+          noteComposer.canPostUpdate ? noteComposer.openComposer : undefined
         }
         onActionComplete={async () => {
           // The change also moved the member incidents; reload what shows them.
@@ -701,7 +704,6 @@ const IncidentEpisodeView: FunctionComponent<
         }}
       />
       {passOn.dialog}
-      {heroPostUpdate.dialog}
 
       {refreshError && (
         <div
@@ -858,10 +860,7 @@ const IncidentEpisodeView: FunctionComponent<
           <IncidentEpisodeFeedElement
             incidentEpisodeId={modelId}
             refreshToken={contentRefreshToken}
-            notifyStatusPageSubscribersByDefault={
-              notifyStatusPageSubscribersByDefault
-            }
-            isPrivate={!PrivateRecordPublicNotes.takesPublicNotes(episode)}
+            noteComposer={noteComposer.composer}
             // Execute On-Call Policy follows where the episode stands.
             standing={timing.standing}
           />

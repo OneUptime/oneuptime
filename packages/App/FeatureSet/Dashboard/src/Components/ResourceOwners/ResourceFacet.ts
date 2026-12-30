@@ -39,6 +39,13 @@ export interface ResourceFacet {
   type?: FacetKind | undefined;
   /** Icon shown on the empty chip. */
   icon?: IconProp | undefined;
+  /**
+   * Leave the chip off the bar until it filters: for a list that would offer
+   * a product the project does not use. The facet is declared all the same,
+   * so an address, a saved view or remembered filters that set it still
+   * apply, and their chip is drawn to say so and to clear it.
+   */
+  isShownOnlyWhenSet?: boolean | undefined;
   /** Allow selecting multiple values. Defaults to false. */
   isMultiSelect?: boolean | undefined;
   /** Hint shown inside the popover search box. */
@@ -74,6 +81,9 @@ export interface ResourceFacet {
    * Companion to `loadOptions`. Resolves a set of previously-selected
    * values (e.g. from a saved view) into options so the chip can show
    * proper labels even when the values aren't in the current search page.
+   * A value it leaves out is gone - deleted, or out of the reader's reach -
+   * and drawn "No longer available"; a read that fails throws, or names the
+   * value by its key, so nothing is called gone for a lost connection.
    */
   resolveOptions?:
     | ((

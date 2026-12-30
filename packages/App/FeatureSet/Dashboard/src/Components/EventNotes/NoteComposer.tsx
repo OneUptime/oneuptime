@@ -11,8 +11,8 @@ import KeyboardKey, {
   KeyboardKeyUtil,
 } from "Common/UI/Components/KeyboardShortcut/KeyboardKey";
 import MarkdownEditor from "Common/UI/Components/Markdown.tsx/MarkdownEditor";
-import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
-import { PillTone } from "Common/UI/Components/Pill/PillTone";
+import { removeUnfinishedUploads } from "Common/UI/Components/Markdown.tsx/MarkdownImageUploads";
+import { caretAtEndOf } from "Common/UI/Components/Markdown.tsx/MarkdownVisualEditing";
 import Tooltip from "Common/UI/Components/Tooltip/Tooltip";
 import useTranslateValue from "Common/UI/Utils/Translation";
 import React, {
@@ -72,22 +72,15 @@ export function getNotifyDescriptionSentences(
   });
 }
 
-/*
- * card:   the composer is a card of its own, with Cancel and its submit
- *         button in its footer - inline on the Notes page and in a note being
- *         edited.
- * dialog: the composer is the body of a dialog that brings the frame and the
- *         Cancel and submit buttons (EventNoteComposer's dialog, from the
- *         overview feed's "Add ... Note"). Everything else is the same: who
- *         reads it, the editor, templates, AI, attachments, the posting time
- *         and who it notifies.
- */
-export type NoteComposerVariant = "card" | "dialog";
-
 export interface ComponentProps {
   mode: "create" | "edit";
-  variant?: NoteComposerVariant | undefined;
   visibility: NoteVisibility;
+  /*
+   * Private or Public, where the event takes both kinds and either can be
+   * written here (NoteAudienceSwitch). Who reads the kind picked is said
+   * after it. Left out, the badge says the one kind this is.
+   */
+  audienceSwitch?: ReactElement | undefined;
   copy: NotesCopy;
   values: NoteComposerValues;
   onChange: (values: NoteComposerValues) => void;
@@ -121,7 +114,17 @@ export interface ComponentProps {
    */
   errorWhatFailed?: string | undefined;
   onSubmit: () => void;
+  /*
+   * Puts the composer away: Cancel on an edit, which drops it, and Close on
+   * a new note, which stays a draft.
+   */
   onCancel?: (() => void) | undefined;
+  /*
+   * On an event's own page, whose one filled button is the header's
+   * (Acknowledge, Resolve): this one's submit is a plain button there, and
+   * Close beside it a quiet one.
+   */
+  isPageMainActionElsewhere?: boolean | undefined;
   // Templates, "Draft with AI" - shown at the start of the footer.
   leadingActions?: ReactElement | undefined;
   isAutoFocused?: boolean | undefined;
@@ -131,11 +134,9 @@ export interface ComponentProps {
    * waits for approval (PublicNoteApproval).
    */
   notice?: ReactElement | undefined;
-  /*
-   * Shown beside the audience badge when an earlier unsent draft was restored
-   * from sessionStorage, with an optional 1-click discard control.
-   */
-  isDraftRestored?: boolean | undefined;
+  // The browser keeps what is written (EventNoteDraftStorage): "Draft saved".
+  isDraftSaved?: boolean | undefined;
+  // Given while there is something to discard.
   onDiscardDraft?: (() => void) | undefined;
   dataTestId?: string | undefined;
 }
@@ -253,6 +254,38 @@ export const AudienceBadge: FunctionComponent<{
   );
 };
 
+/*
+ * Puts the cursor in the composer's editor, where the writing goes on: where
+ * it was, or after the last word of a note that is opened again. Left to
+ * itself, the browser starts before the first.
+ */
+export function focusNoteEditor(container: HTMLElement | null): void {
+  const editor: HTMLElement | null =
+    container?.querySelector<HTMLElement>(
+      '[contenteditable="true"], textarea',
+    ) || null;
+
+  if (!editor) {
+    return;
+  }
+
+  const selection: Selection | null = window.getSelection();
+  const isCursorInEditor: boolean = Boolean(
+    selection &&
+      selection.rangeCount > 0 &&
+      editor.contains(selection.anchorNode),
+  );
+
+  editor.focus();
+
+  if (!selection || isCursorInEditor || editor.tagName === "TEXTAREA") {
+    return;
+  }
+
+  selection.removeAllRanges();
+  selection.addRange(caretAtEndOf(editor));
+}
+
 const NoteComposer: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
@@ -262,14 +295,7 @@ const NoteComposer: FunctionComponent<ComponentProps> = (
     return translateString(value) || value;
   };
 
-  const isDialog: boolean = props.variant === "dialog";
-
-  /*
-   * The card pads its own sections. In a dialog the dialog's body already
-   * does, so the sections line up with its title instead.
-   */
-  const inset: string = isDialog ? "" : "px-4";
-  const insetBox: string = isDialog ? "" : "mx-4";
+  const isPublic: boolean = props.visibility === "public";
 
   const editorLabelId: string = useId();
   const notifyId: string = useId();
@@ -291,30 +317,47 @@ const NoteComposer: FunctionComponent<ComponentProps> = (
   }, [props.editorKey]);
 
   const isBlank: boolean = isNoteBlank(props.values.note);
-  const isSubmitDisabled: boolean = isBlank || props.isSubmitting;
+  // Saved now, it would hold a picture that never arrives.
+  const isUploading: boolean =
+    removeUnfinishedUploads(props.values.note) !== props.values.note;
+  const isSubmitDisabled: boolean =
+    isBlank || isUploading || props.isSubmitting;
 
   useEffect(() => {
-    if (!props.isAutoFocused || !containerRef.current) {
-      return;
+    if (props.isAutoFocused) {
+      focusNoteEditor(containerRef.current);
     }
-
-    const editable: HTMLElement | null = containerRef.current.querySelector(
-      '[contenteditable="true"], textarea',
-    );
-
-    editable?.focus();
   }, [props.isAutoFocused, props.editorKey]);
+
+  /*
+   * A picture put in the text says so again once it is uploaded, through the
+   * onChange it was started with. The change goes on top of the values there
+   * are by then, to whoever holds them by then.
+   */
+  const changeLatest: (patch: Partial<NoteComposerValues>) => void = (
+    patch: Partial<NoteComposerValues>,
+  ): void => {
+    props.onChange({ ...props.values, ...patch });
+  };
+  const latest: React.MutableRefObject<typeof changeLatest> =
+    useRef<typeof changeLatest>(changeLatest);
+  latest.current = changeLatest;
 
   const update: (patch: Partial<NoteComposerValues>) => void = (
     patch: Partial<NoteComposerValues>,
   ): void => {
-    props.onChange({ ...props.values, ...patch });
+    latest.current(patch);
   };
 
   const submitShortcut: string = KeyboardKeyUtil.getDisplayLabel([
     KeyboardKey.Mod,
     KeyboardKey.Enter,
   ]);
+  const submitLabel: string = tx(props.submitLabel || props.copy.submitLabel);
+  // Nothing until it is known where a public note shows (PublicNoteReachCopy).
+  const audienceHint: string = props.copy.audienceHint.trim()
+    ? tx(props.copy.audienceHint)
+    : "";
 
   // What the notify box says under its label, ticked or unticked.
   const notifyDescription: Array<string> = props.notifyOption
@@ -338,11 +381,16 @@ const NoteComposer: FunctionComponent<ComponentProps> = (
       ref={containerRef}
       data-testid={props.dataTestId}
       aria-busy={props.isSubmitting}
-      className={
-        isDialog
-          ? "bg-white"
-          : "rounded-xl border border-gray-200 bg-white shadow-sm focus-within:border-indigo-300 focus-within:ring-4 focus-within:ring-indigo-50"
-      }
+      /*
+       * A public note is edged in its badge's blue for as long as it is
+       * open, whatever holds the focus: nobody should have to read the badge
+       * to see that customers will read this one.
+       */
+      className={`rounded-xl border bg-white shadow-sm ${
+        isPublic
+          ? "border-sky-200 ring-4 ring-sky-50"
+          : "border-gray-200 focus-within:border-indigo-400 focus-within:ring-4 focus-within:ring-indigo-500/10"
+      }`}
       onSubmit={(event: React.FormEvent<HTMLFormElement>) => {
         event.preventDefault();
 
@@ -378,49 +426,42 @@ const NoteComposer: FunctionComponent<ComponentProps> = (
       }}
     >
       <div
-        className={
-          isDialog
-            ? "flex flex-wrap items-center justify-between gap-2 pb-3"
-            : "flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 px-4 py-2.5"
-        }
+        className={`flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-t-xl border-b px-4 py-2.5 ${
+          isPublic ? "border-sky-100 bg-sky-50/60" : "border-gray-100"
+        }`}
       >
         <span id={editorLabelId} className="sr-only">
           {props.mode === "create"
             ? tx(props.copy.newNoteLabel)
             : tx(props.copy.editNoteLabel)}
         </span>
-        <AudienceBadge visibility={props.visibility} copy={props.copy} />
-        <div className="flex items-center gap-2">
-          {props.mode === "create" && props.isDraftRestored && (
-            <span className="inline-flex items-center gap-2">
-              <Pill
-                text="Draft restored"
-                tone={PillTone.Info}
-                size={PillSize.Small}
-                isDotHidden={true}
-                dataTestId="note-draft-restored-pill"
-              />
-              {props.onDiscardDraft && (
-                <button
-                  type="button"
-                  data-testid="note-draft-discard-button"
-                  onClick={props.onDiscardDraft}
-                  className="text-xs font-medium text-gray-500 underline-offset-2 hover:text-gray-700 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
-                >
-                  {tx("Discard")}
-                </button>
-              )}
-            </span>
-          )}
-          {props.mode === "edit" && (
-            <span className="text-xs font-medium text-gray-500">
-              {tx("Editing")}
-            </span>
-          )}
-        </div>
+        {props.audienceSwitch ? (
+          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
+            {props.audienceSwitch}
+            {audienceHint ? (
+              <span
+                className="min-w-0 break-words text-pretty text-xs text-gray-600"
+                data-testid="note-audience-hint"
+              >
+                {audienceHint}
+              </span>
+            ) : (
+              <></>
+            )}
+          </div>
+        ) : (
+          <AudienceBadge visibility={props.visibility} copy={props.copy} />
+        )}
+        {props.mode === "edit" ? (
+          <span className="text-xs font-medium text-gray-500">
+            {tx("Editing")}
+          </span>
+        ) : (
+          <></>
+        )}
       </div>
 
-      <div className={isDialog ? "" : "px-4 pt-3"}>
+      <div className="px-4 pt-3">
         <MarkdownEditor
           key={props.editorKey}
           initialValue={props.values.note}
@@ -435,7 +476,7 @@ const NoteComposer: FunctionComponent<ComponentProps> = (
       </div>
 
       {props.isAttachmentsEnabled && isAttachmentPickerOpen && (
-        <div className={`${inset} pt-3`} data-testid="note-attachment-picker">
+        <div className="px-4 pt-3" data-testid="note-attachment-picker">
           <FilePicker
             /*
              * The picker keeps its own list and ignores an emptied value, so
@@ -476,7 +517,7 @@ const NoteComposer: FunctionComponent<ComponentProps> = (
            * "Attach" opens the picker to add or remove files.
            */
           <ul
-            className={`flex flex-wrap gap-2 ${inset} pt-3`}
+            className="flex flex-wrap gap-2 px-4 pt-3"
             data-testid="note-attachment-summary"
             aria-label={tx("Attached files")}
           >
@@ -500,9 +541,7 @@ const NoteComposer: FunctionComponent<ComponentProps> = (
         )}
 
       {props.isPostedAtEditable && isPostedAtOpen && (
-        <div
-          className={`${insetBox} mt-3 flex flex-wrap items-end gap-3 rounded-lg border border-gray-200 bg-gray-50 px-3 py-3`}
-        >
+        <div className="mx-4 mt-3 flex flex-wrap items-end gap-3 rounded-lg border border-gray-200 bg-gray-50 px-3 py-3">
           <div>
             <label
               htmlFor={postedAtId}
@@ -555,7 +594,7 @@ const NoteComposer: FunctionComponent<ComponentProps> = (
         <div
           role="alert"
           data-testid="note-composer-error"
-          className={`${insetBox} mt-3 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800`}
+          className="mx-4 mt-3 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800"
         >
           <Icon icon={IconProp.Error} className="mt-0.5 h-4 w-4 shrink-0" />
           {/*
@@ -582,9 +621,7 @@ const NoteComposer: FunctionComponent<ComponentProps> = (
       )}
 
       {props.notifyOption && (
-        <div
-          className={`${insetBox} mt-3 flex items-start gap-3 rounded-lg border border-gray-200 px-3 py-2.5`}
-        >
+        <div className="mx-4 mt-3 flex items-start gap-3 rounded-lg border border-gray-200 px-3 py-2.5">
           <input
             id={notifyId}
             type="checkbox"
@@ -647,7 +684,7 @@ const NoteComposer: FunctionComponent<ComponentProps> = (
 
       {props.notice && (
         <div
-          className={`${insetBox} mt-3 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900`}
+          className="mx-4 mt-3 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900"
           data-testid="note-composer-notice"
         >
           <Icon
@@ -668,18 +705,10 @@ const NoteComposer: FunctionComponent<ComponentProps> = (
        */}
       <div
         data-testid="note-composer-footer"
-        className={
-          isDialog
-            ? "mt-3"
-            : "mt-3 flex flex-wrap items-center gap-3 rounded-b-xl border-t border-gray-100 bg-gray-50/70 px-3 py-2.5"
-        }
+        className="mt-3 flex flex-wrap items-center gap-3 rounded-b-xl border-t border-gray-100 bg-gray-50/70 px-3 py-2.5"
       >
         <div
-          className={
-            isDialog
-              ? "-mx-2.5 flex flex-wrap items-center gap-1"
-              : "flex flex-wrap items-center gap-1"
-          }
+          className="flex flex-wrap items-center gap-1"
           data-testid="note-composer-tools"
         >
           {props.leadingActions}
@@ -726,22 +755,62 @@ const NoteComposer: FunctionComponent<ComponentProps> = (
           )}
         </div>
 
-        {/*
-         * A dialog draws Cancel and the submit button in its own footer, where
-         * every dialog has them.
-         */}
-        {!isDialog && (
+        <div className="ms-auto flex flex-wrap items-center justify-end gap-x-3 gap-y-2">
+          {/*
+           * Beside Close, which keeps the draft - and under the editor, not
+           * over it: it comes with the first letter typed, and would push
+           * the line being written down.
+           */}
+          {props.mode === "create" && (
+            <div className="flex items-center gap-3 text-xs font-medium text-gray-500">
+              <span role="status" className="flex">
+                {props.isDraftSaved && (
+                  <span
+                    className="inline-flex items-center gap-1"
+                    data-testid="note-draft-saved"
+                  >
+                    <Icon
+                      icon={IconProp.Check}
+                      className="h-3.5 w-3.5 shrink-0"
+                    />
+                    {tx("Draft saved")}
+                  </span>
+                )}
+              </span>
+              {props.onDiscardDraft && (
+                <button
+                  type="button"
+                  data-testid="note-draft-discard-button"
+                  disabled={props.isSubmitting}
+                  onClick={props.onDiscardDraft}
+                  className={`rounded underline-offset-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${getHandDrawnButtonStateClassName(
+                    {
+                      isLocked: props.isSubmitting,
+                      hoverClassName: "hover:text-gray-700 hover:underline",
+                    },
+                  )}`}
+                >
+                  {tx("Discard draft")}
+                </button>
+              )}
+            </div>
+          )}
           <div
-            className="ms-auto flex flex-wrap items-center justify-end gap-2"
+            className="flex flex-wrap items-center justify-end gap-2"
             data-testid="note-composer-buttons"
           >
             {props.onCancel && (
               <Button
-                title={tx("Cancel")}
+                title={tx(props.mode === "create" ? "Close" : "Cancel")}
                 isTitleTranslated={true}
-                buttonStyle={ButtonStyleType.NORMAL}
+                buttonStyle={
+                  props.isPageMainActionElsewhere
+                    ? ButtonStyleType.SECONDARY_LINK
+                    : ButtonStyleType.NORMAL
+                }
                 disabled={props.isSubmitting}
                 onClick={props.onCancel}
+                dataTestId="note-composer-close"
               />
             )}
             {/*
@@ -749,25 +818,33 @@ const NoteComposer: FunctionComponent<ComponentProps> = (
              * way every locked button does, saying why. While the note
              * posts it is busy, not locked, so it keeps its look beside its
              * spinner. Its keys are said in a chip after its words, hidden
-             * on a phone; the form listens for them.
+             * on a phone; the form listens for them. A public note's button
+             * carries the globe of its badge.
              */}
             <Button
               type={ButtonType.Submit}
-              title={tx(props.submitLabel || props.copy.submitLabel)}
+              title={submitLabel}
               isTitleTranslated={true}
-              buttonStyle={ButtonStyleType.PRIMARY}
+              icon={isPublic ? AUDIENCE_STYLES.public.icon : undefined}
+              buttonStyle={
+                props.isPageMainActionElsewhere
+                  ? ButtonStyleType.NORMAL
+                  : ButtonStyleType.PRIMARY
+              }
               shortcutHint={submitShortcut}
               disabled={isSubmitDisabled}
               isLoading={props.isSubmitting}
               tooltip={
                 isBlank
                   ? tx("Write something first")
-                  : `${tx(props.submitLabel || props.copy.submitLabel)} (${submitShortcut})`
+                  : isUploading
+                    ? tx("Uploading files")
+                    : `${submitLabel} (${submitShortcut})`
               }
               dataTestId="note-submit"
             />
           </div>
-        )}
+        </div>
       </div>
     </form>
   );

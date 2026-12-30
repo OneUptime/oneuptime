@@ -32,7 +32,7 @@ Un tipo il cui controllo riguarda un indirizzo lo chiede subito dopo il tipo: l'
 
 ### Dare un nome al monitor
 
-Compilate il **Nome**. Dopo un indirizzo si compila da solo, ad esempio con `example.com`, finché non ne scrivete uno vostro. Viene usato negli avvisi e nei titoli degli incidenti. **Descrizione** ed **Etichette** sono facoltativi e attendono sotto **Altri campi**.
+Compilate il **Nome**. Dopo un indirizzo si compila da solo, ad esempio con `example.com`, finché non ne scrivete uno vostro. Viene usato negli avvisi e nei titoli degli incidenti. **Descrizione** ed **Etichette** sono facoltativi e attendono sotto **Altri campi**. In un progetto che usa Rete c'è anche **Sito di rete**: dice dove si trova il monitor, e [la salute del sito lo conta](/docs/monitor/network-sites#monitor-in-un-sito).
 
 Un monitor **Manuale** non ha bisogno d'altro, quindi **Crea monitor** è su questo passaggio. Per qualsiasi altro tipo, fate clic su **Avanti**.
 :::

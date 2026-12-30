@@ -35,6 +35,9 @@ import JSONFunctions from "Common/Types/JSONFunctions";
 import DashboardWidgetTimeRangeZoom, {
   DashboardWidgetTimeRangeZoomHandlers,
 } from "../Utils/DashboardWidgetTimeRangeZoom";
+import useFollowedMonitorStatus, {
+  FollowedMonitor,
+} from "../Utils/UseFollowedMonitorStatus";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import { useDashboardWidgetPlace } from "./DashboardWidgetPreview";
@@ -320,6 +323,13 @@ const DashboardDataSourceChartComponent: FunctionComponent<ComponentProps> = (
   const timeRangeZoom: DashboardWidgetTimeRangeZoomHandlers =
     DashboardWidgetTimeRangeZoom.getHandlers(props);
 
+  // The monitor it follows, if any (issue #16498).
+  const followedMonitor: FollowedMonitor = useFollowedMonitorStatus({
+    monitorId: props.component.arguments.statusMonitorId,
+    componentId: props.componentId,
+    refreshTick: props.refreshTick,
+  });
+
   // A public dashboard is served no query of it to run: nothing to draw.
   if (isPublicDashboard() && queryConfigs.length === 0) {
     return <DataSourceWidgetPlaceholder icon={IconProp.ChartBar} />;
@@ -390,6 +400,7 @@ const DashboardDataSourceChartComponent: FunctionComponent<ComponentProps> = (
       <DashboardMetricChartHeading
         title={props.component.arguments.chartTitle}
         description={props.component.arguments.chartDescription}
+        followedMonitor={followedMonitor}
       />
       <div className="flex flex-col flex-1 min-h-0 overflow-hidden">
         <MetricCharts

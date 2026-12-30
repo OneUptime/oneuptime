@@ -12,6 +12,7 @@ import UserOverrideEdit, {
   UserOverrideTimesChange,
 } from "Common/Types/OnCallDutyPolicy/UserOverrideEdit";
 import { USER_OVERRIDE_CONFLICT_WHAT_TO_DO } from "Common/Types/OnCallDutyPolicy/UserOverrideOverlap";
+import { UserOverrideScope } from "Common/Types/OnCallDutyPolicy/UserOverrideUtil";
 import UserOverrideTeamAccess, {
   USER_OVERRIDE_TEAM_AWAY_REFUSAL,
   USER_OVERRIDE_TEAM_COVER_REFUSAL,
@@ -110,6 +111,42 @@ export const USER_OVERRIDE_SAME_PERSON_MESSAGE: string = translationKey(
 
 export const USER_OVERRIDE_ENDS_BEFORE_START_MESSAGE: string = translationKey(
   "The override has to end after it starts.",
+);
+
+/*
+ * What "Who is away?" says of the person: who stops paging them. An override
+ * for one schedule or one policy leaves every other one paging them, so
+ * nobody books a holiday on one schedule and sleeps with the phone off
+ * (issue #16273).
+ */
+export const USER_OVERRIDE_AWAY_TEXT: string = translationKey(
+  "They are not paged while they are away.",
+);
+
+export const USER_OVERRIDE_AWAY_ON_SCHEDULE_TEXT: string = translationKey(
+  "This schedule does not page them while they are away. Others still do.",
+);
+
+export const USER_OVERRIDE_AWAY_ON_POLICY_TEXT: string = translationKey(
+  "This policy does not page them while they are away. Others still do.",
+);
+
+const AWAY_TEXTS: Readonly<Record<UserOverrideScope, string>> = {
+  [UserOverrideScope.Schedule]: USER_OVERRIDE_AWAY_ON_SCHEDULE_TEXT,
+  [UserOverrideScope.Policy]: USER_OVERRIDE_AWAY_ON_POLICY_TEXT,
+  [UserOverrideScope.Global]: USER_OVERRIDE_AWAY_TEXT,
+};
+
+/*
+ * What "Who covers?" says: the rotation, or somebody by name - who takes
+ * every page of theirs, or on one schedule the shifts on it.
+ */
+export const USER_OVERRIDE_COVER_TEXT: string = translationKey(
+  "Each of their turns goes to the next person in the rotation who is not away. Or pick someone to take all of their pages instead.",
+);
+
+export const USER_OVERRIDE_COVER_ON_SCHEDULE_TEXT: string = translationKey(
+  "Each of their turns goes to the next person in the rotation who is not away. Or pick someone to take their shifts on this schedule instead.",
 );
 
 // What the Edit form says of the rows it shows but does not change.
@@ -387,6 +424,12 @@ export interface UserOverrideFormOptions {
    */
   awayUserId?: string | null | undefined;
   /*
+   * What the override is for: one schedule, one policy, or - left out, as
+   * for one saved on several policies at once - every policy. "Who is
+   * away?" and "Who covers?" say what that leaves them paged for.
+   */
+  scope?: UserOverrideScope | undefined;
+  /*
    * The form edits an override saved with these times (issue #7631): who is
    * away is shown and never changed, and so is when it starts once it has
    * started (at `now`, when the form opens). Left out, the form adds one.
@@ -590,7 +633,7 @@ export const getUserOverrideFormFields: <TEntity>(
       title: "Who is away?",
       description: editing
         ? USER_OVERRIDE_AWAY_LOCKED_TEXT
-        : "They are not paged while they are away.",
+        : AWAY_TEXTS[options?.scope || UserOverrideScope.Global],
       fieldType: FormFieldSchemaType.PeoplePicker,
       /*
        * Edited, the person alone, with no Change button: a locked one
@@ -634,7 +677,9 @@ export const getUserOverrideFormFields: <TEntity>(
       field: { routeAlertsToUserId: true } as SelectFormFields<TEntity>,
       title: "Who covers?",
       description:
-        "Each of their turns goes to the next person in the rotation who is not away. Or pick someone to take all of their pages instead.",
+        options?.scope === UserOverrideScope.Schedule
+          ? USER_OVERRIDE_COVER_ON_SCHEDULE_TEXT
+          : USER_OVERRIDE_COVER_TEXT,
       fieldType: FormFieldSchemaType.PeoplePicker,
       peoplePicker: {
         ...getUserOverrideCoverPickerConfig(),
@@ -724,31 +769,36 @@ export const getUserOverrideFormFields: <TEntity>(
 export interface UserOverrideColumns {
   projectId?: ObjectID | undefined;
   onCallDutyPolicyId?: ObjectID | undefined;
+  onCallDutyPolicyScheduleId?: ObjectID | undefined;
   overrideUserId?: ObjectID | undefined;
   routeAlertsToUserId?: ObjectID | undefined;
 }
 
 /*
+ * Where a new override goes: its project, and the one schedule or the one
+ * policy it is for - never both. One for neither is global.
+ */
+export interface UserOverrideCreateScope {
+  projectId: ObjectID;
+  onCallDutyPolicyId?: ObjectID | null | undefined;
+  onCallDutyPolicyScheduleId?: ObjectID | null | undefined;
+}
+
+/*
  * A new override as it is sent: the person away, and who covers - or no one,
  * for the rotation to cover - as ids in their own columns, in the project,
- * and - from a policy's own User Overrides page - for that policy only (a
- * global override has none). Refuses an override with nobody away, or the
- * same person twice, which the form never lets through.
+ * and for the schedule or the policy it is added on (a global override has
+ * neither). Refuses an override with nobody away, or the same person twice,
+ * which the form never lets through.
  */
 export const prepareUserOverrideForCreate: <
   TOverride extends UserOverrideColumns,
 >(
   override: TOverride,
-  scope: {
-    projectId: ObjectID;
-    onCallDutyPolicyId?: ObjectID | null | undefined;
-  },
+  scope: UserOverrideCreateScope,
 ) => TOverride = <TOverride extends UserOverrideColumns>(
   override: TOverride,
-  scope: {
-    projectId: ObjectID;
-    onCallDutyPolicyId?: ObjectID | null | undefined;
-  },
+  scope: UserOverrideCreateScope,
 ): TOverride => {
   const people: UserOverridePeople = readUserOverridePeople(
     override as unknown as JSONObject,
@@ -777,7 +827,9 @@ export const prepareUserOverrideForCreate: <
 
   override.projectId = scope.projectId;
 
-  if (scope.onCallDutyPolicyId) {
+  if (scope.onCallDutyPolicyScheduleId) {
+    override.onCallDutyPolicyScheduleId = scope.onCallDutyPolicyScheduleId;
+  } else if (scope.onCallDutyPolicyId) {
     override.onCallDutyPolicyId = scope.onCallDutyPolicyId;
   }
 
@@ -788,6 +840,7 @@ export const prepareUserOverrideForCreate: <
 export interface UserOverrideEditColumns {
   projectId?: ObjectID | undefined;
   onCallDutyPolicyId?: ObjectID | undefined;
+  onCallDutyPolicyScheduleId?: ObjectID | undefined;
   overrideUserId?: ObjectID | undefined;
   overrideUser?: unknown;
   routeAlertsToUserId?: ObjectID | null | undefined;
@@ -797,9 +850,9 @@ export interface UserOverrideEditColumns {
 
 /*
  * An edited override as it is sent: who covers - somebody, or nobody, sent
- * as none so that the rotation covers - and its times. Who is away and its
- * policy are never sent: their columns take no change, and the form only
- * shows them. Nor is when it starts, once it has started (`isStartLocked`).
+ * as none so that the rotation covers - and its times. Who is away and the
+ * schedule or policy it is for are never sent: their columns take no change.
+ * Nor is when it starts, once it has started (`isStartLocked`).
  * Refuses the same person twice, which the form never lets through.
  */
 export const prepareUserOverrideForUpdate: <
@@ -824,6 +877,7 @@ export const prepareUserOverrideForUpdate: <
   delete override.overrideUserId;
   delete override.overrideUser;
   delete override.onCallDutyPolicyId;
+  delete override.onCallDutyPolicyScheduleId;
   delete override.projectId;
   delete override.routeAlertsToUser;
 

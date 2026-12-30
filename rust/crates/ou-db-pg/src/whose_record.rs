@@ -1,10 +1,11 @@
-//! Whose an open incident, alert or episode is, for one person (#16262): theirs, nobody's, or
-//! somebody else's. The bell's red number and the lists it opens ask it here, so they agree.
+//! Whose a record is, for one person (#16262): theirs, nobody's, or somebody else's. The bell's
+//! red number, the lists it opens and the marks on Home's rows ask it here, so they agree.
 //!
 //! A record is **theirs** when they own it, one of their teams owns it, they hold a role on it,
 //! or it pages an on-call policy they are on duty for. It is **nobody's** when it has no owner,
-//! nobody holds a role on it, and it pages no policy in service. One grouped in an episode is
-//! looked after through the episode as well, whose people answer for all of it.
+//! nobody holds a role on it, and it pages no policy in service. An incident or alert grouped in
+//! an episode is looked after through the episode as well, whose people answer for all of it. A
+//! kind without roles or policies, a monitor say, has its owners alone.
 //!
 //! What waits for a person is what is theirs and what is nobody's. A record nobody was given is
 //! everyone's to pick up: said to wait for others, it would wait for no one.
@@ -14,11 +15,9 @@
 //! record, never a list of all a person or a team ever owned: under the `OR` that joins them,
 //! PostgreSQL would read that whole list first.
 
+use crate::metadata::{OwnerTableEntry, OwnerTableRegistry};
 use crate::props::DbError;
 use crate::query::{quote_ident, ParamBinder, SqlParam};
-use crate::record_privacy::{
-    PrivateRecordKind, ALERT, ALERT_EPISODE, INCIDENT, INCIDENT_EPISODE, PRIVATE_RECORD_KINDS,
-};
 use uuid::Uuid;
 
 /// The person a record is weighed for, with what they answer for now.
@@ -48,20 +47,17 @@ pub enum Whose {
 /// The records of one table that are [`Whose`] says, for one person.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WhoseRecord {
-    kind: PrivateRecordKind,
+    kind: OwnerTableEntry,
     whose: Whose,
     responder: Responder,
 }
 
 impl WhoseRecord {
-    /// The condition on the rows of `table_name`; `None` for a table whose records nobody
-    /// answers for this way.
+    /// The condition on the rows of `table_name`; `None` for a table whose records have no
+    /// owners.
     pub fn of(table_name: &str, whose: Whose, responder: Responder) -> Option<Self> {
-        let kind = PRIVATE_RECORD_KINDS
-            .into_iter()
-            .find(|kind| kind.table == table_name)?;
         Some(Self {
-            kind,
+            kind: OwnerTableRegistry::get(table_name)?,
             whose,
             responder,
         })
@@ -182,19 +178,19 @@ impl Holders {
 }
 
 /// Every table that says who looks after the record of `kind` aliased `alias`.
-fn holders_of(kind: PrivateRecordKind, alias: &str) -> Result<Vec<Holders>, DbError> {
+fn holders_of(kind: OwnerTableEntry, alias: &str) -> Result<Vec<Holders>, DbError> {
     let mut holders = holders_named_by(kind, &format!("{alias}.\"_id\""));
     if let Some(episode) = episode_of(kind) {
-        let named = format!("{alias}.{}", quote_ident(episode.key)?);
+        let named = format!("{alias}.{}", quote_ident(episode.fk_column)?);
         holders.extend(holders_named_by(episode, &named));
     }
     Ok(holders)
 }
 
-fn holders_named_by(kind: PrivateRecordKind, record: &str) -> Vec<Holders> {
+fn holders_named_by(kind: OwnerTableEntry, record: &str) -> Vec<Holders> {
     let named_in = |table, by| Holders {
         table,
-        key: kind.key,
+        key: kind.fk_column,
         record: record.to_string(),
         by,
     };
@@ -208,32 +204,33 @@ fn holders_named_by(kind: PrivateRecordKind, record: &str) -> Vec<Holders> {
 }
 
 /// The kind of episode a record of `kind` can be grouped in, named on it by the episode's own key.
-fn episode_of(kind: PrivateRecordKind) -> Option<PrivateRecordKind> {
-    [(INCIDENT, INCIDENT_EPISODE), (ALERT, ALERT_EPISODE)]
-        .into_iter()
-        .find_map(|(grouped, episode)| (grouped == kind).then_some(episode))
+fn episode_of(kind: OwnerTableEntry) -> Option<OwnerTableEntry> {
+    let episode = match kind.table_name {
+        "Incident" => "IncidentEpisode",
+        "Alert" => "AlertEpisode",
+        _ => return None,
+    };
+    OwnerTableRegistry::get(episode)
 }
 
 /// The table of the people who hold a role on a record of `kind`; alerts have no roles.
-fn role_table(kind: PrivateRecordKind) -> Option<&'static str> {
-    [
-        (INCIDENT, "IncidentMember"),
-        (INCIDENT_EPISODE, "IncidentEpisodeRoleMember"),
-    ]
-    .into_iter()
-    .find_map(|(held, table)| (held == kind).then_some(table))
+fn role_table(kind: OwnerTableEntry) -> Option<&'static str> {
+    match kind.table_name {
+        "Incident" => Some("IncidentMember"),
+        "IncidentEpisode" => Some("IncidentEpisodeRoleMember"),
+        _ => None,
+    }
 }
 
 /// The join table of the on-call policies a record of `kind` pages.
-fn policy_table(kind: PrivateRecordKind) -> Option<&'static str> {
-    [
-        (INCIDENT, "IncidentOnCallDutyPolicy"),
-        (ALERT, "AlertOnCallDutyPolicy"),
-        (INCIDENT_EPISODE, "IncidentEpisodeOnCallDutyPolicy"),
-        (ALERT_EPISODE, "AlertEpisodeOnCallDutyPolicy"),
-    ]
-    .into_iter()
-    .find_map(|(paging, table)| (paging == kind).then_some(table))
+fn policy_table(kind: OwnerTableEntry) -> Option<&'static str> {
+    match kind.table_name {
+        "Incident" => Some("IncidentOnCallDutyPolicy"),
+        "Alert" => Some("AlertOnCallDutyPolicy"),
+        "IncidentEpisode" => Some("IncidentEpisodeOnCallDutyPolicy"),
+        "AlertEpisode" => Some("AlertEpisodeOnCallDutyPolicy"),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -407,8 +404,22 @@ mod tests {
     }
 
     #[test]
-    fn nobody_answers_for_a_monitor_this_way() {
+    fn a_monitor_is_looked_after_by_its_owners_alone() -> TestResult {
+        let on_duty_in_a_team = responder(vec![TEAM], vec![POLICY]);
+        let (sql, _) = compiled("Monitor", Whose::Theirs, on_duty_in_a_team)?;
+        assert_eq!(
+            sql,
+            "(EXISTS (SELECT 1 FROM \"MonitorOwnerUser\" h1 WHERE h1.\"monitorId\" = t0.\"_id\" \
+             AND h1.\"userId\" = $1 AND h1.\"deletedAt\" IS NULL) \
+             OR EXISTS (SELECT 1 FROM \"MonitorOwnerTeam\" h2 WHERE h2.\"monitorId\" = t0.\"_id\" \
+             AND h2.\"teamId\" = ANY($2::uuid[]) AND h2.\"deletedAt\" IS NULL))"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_record_with_no_owners_is_weighed_for_nobody() {
         let alone = responder(vec![], vec![]);
-        assert_eq!(WhoseRecord::of("Monitor", Whose::Theirs, alone), None);
+        assert_eq!(WhoseRecord::of("Label", Whose::Theirs, alone), None);
     }
 }

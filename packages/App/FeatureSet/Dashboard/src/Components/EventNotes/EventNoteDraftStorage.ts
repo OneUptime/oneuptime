@@ -1,205 +1,294 @@
 import FileModel from "Common/Models/DatabaseModels/File";
-import MimeType from "Common/Types/File/MimeType";
-import ObjectID from "Common/Types/ObjectID";
+import { removeUnfinishedUploads } from "Common/UI/Components/Markdown.tsx/MarkdownImageUploads";
+import RememberedChoice from "Common/UI/Utils/RememberedChoice";
 import { isNoteBlank, NoteVisibility } from "./EventNotesUtil";
 
+/*
+ * A NOTE SOMEBODY STARTED AND HAS NOT POSTED (#21626).
+ *
+ * Its words are kept in the person's browser as they are typed, so a look
+ * at the logs, a reload or a closed tab in the middle of an incident costs
+ * nothing: the composer shows them again wherever that note is written, on
+ * the event's page and on its Notes page alike.
+ *
+ *   - One draft for each person, project, event and kind of note: what was
+ *     started as a private note is never found in a public one.
+ *   - In the storage every tab of this address reads. A tab that shows the
+ *     same note takes up what is written in another one
+ *     (subscribeToEventNoteDraft).
+ *   - For a week after its last change (EVENT_NOTE_DRAFT_LIFETIME_IN_MS). By
+ *     then it is about an event long over, and it goes the next time a
+ *     composer reads its draft.
+ *   - Until the person signs out, which takes it with everything else that
+ *     is theirs (KeptAfterSignOut): whoever signs in next on a shared
+ *     computer finds nothing.
+ *   - Without its files. The page holds those for as long as it is open,
+ *     and the words too where the browser refuses to keep them (its storage
+ *     is full, or blocked). While the page holds something nobody else has,
+ *     the browser asks before the tab is closed or reloaded.
+ */
+
 export interface EventNoteDraftKey {
+  userId: string;
+  projectId: string;
+  // The note's column that names its event: "incidentId", "alertEpisodeId".
   recordType: string;
   recordId: string;
   visibility: NoteVisibility;
 }
 
-export interface PersistedAttachment {
-  id: string;
-  name?: string | undefined;
-  fileType?: string | undefined;
-}
-
-export interface PersistedEventNoteDraft {
-  note: string;
-  attachments: Array<PersistedAttachment>;
-  shouldNotify?: boolean | undefined;
-}
-
-export interface RestoredEventNoteDraft {
+export interface EventNoteDraft {
   note: string;
   attachments: Array<FileModel>;
+  /*
+   * "Notify status page subscribers", once the writer changed it. Undefined
+   * is the event's own answer, whatever it is when the note is opened again.
+   */
   shouldNotify?: boolean | undefined;
+  // The time the writer gave the note. Null is the moment it is posted.
+  postedAt: Date | null;
 }
 
-const STORAGE_KEY_PREFIX: string = "oneuptime:event-note-draft";
+export interface StoredEventNoteDraft extends EventNoteDraft {
+  // The browser keeps its words. False while only this page holds them.
+  isSaved: boolean;
+}
+
+export const EVENT_NOTE_DRAFT_KEY_PREFIX: string =
+  "oneuptime:event-note-draft:";
+
+export const EVENT_NOTE_DRAFT_LIFETIME_IN_MS: number = 7 * 24 * 60 * 60 * 1000;
+
+interface DraftWords {
+  note: string;
+  shouldNotify: boolean | undefined;
+  postedAt: Date | null;
+}
+
+// What only this page holds, each under its draft's key.
+const heldFiles: Map<string, Array<FileModel>> = new Map<
+  string,
+  Array<FileModel>
+>();
+const heldWords: Set<string> = new Set<string>();
+
+let hasForgottenOldDrafts: boolean = false;
 
 export function getEventNoteDraftStorageKey(key: EventNoteDraftKey): string {
-  return `${STORAGE_KEY_PREFIX}:${key.recordType}:${key.recordId}:${key.visibility}`;
+  return `${EVENT_NOTE_DRAFT_KEY_PREFIX}${[
+    key.userId,
+    key.projectId,
+    key.recordType,
+    key.recordId,
+    key.visibility,
+  ].join(":")}`;
 }
 
-function getSessionStorage(): Storage | null {
-  if (typeof window === "undefined") {
-    return null;
-  }
+function readWords(storageKey: string, now: number): DraftWords | null {
+  let kept: unknown = null;
 
   try {
-    return window.sessionStorage || null;
+    kept = JSON.parse(RememberedChoice.read(storageKey) || "null");
   } catch {
     return null;
   }
-}
 
-export function loadEventNoteDraft(
-  key: EventNoteDraftKey,
-): RestoredEventNoteDraft | null {
-  const storage: Storage | null = getSessionStorage();
-
-  if (!storage || !key.recordType || !key.recordId) {
+  if (!kept || typeof kept !== "object") {
     return null;
   }
 
-  try {
-    const raw: string | null = storage.getItem(
-      getEventNoteDraftStorageKey(key),
-    );
+  const draft: Record<string, unknown> = kept as Record<string, unknown>;
+  const note: unknown = draft["note"];
+  const savedAt: unknown = draft["savedAt"];
+  const postedAt: Date | null =
+    typeof draft["postedAt"] === "string" ? new Date(draft["postedAt"]) : null;
 
-    if (!raw) {
-      return null;
-    }
-
-    const parsed: unknown = JSON.parse(raw);
-
-    if (!parsed || typeof parsed !== "object") {
-      return null;
-    }
-
-    const record: Record<string, unknown> = parsed as Record<string, unknown>;
-    const note: string =
-      typeof record["note"] === "string" ? record["note"] : "";
-    const rawAttachments: Array<unknown> = Array.isArray(record["attachments"])
-      ? record["attachments"]
-      : [];
-
-    const attachments: Array<FileModel> = [];
-
-    for (const item of rawAttachments) {
-      if (!item || typeof item !== "object") {
-        continue;
-      }
-
-      const attachmentRecord: Record<string, unknown> = item as Record<
-        string,
-        unknown
-      >;
-      const id: string =
-        typeof attachmentRecord["id"] === "string"
-          ? attachmentRecord["id"]
-          : "";
-
-      if (!id) {
-        continue;
-      }
-
-      const file: FileModel = new FileModel();
-      file._id = id;
-      file.id = new ObjectID(id);
-
-      if (typeof attachmentRecord["name"] === "string") {
-        file.name = attachmentRecord["name"];
-      }
-
-      const rawFileType: unknown = attachmentRecord["fileType"];
-
-      if (
-        typeof rawFileType === "string" &&
-        (Object.values(MimeType) as Array<string>).includes(rawFileType)
-      ) {
-        file.fileType = rawFileType as MimeType;
-      }
-
-      attachments.push(file);
-    }
-
-    if (isNoteBlank(note) && attachments.length === 0) {
-      return null;
-    }
-
-    return {
-      note,
-      attachments,
-      shouldNotify:
-        typeof record["shouldNotify"] === "boolean"
-          ? record["shouldNotify"]
-          : undefined,
-    };
-  } catch {
+  if (
+    typeof note !== "string" ||
+    isNoteBlank(note) ||
+    typeof savedAt !== "number" ||
+    Math.abs(now - savedAt) > EVENT_NOTE_DRAFT_LIFETIME_IN_MS
+  ) {
     return null;
   }
+
+  return {
+    note,
+    shouldNotify:
+      typeof draft["shouldNotify"] === "boolean"
+        ? draft["shouldNotify"]
+        : undefined,
+    postedAt: postedAt && !isNaN(postedAt.getTime()) ? postedAt : null,
+  };
 }
 
-export function saveEventNoteDraft(
-  key: EventNoteDraftKey,
-  draft: {
-    note: string;
-    attachments: Array<FileModel>;
-    shouldNotify?: boolean | undefined;
-  },
-): void {
-  const storage: Storage | null = getSessionStorage();
-
-  if (!storage || !key.recordType || !key.recordId) {
+/*
+ * Once for each time the Dashboard is opened: every draft older than its
+ * lifetime goes, whoever's and whatever event's it is, for nobody may ever
+ * open that event's composer again.
+ */
+function forgetOldDrafts(now: number): void {
+  if (hasForgottenOldDrafts || typeof window === "undefined") {
     return;
   }
 
+  hasForgottenOldDrafts = true;
+
+  const storageKeys: Array<string> = [];
+
+  try {
+    for (let index: number = 0; index < window.localStorage.length; index++) {
+      const storageKey: string | null = window.localStorage.key(index);
+
+      if (storageKey?.startsWith(EVENT_NOTE_DRAFT_KEY_PREFIX)) {
+        storageKeys.push(storageKey);
+      }
+    }
+  } catch {
+    // Storage this browser refuses: it keeps no drafts either.
+    return;
+  }
+
+  for (const storageKey of storageKeys) {
+    if (!readWords(storageKey, now)) {
+      RememberedChoice.forget(storageKey);
+    }
+  }
+}
+
+function askBeforeUnload(event: BeforeUnloadEvent): void {
+  event.preventDefault();
+  // Older browsers ask only when returnValue is set.
+  event.returnValue = "";
+}
+
+// The browser asks for exactly as long as the page holds something it alone has.
+function updateUnloadQuestion(): void {
+  if (typeof window === "undefined") {
+    return;
+  }
+
+  if (heldFiles.size > 0 || heldWords.size > 0) {
+    // Added again, the same listener is still added once.
+    window.addEventListener("beforeunload", askBeforeUnload);
+    return;
+  }
+
+  window.removeEventListener("beforeunload", askBeforeUnload);
+}
+
+// The draft, or null when nothing was started or it has outlived its time.
+export function readEventNoteDraft(
+  key: EventNoteDraftKey,
+  now: number = Date.now(),
+): StoredEventNoteDraft | null {
   const storageKey: string = getEventNoteDraftStorageKey(key);
 
-  if (isNoteBlank(draft.note) && draft.attachments.length === 0) {
-    try {
-      storage.removeItem(storageKey);
-    } catch {
-      // Ignore storage errors (e.g. private browsing restrictions).
-    }
+  forgetOldDrafts(now);
 
-    return;
+  const words: DraftWords | null = readWords(storageKey, now);
+  const attachments: Array<FileModel> = heldFiles.get(storageKey) || [];
+
+  if (!words && attachments.length === 0) {
+    return null;
   }
 
-  const attachments: Array<PersistedAttachment> = draft.attachments
-    .map((file: FileModel): PersistedAttachment | null => {
-      const id: string = file._id?.toString() || file.id?.toString() || "";
-
-      if (!id) {
-        return null;
-      }
-
-      return {
-        id,
-        name: file.name,
-        fileType: file.fileType,
-      };
-    })
-    .filter((file: PersistedAttachment | null): file is PersistedAttachment => {
-      return file !== null;
-    });
-
-  const payload: PersistedEventNoteDraft = {
-    note: draft.note,
+  return {
+    note: words?.note || "",
     attachments,
-    shouldNotify: draft.shouldNotify,
+    shouldNotify: words?.shouldNotify,
+    postedAt: words?.postedAt || null,
+    isSaved: Boolean(words) && !heldWords.has(storageKey),
   };
-
-  try {
-    storage.setItem(storageKey, JSON.stringify(payload));
-  } catch {
-    // Ignore storage quota or security errors.
-  }
 }
 
-export function clearEventNoteDraft(key: EventNoteDraftKey): void {
-  const storage: Storage | null = getSessionStorage();
+/*
+ * Keeps what the writer has now, in place of what was kept before. Returns
+ * whether the browser keeps its words: only then does the composer say
+ * "Draft saved". A note with no words left in it is not a draft any more.
+ */
+export function keepEventNoteDraft(
+  key: EventNoteDraftKey,
+  draft: EventNoteDraft,
+  now: number = Date.now(),
+): boolean {
+  const storageKey: string = getEventNoteDraftStorageKey(key);
+  const note: string = removeUnfinishedUploads(draft.note);
+  const hasWords: boolean = !isNoteBlank(note);
+  let isSaved: boolean = false;
 
-  if (!storage || !key.recordType || !key.recordId) {
+  if (hasWords) {
+    isSaved = RememberedChoice.remember(
+      storageKey,
+      JSON.stringify({
+        note,
+        savedAt: now,
+        shouldNotify: draft.shouldNotify,
+        postedAt: draft.postedAt?.toISOString(),
+      }),
+    );
+  } else {
+    RememberedChoice.forget(storageKey);
+  }
+
+  if (hasWords && !isSaved) {
+    heldWords.add(storageKey);
+  } else {
+    heldWords.delete(storageKey);
+  }
+
+  if (draft.attachments.length > 0) {
+    heldFiles.set(storageKey, draft.attachments);
+  } else {
+    heldFiles.delete(storageKey);
+  }
+
+  updateUnloadQuestion();
+
+  return isSaved;
+}
+
+// Posted, or discarded.
+export function forgetEventNoteDraft(key: EventNoteDraftKey): void {
+  const storageKey: string = getEventNoteDraftStorageKey(key);
+
+  RememberedChoice.forget(storageKey);
+  heldWords.delete(storageKey);
+  heldFiles.delete(storageKey);
+  updateUnloadQuestion();
+}
+
+// The writer made it the other kind of note: its words go along, all of them.
+export function moveEventNoteDraft(
+  from: EventNoteDraftKey,
+  to: EventNoteDraftKey,
+): void {
+  const draft: StoredEventNoteDraft | null = readEventNoteDraft(from);
+
+  if (!draft) {
     return;
   }
 
-  try {
-    storage.removeItem(getEventNoteDraftStorageKey(key));
-  } catch {
-    // Ignore storage errors.
-  }
+  keepEventNoteDraft(to, draft);
+  forgetEventNoteDraft(from);
+}
+
+/*
+ * Tells onChange when another tab writes, posts or discards the note, or
+ * signs the person out. Returns the unsubscribe.
+ */
+export function subscribeToEventNoteDraft(
+  key: EventNoteDraftKey,
+  onChange: () => void,
+): () => void {
+  return RememberedChoice.subscribe(getEventNoteDraftStorageKey(key), onChange);
+}
+
+// For tests: a page opened anew.
+export function resetEventNoteDraftsForTests(): void {
+  heldFiles.clear();
+  heldWords.clear();
+  RememberedChoice.clearHeldForThisPage();
+  hasForgottenOldDrafts = false;
+  updateUnloadQuestion();
 }

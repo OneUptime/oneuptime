@@ -11,7 +11,9 @@
 //! - A create that names no parent, and an update that leaves a row with none, make a record of
 //!   the whole project (a variable of no workflow, an override for every on-call policy), which a
 //!   read limited to some of the parents does not reach: they need a read of the parents that
-//!   reaches the whole project (`checkParentlessWrite`).
+//!   reaches the whole project (`checkParentlessWrite`). One that names the other record its
+//!   model's rows may belong to instead (an override's on-call schedule, `other_parent_rule`) is
+//!   of that record: its writer may read records of that kind, and that one (`named_records`).
 //! - A caller who may read none of the parent's kind is refused - but on a model whose parent
 //!   read is optional, whose writes are held to the project alone.
 //!
@@ -23,7 +25,7 @@
 
 use crate::hooks::{CreateBy, UpdateBy};
 use crate::metadata::{find_column, find_relation, find_table, parent_access_rule};
-use crate::metadata::{parent_list_rule, ParentAccessRule, ParentListRule};
+use crate::metadata::{other_parent_rule, parent_list_rule, ParentAccessRule, ParentListRule};
 use crate::project_references::{self, refusal_message, resolve_reference_ids};
 use crate::props::{DatabaseRequestType, DbError, InteractionProps};
 use crate::query::{extract_uuid, ScopePredicate, ScopedQueryBranch};
@@ -149,6 +151,20 @@ impl WriteParent {
     }
 }
 
+/// The table of the other record a model's rows may belong to instead of its parent
+/// (`other_parent_rule`), when `data` names one.
+fn other_parent_named_by(
+    table: &PgTableDescriptor,
+    data: &PgRow,
+) -> Option<&'static PgTableDescriptor> {
+    let other = other_parent_rule(table)?;
+    let is_named = [other.parent_fk_column, other.parent_relation]
+        .iter()
+        .filter_map(|name| data.get(name))
+        .any(|named| !resolve_reference_ids(named).is_empty());
+    find_table(&other.parent_table).filter(|_| is_named)
+}
+
 /// What an update asks of its rows' parents.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct ParentsOfUpdate {
@@ -197,7 +213,10 @@ impl PgService {
         let named = parent.named_by(data);
         if named.is_empty() {
             let is_held = self.is_held_to_parent(table, &parent, props, create)?;
-            if is_held && asked.is_some() && !parent.is_required {
+            if let Some(other) = other_parent_named_by(table, data) {
+                self.rbac()
+                    .is_held_to_parent_read(table, other, props, create)?;
+            } else if is_held && asked.is_some() && !parent.is_required {
                 check_parentless_write(table, &parent, props, create)?;
             }
             return Ok(named);
@@ -314,7 +333,7 @@ impl PgService {
     }
 
     /// Of `ids`, the records of `table` the caller reads.
-    async fn readable_ids(
+    pub async fn readable_ids(
         &self,
         table: &'static PgTableDescriptor,
         ids: &[Uuid],
@@ -352,17 +371,33 @@ fn check_parentless_write(
     if RbacEngine::reads_records_of_no_parent(parent.records, props) {
         return Ok(());
     }
+    let or_other = other_parent_rule(table)
+        .and_then(|other| find_table(&other.parent_table))
+        .map_or_else(String::new, |other| {
+            format!(" or {}", with_article(other.singular_name))
+        });
     Err(DbError::NotAuthorized(format!(
-        "A {} you {} must belong to a {} you can read: your access to {} covers only some of them.",
+        "A {} you {} must belong to {}{or_other} you can read: your access to {} covers only some of them.",
         table.singular_name,
         if op == DatabaseRequestType::Create {
             "create"
         } else {
             "change"
         },
-        parent.records.singular_name,
+        with_article(parent.records.singular_name),
         parent.records.plural_name
     )))
+}
+
+/// "a Workflow", "an On-Call Policy": the name of a kind of record with its article. None that
+/// begins with a U is said with a vowel ("a User").
+fn with_article(name: &str) -> String {
+    let article = if name.starts_with(['A', 'E', 'I', 'O']) {
+        "an"
+    } else {
+        "a"
+    };
+    format!("{article} {name}")
 }
 
 #[cfg(test)]
@@ -374,6 +409,18 @@ mod tests {
 
     fn ids(ids: &[&str]) -> Vec<String> {
         ids.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn a_kind_is_named_with_its_article() {
+        for (name, said) in [
+            ("Workflow", "a Workflow"),
+            ("On-Call Policy", "an On-Call Policy"),
+            ("Incident", "an Incident"),
+            ("User", "a User"),
+        ] {
+            assert_eq!(with_article(name), said);
+        }
     }
 
     /// An update asks about the parents a row does not have yet, and about a row it leaves with

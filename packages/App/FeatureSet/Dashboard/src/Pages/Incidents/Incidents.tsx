@@ -22,6 +22,7 @@ const IncidentsPage: FunctionComponent<
   return (
     <Fragment>
       <IncidentsTable
+        remembersFilters={true}
         query={{
           projectId: ProjectUtil.getCurrentProjectId()!,
         }}

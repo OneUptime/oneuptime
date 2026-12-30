@@ -45,6 +45,7 @@ import PermissionGate from "../../../UI/Utils/PermissionGate";
 import ProjectUtil from "../../../UI/Utils/Project";
 import TelemetryEntityNameResolver from "../../../UI/Utils/Telemetry/TelemetryEntityNames";
 import { getJestSpyOn } from "../../Spy";
+import { searchedWords } from "../../Helpers/SearchedWords";
 
 /*
  * THE METRICS AND TRACES INSIGHTS TABS' SERVICE SCOPE, PAST THE PROJECT'S
@@ -354,9 +355,7 @@ describe.each(PAGES)("%s Insights: its service scope", (page: Page) => {
       },
     );
 
-    expect((searched!.query["name"] as Search<string>).toString()).toBe(
-      "WB kiosk",
-    );
+    expect(searchedWords(searched!.query, "name")).toEqual(["WB", "kiosk"]);
     expect(searched!.limit).toBe(50);
     // Archived services keep collecting telemetry: offered, never left out.
     expect(searched!.query["isArchived"]).toBeUndefined();

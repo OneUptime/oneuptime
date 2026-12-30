@@ -36,9 +36,9 @@ repositories through its proxy.
 
 So nothing is built from source here. Each manifest pins its image of a
 OneUptime release (linux/amd64, on Docker Hub) by digest. Each Dockerfile
-copies what that image adds onto an Iron Bank base image of the same
-distribution. It then installs the same Alpine or Debian packages and sets the
-release's environment, user, entrypoint and start command again. Because the
+copies what that image adds onto an Iron Bank base image of the distribution it
+was compiled on. It then installs the same Alpine or Debian packages and sets
+the release's environment, user, entrypoint and start command again. Because the
 distributions match, what the release compiled runs unchanged: the App's, the
 runner's and the probe's Rust binaries, built for Debian 12's C library, and
 the ingress's certificate sidecar, a static binary. No Iron Bank image has

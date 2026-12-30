@@ -538,6 +538,24 @@ describe("describeSloErrorBudget", () => {
     ).toBe("0.1% of each month: 43m 12s of downtime in a 30-day month");
   });
 
+  /*
+   * #1599: how long 0.1% of the service hours is depends on the weekends and
+   * holidays of the window, so no length is named.
+   */
+  test.each([SloWindowType.Rolling, SloWindowType.CalendarMonth])(
+    "describes an SLO of service hours as a share of them (%s)",
+    (windowType: SloWindowType) => {
+      expect(
+        describeSloErrorBudget({
+          targetPercentage: 99.9,
+          windowType: windowType,
+          windowDays: 30,
+          hasServiceHours: true,
+        }),
+      ).toBe("0.1% of the service hours");
+    },
+  );
+
   test.each([
     { name: "missing", targetPercentage: undefined },
     { name: "null", targetPercentage: null },

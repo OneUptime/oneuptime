@@ -232,13 +232,12 @@ export function powerStateLabelForVM(row: VMwareResourceModel): string {
 
 /*
  * Kind-specific display status for the shared ResourceTable status
- * pill. Only VMs have a state the receiver lets us infer — "Running"
- * hits ResourceTable.getStatusBadgeClass's green branch, "Powered off"
+ * pill. Only VMs have a state the row says by itself — "Running" hits
+ * ResourceTable.getStatusBadgeClass's green branch, "Powered off"
  * deliberately renders as the neutral gray pill (a planned shutdown is
- * not an error), "Template" is gray too. Hosts, datastores, clusters and
- * resource pools have no per-object state in the receiver's output (a
- * non-goal — the datacenter/cluster count metrics carry host health),
- * so their pages hide the status column.
+ * not an error), "Template" is gray too. A host's, a cluster's and a
+ * datastore's status is judged beside the rows around it
+ * (VMwareResourceColumns).
  */
 export function displayStatusForResource(row: VMwareResourceModel): string {
   if (row.kind !== VMwareResourceKind.VirtualMachine) {
@@ -303,6 +302,10 @@ const INVENTORY_SELECT: Record<string, boolean | Record<string, boolean>> = {
   warningHostCount: true,
   criticalVmCount: true,
   criticalClusterCount: true,
+  // What vCenter itself reports on the part (#21623).
+  criticalProblemCount: true,
+  warningProblemCount: true,
+  problems: true,
   metricsUpdatedAt: true,
   lastSeenAt: true,
   // What the age of its readings is counted to (getReadingsCountedTo).
@@ -475,7 +478,8 @@ export function getVMwareAttentionConditions(
 /*
  * The virtual machines that may need attention (VMwareHealth's rules for a
  * VM): powered on, with a reading that may still be judged, and swapped,
- * reading swapped memory back, ballooned or waiting for a CPU. One read per
+ * reading swapped memory back, ballooned or waiting for a CPU - or with a
+ * critical problem vCenter itself reports, on or off (#21623). One read per
  * condition, each by the vCenter's own rows, so a vCenter of thousands of
  * VMs is never read whole for the few that need a look; the rules then
  * judge what came back.
@@ -493,7 +497,6 @@ export async function fetchVMwareVirtualMachinesThatMayNeedAttention(options: {
   const base: Record<string, unknown> = {
     vmwareVCenterId: options.vmwareVCenterId,
     kind: VMwareResourceKind.VirtualMachine,
-    isPoweredOn: true,
     metricsUpdatedAt: new GreaterThan<Date>(
       new Date(options.now.getTime() - LONGEST_SILENT_AFTER_MS),
     ),
@@ -508,8 +511,15 @@ export async function fetchVMwareVirtualMachinesThatMayNeedAttention(options: {
     base["datacenterName"] = options.datacenterName;
   }
 
-  const conditions: Array<Record<string, unknown>> =
-    getVMwareAttentionConditions(options.rules, options.vmwareVCenterId);
+  const conditions: Array<Record<string, unknown>> = [
+    ...getVMwareAttentionConditions(
+      options.rules,
+      options.vmwareVCenterId,
+    ).map((condition: Record<string, unknown>): Record<string, unknown> => {
+      return { isPoweredOn: true, ...condition };
+    }),
+    { criticalProblemCount: new GreaterThan<number>(0) },
+  ];
 
   const results: Array<ListResult<VMwareResourceModel>> = await Promise.all(
     conditions.map(

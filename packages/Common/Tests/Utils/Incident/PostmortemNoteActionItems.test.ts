@@ -9,6 +9,7 @@ import {
   AITemplate,
   POSTMORTEM_TEMPLATES,
 } from "../../../UI/Components/AI/AITemplates";
+import PostmortemActionItemPriority from "../../../Types/Incident/PostmortemActionItemPriority";
 import { describe, expect, test } from "@jest/globals";
 
 /*
@@ -93,7 +94,7 @@ describe("the outlines OneUptime AI fills in", () => {
     ]);
   });
 
-  test("Detailed Technical Postmortem: each row of the Action Items table, with its owner and due date", () => {
+  test("Detailed Technical Postmortem: each row of the Action Items table, with its owner, priority and due date", () => {
     const note: string = templateNamed("default-detailed").content.replace(
       "| [Action] | [Name] | [High/Medium/Low] | [Date] |",
       [
@@ -110,12 +111,14 @@ describe("the outlines OneUptime AI fills in", () => {
         title: "Add a monitor for the queue depth",
         isDone: false,
         ownerText: "Ana Silva",
+        priority: PostmortemActionItemPriority.High,
         dueDay: "2026-11-20",
       },
       // A placeholder owner is no owner, and "next week" is no date.
       {
         title: "Write a runbook for failing over the database",
         isDone: false,
+        priority: PostmortemActionItemPriority.Medium,
       },
     ]);
   });
@@ -333,6 +336,68 @@ describe("the items of a section", () => {
     ]);
   });
 
+  // The same cases as the server's reader has: both have to find the same titles.
+  test.each([
+    ["Raise the pool (Priority: High)", "High", "Raise the pool"],
+    ["Raise the pool (**priority**: `medium`)", "Medium", "Raise the pool"],
+    ["Raise the pool [LOW PRIORITY]", "Low", "Raise the pool"],
+    ["Raise the pool, high priority", "High", "Raise the pool"],
+    ["Raise the pool – Priority = Low", "Low", "Raise the pool"],
+    [
+      "Raise the pool; priority medium, then the timeout",
+      "Medium",
+      "Raise the pool, then the timeout",
+    ],
+    [
+      "Raise the pool (Priority: High, due 2026-02-30)",
+      "High",
+      "Raise the pool",
+    ],
+    ["Raise the pool (due 2026-02-30, priority: low)", "Low", "Raise the pool"],
+  ])(
+    "a priority behind the action goes to its own field: %s",
+    (written: string, priority: string, title: string) => {
+      expect(
+        PostmortemNoteActionItems.read(`## Action Items\n- [ ] ${written}`),
+      ).toEqual([{ title, isDone: false, priority }]);
+    },
+  );
+
+  test.each([
+    "Give the pool a high priority alert",
+    "Set the alert's priority: high",
+    "Move exports to a low-priority queue",
+    "Page on call - high priority alerts only",
+    "Raise the pool (Priority: Critical)",
+    "Raise the pool (P1)",
+  ])("words of the action itself stay in its title: %s", (title: string) => {
+    expect(
+      PostmortemNoteActionItems.read(`## Action Items\n- [ ] ${title}`),
+    ).toEqual([{ title, isDone: false }]);
+  });
+
+  test("an owner and a priority beside each other go to their own fields, in either order", () => {
+    const note: string = `## Action Items
+- Raise the pool (Owner: Ana, Priority: High, due 2026-11-20)
+- Audit the pool (priority: low, owner: Kim)`;
+
+    expect(PostmortemNoteActionItems.read(note)).toEqual([
+      {
+        title: "Raise the pool",
+        isDone: false,
+        ownerText: "Ana",
+        priority: PostmortemActionItemPriority.High,
+        dueDay: "2026-11-20",
+      },
+      {
+        title: "Audit the pool",
+        isDone: false,
+        ownerText: "Kim",
+        priority: PostmortemActionItemPriority.Low,
+      },
+    ]);
+  });
+
   test("a date that is no day is no due date", () => {
     expect(
       PostmortemNoteActionItems.read(
@@ -440,6 +505,42 @@ describe("a table of action items", () => {
     ]);
   });
 
+  test("a priority is one of High, Medium and Low, however its cell is written", () => {
+    const note: string = `## Action Items
+| Priority | Action |
+|----------|--------|
+| 🔴 **High** | Raise the pool |
+| medium | Audit the pool |
+| | Alert on the pool (priority: low) |
+| P1 | Document the pool |
+| Low | Test the pool (priority: high) |`;
+
+    expect(PostmortemNoteActionItems.read(note)).toEqual([
+      {
+        title: "Raise the pool",
+        isDone: false,
+        priority: PostmortemActionItemPriority.High,
+      },
+      {
+        title: "Audit the pool",
+        isDone: false,
+        priority: PostmortemActionItemPriority.Medium,
+      },
+      {
+        title: "Alert on the pool",
+        isDone: false,
+        priority: PostmortemActionItemPriority.Low,
+      },
+      { title: "Document the pool", isDone: false },
+      // Its own column says it: the words behind the action are the action's.
+      {
+        title: "Test the pool (priority: high)",
+        isDone: false,
+        priority: PostmortemActionItemPriority.Low,
+      },
+    ]);
+  });
+
   test("with no column named for the action, the first column is the action", () => {
     const note: string = `## Follow-ups
 | Fix | Who |
@@ -517,6 +618,29 @@ describe("the items not tracked yet", () => {
         ],
       }),
     ).toEqual([{ title: "Alert on pool usage", isDone: false }]);
+  });
+
+  test("leave out one that an earlier release tracked with its priority in the title", () => {
+    const listed: Array<PostmortemNoteActionItem> =
+      PostmortemNoteActionItems.read(`## Action Items
+| Action | Priority |
+| --- | --- |
+| Raise the pool (priority: high) | |
+| Audit the pool (priority: high) | Low |`);
+
+    expect(titlesOf(listed)).toEqual([
+      "Raise the pool",
+      "Audit the pool (priority: high)",
+    ]);
+    expect(
+      PostmortemNoteActionItems.getUntracked({
+        items: listed,
+        trackedTitles: [
+          "Raise the pool, Priority: High",
+          "Audit the pool (priority: high)",
+        ],
+      }),
+    ).toEqual([]);
   });
 
   test("count an item the note lists twice once", () => {

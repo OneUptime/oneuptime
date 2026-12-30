@@ -90,7 +90,7 @@ import Permission from "../../Types/Permission";
   pluralName: "Network Sites",
   icon: IconProp.BuildingOffice,
   tableDescription:
-    "Self-nesting sites (Account Type -> Region / Franchisee -> Market -> Unit) that group Network Devices into a drill-down hierarchy with a persisted health rollup.",
+    "Self-nesting sites (Account Type -> Region / Franchisee -> Market -> Unit) that group Network Devices and Monitors into a drill-down hierarchy with a persisted health rollup.",
 })
 export default class NetworkSite extends BaseModel {
   @ColumnAccessControl({
@@ -895,7 +895,7 @@ export default class NetworkSite extends BaseModel {
     modelType: MonitorStatus,
     title: "Current Monitor Status",
     description:
-      "Whats the current rolled-up status of this site? Computed from the devices and child sites below it.",
+      "Whats the current rolled-up status of this site? Computed from the network devices and monitors at this site and at every site below it.",
   })
   public currentMonitorStatus?: MonitorStatus = undefined;
 
@@ -923,7 +923,7 @@ export default class NetworkSite extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Current Monitor Status ID",
     description:
-      "Whats the current rolled-up status ID of this site? Computed from the devices and child sites below it.",
+      "Whats the current rolled-up status ID of this site? Computed from the network devices and monitors at this site and at every site below it.",
     serverOwned: ServerOwned.Always,
   })
   public currentMonitorStatusId?: ObjectID = undefined;
@@ -1038,7 +1038,7 @@ export default class NetworkSite extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Health Rollup Policy",
     description:
-      "How this site's status is derived from the devices beneath it: WorstStatus (any device offline makes the site offline) or PercentThreshold (the share of devices that are down decides).",
+      "How this site's status is derived from the devices and monitors beneath it: WorstStatus (any of them offline makes the site offline) or PercentThreshold (the share of them that is down decides).",
     example: SiteHealthRollupPolicy.WorstStatus,
   })
   public healthRollupPolicy?: SiteHealthRollupPolicy = undefined;
@@ -1083,7 +1083,7 @@ export default class NetworkSite extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Offline Threshold (%)",
     description:
-      "With the PercentThreshold rollup policy: the share of reporting devices beneath this site that must be non-operational before the site itself is marked offline. Below it (but above zero) the site is degraded.",
+      "With the PercentThreshold rollup policy: the share of the reporting devices and monitors beneath this site that must be non-operational before the site itself is marked offline. Below it (but above zero) the site is degraded.",
     example: "50",
   })
   public offlineThresholdPercent?: number = undefined;

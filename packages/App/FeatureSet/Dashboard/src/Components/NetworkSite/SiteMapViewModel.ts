@@ -18,6 +18,7 @@ import {
   MarkerPlacement,
   resolveMarkerCollisions,
 } from "./Geo/MarkerLayout";
+import { describeSiteContents } from "./SiteContents";
 import { MapLinkView, MapSiteView, SiteMapMode } from "./SiteHierarchyTypes";
 import {
   MarkedSite,
@@ -35,7 +36,6 @@ import {
 import {
   translatePlural,
   translateTemplate,
-  translateText,
 } from "Common/UI/Utils/TranslateTemplate";
 
 /*
@@ -509,7 +509,7 @@ export const describeMapMarkers: (input: {
   markers: ReadonlyArray<{ isContainer: boolean }>;
 }): string => {
   if (input.mode === "all") {
-    return translateText(
+    return translateTemplate(
       "Each marker is one site. Nearby sites share a marker; zoom in to separate them.",
     );
   }
@@ -525,10 +525,10 @@ export const describeMapMarkers: (input: {
     },
   );
   return hasGroup
-    ? translateText(
+    ? translateTemplate(
         "Each marker is one site or a group of sites — click to open it.",
       )
-    : translateText("Each marker is one site — click to open it.");
+    : translateTemplate("Each marker is one site — click to open it.");
 };
 
 /**
@@ -563,6 +563,7 @@ export const describeMarkerSite: (site: MapSiteView) => string = (
       ),
     );
   }
+  parts.push(...describeSiteContents(site));
   if (site.isDerivedLocation) {
     parts.push(
       site.locatedDescendantCount > 0
@@ -1488,6 +1489,7 @@ const describeClusterMarker: (sites: ReadonlyArray<MarkedSite>) => string = (
     return [
       site.detail ? `${site.name} — ${site.detail}` : site.name,
       site.status,
+      ...(site.contents ? describeSiteContents(site.contents) : []),
     ].join(" · ");
   }
   return describeSiteCluster(sites).join(" · ");
@@ -1503,6 +1505,7 @@ const markedSiteOf: (site: MapSiteView) => MarkedSite = (
     health: health,
     status: describeSiteHealth(health),
     detail: site.parentBreadcrumb,
+    contents: site,
   };
 };
 

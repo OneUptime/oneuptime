@@ -5,6 +5,8 @@ pub(super) use attention::*;
 use unacknowledged::BellCounts;
 
 use super::*;
+use crate::data_observability::attention::AttentionKind;
+use crate::data_observability::issue_dismissals::Dismissals;
 use crate::state::{CallerPrincipal, PlatformDomainState};
 use crate::{PlatformError, RequestHeaders};
 use axum::body::Bytes;
@@ -288,12 +290,21 @@ pub(super) async fn resolve_created_state_ids(
     Ok(Some(ids))
 }
 
-/// Resolves unresolved state IDs (`ResolvedStateUtil.getUnresolvedStateIds`) for one project.
-pub(super) async fn resolve_unresolved_state_ids(
+/// The states of one project's incidents or alerts that are not resolved yet.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct OpenStates {
+    /// The one new records start in: nobody has picked them up.
+    pub(super) created: Vec<String>,
+    /// Those somebody moved a record to since.
+    pub(super) picked_up: Vec<String>,
+}
+
+/// Reads the [`OpenStates`] of a project, by the order it puts its own states in.
+pub(super) async fn resolve_open_states(
     service: &PgService,
     state_table: &str,
     project_id: &str,
-) -> Result<Vec<String>, DbError> {
+) -> Result<OpenStates, DbError> {
     let Some(definition) = state_order::state_list_of_table(state_table) else {
         return Err(DbError::Database(format!(
             "No state list definition for {state_table}"
@@ -326,16 +337,21 @@ pub(super) async fn resolve_unresolved_state_ids(
         .iter()
         .map(|r| state_order::to_state_list_row(definition, r))
         .collect();
-    let unresolved = state_order::sort_rows(&rows)
-        .into_iter()
-        .filter(|row| {
-            !row.id.is_empty()
-                && !row.has("isResolvedState")
-                && state_order::reached_built_in(definition, &rows, row) != Some("isResolvedState")
-        })
-        .map(|row| row.id)
-        .collect();
-    Ok(unresolved)
+    let mut open = OpenStates::default();
+    for row in state_order::sort_rows(&rows) {
+        if row.id.is_empty()
+            || row.has("isResolvedState")
+            || state_order::reached_built_in(definition, &rows, &row) == Some("isResolvedState")
+        {
+            continue;
+        }
+        if row.has("isCreatedState") {
+            open.created.push(row.id);
+        } else {
+            open.picked_up.push(row.id);
+        }
+    }
+    Ok(open)
 }
 
 /// Resolves in-progress scheduled maintenance state IDs (`ScheduledMaintenanceStartUtil.getInProgressStateIds`).
@@ -459,6 +475,16 @@ where
     }
 }
 
+/// The dismissals that hold of the project's data issues; none without a database.
+async fn dismissed_data_issues(service: &PgService, project_id: &str) -> Dismissals {
+    match (service.primary_pool(), uuid::Uuid::parse_str(project_id)) {
+        (Some(pool), Ok(project_id)) => Dismissals::as_far_as_known(pool, project_id).await,
+        _ => Dismissals::default(),
+    }
+}
+
+/// How many things need someone in Data Observability, of what the caller may read and nobody
+/// dismissed.
 pub(crate) async fn count_data_observability_attention(
     service: &PgService,
     project_id: &str,
@@ -500,6 +526,7 @@ pub(crate) async fn count_data_observability_attention(
     } else {
         props
     };
+    let dismissed = dismissed_data_issues(service, project_id).await;
 
     let failed_stores_fut = async {
         let select = json_object([
@@ -523,6 +550,7 @@ pub(crate) async fn count_data_observability_attention(
                         "kind",
                         includes_value(DATA_OBSERVABILITY_COUNTED_STORE_KINDS),
                     ),
+                    dismissed.left_out(AttentionKind::CollectionFailed),
                 ]),
                 Some(&select),
                 None,
@@ -573,6 +601,7 @@ pub(crate) async fn count_data_observability_attention(
                 "lateAt",
                 json!({ "_type": "LessThanOrEqual", "value": late_before }),
             ),
+            dismissed.left_out(AttentionKind::TableLate),
         ]),
         None,
         asset_props,
@@ -592,6 +621,7 @@ pub(crate) async fn count_data_observability_attention(
                 json!({ "_type": "GreaterThanOrNull", "value": retired_before_gt_or_null }),
             ),
             ("circuitBreakerStoppedAt", json!({ "_type": "IsNull" })),
+            dismissed.left_out(AttentionKind::PipelineFailed),
         ]),
         None,
         pipeline_props,
@@ -618,6 +648,7 @@ pub(crate) async fn count_data_observability_attention(
                 }),
             ),
             ("circuitBreakerStoppedAt", json!({ "_type": "IsNull" })),
+            dismissed.left_out(AttentionKind::PipelineLate),
         ]),
         None,
         pipeline_props,
@@ -632,6 +663,7 @@ pub(crate) async fn count_data_observability_attention(
                 "circuitBreakerStoppedAt",
                 json!({ "_type": "GreaterThanOrEqual", "value": retired_before }),
             ),
+            dismissed.left_out(AttentionKind::PipelineStopped),
         ]),
         None,
         pipeline_props,
@@ -647,6 +679,7 @@ pub(crate) async fn count_data_observability_attention(
                 "health",
                 includes_value(DATA_OBSERVABILITY_ATTENTION_CHECK_HEALTHS),
             ),
+            dismissed.left_out(AttentionKind::CheckFailing),
         ]),
         None,
         check_props,
@@ -655,7 +688,11 @@ pub(crate) async fn count_data_observability_attention(
 
     let late_products_fut = service.count_by(
         products_table,
-        json_object([("projectId", json!(project_id)), ("status", json!("Late"))]),
+        json_object([
+            ("projectId", json!(project_id)),
+            ("status", json!("Late")),
+            dismissed.left_out(AttentionKind::DataProductLate),
+        ]),
         None,
         &root,
         false,
@@ -666,6 +703,7 @@ pub(crate) async fn count_data_observability_attention(
         json_object([
             ("projectId", json!(project_id)),
             ("status", includes_value(&["Drifted", "Failed"])),
+            dismissed.left_out(AttentionKind::ReconciliationDrifted),
         ]),
         None,
         &root,

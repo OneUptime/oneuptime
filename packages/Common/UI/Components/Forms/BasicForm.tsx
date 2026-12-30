@@ -579,6 +579,11 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
       validate(currentValue);
     }, [currentValue]);
 
+    /*
+     * Made again with onSubmit too: a dialog can hold part of what it saves
+     * itself, over the form's fields - where an override applies - and a
+     * change there is the only thing that changed since the last render.
+     */
     useImperativeHandle(ref, (): BasicFormHandle => {
       return {
         setFieldTouched,
@@ -594,6 +599,7 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
       formFields,
       currentFormStepId,
       formSteps,
+      props.onSubmit,
     ]);
 
     useAsyncEffect(async () => {

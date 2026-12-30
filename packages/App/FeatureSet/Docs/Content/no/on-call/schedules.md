@@ -95,20 +95,20 @@ Hver person har sin egen farge, så du kan følge personen med et blikk: i hvert
 
 ## Når noen er borte
 
-Når noen drar på ferie, hopper du over dem til de er tilbake. Utvid et lag på vaktplanens side **Lag**, og klikk på **Hopp over til…** ved siden av navnet deres. Det åpner skjemaet for fravær med dem under **Hvem er borte?**, **Neste person i rotasjonen** under **Hvem dekker?** og **Starter** fra nå: sett **Slutter** til når de er tilbake, og lagre. Har personen allerede fravær da, sier skjemaet det ved siden av tidspunktene mens du velger dem, med **Rediger den overstyringen** for å endre den andre i stedet.
+Når noen drar på ferie, hopper du over dem til de er tilbake. Utvid et lag på vaktplanens side **Lag**, og klikk på **Hopp over til…** ved siden av navnet deres. Det åpner skjemaet for fravær med dem under **Hvem er borte?**, **Neste person i rotasjonen** under **Hvem dekker?** og **Starter** fra nå: sett **Slutter** til når de er tilbake, og lagre. **Gjelder for** sier hvor de hoppes over, og starter på **Denne tidsplanen**. Velg **Alle policyer** for noen som er helt borte, eller én policy som bruker vaktplanen. Har personen allerede fravær da, sier skjemaet det ved siden av tidspunktene mens du velger dem, med **Rediger den overstyringen** for å endre den andre i stedet.
 
 Mens de er borte:
 
-- Hver av vaktene deres går til neste person i laget som ikke er borte, i alle vaktplaner de er med i. Ingen andres vakter flytter seg, og deres egne er deres igjen så snart de er tilbake.
+- Hver av vaktene deres går til neste person i laget som ikke er borte: i denne vaktplanen, eller med **Alle policyer** i alle vaktplaner de er med i. Ingen andres vakter flytter seg, og deres egne er deres igjen så snart de er tilbake.
 - Hvis alle i et lag er borte, har laget ingen på vakt, og lagene under tar over. Laget viser **Alle i dette laget er borte akkurat nå**.
-- Eskaleringsregler som varsler dem direkte eller gjennom et team, hopper over dem. Kjøringen av policyen viser at de er borte, og til når.
+- Med **Alle policyer** blir de også hoppet over av eskaleringsregler som varsler dem direkte eller gjennom et team. Kjøringen av policyen viser at de er borte, og til når.
 - Raden deres i laget viser når de er tilbake, og den endelige vaktplanen og **Tidslinje for vaktplaner** viser hvem som har hver av vaktene deres. I kalenderen til den endelige vaktplanen er hver av disse vaktene merket **⇄** og nevner begge personene: hvem som har vakt, og hvem sin vakt det er.
 
-Velg i stedet noen under **Hvem dekker?**, så får den personen alle varslene deres fra alle vaktplaner og alle policyer, i stedet for at rotasjonen tar vaktene deres.
+Velger du i stedet noen under **Hvem dekker?**, er det den personen og ikke rotasjonen som tar vaktene deres: i denne vaktplanen, eller med **Alle policyer** alle varslene deres, fra alle vaktplaner og alle policyer.
 
-Fravær som legges til på denne måten, gjelder for alle vaktpolicyer, så det krever tillatelsen for overstyringer over hele prosjektet. Er teamets rolle begrenset til egne policyer eller til noen etiketter, legges det i stedet på policyene i denne vaktplanen du kan legge til overstyringer på, med én overstyring per policy, som står på hver policys egen side **Brukeroverstyringer**; er det flere, krysser du dem av under **Vaktpolicyer**. **Hopp over til…** er bare låst og sier hvorfor der du ikke kan på noen av dem. Det står under **Vakt** > **Tidsplaner** > **Brukeroverstyringer**, og blant vaktplanens brukeroverstyringer på siden **Lag**, der **Avslutt nå** får dem tilbake tidligere. For å hoppe over noen i bare én policy legger du til overstyringen på den policyens side **Brukeroverstyringer** og lar **Hvem dekker?** være som det er. Se [Brukeroverstyringer](/docs/on-call/user-overrides).
+Fravær som legges til på denne måten, står på vaktplanens side **Overstyringer** sammen med alle andre overstyringer som endrer hvem som har vakt her. Siden viser også hva hver av dem ellers endrer. Fraværet står også blant vaktplanens brukeroverstyringer på siden **Lag**. Begge steder får **Avslutt nå** dem tilbake tidligere. Er teamets rolle begrenset til det teamet eier, eller til noen etiketter, tilbyr **Gjelder for** bare det du kan legge til overstyringer på. Er det flere policyer og ikke vaktplanen, krysser du dem av under **Vaktpolicyer**, med én overstyring per policy. **Hopp over til…** er bare låst og sier hvorfor der du ikke kan på noen av dem. Se [Brukeroverstyringer](/docs/on-call/user-overrides).
 
-Via API-et hopper en brukeroverstyring (`/api/on-call-duty-policy-user-override`) som opprettes uten `routeAlertsToUserId`, over personen i `overrideUserId` fra `startsAt` til `endsAt`.
+Via API-et hopper en brukeroverstyring (`/api/on-call-duty-policy-user-override`) som opprettes uten `routeAlertsToUserId`, over personen i `overrideUserId` fra `startsAt` til `endsAt`, i vaktplanen i `onCallDutyPolicyScheduleId`, eller overalt hvis feltet utelates.
 
 **Oversikt** for en vaktplan har kortet **Brukes av**: vaktpolicyene der eskaleringsreglene varsler den som har vakt, med reglene som gjør det. Gjør ingen det, sier kortet det og lenker til vaktpolicyene. Når du sletter vaktplanen, på siden dens eller fra listen, sies det først hvilke policyer som varsler via den. Policyer du ikke kan åpne, telles, men navngis ikke. En vaktplan som har samme navn som en annen vaktplan fra før navn måtte være forskjellige, er merket med **Samme navn som en annen tidsplan** i listen **Vaktplaner**, som viser hvor mange det er: sammenlign lagene deres, og gi så én av dem nytt navn med **Gi nytt navn** på raden til vaktplanen.
 
@@ -131,7 +131,7 @@ På hver helligdag, fra dagen begynner til den slutter på vaktplanens klokke, h
 - Den som blir med i laget senere, har fri på helligdagene med en gang, uten at noe må legges til for vedkommende.
 - Kortet til laget nevner kalenderen, og laget, den endelige vaktplanen, **Tidslinje for vaktplaner** og kalenderfeedene utelater helligdagene.
 
-Et lag med vakt mandag til fredag fra 08:00 til 16:00 i Europe/Copenhagen, som har fri på helligdagene i en kalender med 25. desember, har for eksempel ingen på vakt fredag 25. desember 2026, og har vakt igjen fra 08:00 mandag 28. desember. En vaktregel som bare tilkaller i arbeidstiden, kan utelate de samme helligdagene: se [Varselregler og innstillinger](/docs/alerts/settings) og [Hendelsesinnstillinger og automatisering](/docs/incidents/settings).
+Et lag med vakt mandag til fredag fra 08:00 til 16:00 i Europe/Copenhagen, som har fri på helligdagene i en kalender med 25. desember, har for eksempel ingen på vakt fredag 25. desember 2026, og har vakt igjen fra 08:00 mandag 28. desember. En vaktregel som bare tilkaller i arbeidstiden, kan utelate de samme helligdagene: se [Varselregler og innstillinger](/docs/alerts/settings) og [Hendelsesinnstillinger og automatisering](/docs/incidents/settings). Det kan [servicetiden](/docs/slo/introduction#servicetid) til et SLO eller en statusside også.
 
 ## Vakttider
 

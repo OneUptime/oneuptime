@@ -274,6 +274,7 @@ export const SloRoutePath: Dictionary<string> = {
 export const NetworkSiteRoutePath: Dictionary<string> = {
   [PageMap.NETWORK_SITE_VIEW]: `view/${RouteParams.ModelID}`,
   [PageMap.NETWORK_SITE_VIEW_DEVICES]: `view/${RouteParams.ModelID}/devices`,
+  [PageMap.NETWORK_SITE_VIEW_MONITORS]: `view/${RouteParams.ModelID}/monitors`,
   [PageMap.NETWORK_SITE_VIEW_CHILD_SITES]: `view/${RouteParams.ModelID}/child-sites`,
   [PageMap.NETWORK_SITE_VIEW_ENDPOINTS]: `view/${RouteParams.ModelID}/endpoints`,
   [PageMap.NETWORK_SITE_VIEW_TRAFFIC]: `view/${RouteParams.ModelID}/traffic`,
@@ -4476,6 +4477,12 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.NETWORK_SITE_VIEW_DEVICES]: new Route(
     `/dashboard/${RouteParams.ProjectID}/network-sites/${
       NetworkSiteRoutePath[PageMap.NETWORK_SITE_VIEW_DEVICES]
+    }`,
+  ),
+
+  [PageMap.NETWORK_SITE_VIEW_MONITORS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/network-sites/${
+      NetworkSiteRoutePath[PageMap.NETWORK_SITE_VIEW_MONITORS]
     }`,
   ),
 

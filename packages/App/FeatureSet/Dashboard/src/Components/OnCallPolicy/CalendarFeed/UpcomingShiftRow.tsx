@@ -28,7 +28,9 @@ import RouteParams from "../../../Utils/RouteParams";
 import Route from "Common/Types/API/Route";
 import { HeldPermissions } from "Common/Types/HeldPermissions";
 import IconProp from "Common/Types/Icon/IconProp";
-import { UserOverrideAddAccess } from "Common/Types/OnCallDutyPolicy/UserOverrideAddAccess";
+import UserOverrideAddAccessUtil, {
+  UserOverrideAddAccess,
+} from "Common/Types/OnCallDutyPolicy/UserOverrideAddAccess";
 import {
   UserOverrideCoverWindow,
   getUserOverrideCoverQueryParams,
@@ -87,10 +89,9 @@ export interface ComponentProps {
   showProjectName: boolean;
   /*
    * Where the reader may add an override in the span's project, as the
-   * server answered about the policies of the card's shifts there
-   * (UserOverridePolicies) - for a reader whose permission covers only
-   * some policies. Left out until it has answered, or when it was not
-   * asked.
+   * server answered about the schedules and policies of the card's shifts
+   * there (UserOverridePolicies) - for a reader whose permission covers only
+   * some of them. Left out until it has answered, or when it was not asked.
    */
   coverAccess?: UserOverrideAddAccess | undefined;
 }
@@ -247,39 +248,35 @@ const UpcomingShiftRow: FunctionComponent<ComponentProps> = (
   const now: Date = clock.now;
 
   /*
-   * "Get cover" opens Add User Override in the span's own project, with you
-   * away for the span's window (UserOverrideCoverRequest), so the one
-   * question left is who covers. A span that exists only inside one policy
-   * - a policy-scoped override made it - is covered on that policy's page,
-   * or the cover would not apply to it.
+   * "Get cover" opens Add User Override on the span's own schedule, in its
+   * own project, with you away for the span's window
+   * (UserOverrideCoverRequest), so the one question left is who covers. The
+   * cover is for this schedule, unless "Applies to" is changed there: your
+   * shifts on another schedule stay yours (issue #16273).
    */
   const coverWindow: UserOverrideCoverWindow | null = getCoverWindowForSpan(
     span,
     now,
   );
 
-  const policyId: string | undefined = span.policyVariant?.policyId;
-
   let coverRoute: Route | null = null;
 
   /*
-   * Cover for any other span is a global override, which takes a permission
-   * to add overrides over the whole project, read from the snapshot of the
-   * span's own project - the list holds every project's shifts. For a
-   * reader whose permission covers only some policies, Get cover offers the
-   * policies that page through the span that the server says they may
-   * cover (`coverAccess`, UserOverridePolicies): one goes straight to that
-   * policy's User Overrides page, several are a menu of them. Where it
-   * allows none - or has not answered - and for a reader who may not add
-   * overrides at all, Get cover stays on the row, locked, and says why
-   * (GlobalUserOverrideLock) instead of opening a form they cannot save.
-   * Before this browser has that project's snapshot, it links as before:
-   * the page it opens says so too.
+   * Whether the reader may add it is read from the snapshot of the span's
+   * own project - the list holds every project's shifts. For a reader whose
+   * permission covers only some schedules and policies the server says
+   * where (`coverAccess`, UserOverridePolicies): on the schedule, or else on
+   * policies that page through it - one goes straight to that policy's User
+   * Overrides page, several are a menu of them. Where it allows none - or
+   * has not answered - and for a reader who may not add overrides at all,
+   * Get cover stays on the row, locked, and says why (GlobalUserOverrideLock)
+   * instead of opening a form they cannot save. Before this browser has that
+   * project's snapshot, it links as before: the page it opens says so too.
    */
   let coverLockedReason: string | null = null;
   let coverPolicies: Array<UserOverridePolicy> = [];
 
-  if (coverWindow && !policyId) {
+  if (coverWindow) {
     const held: HeldPermissions | null =
       PermissionGate.getHeldPermissionsInProject(span.projectId);
 
@@ -293,12 +290,19 @@ const UpcomingShiftRow: FunctionComponent<ComponentProps> = (
       shortcut?.kind === GlobalUserOverrideShortcutKind.SomePolicies &&
       props.coverAccess
     ) {
-      coverPolicies = getPoliciesToOffer({
-        policies: getShiftPolicies(span.shifts),
-        access: props.coverAccess,
-      });
+      const isOnSchedule: boolean = UserOverrideAddAccessUtil.mayAddOnSchedule(
+        props.coverAccess,
+        span.scheduleId,
+      );
 
-      if (coverPolicies.length > 0) {
+      coverPolicies = isOnSchedule
+        ? []
+        : getPoliciesToOffer({
+            policies: getShiftPolicies(span.shifts),
+            access: props.coverAccess,
+          });
+
+      if (isOnSchedule || coverPolicies.length > 0) {
         coverLockedReason = null;
       }
     }
@@ -340,37 +344,33 @@ const UpcomingShiftRow: FunctionComponent<ComponentProps> = (
       : policy.name;
   };
 
-  // Get cover on one policy: Add User Override on that policy's own page.
-  const getPolicyCoverRoute: (
-    window: UserOverrideCoverWindow,
-    coverPolicyId: string,
-  ) => Route = (
-    window: UserOverrideCoverWindow,
-    coverPolicyId: string,
-  ): Route => {
-    return new Route(
-      (
-        RouteMap[PageMap.ON_CALL_DUTY_POLICY_VIEW_USER_OVERRIDES] as Route
-      ).toString(),
-    )
+  // Add User Override on the overrides page of one schedule, or of one policy.
+  const getCoverRoute: (data: {
+    window: UserOverrideCoverWindow;
+    page: PageMap;
+    modelId: string;
+  }) => Route = (data: {
+    window: UserOverrideCoverWindow;
+    page: PageMap;
+    modelId: string;
+  }): Route => {
+    return new Route((RouteMap[data.page] as Route).toString())
       .addRouteParam(RouteParams.ProjectID, span.projectId)
-      .addRouteParam(RouteParams.ModelID, coverPolicyId)
-      .addQueryParams(getUserOverrideCoverQueryParams(window));
+      .addRouteParam(RouteParams.ModelID, data.modelId)
+      .addQueryParams(getUserOverrideCoverQueryParams(data.window));
   };
 
   // Several policies are a menu, each with its own page (below).
-  if (coverWindow && policyId) {
-    coverRoute = getPolicyCoverRoute(coverWindow, policyId);
-  } else if (coverWindow && coverPolicies.length === 1) {
-    coverRoute = getPolicyCoverRoute(coverWindow, coverPolicies[0]!.id);
-  } else if (coverWindow && coverPolicies.length === 0) {
-    coverRoute = new Route(
-      (
-        RouteMap[PageMap.ON_CALL_DUTY_POLICY_USER_OVERRIDES] as Route
-      ).toString(),
-    )
-      .addRouteParam(RouteParams.ProjectID, span.projectId)
-      .addQueryParams(getUserOverrideCoverQueryParams(coverWindow));
+  if (coverWindow && coverPolicies.length < 2) {
+    const onlyPolicy: UserOverridePolicy | undefined = coverPolicies[0];
+
+    coverRoute = getCoverRoute({
+      window: coverWindow,
+      page: onlyPolicy
+        ? PageMap.ON_CALL_DUTY_POLICY_VIEW_USER_OVERRIDES
+        : PageMap.ON_CALL_DUTY_SCHEDULE_VIEW_OVERRIDES,
+      modelId: onlyPolicy ? onlyPolicy.id : span.scheduleId,
+    });
   }
 
   const fullRange: string = `${formatShiftFullDateTime(
@@ -689,7 +689,11 @@ const UpcomingShiftRow: FunctionComponent<ComponentProps> = (
                     dataTestId="upcoming-shift-cover-policy"
                     onClick={() => {
                       Navigation.navigate(
-                        getPolicyCoverRoute(coverWindow, policy.id),
+                        getCoverRoute({
+                          window: coverWindow,
+                          page: PageMap.ON_CALL_DUTY_POLICY_VIEW_USER_OVERRIDES,
+                          modelId: policy.id,
+                        }),
                       );
                     }}
                   />

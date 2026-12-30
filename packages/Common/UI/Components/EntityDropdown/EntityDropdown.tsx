@@ -296,6 +296,13 @@ export interface EntityDropdownProps {
     | ((option: DropdownOption, record: BaseModel) => DropdownOption)
     | undefined;
   /*
+   * Which of the records the list holds are offered (a form field's
+   * dropdownModal.isOptionOffered). What is picked stays in it, so a value
+   * no longer offered is still there to compare with. The Labels tab's
+   * entries are not asked about. Unset, all of them.
+   */
+  isOptionOffered?: ((option: DropdownOption) => boolean) | undefined;
+  /*
    * Take the focus as it is drawn, with its list closed: a picker that
    * takes the place of the control that had it (a workspace rule's
    * condition switched from a policy's name to the policies it names).
@@ -1459,6 +1466,19 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
     getOptionText,
   ]);
 
+  // Less those its caller does not offer (isOptionOffered), never what is picked.
+  const isOptionOffered: EntityDropdownProps["isOptionOffered"] =
+    props.isOptionOffered;
+  const offeredOptions: Array<DropdownOption> = useMemo(() => {
+    if (!isOptionOffered) {
+      return optionsList;
+    }
+    const selectedSet: Set<string> = new Set(selectedKeys);
+    return optionsList.filter((opt: DropdownOption): boolean => {
+      return selectedSet.has(valueKey(opt.value)) || isOptionOffered(opt);
+    });
+  }, [optionsList, selectedKeys, isOptionOffered]);
+
   /*
    * Filter out the currently-selected key(s) ONLY in multi-select. For
    * single-select the user needs to see the current value too so they can
@@ -1467,13 +1487,13 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
    */
   const availableOptions: Array<DropdownOption> = useMemo(() => {
     if (!isMulti) {
-      return optionsList;
+      return offeredOptions;
     }
     const selectedSet: Set<string> = new Set(selectedKeys);
-    return optionsList.filter((opt: DropdownOption): boolean => {
+    return offeredOptions.filter((opt: DropdownOption): boolean => {
       return !selectedSet.has(valueKey(opt.value));
     });
-  }, [optionsList, selectedKeys, isMulti]);
+  }, [offeredOptions, selectedKeys, isMulti]);
 
   /*
    * Whether the server's answer to what is typed - nothing, for the list the
@@ -2561,7 +2581,7 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
                     getEntityDropdownEmptyListText({
                       searchQuery: searchQuery,
                       pickedHiddenCount:
-                        optionsList.length - availableOptions.length,
+                        offeredOptions.length - availableOptions.length,
                       mayHaveMore:
                         Boolean(modelType) &&
                         searchResults.length >= SEARCH_PAGE_SIZE,

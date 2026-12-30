@@ -182,6 +182,8 @@ const PRODUCT_IMAGES = Object.freeze({
   "podman-agent": "agents/PodmanAgent/Dockerfile.tpl",
   agent: "rust/Dockerfile.oneuptime-agent",
   "resource-ai-agent": "rust/Dockerfile.resource-ai-agent",
+  // What `helm test` runs, in the cluster OneUptime is installed in.
+  test: "Tests/Dockerfile.tpl",
 });
 
 // Shipped as binaries rather than an image: each release attaches an SBOM of
@@ -195,11 +197,10 @@ const SOURCES = Object.freeze({
 
 /*
  * Images a release publishes that nobody runs in production: the end-to-end
- * suites' image, the unit and integration test runner, and the server the
- * end-to-end tests monitor. Their findings neither fail the gate nor open
- * issues.
+ * suites' image, and the server the end-to-end tests monitor. Their findings
+ * neither fail the gate nor open issues.
  */
-const TEST_IMAGES = Object.freeze(["e2e", "test", "test-server"]);
+const TEST_IMAGES = Object.freeze(["e2e", "test-server"]);
 
 // What `docker build` builds for each image, in the gate's instructions.
 const BUILD_TARGETS = Object.freeze({

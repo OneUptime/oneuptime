@@ -14,7 +14,7 @@ Home is the first page you see in a project. It tells you at a glance whether an
 Open **Home** in the bar at the top, or press `g` then `h` from anywhere. Home is the overview of your project, one page with no side menu. From top to bottom, it shows:
 
 1. A search box, with **Declare Incident** and **Create** beside it.
-2. One line that says whether anything is wrong, over five numbers that count what needs attention.
+2. One strip that says whether anything is wrong, with five numbers that count what needs attention.
 3. **Welcome to OneUptime 👋**, a checklist for a new project, until it is done, then **More to set up** while anything is left.
 4. **Needs attention**, every problem that is open right now, by name.
 5. **Your project**, what the project is made of, and **Upcoming maintenance** when any is scheduled.
@@ -28,13 +28,13 @@ The search box opens Search, the same as `Mod` + `K`: type the name of any page,
 
 ### The headline
 
-The line at the top names the most urgent thing that is open, in a matching color:
+The strip at the top says in words how things are. The most urgent thing that is open decides, and gives the strip its color:
 
 | When | Home says |
 | --- | --- |
-| An incident is open | How many incidents are active, in red |
-| No incident is open, but there are open alerts, monitors that are not operational or SLOs at risk | How many issues need attention, in amber |
-| Nothing is wrong and maintenance is in progress | How many maintenance events are in progress |
+| An incident is open | **Your users are affected**, in red |
+| No incident is open, but there are open alerts, monitors that are not operational or SLOs at risk | **Something needs attention**, in amber |
+| Nothing is wrong and maintenance is in progress | **Maintenance is in progress** |
 | Monitors are running and nothing is open | **All systems operational** |
 | The project has no monitors yet | **Nothing is being monitored yet** |
 
@@ -44,17 +44,17 @@ While nothing is monitored yet, the line ends on **Create your first monitor**, 
 
 ### The five numbers
 
-Each number counts something, says whether that needs you, and opens the list behind it, in the product it belongs to.
+Beside the headline, each number counts something and opens the list behind it, in the product it belongs to. A number above zero is in color, and a zero is gray.
 
-| Number | What it counts | When the count is zero | Opens |
-| --- | --- | --- | --- |
-| **Active incidents** | Incidents that are not resolved | **All clear** | **Incidents → Active Incidents** |
-| **Active alerts** | Alerts that are not resolved | **All clear** | **Alerts → Active Alerts** |
-| **Not operational monitors** | Monitors whose status is not an operational one. Archived monitors, and monitors with monitoring turned off, are left out. | **All operational** | **Monitors → Not Operational** |
-| **Ongoing maintenance** | Maintenance events in progress | **None ongoing** | **Scheduled Maintenance → Ongoing Maintenance Events** |
-| **SLOs at risk** | Turned-on SLOs that are at risk or have used up their error budget | **Budgets healthy** | **SLOs** |
+| Number | What it counts | Opens |
+| --- | --- | --- |
+| **Active incidents** | Incidents that are not resolved | **Incidents → Active Incidents** |
+| **Active alerts** | Alerts that are not resolved | **Alerts → Active Alerts** |
+| **Not operational monitors** | Monitors whose status is not an operational one. Archived monitors, and monitors with monitoring turned off, are left out. | **Monitors → Not Operational** |
+| **Ongoing maintenance** | Maintenance events in progress | **Scheduled Maintenance → Ongoing Maintenance Events** |
+| **SLOs at risk** | Turned-on SLOs that are at risk or have used up their error budget | **SLOs** |
 
-A count above zero reads **Needs attention**, or **In progress** and **Budget burning** for maintenance and SLOs. While any SLO is at risk, **SLOs at risk** opens the **SLOs** list filtered to those SLOs. A project with no monitors yet sees **No monitors yet**, and one with no SLOs sees **No SLOs yet**: an empty project is not the same as a healthy one. Those two then open the **Monitors** and **SLOs** lists, where you create one.
+While any SLO is at risk, **SLOs at risk** opens the **SLOs** list filtered to those SLOs. A project with no monitors yet sees **No monitors yet**, and one with no SLOs sees **No SLOs yet**: an empty project is not the same as a healthy one. Those two then open the **Monitors** and **SLOs** lists, where you create one.
 
 ### Filtering Home by owner
 
@@ -62,7 +62,7 @@ When several teams share a project, the **Owner** chip above the headline narrow
 
 While Home is filtered, the headline, the five numbers, **Needs attention** and **Upcoming maintenance** count only what matches, and the line under the headline says so. They still update as things change, including when someone adds an owner to an incident or alert, or removes one. Each number and **View all** opens its list with the same **Owner** chip set, so the list shows what Home counted. When nothing open matches, the headline says **Nothing open matches the owner filter**. **Your project** and **Explore OneUptime** stay the whole project's, and so do the counts of monitors and SLOs that tell an empty project from a healthy one. Security cases, playbook runs, data issues, exceptions and AI insights have no owners, so **Needs attention** leaves them out while Home is filtered, and **Setup** too. The filter never shows you more than you could see before: a private incident still shows only to the people who may see it.
 
-The filter is kept in the page's address: bookmark or share a filtered Home, or open a list from it and go back, and Home is still filtered. **Clear all** shows the whole project again, and Home opens on the whole project otherwise. The chip is offered to people who may see who owns incidents, alerts, monitors, scheduled maintenance and SLOs. For anyone else, Home has no chip, and a link to a filtered Home shows the whole project.
+The filter is kept in the page's address: bookmark or share a filtered Home, or open a list from it and go back, and Home is still filtered. Home also remembers it for you, so it is still set the next time you open Home. **Clear all** shows the whole project again. The chip is offered to people who may see who owns incidents, alerts, monitors, scheduled maintenance and SLOs. For anyone else, Home has no chip, and a link to a filtered Home shows the whole project.
 
 ### The welcome checklist
 
@@ -114,6 +114,8 @@ Once the checklist is done, **More to set up** takes its place under the headlin
 ### Needs attention
 
 **Needs attention** lists, by name, what the numbers count: the open incidents, the open alerts, the monitors that are not operational, the SLOs at risk and the maintenance in progress, the most urgent first. For the products your project uses, it also lists the open security cases, the playbook runs waiting for approval, the open data security and data observability issues, the unresolved exceptions and the new AI insights. Each row shows its severity or status, says when an incident or alert started and when maintenance ends, and opens the record. Each kind shows up to five, with **View all** for the rest, which opens the same list as its number. When nothing is open, it says **Nothing needs your attention**.
+
+What nobody has acknowledged yet comes first among the incidents and the alerts, in bold, like mail nobody has read. Once somebody picks it up, its row turns quiet. The rows of incidents, alerts, monitors, SLOs and maintenance also say who owns them, or **No owner**. **Yours** marks what is yours to look at: you or one of your teams owns it, you hold a role on it, or you are on duty for an on-call policy it pages.
 
 ### Setup health
 
@@ -175,6 +177,7 @@ Over every page's title, a trail such as *Project › Docker › Settings › Ow
 
 - **Lists keep themselves current.** When an incident, alert, monitor or maintenance event is created, changed or deleted anywhere, the lists of incidents, alerts, episodes, monitors and maintenance events show it within seconds, without a refresh, and so do the counts beside them in the side menus. The bell's counts, and the **Active Incidents**, **Active Alerts**, **Active Incident Episodes** and **Active Alert Episodes** lists, follow every project you belong to, not only the one that is open. While you are in the middle of something on a list, such as rows ticked or a dialog open, it waits, and catches up when you are done.
 - **On a phone, the filter chips fold away** behind **Filter**, so the list starts higher up. The chips you set stay in sight, with **Clear all**. Press **Filter** to see every chip, and again to fold them.
+- **Lists remember your filters.** Home, and the lists of incidents, alerts, their episodes, monitors, on-call policies, on-call schedules and incoming call policies, open with the filters you last set on them, in each project its own. The chips show what is set, and **Clear all** clears it for the next time too. A link that sets filters of its own shows those, and leaves yours as they were. They are kept in this browser until you sign out. A search is not remembered.
 - **Me** and **My teams** come first in the **Owner** filter of every list with owners, such as incidents, alerts, monitors and on-call policies: **Me** finds what you own, and **My teams** what the teams you are a member of own. A link or a saved view keeps them as they are, so whoever opens it sees their own, and **My teams** follows you as you join and leave teams. While you are in no team, **My teams** is not offered.
 - **Columns**, in a list's **⋯** menu, picks the columns the list shows and their order, and keeps them for you in this browser. A Project Owner or a Project Admin can tick **Show these columns to everyone in this project** there too: anyone who hasn't picked their own columns for that list sees them, and **Reset to project default** takes your own back to them.
 - **Compact rows**, in the same menu, draws every list's rows shorter, so a long list shows about a fifth more of them. It is kept in this browser.

@@ -337,6 +337,7 @@ jest.mock("../../../UI/Components/Modal/ConfirmModal", () => {
   };
 });
 
+import { resetEventNoteDraftsForTests } from "../../../../App/FeatureSet/Dashboard/src/Components/EventNotes/EventNoteDraftStorage";
 import EventNotes, {
   ComponentProps as EventNotesProps,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/EventNotes/EventNotes";
@@ -821,6 +822,9 @@ let reachAnswer: PublicNoteReachAnswer = NOTE_NOTIFIES;
 let reachAsks: Array<PublicNoteReachAsk> = [];
 
 beforeEach(() => {
+  // No note started by the test before this one.
+  window.localStorage.clear();
+  resetEventNoteDraftsForTests();
   store.clear();
   currentPermissions = [Permission.ProjectOwner];
   isMasterAdmin = true;
@@ -837,7 +841,6 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  window.sessionStorage.clear();
   getListMock.mockReset();
   createMock.mockReset();
   updateMock.mockReset();
@@ -1932,14 +1935,50 @@ describe("event notes: the composer", () => {
     expect(screen.getByTestId("note-composer-prompt")).toBeInTheDocument();
   });
 
-  test("cancelling a draft asks first, and keeping it keeps every word", async () => {
+  test("closing asks nothing: the note is a draft, there again after the page was left", async () => {
+    const view: RenderResult = await renderPrivate();
+    await openComposer();
+    type(editor(), "Half a thought");
+    expect(screen.getByTestId("note-draft-saved")).toHaveTextContent(
+      "Draft saved",
+    );
+
+    fireEvent.click(
+      within(screen.getByTestId("note-composer")).getByText("Close"),
+    );
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByTestId("note-composer")).toBeNull();
+    expect(screen.getByTestId("note-composer-prompt")).toHaveTextContent(
+      "Half a thought",
+    );
+
+    view.unmount();
+    resetEventNoteDraftsForTests();
+    await renderPrivate();
+    await openComposer();
+    expect(editor()).toHaveValue("Half a thought");
+  });
+
+  test("a private note's draft is not on the public notes' page", async () => {
+    const view: RenderResult = await renderPrivate();
+    await openComposer();
+    type(editor(), "The new hire broke it.");
+    view.unmount();
+
+    await renderPublic();
+
+    expect(screen.queryByTestId("note-draft-pill")).toBeNull();
+    await openComposer();
+    expect(editor()).toHaveValue("");
+  });
+
+  test("discarding asks first, and keeping it keeps every word", async () => {
     await renderPrivate();
     await openComposer();
     type(editor(), "Half a thought");
 
-    fireEvent.click(
-      within(screen.getByTestId("note-composer")).getByText("Cancel"),
-    );
+    fireEvent.click(screen.getByTestId("note-draft-discard-button"));
     const dialog: HTMLElement = screen.getByRole("dialog", {
       name: "Discard this draft?",
     });
@@ -1954,10 +1993,10 @@ describe("event notes: the composer", () => {
     await openComposer();
     type(editor(), "Half a thought");
 
+    fireEvent.click(screen.getByTestId("note-draft-discard-button"));
     fireEvent.click(
-      within(screen.getByTestId("note-composer")).getByText("Cancel"),
+      within(screen.getByRole("dialog")).getByText("Discard draft"),
     );
-    fireEvent.click(screen.getByText("Discard draft"));
 
     expect(screen.queryByTestId("note-composer")).toBeNull();
     await openComposer();
@@ -4166,7 +4205,7 @@ describe("event notes: what the composer promises of a status page", () => {
       await openComposer();
       type(editor(), "One update.");
       await submitComposer();
-      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      fireEvent.click(screen.getByRole("button", { name: "Close" }));
       await openComposer();
 
       expect(reachAsks).toHaveLength(1);

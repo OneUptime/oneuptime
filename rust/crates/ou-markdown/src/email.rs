@@ -19,7 +19,7 @@ pub(super) use std::num::NonZeroUsize;
 pub(super) use std::sync::OnceLock;
 pub(super) use uuid::Uuid;
 
-mod bare_addresses;
+pub(crate) mod bare_addresses;
 mod cut_markdown;
 mod plain_text;
 mod safe_html;

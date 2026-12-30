@@ -81,6 +81,7 @@ Los campos de **Más campos**:
 | **Tipo de ventana** | **Móvil**: los últimos N días, que se recuperan a medida que el tiempo de inactividad antiguo sale de la ventana. **Mes natural**: cada mes por separado, que se reinicia el día 1. | **Móvil** |
 | **Ventana (días)** | Solo ventanas móviles: cuántos días mirar hacia atrás, de 1 a 366. Lo habitual es 28 o 30. | 30 |
 | **Zona horaria** | Solo meses naturales: la zona horaria en la que empieza y termina cada mes. | UTC |
+| **Horario de servicio** | Qué horas cuentan: **Las 24 horas** o **Solo en horario de servicio**, por ejemplo de lunes a viernes de 09:00 a 17:00. Consulta [Horario de servicio](#horario-de-servicio). | **Las 24 horas** |
 | **Etiquetas** | Etiquetas para organizar y filtrar los SLO. | Ninguna |
 
 Todo lo que determina cómo mide el SLO empieza con un valor predeterminado que cambias después:
@@ -101,6 +102,7 @@ Todo lo que determina cómo mide el SLO empieza con un valor predeterminado que 
 | Monitores o servicios | De dónde sale el SLI: monitores, asociados a mano o con reglas de monitores (consulta [Monitores y reglas de monitores](/docs/slo/monitor-rules)), o los servicios cuyas solicitudes cuenta un SLO de solicitudes. |
 | Objetivo | La parte de tiempo bueno que promete el SLO, mayor que 0 y como máximo 99,999. |
 | Ventana de cumplimiento | El periodo sobre el que se miden el SLI y el presupuesto: una ventana móvil de 1 a 366 días o un mes natural. |
+| Horario de servicio | Qué horas de ese periodo cuentan: todas, o solo aquellas en las que atiendes a tus clientes. |
 | Umbral de riesgo | La parte del presupuesto restante en la que el SLO pasa a **En riesgo**. |
 | Estados de inactividad | Qué estados de monitor cuentan como tiempo de inactividad. |
 | Modo de varios monitores | Cómo se combina el tiempo de inactividad de varios monitores. |
@@ -118,6 +120,21 @@ Cada SLO tiene su propia lista de estados de monitor que cuentan como tiempo de 
 | --- | --- |
 | **Móvil** | Mira hacia atrás un número fijo de días desde ahora. El tiempo de inactividad antiguo sale de la ventana, así que el presupuesto vuelve poco a poco. |
 | **Mes natural** | Mide desde el primer día del mes, en la zona horaria del SLO (UTC de forma predeterminada). Todo el presupuesto vuelve al empezar cada mes. |
+
+### Horario de servicio
+
+Un SLO cuenta todas las horas de todos los días salvo que le des un horario de servicio: las horas en las que prometes a tus clientes que el servicio funciona, por ejemplo de lunes a sábado de 08:00 a 20:00 y los domingos de 09:00 a 19:00. Entonces una caída de noche no gasta nada del presupuesto de errores, y una noche tranquila no compensa una caída al mediodía.
+
+Elige **Solo en horario de servicio** en **Horario de servicio**, dentro de **Más campos** al crear el SLO, o más tarde en **Ajustes** → **Horario de servicio**. El horario empieza de lunes a viernes de 09:00 a 17:00 en tu propia zona horaria. Cambia los días y las horas, haz clic en **Añadir más horas** para los días con otras horas y elige un calendario de festivos en **Festivos** para que sus festivos no cuenten: consulta [Festivos](/docs/on-call/schedules#festivos).
+
+- **El horario de servicio mide, nunca silencia.** Las comprobaciones, los incidentes, las alertas y las guardias siguen las 24 horas.
+- **Cada número es del horario de servicio**: el SLI, el presupuesto de errores, la tasa de consumo, los gráficos y el [Informe mensual](#el-informe-mensual). Una línea junto a ellos dice de qué horario son.
+- **La ventana conserva su duración.** Una ventana móvil de 30 días sigue siendo los últimos 30 días, y el presupuesto es una parte del horario de servicio que contiene: consulta [El presupuesto del horario de servicio](/docs/slo/error-budget#el-presupuesto-del-horario-de-servicio).
+- **Fuera de él, el SLO se queda quieto.** Sus números, su estado y sus alertas de tasa de consumo abiertas quedan como estaban al terminar el horario de servicio, y siguen con el siguiente.
+- **Puedes cambiarlo en cualquier momento.** El SLO y su informe se vuelven a medir con el nuevo horario. Los puntos que ya están en sus gráficos de historial se quedan.
+- **Una [comprobación de lanzamiento](/docs/slo/release-checks) no lo tiene en cuenta**, porque un lanzamiento también puede salir mal de noche.
+
+Con la API o Terraform, el horario es `serviceHours`, con la misma forma que el horario laboral de una regla de guardia, junto con `serviceHoursTimezone` y `serviceHoursHolidayCalendarId`: consulta [Valores escritos como JSON](/docs/api-reference/api-reference#valores-escritos-como-json).
 
 ### Varios monitores en un SLO
 
@@ -139,7 +156,7 @@ OneUptime da un estado a cada SLO evaluado:
 | **En buen estado** | Queda más presupuesto que el umbral de riesgo. |
 | **En riesgo** | El presupuesto restante ha bajado al umbral de riesgo o por debajo: el 20 % de forma predeterminada. |
 | **Presupuesto agotado** | El presupuesto se ha gastado por completo, o se ha superado. |
-| **Esperando** | Todavía no se ha comprobado ninguno de sus monitores: un monitor creado hace un minuto o una sonda autoalojada que no está conectada. Se mide a partir de su primera comprobación. |
+| **Esperando** | Todavía no se ha comprobado ninguno de sus monitores: un monitor creado hace un minuto o una sonda autoalojada que no está conectada. Se mide a partir de su primera comprobación. Un SLO que solo se ha medido fuera de su [horario de servicio](#horario-de-servicio) espera al siguiente. |
 | **Mal configurado** | El SLO no se puede medir: no tiene monitores, sus monitores ya no existen o todavía no han registrado ningún estado en su ventana, o su objetivo está fuera de rango. Un SLO de solicitudes está mal configurado si no tiene servicios, si no tiene umbral de latencia o mientras sus servicios no hayan servido ninguna solicitud en su ventana. |
 | **Pausado** | Todos los monitores que mide están archivados o tienen la supervisión activa desactivada, a mano, por un incidente manual o por un mantenimiento programado. Se reanuda solo en cuanto alguno de ellos vuelve a supervisarse. |
 
@@ -172,7 +189,7 @@ Abre un SLO para ver sus páginas en el menú lateral:
 | **Reglas de tasa de consumo** | Las reglas que generan alertas y declaran incidentes cuando el presupuesto se consume demasiado rápido. |
 | **Política de presupuesto de errores** | Lo que el equipo acordó hacer a medida que se agota el presupuesto de errores, y las alertas e incidentes que genera cada nivel de la política. Consulta [Política de presupuesto de errores](/docs/slo/error-budget-policy). |
 | **Propietarios** | Los usuarios y equipos que se enteran de sus cambios de estado. |
-| **Ajustes** | Qué mide, el objetivo, el periodo de cumplimiento, el cálculo del tiempo de inactividad, el interruptor de evaluación y la tarjeta de archivo. |
+| **Ajustes** | Qué mide, el objetivo, el periodo de cumplimiento, el horario de servicio, el cálculo del tiempo de inactividad, el interruptor de evaluación y la tarjeta de archivo. |
 | **Registros de auditoría** | Quién cambió el SLO, sus reglas y sus propietarios, y cuándo. |
 | **Eliminar SLO** | Elimina el SLO para siempre y resuelve las alertas e incidentes de tasa de consumo que tenía abiertos. |
 
@@ -209,11 +226,12 @@ La página **Ajustes** reúne cómo mide un SLO, una tarjeta para cada cosa:
 | **Qué mide** | **Qué mide**, **Servicios**, **Umbral de latencia (ms)**, **Filtro de solicitudes** y **Métrica**, con **Editar qué mide**. | Tras un cambio, un SLO de solicitudes vuelve a contar sus solicitudes desde el principio. |
 | **Objetivo** | **Objetivo (%)** y **Umbral de riesgo (%)**, con **Editar objetivo**. | Muestra el tiempo de inactividad que permite el objetivo, por ejemplo «43 min 12 s de tiempo de inactividad por ventana de 30 días». |
 | **Periodo de cumplimiento** | **Tipo de ventana**, **Ventana (días)** y **Zona horaria**, con **Editar periodo**. | Las reglas de tasa de consumo conservan sus umbrales cuando cambia la ventana, así que revísalas después. |
+| **Horario de servicio** | Qué horas cuentan, su **Zona horaria del horario de servicio** y los **Festivos** que no cuentan, con **Editar horario de servicio**. | Las 24 horas hasta que lo cambies. Consulta [Horario de servicio](#horario-de-servicio). |
 | **Cálculo del tiempo de inactividad** | **Modo de varios monitores** y **Estados de monitor de tiempo de inactividad**, con **Editar cálculo del tiempo de inactividad**. | Solo en los SLO de disponibilidad de monitores. Sin estados se cuentan todos los estados no operativos, incluidos los que se añadan después. |
 | **Evaluación** | El interruptor **Evaluar este SLO**, que guarda en cuanto lo cambias. | Al desactivarlo pide confirmación, porque también resuelve las alertas e incidentes de tasa de consumo abiertos del SLO. |
 | **Archivar SLO** | **Archivar** o **Desarchivar**. | Consulta [Archivar un SLO](#archivar-un-slo). |
 
-Tras un cambio en lo que mide, el objetivo, el periodo o el cálculo del tiempo de inactividad, OneUptime vuelve a evaluar el SLO en su siguiente ejecución.
+Tras un cambio en lo que mide, el objetivo, el periodo, el horario de servicio o el cálculo del tiempo de inactividad, OneUptime vuelve a evaluar el SLO en su siguiente ejecución.
 
 ### El informe mensual
 
@@ -229,7 +247,7 @@ El **Informe mensual** muestra cómo le fue al SLO en cada mes natural de los ú
 
 La fila **Total** mide todo el periodo como uno solo. Un SLO con varios monitores tiene además una tabla **Por monitor**: el SLI propio de cada monitor en cada mes, con primero el monitor que más le costó al SLO. **Descargar CSV** guarda el informe como un archivo para una hoja de cálculo.
 
-No se guarda nada más para el informe. Cada mes se calcula a partir del historial de estado de los monitores al abrirlo, con los monitores, los estados de inactividad y el objetivo del SLO tal como están ahora, así que llega hasta antes de que se creara el SLO. Los meses de un SLO de solicitudes salen de las solicitudes que OneUptime contó para él, y los de un SLO de métrica de los eventos de su métrica, que OneUptime conserva durante 400 días. Los meses siguen la zona horaria del SLO, o UTC si no tiene.
+No se guarda nada más para el informe. Cada mes se calcula a partir del historial de estado de los monitores al abrirlo, con los monitores, los estados de inactividad y el objetivo del SLO tal como están ahora, así que llega hasta antes de que se creara el SLO. Los meses de un SLO de solicitudes salen de las solicitudes que OneUptime contó para él, y los de un SLO de métrica de los eventos de su métrica, que OneUptime conserva durante 400 días. Los meses siguen la zona horaria del SLO, o UTC si no tiene. En un SLO con [horario de servicio](#horario-de-servicio) solo cuenta ese horario en cada mes, y la página y el archivo dicen cuál es.
 
 La API responde con el mismo informe:
 
@@ -238,7 +256,7 @@ curl -sS "https://oneuptime.com/api/service-level-objective/<slo-id>/monthly-rep
   -H "ApiKey: $ONEUPTIME_API_KEY"
 ```
 
-Pide con `months` de 1 a 24 meses que terminan con el mes actual, o un año natural con `year`, por ejemplo `year=2025`.
+Pide con `months` de 1 a 24 meses que terminan con el mes actual, o un año natural con `year`, por ejemplo `year=2025`. En un SLO con horario de servicio la respuesta también lo dice, con `serviceHours` y `serviceHoursTimezone`, y con `serviceHoursExceptHolidays` cuando los festivos quedan fuera.
 
 ## Archivar un SLO
 
@@ -277,7 +295,7 @@ El menú lateral de un monitor también tiene una página **SLO**: los SLO que m
 
 Un SLO con ventana móvil más joven que su ventana se mide sobre los datos que existen hasta ahora: un SLO de 30 días creado ayer tiene un día de datos. Su presupuesto de errores empieza pequeño y crece a medida que la ventana se llena, así que sus primeras cifras se mueven más de lo que lo harán después.
 
-Mientras sea así, la **Vista general** lo indica: el resumen muestra un indicador **Ventana llena al 23 %** (**Ventana llena a menos del 1 %** el primer día), y el mosaico **Presupuesto de errores restante** lo repite bajo su cifra. Ambos desaparecen cuando la ventana está llena. Los SLO de mes natural nunca los muestran, porque su presupuesto cubre todo el mes desde el primer día, y tampoco los SLO en modo **Promedio de segundos del monitor**, cuyo presupuesto se cuenta entre varios monitores. Un SLO de solicitudes los muestra mientras OneUptime sigue contando las solicitudes más antiguas de sus servicios: consulta [SLO de solicitudes y latencia](/docs/slo/request-slos#cómo-se-cuentan-las-solicitudes).
+Mientras sea así, la **Vista general** lo indica: el resumen muestra un indicador **Ventana llena al 23 %** (**Ventana llena a menos del 1 %** el primer día), y el mosaico **Presupuesto de errores restante** lo repite bajo su cifra. Ambos desaparecen cuando la ventana está llena. Los SLO de mes natural nunca los muestran, porque su presupuesto cubre todo el mes desde el primer día, y tampoco los SLO en modo **Promedio de segundos del monitor**, cuyo presupuesto se cuenta entre varios monitores. Un SLO de solicitudes los muestra mientras OneUptime sigue contando las solicitudes más antiguas de sus servicios: consulta [SLO de solicitudes y latencia](/docs/slo/request-slos#cómo-se-cuentan-las-solicitudes). Un SLO con [horario de servicio](#horario-de-servicio) no muestra ninguno de los dos.
 
 ## Solución de problemas
 
@@ -288,6 +306,7 @@ Un aviso en la parte superior de las páginas del SLO dice qué le impide medir:
 | **No hay monitores asociados** | El SLO no tiene monitores, así que no hay nada que medir. | Asocia monitores o crea una regla de monitores. |
 | **Esperando la evaluación del SLO** | Hay monitores asociados, pero la última evaluación no tenía datos de estado de ellos. | Comprueba que los monitores se están comprobando. Las cifras aparecen tras la siguiente evaluación con datos. |
 | **Esperando la primera comprobación** | Hay monitores asociados, pero todavía no se ha comprobado ninguno: un monitor creado hace un minuto o una sonda autoalojada que no está conectada. | Nada: el SLO se mide a partir de su primera comprobación. Si no llega, abre los monitores para ver por qué. |
+| **Esperando al horario de servicio** | Todavía no se ha medido nada durante el [horario de servicio](#horario-de-servicio) del SLO: por ejemplo, se creó después de que terminara ese día. | Nada: se mide a partir del siguiente. |
 | **La medición está en pausa** | Todos los monitores que mide están archivados o tienen la supervisión activa desactivada. | Vuelve a activar la supervisión de al menos un monitor, o espera a que termine el mantenimiento. |
 | **El objetivo está fuera de rango** | El objetivo no es mayor que 0 y menor que 100. | Fija un objetivo como 99,9 en **Ajustes** → **Objetivo**. |
 | **Este SLO está deshabilitado** | La evaluación está desactivada. | Haz clic en **Activar la evaluación**. |

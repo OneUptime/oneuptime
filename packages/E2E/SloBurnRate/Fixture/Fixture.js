@@ -1,7 +1,7 @@
 /*
- * Offline fixture for the real SLO Burn Rate Rules, Error Budget Policy and
- * Overview pages, and the SLO list (/dashboard/<project>/slos) with its Bulk
- * Actions.
+ * Offline fixture for the real SLO Burn Rate Rules, Error Budget Policy,
+ * Overview and Settings pages, and the SLO list (/dashboard/<project>/slos)
+ * with its Bulk Actions.
  *
  * Only the ModelAPI/API data boundary and the synthetic user's permission
  * snapshot are replaced. The page component, its ModelTable, its form and
@@ -23,17 +23,22 @@ import { initReactI18next } from "react-i18next";
 import SloView from "../../../App/FeatureSet/Dashboard/src/Pages/Slo/View/Index";
 import SloViewLayout from "../../../App/FeatureSet/Dashboard/src/Pages/Slo/View/Layout";
 import PageMap from "../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
-import RouteMap from "../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
+import RouteMap, {
+  RouteUtil,
+} from "../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
 import AnalyticsModelAPI from "Common/UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
 import SloBurnRateRules from "../../../App/FeatureSet/Dashboard/src/Pages/Slo/View/BurnRateRules";
 import SloErrorBudgetPolicy from "../../../App/FeatureSet/Dashboard/src/Pages/Slo/View/ErrorBudgetPolicy";
+import SloSettings from "../../../App/FeatureSet/Dashboard/src/Pages/Slo/View/Settings";
 import Slos from "../../../App/FeatureSet/Dashboard/src/Pages/Slo/Slos";
+import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import ServiceLevelObjective from "Common/Models/DatabaseModels/ServiceLevelObjective";
 import ServiceLevelObjectiveBurnRateRule from "Common/Models/DatabaseModels/ServiceLevelObjectiveBurnRateRule";
 import ServiceLevelObjectiveErrorBudgetPolicyTier from "Common/Models/DatabaseModels/ServiceLevelObjectiveErrorBudgetPolicyTier";
 import ServiceLevelObjectiveOwnerTeam from "Common/Models/DatabaseModels/ServiceLevelObjectiveOwnerTeam";
 import ServiceLevelObjectiveOwnerUser from "Common/Models/DatabaseModels/ServiceLevelObjectiveOwnerUser";
 import AlertSeverity from "Common/Models/DatabaseModels/AlertSeverity";
+import HolidayCalendar from "Common/Models/DatabaseModels/HolidayCalendar";
 import IncidentSeverity from "Common/Models/DatabaseModels/IncidentSeverity";
 import Label from "Common/Models/DatabaseModels/Label";
 import OnCallDutyPolicy from "Common/Models/DatabaseModels/OnCallDutyPolicy";
@@ -43,6 +48,7 @@ import UserModel from "Common/Models/DatabaseModels/User";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import Color from "Common/Types/Color";
 import ObjectID from "Common/Types/ObjectID";
+import WorkingHours from "Common/Types/OnCallDutyPolicy/WorkingHours";
 import Permission from "Common/Types/Permission";
 import SliType from "Common/Types/ServiceLevelObjective/SliType";
 import SloStatus from "Common/Types/ServiceLevelObjective/SloStatus";
@@ -343,6 +349,34 @@ monitor._id = "70000000-0000-4000-8000-000000000001";
 slo.monitors = [monitor];
 
 /*
+ * The project's holiday calendar, and with ?hours=shop the SLO measured only
+ * while the shop is open (#1599): Monday to Saturday from 08:00 to 20:00 and
+ * Sunday from 09:00 to 19:00 in Detroit, except on its holidays. 30 days of
+ * that are about 350 hours, so its budget is 21 minutes rather than 43.
+ */
+const holidayCalendars = [
+  Object.assign(new HolidayCalendar(), {
+    _id: "f0000000-0000-4000-8000-000000000001",
+    name: "US public holidays",
+  }),
+];
+
+if (new URLSearchParams(window.location.search).get("hours") === "shop") {
+  slo.serviceHoursTimezone = "America/Detroit";
+  slo.serviceHours = WorkingHours.fromRows({
+    rows: [
+      { days: [0, 1, 2, 3, 4, 5], from: "08:00", to: "20:00" },
+      { days: [6], from: "09:00", to: "19:00" },
+    ],
+    timezone: slo.serviceHoursTimezone,
+  });
+  slo.serviceHoursHolidayCalendar = holidayCalendars[0];
+  slo.serviceHoursHolidayCalendarId = holidayCalendars[0].id;
+  slo.errorBudgetTotalSeconds = 1260;
+  slo.errorBudgetRemainingSeconds = 252;
+}
+
+/*
  * The SLO list (/slos): the SLO above and three more, each with burn rate
  * rules of its own, for Bulk Actions > Add recommended rules:
  *
@@ -568,6 +602,7 @@ ModelAPI.getList = async (options) => {
     IncidentSeverity: incidentSeverities,
     OnCallDutyPolicy: onCallPolicies,
     Label: labels,
+    HolidayCalendar: holidayCalendars,
     Team: teams,
     TeamMember: teamMembers,
     ServiceLevelObjectiveOwnerUser: sloOwnerUsers,
@@ -647,8 +682,12 @@ ModelAPI.createOrUpdate = async (options) => {
     return { data: record };
   }
   if (record.tableName === "ServiceLevelObjective") {
-    Object.assign(slo, record, {
-      labels: (record.labels || []).map((value) => {
+    // Each card saves its own columns: what it leaves out, undefined, stays.
+    const columns = Object.entries(record).filter(([, value]) => {
+      return value !== undefined;
+    });
+    Object.assign(slo, Object.fromEntries(columns), {
+      labels: (record.labels || slo.labels).map((value) => {
         const id = (value._id || value).toString();
         const related = labels.find((item) => item._id === id);
         if (!related) {
@@ -657,6 +696,15 @@ ModelAPI.createOrUpdate = async (options) => {
         return related;
       }),
     });
+    // As the server does, the picked calendar's id is a column too.
+    const calendar = slo.serviceHoursHolidayCalendar;
+    slo.serviceHoursHolidayCalendarId = calendar
+      ? new ObjectID((calendar._id || calendar).toString())
+      : undefined;
+    window.__sloSaves = [
+      ...(window.__sloSaves || []),
+      BaseModel.toJSON(record, ServiceLevelObjective),
+    ];
     return { data: slo };
   }
   const index = rules.findIndex((item) => item._id === record._id);
@@ -1008,6 +1056,10 @@ function Fixture() {
               element={<OverviewLayout />}
             >
               <Route index element={<SloView />} />
+              <Route
+                path={RouteUtil.getLastPathForKey(PageMap.SLO_VIEW_SETTINGS)}
+                element={<SloSettings />}
+              />
             </Route>
           </Routes>
         </main>

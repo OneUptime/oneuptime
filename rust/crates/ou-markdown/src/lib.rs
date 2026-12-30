@@ -8,6 +8,7 @@ pub mod email;
 pub mod escape;
 pub mod feed_lead;
 mod first_lines;
+mod first_web_link;
 pub mod fit;
 pub mod guards;
 mod named_links;
@@ -36,6 +37,7 @@ pub use escape::{
 };
 pub use feed_lead::lead_with_author;
 pub use first_lines::{first_lines, FIRST_LINES_MAX_COUNT, FIRST_LINES_MAX_LENGTH};
+pub use first_web_link::first_web_link;
 pub use fit::{
     chunk_slack_section_text, convert_markdown_tables_for_slack, fit_push_texts, fit_telegram_html,
     fit_telegram_message, fit_text_to_length, fit_texts_to_budget, fit_whatsapp_template_variables,

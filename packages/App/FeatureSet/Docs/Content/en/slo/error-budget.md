@@ -37,6 +37,10 @@ In **Monitor Seconds Average** mode the budget is counted in monitor-seconds, su
 
 A calendar-month SLO has the budget of the whole month from the first day: a 99.9% SLO in a 31-day month has all of its 44m 38s on the 1st. The budget is not prorated by how much of the month has passed, so a one-minute outage on the morning of the 1st spends one minute of the month's budget.
 
+### The budget of service hours
+
+An SLO with [service hours](/docs/slo/introduction#service-hours) has a budget of its service hours alone: `(100% − target) × service hours in the window`. Thirty days hold about 170 service hours of Monday to Friday from 09:00 to 17:00, so a 99.9% target allows about 10 minutes of downtime in them, not 43. Downtime outside them spends nothing. How many hours a window holds changes with its weekends and holidays, so **Settings** gives the budget as a share: "0.1% of the service hours".
+
 ## Budget left
 
 As downtime builds up, the **Overview** shows the budget left on its **Error budget left** tile:
@@ -68,7 +72,7 @@ runway = budget left ÷ (burn rate × (100% − target))
 
 For calendar-month SLOs the tile also says when the budget resets.
 
-The runway is a straight line. On a rolling window, old downtime ageing out gives budget back, which the line ignores, so read it as the least time you have. It is not shown before the first evaluation, or for SLOs in **Monitor Seconds Average** mode, whose budget is counted in monitor-seconds rather than clock time.
+The runway is a straight line. On a rolling window, old downtime ageing out gives budget back, which the line ignores, so read it as the least time you have. It is not shown before the first evaluation, or for SLOs in **Monitor Seconds Average** mode, whose budget is counted in monitor-seconds rather than clock time. For an SLO with [service hours](/docs/slo/introduction#service-hours) it is counted in service hours: 16 hours are two days of 09:00 to 17:00.
 
 ## Error budget burn-down
 

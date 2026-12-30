@@ -1,4 +1,5 @@
 import {
+  Dialog,
   ElementHandle,
   expect,
   Locator,
@@ -11375,6 +11376,76 @@ const NEXT_STATE_CASES: ReadonlyArray<NextStateCase> = [
     ],
     menu: ["Verifying", "Ended", "Completed"],
   },
+  /*
+   * #13775: the steps of a certificate's renewal are for the label
+   * "certificate" alone. A record that has it walks down them; to any other
+   * they are never the next state, nor one under the chevron.
+   */
+  {
+    title: "a certificate's acknowledged alert, with steps for its label",
+    screenshot: "alert-certificate",
+    eventPage: ALERT_PAGE,
+    query: "states=certificates&labels=certificate&state=ongoing",
+    buttons: [
+      "Mark as CSR sent to customer",
+      "Change State",
+      "Resolve",
+      DECLARE_INCIDENT,
+      "Add Note",
+    ],
+    menu: ["Certificate received", "Certificate deployed"],
+  },
+  {
+    title: "any other acknowledged alert, which those steps are not for",
+    screenshot: "alert-no-certificate",
+    eventPage: ALERT_PAGE,
+    query: "states=certificates&state=ongoing",
+    buttons: ["Resolve", DECLARE_INCIDENT, "Add Note"],
+    menu: [],
+  },
+  {
+    title: "a certificate's acknowledged incident, with steps for its label",
+    screenshot: "incident-certificate",
+    eventPage: INCIDENT_PAGE,
+    query: "states=certificates&labels=certificate&state=ongoing",
+    buttons: [
+      "Mark as CSR sent to customer",
+      "Change State",
+      "Resolve",
+      "Post Update",
+    ],
+    menu: ["Certificate received", "Certificate deployed"],
+  },
+  {
+    title: "any other acknowledged incident, which those steps are not for",
+    screenshot: "incident-no-certificate",
+    eventPage: INCIDENT_PAGE,
+    query: "states=certificates&state=ongoing",
+    buttons: ["Resolve", "Post Update"],
+    menu: [],
+  },
+  {
+    title: "a certificate's acknowledged episode, by the episode's own label",
+    screenshot: "alert-episode-certificate",
+    eventPage: ALERT_EPISODE_PAGE,
+    query: "states=certificates&labels=certificate&state=ongoing",
+    buttons: [
+      "Mark as CSR sent to customer",
+      "Change State",
+      "Resolve",
+      DECLARE_INCIDENT,
+      "Add Note",
+    ],
+    menu: ["Certificate received", "Certificate deployed"],
+  },
+  {
+    title: "any other acknowledged episode, which those steps are not for",
+    screenshot: "incident-episode-no-certificate",
+    eventPage: INCIDENT_EPISODE_PAGE,
+    query: "states=certificates&state=ongoing",
+    buttons: ["Resolve", "Post Update"],
+    menu: [],
+  },
 ];
 
 async function openNextStateCase(
@@ -11401,6 +11472,46 @@ async function heroButtonNames(page: Page): Promise<Array<string>> {
         );
       });
     });
+}
+
+// Gives the alert a label, or takes one off, where a person does: its details card.
+async function editAlertLabels(
+  page: Page,
+  change: { add?: string; remove?: string },
+): Promise<void> {
+  await card(page, ALERT_PAGE.detailsCard)
+    .getByTestId("card-header-actions")
+    .getByRole("button", { name: "Edit" })
+    .click();
+  const dialog: Locator = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: /^More fields/ }).click();
+
+  if (change.remove) {
+    await dialog
+      .getByRole("button", { name: `Remove ${change.remove}`, exact: true })
+      .click();
+  }
+  if (change.add) {
+    await dialog.getByRole("combobox").last().click();
+    await page.getByRole("option", { name: change.add, exact: true }).click();
+  }
+
+  await dialog
+    .getByTestId("modal-footer")
+    .getByRole("button", { name: "Save Changes" })
+    .click();
+  await expect(dialog).toHaveCount(0);
+}
+
+/*
+ * Back from the details card to the header's own buttons: down there the bar
+ * that follows a reader has them a second time.
+ */
+async function scrollToHeader(page: Page): Promise<void> {
+  await page.evaluate((): void => {
+    window.scrollTo(0, 0);
+  });
+  await expect(page.getByTestId("event-sticky-command-bar")).toHaveCount(0);
 }
 
 test.describe("a record's next state is its header's main button", () => {
@@ -11492,6 +11603,82 @@ test.describe("a record's next state is its header's main button", () => {
       },
     );
     expect(moves).toHaveLength(1);
+  });
+
+  /*
+   * #13775: which states a record walks down follows its labels, as they are
+   * now: a label given to it on the page brings the states that are for it
+   * into the track and the buttons at once, and taking it off again takes
+   * them away - all but the state the record is in, which it keeps.
+   */
+  test("the states for a label come and go with the record's labels, and it keeps the one it is in", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await openNextStateCase(page, {
+      eventPage: ALERT_PAGE,
+      query: "states=certificates&state=ongoing",
+    });
+    const track: Locator = hero(page)
+      .getByTestId("event-state-track")
+      .getByRole("listitem");
+    const barsNextState: Locator = page
+      .getByTestId("event-sticky-command-bar")
+      .getByRole("button", { name: "Mark as CSR sent to customer" });
+
+    await expect(track).toHaveText(["Created", "Acknowledged", "Resolved"]);
+
+    await editAlertLabels(page, { add: "certificate" });
+    await expect(barsNextState).toBeVisible();
+    await scrollToHeader(page);
+    await expect(track).toHaveText([
+      "Created",
+      "Acknowledged",
+      "CSR sent to customer",
+      "Certificate received",
+      "Certificate deployed",
+      "Resolved",
+    ]);
+    await expect
+      .poll((): Promise<Array<string>> => {
+        return heroButtonNames(page);
+      })
+      .toEqual([
+        "Mark as CSR sent to customer",
+        "Change State",
+        "Resolve",
+        DECLARE_INCIDENT,
+        "Add Note",
+      ]);
+
+    await heroActions(page)
+      .getByRole("button", { name: "Mark as CSR sent to customer" })
+      .click();
+    const dialog: Locator = page.getByRole("dialog", {
+      name: "Mark Alert as CSR sent to customer",
+    });
+    await dialog
+      .getByTestId("modal-footer")
+      .getByRole("button", { name: "Mark as CSR sent to customer" })
+      .click();
+    await expect(dialog).toHaveCount(0);
+    await expectRenderedText(heroChips(page), "CSR sent to customer");
+
+    await editAlertLabels(page, { remove: "certificate" });
+    await scrollToHeader(page);
+    await expect(track).toHaveText([
+      "Created",
+      "Acknowledged",
+      "CSR sent to customer",
+      "Resolved",
+    ]);
+    await expect
+      .poll((): Promise<Array<string>> => {
+        return heroButtonNames(page);
+      })
+      .toEqual(["Resolve", DECLARE_INCIDENT, "Add Note"]);
   });
 
   test("the keys do what the buttons do: N opens the next state, R resolves", async ({
@@ -13083,14 +13270,16 @@ test.describe("episode overviews", () => {
  */
 
 /*
- * "Add Public Note" and "Add Private Note" in a feed's Actions menu open the
- * event's Notes page composer in a dialog: one step, with templates, Draft
- * with AI and who the note reaches. They used to open a two-step form with a
- * Summary page and a required Posted At.
+ * A note is written at the top of its event's feed (#21625): one line there
+ * opens, where it is, into the composer of the event's Notes page, with
+ * templates, Draft with AI and who the note reaches. "Add Public Note"
+ * beside the line and the header's button open it too, and nothing covers
+ * the event meanwhile. What is written is kept in the browser until it is
+ * posted or discarded (#21626).
  */
 interface FeedNoteCase {
   eventPage: EventPage;
-  action: "Add Public Note" | "Add Private Note";
+  visibility: "public" | "private";
   // Who reads it: a private note names its event (#7595).
   audienceHint: string;
   modelName: string;
@@ -13102,7 +13291,7 @@ interface FeedNoteCase {
 const FEED_NOTES: ReadonlyArray<FeedNoteCase> = [
   {
     eventPage: INCIDENT_PAGE,
-    action: "Add Public Note",
+    visibility: "public",
     audienceHint: "Visible on your status page",
     modelName: "IncidentPublicNote",
     parentIdField: "incidentId",
@@ -13111,7 +13300,7 @@ const FEED_NOTES: ReadonlyArray<FeedNoteCase> = [
   },
   {
     eventPage: INCIDENT_PAGE,
-    action: "Add Private Note",
+    visibility: "private",
     audienceHint: "Only people who can see this incident can read this",
     modelName: "IncidentInternalNote",
     parentIdField: "incidentId",
@@ -13120,7 +13309,7 @@ const FEED_NOTES: ReadonlyArray<FeedNoteCase> = [
   },
   {
     eventPage: ALERT_PAGE,
-    action: "Add Private Note",
+    visibility: "private",
     audienceHint: "Only people who can see this alert can read this",
     modelName: "AlertInternalNote",
     parentIdField: "alertId",
@@ -13129,7 +13318,7 @@ const FEED_NOTES: ReadonlyArray<FeedNoteCase> = [
   },
   {
     eventPage: SCHEDULED_MAINTENANCE_PAGE,
-    action: "Add Public Note",
+    visibility: "public",
     audienceHint: "Visible on your status page",
     modelName: "ScheduledMaintenancePublicNote",
     parentIdField: "scheduledMaintenanceId",
@@ -13138,7 +13327,7 @@ const FEED_NOTES: ReadonlyArray<FeedNoteCase> = [
   },
   {
     eventPage: INCIDENT_EPISODE_PAGE,
-    action: "Add Public Note",
+    visibility: "public",
     audienceHint: "Visible on your status page",
     modelName: "IncidentEpisodePublicNote",
     parentIdField: "incidentEpisodeId",
@@ -13147,7 +13336,7 @@ const FEED_NOTES: ReadonlyArray<FeedNoteCase> = [
   },
   {
     eventPage: ALERT_EPISODE_PAGE,
-    action: "Add Private Note",
+    visibility: "private",
     audienceHint: "Only people who can see this episode can read this",
     modelName: "AlertEpisodeInternalNote",
     parentIdField: "alertEpisodeId",
@@ -13156,19 +13345,41 @@ const FEED_NOTES: ReadonlyArray<FeedNoteCase> = [
   },
 ];
 
-async function openFeedNoteDialog(
+const INCIDENT_PUBLIC_NOTE: FeedNoteCase = FEED_NOTES[0]!;
+const INCIDENT_PRIVATE_NOTE: FeedNoteCase = FEED_NOTES[1]!;
+
+// The line at the top of a feed, which opens a private note.
+function noteLine(page: Page, feed: string): Locator {
+  return card(page, feed)
+    .getByTestId("note-composer-prompt")
+    .getByRole("button")
+    .first();
+}
+
+function noteComposer(page: Page, feed: string): Locator {
+  return card(page, feed).getByTestId("note-composer");
+}
+
+function noteEditor(composer: Locator): Locator {
+  return composer.locator('[contenteditable="true"]');
+}
+
+// Opens a kind of note from the top of its event's feed.
+async function openFeedNote(
   page: Page,
   noteCase: FeedNoteCase,
 ): Promise<Locator> {
-  await card(page, noteCase.eventPage.feed)
-    .getByTestId("feed-actions-button")
-    .click();
-  await page
-    .getByRole("menuitem", { name: noteCase.action, exact: true })
-    .click();
-  const dialog: Locator = page.getByRole("dialog", { name: noteCase.action });
-  await expect(dialog).toBeVisible();
-  return dialog;
+  const feed: string = noteCase.eventPage.feed;
+
+  if (noteCase.visibility === "public") {
+    await card(page, feed).getByTestId("feed-add-public-note").click();
+  } else {
+    await noteLine(page, feed).click();
+  }
+
+  const composer: Locator = noteComposer(page, feed);
+  await expect(composer).toBeVisible();
+  return composer;
 }
 
 async function feedReads(page: Page, modelName: string): Promise<number> {
@@ -13190,9 +13401,32 @@ async function notesPosted(
   );
 }
 
+// The notes this browser keeps, as they are in its storage.
+async function keptDrafts(page: Page): Promise<Array<string>> {
+  return page.evaluate((): Array<string> => {
+    return Object.keys(window.localStorage).filter((key: string): boolean => {
+      return key.startsWith("oneuptime:event-note-draft:");
+    });
+  });
+}
+
+// All of it in the window, under the app's header and the event's own bar.
+async function expectWholeInWindow(
+  page: Page,
+  element: Locator,
+): Promise<void> {
+  await expect
+    .poll(async (): Promise<boolean> => {
+      const box: Box | null = await element.boundingBox();
+      const height: number = page.viewportSize()!.height;
+      return Boolean(box && box.y >= 0 && box.y + box.height <= height);
+    })
+    .toBe(true);
+}
+
 test.describe("notes from the feed", () => {
   for (const noteCase of FEED_NOTES) {
-    test(`${noteCase.eventPage.name}: ${noteCase.action} is the Notes page composer, in one step`, async ({
+    test(`${noteCase.eventPage.name}: a ${noteCase.visibility} note is written at the top of the feed, in the Notes page's composer`, async ({
       page,
     }: {
       page: Page;
@@ -13200,31 +13434,32 @@ test.describe("notes from the feed", () => {
       await openReady(page, noteCase.eventPage);
       const readsBefore: number = await feedReads(page, noteCase.feedModelName);
 
-      const dialog: Locator = await openFeedNoteDialog(page, noteCase);
-      const composer: Locator = dialog.getByTestId("note-composer");
-      const submit: Locator = dialog.getByTestId("modal-footer-submit-button");
+      const composer: Locator = await openFeedNote(page, noteCase);
+      const submit: Locator = composer.getByTestId("note-submit");
 
-      await expect(composer).toBeVisible();
-      await expect(dialog.getByTestId("note-audience-hint")).toHaveText(
-        noteCase.audienceHint,
-      );
-      // No wizard, no Summary page, no Posted At up front.
-      await expect(
-        dialog.getByRole("button", { name: "Next", exact: true }),
-      ).toHaveCount(0);
-      await expect(dialog.getByText("Summary", { exact: true })).toHaveCount(0);
-      await expect(dialog.getByTestId("note-posted-at-input")).toHaveCount(0);
-      await expect(submit).toHaveText(noteCase.submitLabel);
+      // In the page: no dialog, no wizard, and the event stays in sight.
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      await expect(composer).toContainText(noteCase.audienceHint);
+      await expect(composer.getByTestId("note-posted-at-input")).toHaveCount(0);
+      await expect(submit).toContainText(noteCase.submitLabel);
       await expect(submit).toBeDisabled();
 
       // The cursor is in the note.
-      const editor: Locator = composer.locator('[contenteditable="true"]');
-      await expect(editor).toBeFocused();
+      await expect(noteEditor(composer)).toBeFocused();
       await page.keyboard.type("Rolled back the deploy; watching p95.");
+      await expect(composer.getByTestId("note-draft-saved")).toHaveText(
+        "Draft saved",
+      );
+      expect(await keptDrafts(page)).toHaveLength(1);
       await expect(submit).toBeEnabled();
       await submit.click();
 
-      await expect(dialog).toHaveCount(0);
+      // Posted, it folds to its line, which has the focus and no draft.
+      await expect(composer).toHaveCount(0);
+      const line: Locator = noteLine(page, noteCase.eventPage.feed);
+      await expect(line).toBeFocused();
+      await expect(line).toContainText("Write a private note…");
+      expect(await keptDrafts(page)).toEqual([]);
 
       const posted: Array<RecordedWrite> = await notesPosted(
         page,
@@ -13238,7 +13473,7 @@ test.describe("notes from the feed", () => {
         JSON.stringify(posted[0]!.data![noteCase.parentIdField]),
       ).toContain(noteCase.eventPage.recordId);
 
-      if (noteCase.action === "Add Public Note") {
+      if (noteCase.visibility === "public") {
         // Always sent, never left to the server; posted now.
         expect(
           typeof posted[0]!.data![
@@ -13269,14 +13504,14 @@ test.describe("notes from the feed", () => {
     page: Page;
   }) => {
     await openReady(page, INCIDENT_PAGE);
-    const dialog: Locator = await openFeedNoteDialog(page, FEED_NOTES[0]!);
+    const composer: Locator = await openFeedNote(page, INCIDENT_PUBLIC_NOTE);
 
-    await expect(dialog.getByTestId("note-notify-checkbox")).toBeVisible();
+    await expect(composer.getByTestId("note-notify-checkbox")).toBeVisible();
     await expect(
-      dialog.getByTestId("incident-public-note-audience"),
+      composer.getByTestId("incident-public-note-audience"),
     ).toBeVisible();
     await expect(
-      dialog.getByTestId("incident-public-note-preview-notification"),
+      composer.getByTestId("incident-public-note-preview-notification"),
     ).toBeVisible();
     expect(
       (await apiRequestsTo(page, "/incident/subscriber-audience")).length,
@@ -13285,8 +13520,8 @@ test.describe("notes from the feed", () => {
 
   /*
    * "This preview notification button is quite big. Can we please improve
-   * the UI?" In the feed's dialog too, 'Preview' is a small link on the
-   * notify box's line - grey, and saying why, until the note has text.
+   * the UI?" In the feed too, 'Preview' is a small link on the notify box's
+   * line - grey, and saying why, until the note has text.
    */
   test("the incident's public note puts a small Preview link beside the notify box", async ({
     page,
@@ -13294,13 +13529,13 @@ test.describe("notes from the feed", () => {
     page: Page;
   }) => {
     await openReady(page, INCIDENT_PAGE);
-    const dialog: Locator = await openFeedNoteDialog(page, FEED_NOTES[0]!);
+    const composer: Locator = await openFeedNote(page, INCIDENT_PUBLIC_NOTE);
 
-    const line: Locator = dialog.getByTestId("note-notify-line");
+    const line: Locator = composer.getByTestId("note-notify-line");
     const label: Locator = line.getByText("Notify status page subscribers", {
       exact: true,
     });
-    const preview: Locator = dialog.getByTestId(
+    const preview: Locator = composer.getByTestId(
       "incident-public-note-preview-notification",
     );
 
@@ -13332,9 +13567,7 @@ test.describe("notes from the feed", () => {
     );
 
     // Once there is a note, it is ready to open.
-    await expect(
-      dialog.getByTestId("note-composer").locator('[contenteditable="true"]'),
-    ).toBeFocused();
+    await expect(noteEditor(composer)).toBeFocused();
     await page.keyboard.type("Rolled back the deploy.");
     await expect(preview).not.toHaveAttribute("aria-disabled", "true");
     await expect(preview).not.toHaveAttribute("aria-describedby");
@@ -13349,15 +13582,15 @@ test.describe("notes from the feed", () => {
     ).toEqual([]);
   });
 
-  test("the template menu opens over the dialog, whole and inside the window", async ({
+  test("the template menu opens whole, over everything, and inside the window", async ({
     page,
   }: {
     page: Page;
   }) => {
     await openReady(page, INCIDENT_PAGE);
-    const dialog: Locator = await openFeedNoteDialog(page, FEED_NOTES[1]!);
+    const composer: Locator = await openFeedNote(page, INCIDENT_PRIVATE_NOTE);
 
-    await dialog.getByTestId("note-template-menu-button").click();
+    await composer.getByTestId("note-template-menu-button").click();
     const menu: Locator = page.getByTestId("note-template-menu");
     await expect(menu).toBeVisible();
     await expect(menu).toContainText("No note templates yet");
@@ -13379,7 +13612,7 @@ test.describe("notes from the feed", () => {
     expect(edges.top).toBeGreaterThanOrEqual(0);
     expect(edges.bottom).toBeLessThanOrEqual(edges.windowHeight);
 
-    // Nothing of the dialog paints over it.
+    // Nothing of the page paints over it.
     const isOnTop: boolean = await menu.evaluate(
       (element: Element): boolean => {
         const rect: DOMRect = element.getBoundingClientRect();
@@ -13395,19 +13628,126 @@ test.describe("notes from the feed", () => {
     // Escape puts the menu away and leaves the note being written.
     await page.keyboard.press("Escape");
     await expect(menu).toHaveCount(0);
-    await expect(dialog).toBeVisible();
+    await expect(composer).toBeVisible();
   });
 
-  test("Cancel with a draft asks before it is lost", async ({
+  test("Post Update opens a public note at the top of the feed and brings it into view, from another tab too", async ({
     page,
   }: {
     page: Page;
   }) => {
     await openReady(page, INCIDENT_PAGE);
-    const dialog: Locator = await openFeedNoteDialog(page, FEED_NOTES[1]!);
+    await selectOverviewTab(page, "Telemetry & AI");
 
+    await page.locator("#incident-post-update-btn").first().click();
+
+    const composer: Locator = noteComposer(page, INCIDENT_PAGE.feed);
+    await expect(
+      page.getByRole("tab", { name: "Overview & Timeline", exact: true }),
+    ).toHaveAttribute("aria-selected", "true");
+    await expect(noteEditor(composer)).toBeFocused();
+    await expect(composer.getByTestId("note-audience-public")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expectWholeInWindow(page, composer);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  });
+
+  test("an alert's Add Note and its key open the private note, and the keys shown on the button post it", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openReady(page, ALERT_PAGE);
+
+    // An alert has private notes only: nothing to choose.
+    await expect(
+      card(page, ALERT_PAGE.feed).getByTestId("feed-add-public-note"),
+    ).toHaveCount(0);
+
+    await page.locator("#alert-post-update-btn").first().click();
+    const composer: Locator = noteComposer(page, ALERT_PAGE.feed);
+    await expect(noteEditor(composer)).toBeFocused();
+    await expect(composer.getByTestId("note-audience-switch")).toHaveCount(0);
+    await expectWholeInWindow(page, composer);
+
+    // Escape with nothing written folds it, and its line has the focus.
+    await page.keyboard.press("Escape");
+    await expect(composer).toHaveCount(0);
+    await expect(noteLine(page, ALERT_PAGE.feed)).toBeFocused();
+
+    // U, anywhere on the page.
+    await page.keyboard.press("u");
+    await expect(noteEditor(composer)).toBeFocused();
+    await page.keyboard.type("Provider confirmed the outage.");
+    await expect(composer.getByTestId("note-submit")).toContainText("Ctrl");
+    await page.keyboard.press("Control+Enter");
+
+    await expect(composer).toHaveCount(0);
+    const posted: Array<RecordedWrite> = await notesPosted(
+      page,
+      "AlertInternalNote",
+    );
+    expect(posted).toHaveLength(1);
+    expect(posted[0]!.data!["note"]).toBe("Provider confirmed the outage.");
+  });
+
+  test("a note that is not posted is kept: closed, and after the page is loaded again", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openReady(page, INCIDENT_PAGE);
+    const composer: Locator = await openFeedNote(page, INCIDENT_PRIVATE_NOTE);
+
+    await page.keyboard.type("Half a **thought**.");
+    await expect(composer.getByTestId("note-draft-saved")).toBeVisible();
+
+    // Close asks nothing: the line shows the note, marked as a draft.
+    await composer.getByTestId("note-composer-close").click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(composer).toHaveCount(0);
+    const line: Locator = noteLine(page, INCIDENT_PAGE.feed);
+    await expect(line).toBeFocused();
+    await expect(line.getByTestId("note-draft-pill")).toHaveText("Draft");
+    await expect(line).toContainText("Half a thought.");
+
+    await page.reload();
+    await expectPageReady(page, INCIDENT_PAGE, INCIDENT_PAGE.readyTexts);
+    await expect(line.getByTestId("note-draft-pill")).toBeVisible();
+    await expect(line).toContainText("Half a thought.");
+
+    // Open, it goes on at the end of what was written.
+    await line.click();
+    await expect(noteEditor(composer)).toBeFocused();
+    await page.keyboard.type(" And the rest.");
+    await composer.getByTestId("note-submit").click();
+    await expect(composer).toHaveCount(0);
+
+    const posted: Array<RecordedWrite> = await notesPosted(
+      page,
+      "IncidentInternalNote",
+    );
+    expect(posted).toHaveLength(1);
+    expect(posted[0]!.data!["note"]).toBe("Half a **thought**. And the rest.");
+    expect(await keptDrafts(page)).toEqual([]);
+  });
+
+  test("only Discard draft throws a note away, after asking", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openReady(page, INCIDENT_PAGE);
+    const composer: Locator = await openFeedNote(page, INCIDENT_PRIVATE_NOTE);
+
+    // Nothing written, nothing to throw away.
+    await expect(composer.getByTestId("note-draft-discard-button")).toHaveCount(
+      0,
+    );
     await page.keyboard.type("Half a thought.");
-    await dialog.getByTestId("modal-footer-close-button").click();
+    await composer.getByTestId("note-draft-discard-button").click();
 
     const confirm: Locator = page.getByRole("dialog", {
       name: "Discard this draft?",
@@ -13415,20 +13755,149 @@ test.describe("notes from the feed", () => {
     await expect(confirm).toBeVisible();
     await confirm.getByRole("button", { name: "Keep writing" }).click();
     await expect(confirm).toHaveCount(0);
-    await expect(dialog.locator('[contenteditable="true"]')).toContainText(
-      "Half a thought.",
-    );
+    await expect(noteEditor(composer)).toContainText("Half a thought.");
+    expect(await keptDrafts(page)).toHaveLength(1);
 
-    await dialog.getByTestId("modal-footer-close-button").click();
-    await page
-      .getByRole("dialog", { name: "Discard this draft?" })
-      .getByRole("button", { name: "Discard draft" })
-      .click();
-    await expect(dialog).toHaveCount(0);
+    await composer.getByTestId("note-draft-discard-button").click();
+    await confirm.getByRole("button", { name: "Discard draft" }).click();
+    await expect(confirm).toHaveCount(0);
+    await expect(composer).toHaveCount(0);
+    await expect(noteLine(page, INCIDENT_PAGE.feed)).toContainText(
+      "Write a private note…",
+    );
+    expect(await keptDrafts(page)).toEqual([]);
     expect(await notesPosted(page, "IncidentInternalNote")).toHaveLength(0);
   });
 
-  test("someone who may not write incident notes sees them locked, with the reason", async ({
+  test("a note becomes the other kind only by the switch in front of its writer", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openReady(page, INCIDENT_PAGE);
+    const composer: Locator = await openFeedNote(page, INCIDENT_PRIVATE_NOTE);
+    await page.keyboard.type("Database failover in progress.");
+
+    await composer.getByTestId("note-audience-public").click();
+    await expect(composer.getByTestId("note-audience-hint")).toHaveText(
+      "Visible on your status page",
+    );
+    await expect(noteEditor(composer)).toBeFocused();
+    await expect(noteEditor(composer)).toContainText(
+      "Database failover in progress.",
+    );
+    // It moved: there is no private copy left.
+    expect(await keptDrafts(page)).toHaveLength(1);
+
+    await composer.getByTestId("note-submit").click();
+    await expect(composer).toHaveCount(0);
+    expect(await notesPosted(page, "IncidentPublicNote")).toHaveLength(1);
+    expect(await notesPosted(page, "IncidentInternalNote")).toHaveLength(0);
+  });
+
+  test("a private remark never turns up in a public note", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openReady(page, INCIDENT_PAGE);
+    const composer: Locator = await openFeedNote(page, INCIDENT_PRIVATE_NOTE);
+    await page.keyboard.type("Customer X is furious.");
+    await composer.getByTestId("note-composer-close").click();
+
+    // Post Update opens an empty public note, and says the other is there.
+    await page.locator("#incident-post-update-btn").first().click();
+    await expect(composer.getByTestId("note-audience-hint")).toHaveText(
+      "Visible on your status page",
+    );
+    await expect(noteEditor(composer)).toHaveText("");
+    await expect(composer.getByTestId("note-audience-private")).toContainText(
+      "Draft",
+    );
+    await page.keyboard.type("We are investigating.");
+
+    // Both are started now: the switch goes between them and moves neither.
+    await composer.getByTestId("note-audience-private").click();
+    await expect(noteEditor(composer)).toContainText("Customer X is furious.");
+    await composer.getByTestId("note-audience-public").click();
+    await expect(noteEditor(composer)).toContainText("We are investigating.");
+    expect(await keptDrafts(page)).toHaveLength(2);
+
+    await composer.getByTestId("note-submit").click();
+    await expect(composer).toHaveCount(0);
+    const posted: Array<RecordedWrite> = await notesPosted(
+      page,
+      "IncidentPublicNote",
+    );
+    expect(posted).toHaveLength(1);
+    expect(posted[0]!.data!["note"]).toBe("We are investigating.");
+    // The private one waits on the line.
+    await expect(noteLine(page, INCIDENT_PAGE.feed)).toContainText(
+      "Customer X is furious.",
+    );
+  });
+
+  test("a second tab shows what the first one keeps", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openReady(page, INCIDENT_PAGE);
+    const second: Page = await page.context().newPage();
+    await second.clock.setFixedTime(NOW);
+    await openReady(second, INCIDENT_PAGE);
+
+    const composer: Locator = await openFeedNote(page, INCIDENT_PRIVATE_NOTE);
+    await page.keyboard.type("Paged the database team.");
+    await expect(composer.getByTestId("note-draft-saved")).toBeVisible();
+
+    const line: Locator = noteLine(second, INCIDENT_PAGE.feed);
+    await expect(line).toContainText("Paged the database team.");
+
+    // Posted in one, it is gone from the other.
+    await composer.getByTestId("note-submit").click();
+    await expect(composer).toHaveCount(0);
+    await expect(line).toContainText("Write a private note…");
+    await second.close();
+  });
+
+  test("a browser that keeps nothing does not say it did, and asks before the page is left", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.addInitScript(() => {
+      const setItem: (key: string, value: string) => void =
+        Storage.prototype.setItem;
+      Storage.prototype.setItem = function (key: string, value: string): void {
+        if (key.startsWith("oneuptime:event-note-draft:")) {
+          throw new DOMException("Full", "QuotaExceededError");
+        }
+        setItem.call(this, key, value);
+      };
+    });
+    await openReady(page, INCIDENT_PAGE);
+    const composer: Locator = await openFeedNote(page, INCIDENT_PRIVATE_NOTE);
+    await page.keyboard.type("Held by this page alone.");
+    await expect(
+      composer.getByTestId("note-draft-discard-button"),
+    ).toBeVisible();
+    await expect(composer.getByTestId("note-draft-saved")).toHaveCount(0);
+
+    // Folded and opened again it is still there: the page holds it.
+    await composer.getByTestId("note-composer-close").click();
+    await expect(noteLine(page, INCIDENT_PAGE.feed)).toContainText(
+      "Held by this page alone.",
+    );
+
+    const leaving: Promise<Dialog> = page.waitForEvent("dialog");
+    await page.close({ runBeforeUnload: true });
+    const question: Dialog = await leaving;
+    expect(question.type()).toBe("beforeunload");
+    await question.dismiss();
+  });
+
+  test("someone who may not write incident notes has no composer, and Post Update says why", async ({
     page,
   }: {
     page: Page;
@@ -13438,28 +13907,63 @@ test.describe("notes from the feed", () => {
       "Rolling checkout-api back to 2026.09.14-1",
     ]);
 
-    await card(page, "Incident Feed")
-      .getByTestId("feed-actions-button")
-      .click();
-    for (const action of ["Add Public Note", "Add Private Note"]) {
-      await expect(
-        page.getByRole("menuitem", { name: action, exact: true }),
-      ).toHaveAttribute("aria-disabled", "true");
-    }
+    await expect(
+      card(page, INCIDENT_PAGE.feed).getByTestId("note-composer-prompt"),
+    ).toHaveCount(0);
+    await expect(
+      hero(page).locator("#incident-post-update-btn"),
+    ).toBeDisabled();
+    await hero(page)
+      .getByTestId("incident-post-update-btn-disabled-wrapper")
+      .hover();
+    await expect(page.getByRole("tooltip")).toContainText(
+      "You do not have permission to create this Incident Internal Note.",
+    );
   });
 
   test.describe("on a phone", () => {
     test.use({ viewport: { width: 390, height: 844 } });
 
-    test("the dialog fits the screen", async ({ page }: { page: Page }) => {
-      await openReady(page, INCIDENT_PAGE);
-      const dialog: Locator = await openFeedNoteDialog(page, FEED_NOTES[0]!);
+    for (const noteCase of [INCIDENT_PUBLIC_NOTE, INCIDENT_PRIVATE_NOTE]) {
+      test(`the ${noteCase.visibility} note fits the screen, with every button of it`, async ({
+        page,
+      }: {
+        page: Page;
+      }) => {
+        await openReady(page, INCIDENT_PAGE);
+        const composer: Locator = await openFeedNote(page, noteCase);
+        await page.keyboard.type("We have rolled back the deploy.");
+        await expect(composer.getByTestId("note-draft-saved")).toBeVisible();
 
-      await expect(dialog.getByTestId("note-composer")).toBeVisible();
-      await expectNoSidewaysScroll(page, { tolerance: 1 });
-      const box: Box = await documentBox(dialog);
-      expect(box.width).toBeLessThanOrEqual(390);
-    });
+        await expectNoSidewaysScroll(page, { tolerance: 1 });
+        const parts: Array<string> = [
+          "note-audience-private",
+          "note-audience-public",
+          "note-template-menu-button",
+          "note-ai-button",
+          "note-attach-button",
+          "note-draft-discard-button",
+          "note-composer-close",
+          "note-submit",
+        ];
+        const [card, ...boxes] = (await documentBoxes(page, [
+          composer,
+          ...parts.map((part: string): Locator => {
+            return composer.getByTestId(part);
+          }),
+        ])) as [Box, ...Array<Box>];
+        expect(card.width).toBeLessThanOrEqual(390);
+
+        for (const [index, box] of boxes.entries()) {
+          const part: string = parts[index]!;
+          expect({ part, left: box.x >= card.x }).toEqual({ part, left: true });
+          expect({
+            part,
+            right: box.x + box.width <= card.x + card.width,
+          }).toEqual({ part, right: true });
+        }
+      });
+    }
   });
 });
 
@@ -17092,22 +17596,25 @@ test.describe("screenshots", () => {
     await screenshotElement(investigationCard(page), "incident-ai-report");
   });
 
-  // The feed's Add Public Note: the Notes page composer, in a dialog.
-  test("incident feed note dialog", async ({ page }: { page: Page }) => {
+  // A public note, written at the top of the feed.
+  test("a note being written in the incident's feed", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
     await openReady(page, INCIDENT_PAGE);
-    const dialog: Locator = await openFeedNoteDialog(page, FEED_NOTES[0]!);
+    const composer: Locator = await openFeedNote(page, INCIDENT_PUBLIC_NOTE);
     await page.keyboard.type("We have rolled back the deploy.");
     await expect(
-      dialog.getByTestId("incident-public-note-audience"),
+      composer.getByTestId("incident-public-note-audience"),
     ).toBeVisible();
+    await expect(composer.getByTestId("note-draft-saved")).toBeVisible();
     await page.mouse.move(0, 0);
-    await screenshot(page, "incident-feed-public-note-dialog", {
-      fullPage: false,
-    });
+    await screenshot(page, "incident-feed-public-note", { fullPage: false });
 
-    await dialog.getByTestId("note-template-menu-button").click();
+    await composer.getByTestId("note-template-menu-button").click();
     await expect(page.getByTestId("note-template-menu")).toBeVisible();
-    await screenshot(page, "incident-feed-public-note-dialog-templates", {
+    await screenshot(page, "incident-feed-public-note-templates", {
       fullPage: false,
     });
   });
@@ -17776,32 +18283,14 @@ test.describe("the linked infrastructure, and the follow-up check (?linked=)", (
  * status page and told to no subscriber, so a public note on them would reach
  * nobody it was written for (Common/Types/StatusPage/PrivateRecordPublicNotes).
  * The incident's state change dialogs fold a private note and ask nothing
- * about subscribers, and both feeds' "Add Public Note" is locked with the
- * reason - the sentence the server refuses one with.
+ * about subscribers. Their feeds offer no "Add Public Note", and Public is
+ * locked in the composer with the reason - the sentence the server refuses
+ * one with.
  */
 const PRIVATE_INCIDENT_REFUSAL: string =
   "This incident is private, so public notes cannot be added to it. Use a private note.";
 const PRIVATE_EPISODE_REFUSAL: string =
   "This episode is private, so public notes cannot be added to it. Use a private note.";
-
-async function openFeedActions(page: Page, feed: string): Promise<Locator> {
-  await card(page, feed).getByTestId("feed-actions-button").click();
-  const menu: Locator = page.getByRole("menu");
-  await expect(menu).toBeVisible();
-  return menu;
-}
-
-/*
- * The tooltip a locked menu item shows on hover, saying why it is locked.
- * Exclude `.layered-popover` roots: MoreMenu itself opens on LayeredPopover
- * (which also carries `[data-tippy-root]`) and holds the same reason in an
- * `sr-only` description beside the disabled item.
- */
-function tooltipSaying(page: Page, text: string): Locator {
-  return page
-    .locator("[data-tippy-root]:not(.layered-popover)")
-    .filter({ hasText: text });
-}
 
 test.describe("a private incident or episode (?private=1)", () => {
   test("Resolve on a private incident folds a private note, asks nothing about subscribers, and sends the note as a private one", async ({
@@ -17881,77 +18370,62 @@ test.describe("a private incident or episode (?private=1)", () => {
     ).toHaveCount(0);
   });
 
-  test("the private incident's feed locks Add Public Note with why, and Add Private Note opens the private composer", async ({
-    page,
-  }: {
-    page: Page;
-  }) => {
-    await openReady(page, INCIDENT_PAGE, "private=1");
-
-    const menu: Locator = await openFeedActions(page, INCIDENT_PAGE.feed);
-    const addPublic: Locator = menu.getByRole("menuitem", {
-      name: "Add Public Note",
-      exact: true,
-    });
-    await expect(addPublic).toHaveAttribute("aria-disabled", "true");
-    await expect(addPublic).toHaveAccessibleDescription(
-      PRIVATE_INCIDENT_REFUSAL,
-    );
-
-    // Hovered, it says why; pressed, it opens nothing.
-    await addPublic.hover();
-    await expect(tooltipSaying(page, PRIVATE_INCIDENT_REFUSAL)).toBeVisible();
-    await addPublic.click({ force: true });
-    await expect(
-      page.getByRole("dialog", { name: "Add Public Note" }),
-    ).toHaveCount(0);
-
-    if (!(await menu.isVisible())) {
-      await openFeedActions(page, INCIDENT_PAGE.feed);
-    }
-    const addPrivate: Locator = page.getByRole("menuitem", {
-      name: "Add Private Note",
-      exact: true,
-    });
-    await expect(addPrivate).not.toHaveAttribute("aria-disabled", "true");
-    await addPrivate.click();
-    const dialog: Locator = page.getByRole("dialog", {
-      name: "Add Private Note",
-    });
-    await expect(dialog).toBeVisible();
-    await expect(dialog.getByTestId("note-audience")).toContainText(
-      "Only people who can see this incident can read this",
-    );
-    expect(
-      (await fixture(page)).creates.filter((write: RecordedWrite): boolean => {
-        return write.modelName === "IncidentPublicNote";
-      }),
-    ).toEqual([]);
-  });
-
-  test("the private episode's feed locks Add Public Note in the episode's words", async ({
-    page,
-  }: {
-    page: Page;
-  }) => {
-    await openReady(page, INCIDENT_EPISODE_PAGE, "private=1");
-
-    const menu: Locator = await openFeedActions(
+  for (const { eventPage, noteCase, refusal } of [
+    {
+      eventPage: INCIDENT_PAGE,
+      noteCase: INCIDENT_PRIVATE_NOTE,
+      refusal: PRIVATE_INCIDENT_REFUSAL,
+    },
+    {
+      eventPage: INCIDENT_EPISODE_PAGE,
+      noteCase: {
+        ...FEED_NOTES[4]!,
+        visibility: "private" as const,
+        audienceHint: "Only people who can see this episode can read this",
+      },
+      refusal: PRIVATE_EPISODE_REFUSAL,
+    },
+  ]) {
+    test(`the private ${eventPage.name}'s feed takes a private note, and locks Public with why`, async ({
       page,
-      INCIDENT_EPISODE_PAGE.feed,
-    );
-    const addPublic: Locator = menu.getByRole("menuitem", {
-      name: "Add Public Note",
-      exact: true,
+    }: {
+      page: Page;
+    }) => {
+      await openReady(page, eventPage, "private=1");
+      await expect(
+        card(page, eventPage.feed).getByTestId("feed-add-public-note"),
+      ).toHaveCount(0);
+
+      // The header's button opens the note it takes.
+      await hero(page).getByRole("button", { name: "Post Update" }).click();
+      const composer: Locator = noteComposer(page, eventPage.feed);
+      await expect(composer.getByTestId("note-audience-hint")).toHaveText(
+        noteCase.audienceHint,
+      );
+      await page.keyboard.type("Nobody outside may read this.");
+
+      const publicOption: Locator = composer.getByTestId(
+        "note-audience-public",
+      );
+      await expect(publicOption).toHaveAttribute("aria-disabled", "true");
+      await expect(publicOption).toHaveAccessibleDescription(refusal);
+
+      // Hovered, it says why; pressed, it changes nothing.
+      await publicOption.hover();
+      await expect(
+        page.getByRole("tooltip").filter({ hasText: refusal }),
+      ).toBeVisible();
+      await publicOption.click({ force: true });
+      await expect(
+        composer.getByTestId("note-audience-private"),
+      ).toHaveAttribute("aria-pressed", "true");
+      await expect(noteEditor(composer)).toContainText(
+        "Nobody outside may read this.",
+      );
+      expect(await notesPosted(page, "IncidentPublicNote")).toEqual([]);
+      expect(await notesPosted(page, "IncidentEpisodePublicNote")).toEqual([]);
     });
-    await expect(addPublic).toHaveAttribute("aria-disabled", "true");
-    await expect(addPublic).toHaveAccessibleDescription(
-      PRIVATE_EPISODE_REFUSAL,
-    );
-    await expect(
-      menu.getByRole("menuitem", { name: "Add Private Note", exact: true }),
-    ).not.toHaveAttribute("aria-disabled", "true");
-  });
+  }
 
   test("an incident that is not private offers Add Public Note as always", async ({
     page,
@@ -17960,32 +18434,29 @@ test.describe("a private incident or episode (?private=1)", () => {
   }) => {
     await openReady(page, INCIDENT_PAGE);
 
-    const menu: Locator = await openFeedActions(page, INCIDENT_PAGE.feed);
+    const composer: Locator = await openFeedNote(page, INCIDENT_PUBLIC_NOTE);
     await expect(
-      menu.getByRole("menuitem", { name: "Add Public Note", exact: true }),
+      composer.getByTestId("note-audience-private"),
     ).not.toHaveAttribute("aria-disabled", "true");
   });
 
-  test("screenshots of the private incident's locked Add Public Note", async ({
+  test("screenshots of the private incident's locked Public", async ({
     page,
   }: {
     page: Page;
   }) => {
     await openReady(page, INCIDENT_PAGE, "private=1");
 
-    const menu: Locator = await openFeedActions(page, INCIDENT_PAGE.feed);
-    await menu
-      .getByRole("menuitem", { name: "Add Public Note", exact: true })
-      .hover();
-    const tooltip: Locator = tooltipSaying(page, PRIVATE_INCIDENT_REFUSAL);
+    const composer: Locator = await openFeedNote(page, INCIDENT_PRIVATE_NOTE);
+    await page.keyboard.type("Paged the database team.");
+    await composer.getByTestId("note-audience-public").hover();
+    const tooltip: Locator = page
+      .getByRole("tooltip")
+      .filter({ hasText: PRIVATE_INCIDENT_REFUSAL });
     await expect(tooltip).toBeVisible();
 
-    // The Actions button, its menu and the tooltip beside it, in one shot.
-    const boxes: Array<Box> = await documentBoxes(page, [
-      card(page, INCIDENT_PAGE.feed).getByTestId("feed-actions-button"),
-      menu,
-      tooltip,
-    ]);
+    // The composer and the tooltip over it, in one shot.
+    const boxes: Array<Box> = await documentBoxes(page, [composer, tooltip]);
     const left: number = Math.min(
       ...boxes.map((box: Box): number => {
         return box.x;
@@ -18010,7 +18481,7 @@ test.describe("a private incident or episode (?private=1)", () => {
     await page.screenshot({
       path: path.join(
         SCREENSHOTS,
-        "incident-private-feed-add-public-note-locked-synthetic.png",
+        "incident-private-feed-public-note-locked-synthetic.png",
       ),
       fullPage: true,
       clip: {

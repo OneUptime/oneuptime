@@ -26,6 +26,9 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  *
  * The episode's state change header is not handed a default: its form only
  * takes a private note, so there is no public note for the flag to govern.
+ *
+ * The feed is handed the composer of its notes ready-made (#21625): what a
+ * public note starts with is what the page told that composer.
  */
 
 const getListMock: MockFunction = getJestMockFunction();
@@ -64,6 +67,33 @@ function stubModule(key: string): {
     },
   };
 }
+
+// The composer the feed is handed, with what the page told it.
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/EventNotes/useFeedNoteComposer",
+  () => {
+    return {
+      __esModule: true,
+      default: (
+        options: FeedNoteComposerOptions,
+      ): Pick<
+        FeedNoteComposerControls,
+        "actions" | "openComposer" | "canPostUpdate"
+      > & { composer: ReactElement<NoteComposerStubProps> } => {
+        return {
+          actions: [],
+          openComposer: (): void => {},
+          canPostUpdate: true,
+          composer: React.createElement<NoteComposerStubProps>("div", {
+            isNotifyingByDefault:
+              options.publicNoteKind?.subscriberNotifications
+                ?.isNotifyingByDefault,
+          }),
+        };
+      },
+    };
+  },
+);
 
 jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
   return {
@@ -126,6 +156,10 @@ jest.mock(
   },
 );
 
+import type {
+  FeedNoteComposerControls,
+  FeedNoteComposerOptions,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/EventNotes/useFeedNoteComposer";
 import IncidentEpisodeView from "../../../../App/FeatureSet/Dashboard/src/Pages/Incidents/EpisodeView/Index";
 import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/PageComponentProps";
 import Incident from "../../../Models/DatabaseModels/Incident";
@@ -181,13 +215,22 @@ function createDeferred<T>(): Deferred<T> {
   return { promise: promise, resolve: resolve, reject: reject };
 }
 
+interface NoteComposerStubProps {
+  isNotifyingByDefault?: boolean | undefined;
+}
+
 interface RecordedCardProps {
   episodeId?: ObjectID;
   incidentEpisodeId?: ObjectID;
   refreshToken?: number;
-  notifyStatusPageSubscribersByDefault?: boolean;
+  noteComposer?: ReactElement<NoteComposerStubProps>;
   onActionComplete?: () => void | Promise<void>;
   onSaveSuccess?: () => void;
+}
+
+// Where "Notify Status Page Subscribers" starts in the feed that was rendered.
+function notifyDefaultOf(props: RecordedCardProps): boolean | undefined {
+  return props.noteComposer?.props.isNotifyingByDefault;
 }
 
 function propsHistory(key: string): Array<RecordedCardProps> {
@@ -210,9 +253,7 @@ function feedDefaultsFor(episodeId: string): Array<boolean | undefined> {
     .filter((props: RecordedCardProps): boolean => {
       return props.incidentEpisodeId?.toString() === episodeId;
     })
-    .map((props: RecordedCardProps): boolean | undefined => {
-      return props.notifyStatusPageSubscribersByDefault;
-    });
+    .map(notifyDefaultOf);
 }
 
 interface ListResultShape {
@@ -478,9 +519,7 @@ describe("incident episode overview: where Notify Status Page Subscribers starts
 
       const feed: RecordedCardProps = latestProps(FEED_KEY);
 
-      expect(feed.notifyStatusPageSubscribersByDefault).toBe(
-        notifyCase.expected,
-      );
+      expect(notifyDefaultOf(feed)).toBe(notifyCase.expected);
       expect(feed.incidentEpisodeId?.toString()).toBe(EPISODE_ID);
 
       /*
@@ -503,9 +542,7 @@ describe("incident episode overview: where Notify Status Page Subscribers starts
 
       expect(header.episodeId?.toString()).toBe(EPISODE_ID);
       expect(header).not.toHaveProperty("notifyStatusPageSubscribersByDefault");
-      expect(latestProps(FEED_KEY).notifyStatusPageSubscribersByDefault).toBe(
-        false,
-      );
+      expect(notifyDefaultOf(latestProps(FEED_KEY))).toBe(false);
     });
 
     test("the feed is not rendered with a default before the episode has loaded", async () => {
@@ -572,17 +609,13 @@ describe("incident episode overview: where Notify Status Page Subscribers starts
       renderPage();
       await waitForPage();
 
-      expect(latestProps(FEED_KEY).notifyStatusPageSubscribersByDefault).toBe(
-        true,
-      );
+      expect(notifyDefaultOf(latestProps(FEED_KEY))).toBe(true);
 
       serve({ notifyOnCreate: false });
 
       await completeStateChange();
 
-      expect(latestProps(FEED_KEY).notifyStatusPageSubscribersByDefault).toBe(
-        false,
-      );
+      expect(notifyDefaultOf(latestProps(FEED_KEY))).toBe(false);
       expect(mountCounts[FEED_KEY]).toBe(1);
     });
 
@@ -602,9 +635,7 @@ describe("incident episode overview: where Notify Status Page Subscribers starts
         "Couldn't refresh episode timings: Gateway timeout",
       );
 
-      expect(latestProps(FEED_KEY).notifyStatusPageSubscribersByDefault).toBe(
-        false,
-      );
+      expect(notifyDefaultOf(latestProps(FEED_KEY))).toBe(false);
       expect(new Set(feedDefaultsFor(EPISODE_ID))).toEqual(new Set([false]));
       expect(mountCounts[FEED_KEY]).toBe(1);
     });

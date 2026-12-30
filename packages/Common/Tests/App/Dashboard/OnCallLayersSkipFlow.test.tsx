@@ -26,7 +26,7 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  *
  * The real Layers page of a schedule, with only the network stubbed: click
  * "Skip until..." on a person in a layer, set when they are back, save - and
- * the page saves a skip for every policy, reads the overrides again, and
+ * the page saves a skip for the schedule, reads the overrides again, and
  * draws the result where people look: the person's row says they are away,
  * and their next turn is the next person's, covering for them.
  */
@@ -465,7 +465,7 @@ describe("Skip until... on the Layers page", () => {
     ).toHaveTextContent("Next person in the rotation");
   });
 
-  test("saved, it skips them for every policy, and the page shows it at once", async () => {
+  test("saved, it skips them on this schedule, and the page shows it at once", async () => {
     await renderLayers();
 
     const fetchesBefore: number = overrideFetches();
@@ -501,6 +501,8 @@ describe("Skip until... on the Layers page", () => {
 
     expect(String(sent.overrideUserId)).toBe(BOB);
     expect(sent.routeAlertsToUserId).toBeFalsy();
+    // This schedule, and nothing else (#16273).
+    expect(String(sent.onCallDutyPolicyScheduleId)).toBe(SCHEDULE_ID);
     expect(sent.onCallDutyPolicyId).toBeFalsy();
     expect(OneUptimeDate.fromString(sent.endsAt!).toISOString()).toBe(
       back.toISOString(),
@@ -569,6 +571,7 @@ describe("Skip until... on the Layers page", () => {
       new OnCallDutyPolicyUserOverride();
     other._id = "0d600000-0000-4000-8000-0000000000f9";
     other.projectId = new ObjectID(PROJECT_ID);
+    other.onCallDutyPolicyScheduleId = new ObjectID(SCHEDULE_ID);
     other.overrideUserId = new ObjectID(BOB);
     other.overrideUser = user(BOB);
     other.routeAlertsToUserId = new ObjectID(CAROL);

@@ -152,6 +152,45 @@ describe("The detail header", () => {
     expect(onOwners).not.toHaveBeenCalled();
   });
 
+  // A resolved alert episode has four: it is not offered Change State.
+  test.each([
+    { tiles: 3, perRow: 3 },
+    { tiles: 4, perRow: 2 },
+    { tiles: 5, perRow: 3 },
+    { tiles: 6, perRow: 3 },
+  ])(
+    "CommanderActionGrid draws $tiles tiles $perRow to a row, so none is alone in the last",
+    async ({ tiles, perRow }: { tiles: number; perRow: number }) => {
+      const names: Array<string> = Array.from(
+        { length: tiles },
+        (_value: unknown, index: number): string => {
+          return `Action ${index + 1}`;
+        },
+      );
+
+      await render(
+        <CommanderActionGrid
+          items={names.map((name: string) => {
+            return {
+              label: name,
+              accessibilityLabel: name,
+              icon: "people-outline" as const,
+              onPress: jest.fn(),
+            };
+          })}
+        />,
+      );
+
+      for (const name of names) {
+        const basis: number = parseFloat(
+          String(flat(screen.getByRole("button", { name }))["flexBasis"]),
+        );
+        expect(Math.floor(100 / basis)).toBe(perRow);
+      }
+      expect(tiles % perRow).not.toBe(1);
+    },
+  );
+
   test("the state pill carries the server colour as a dot, not as text colour", async () => {
     await render(
       <ResponseDetailHeader

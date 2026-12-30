@@ -534,6 +534,40 @@ describe("findOverlapConflict", () => {
     );
   });
 
+  // #16273: End now and Edit offer the override that is in the way, not another scope's.
+  test("for one schedule, names the override of that schedule", async (): Promise<void> => {
+    const at: (id: string) => OnCallOverrideItem = (
+      id: string,
+    ): OnCallOverrideItem => {
+      return override(
+        id,
+        "2026-03-03T10:00:00.000Z",
+        "2026-03-03T11:00:00.000Z",
+      );
+    };
+
+    fetchOverlaps().mockResolvedValueOnce([
+      at("global"),
+      { ...at("on-a-policy"), onCallDutyPolicyId: "policy-7" },
+      { ...at("on-primary"), onCallDutyPolicyScheduleId: "primary" },
+      { ...at("on-secondary"), onCallDutyPolicyScheduleId: "secondary" },
+    ] as never);
+
+    const found: OnCallOverrideItem | null = await findOverlapConflict({
+      project: { projectId: "project-1", projectName: "Acme" },
+      candidate: {
+        overrideUserId: "user-me",
+        routeAlertsToUserId: "user-2",
+        onCallDutyPolicyId: null,
+        onCallDutyPolicyScheduleId: "secondary",
+        startsAt: new Date("2026-03-03T09:00:00.000Z"),
+        endsAt: new Date("2026-03-03T18:00:00.000Z"),
+      },
+    });
+
+    expect(found?._id).toBe("on-secondary");
+  });
+
   test("none when the read fails: the refusal is said alone", async (): Promise<void> => {
     fetchOverlaps().mockRejectedValueOnce(new Error("offline") as never);
 

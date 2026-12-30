@@ -342,6 +342,8 @@ restrictionTimes.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:0
 workingHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the rule's time zone, but its startDay is Monday. A window of working hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
 ```
 
+`serviceHours` for et SLO og for en statusside inneholder de samme vinduene og holdes fast på dagene sine i `serviceHoursTimezone`. `null` måler døgnet rundt, og en servicetid som aldri åpner, avvises.
+
 ### Hvor et prosjekt ble kjøpt
 
 Et prosjekts forhandler, forhandlerabonnement og forhandlerlisens (`resellerId`, `resellerPlanId`, `resellerLicenseId`, og relasjonene `reseller` og `resellerPlan`) settes av OneUptime alene: når et prosjekt opprettes med en forhandlers kampanjekode, og når forhandleren endrer abonnementet. En opprettelse eller endring av et prosjekt som sender en av dem, avvises med en `400` som nevner feltet, uansett hvem som sender den:

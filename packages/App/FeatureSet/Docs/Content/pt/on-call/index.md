@@ -109,7 +109,7 @@ Abra **Plantão → Prontidão** e clique em **Cobertura** na linha da pessoa. A
 :::
 
 :::details Uma pessoa de férias continua sendo acionada
-Adicione uma substituição de usuário com ela em **Quem está ausente?**. Uma em **Plantão → Agendamentos → Substituições de usuário** cobre todas as políticas; uma na página **Substituições de usuário** de uma política cobre só essa política. Veja [Substituições de usuário](/docs/on-call/user-overrides).
+Adicione uma substituição de usuário com ela em **Quem está ausente?**. Uma na página **Substituições** de um agendamento cobre só esse agendamento; uma em **Plantão → Agendamentos → Substituições de usuário** cobre todas as políticas; uma na página **Substituições de usuário** de uma política cobre só essa política. Veja [Substituições de usuário](/docs/on-call/user-overrides).
 :::
 
 ## Próximos passos

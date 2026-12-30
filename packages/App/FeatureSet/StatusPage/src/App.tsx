@@ -3,7 +3,7 @@ import PageMap from "./Utils/PageMap";
 import RouteMap, { RouteUtil } from "./Utils/RouteMap";
 import StatusPageUtil from "./Utils/StatusPage";
 import type { ManageLinkChannels } from "./Pages/Subscribe/ManageLinkRequestPage";
-import type { StatusPageReportsSettings } from "./Pages/Subscribe/SubscribeReport";
+import type { StatusPageReportsSettings } from "./Pages/Subscribe/SubscribePageUtils";
 import {
   executeStatusPageCustomJavaScript,
   getPermittedStatusPageCustomization,

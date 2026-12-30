@@ -32,6 +32,7 @@ import {
   useAlertNoteTemplates,
   useOptionalCurrentUserId,
 } from "../hooks/useIncidentCommanderExtras";
+import { useOfferedStates } from "../hooks/useOfferedStates";
 import { useAlertNotes } from "../hooks/useAlertNotes";
 import {
   changeAlertState,
@@ -324,6 +325,14 @@ export default function AlertDetailScreen({
   const resolveState: AlertState | undefined = getResolvedState(states);
 
   const currentStateId: string | undefined = alert?.currentAlertState?._id;
+  // The states Change State may move this alert into: none in its last one.
+  const offeredStates: Array<AlertState> = useOfferedStates<AlertState>({
+    list: "alerts",
+    projectId,
+    recordId: alertId,
+    states,
+    currentStateId,
+  });
   /*
    * Resolved: in the project's resolved state or in a state placed after
    * it ("Closed"), so there is nothing left to acknowledge or resolve
@@ -835,17 +844,13 @@ export default function AlertDetailScreen({
       <CommanderActionGrid
         testID="alert-commander-actions"
         items={[
-          ...(states && states.length > 1
+          ...(offeredStates.length > 0
             ? [
                 {
                   testID: "alert-change-state-button",
-                  label: isResolved ? "Reopen" : "State",
-                  accessibilityLabel: isResolved
-                    ? "Reopen alert"
-                    : "Change alert state",
-                  icon: (isResolved
-                    ? "refresh-outline"
-                    : "swap-horizontal-outline") as CommanderActionItem["icon"],
+                  label: "State",
+                  accessibilityLabel: "Change alert state",
+                  icon: "swap-horizontal-outline" as const,
                   disabled: changingState,
                   onPress: () => {
                     setStateSheetVisible(true);
@@ -1139,22 +1144,20 @@ export default function AlertDetailScreen({
           setLabelsSheetVisible(false);
         }}
       />
-      {states && states.length > 0 ? (
-        <StatePickerSheet
-          visible={stateSheetVisible}
-          recordLabel="alert"
-          states={states}
-          currentStateId={currentStateId}
-          isSubmitting={changingState}
-          onSelectState={(stateId: string, stateName: string) => {
-            setStateSheetVisible(false);
-            void handleStateChange(stateId, stateName);
-          }}
-          onClose={() => {
-            setStateSheetVisible(false);
-          }}
-        />
-      ) : null}
+      <StatePickerSheet
+        visible={stateSheetVisible}
+        recordLabel="alert"
+        states={offeredStates}
+        currentState={alert.currentAlertState}
+        isSubmitting={changingState}
+        onSelectState={(stateId: string, stateName: string) => {
+          setStateSheetVisible(false);
+          void handleStateChange(stateId, stateName);
+        }}
+        onClose={() => {
+          setStateSheetVisible(false);
+        }}
+      />
       <SeverityPickerSheet
         visible={severitySheetVisible}
         kind="alert"

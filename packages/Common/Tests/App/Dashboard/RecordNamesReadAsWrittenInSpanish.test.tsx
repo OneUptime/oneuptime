@@ -313,6 +313,7 @@ describe("an incident's header", () => {
           translator: createTranslator((text: string): string | undefined => {
             return SPANISH[text];
           }, "es"),
+          labels: null,
         })}
         onActionClick={(): void => {}}
         onStateSelect={(): void => {}}

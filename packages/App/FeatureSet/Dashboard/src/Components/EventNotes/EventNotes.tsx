@@ -144,9 +144,9 @@ const toActionGate: (result: PermissionGateResult) => NoteActionGate = (
 /*
  * The notes of one incident, alert, scheduled maintenance event or episode:
  * a composer at the top that says who will read the note (EventNoteComposer,
- * the same one the overview feed's "Add ... Note" opens in a dialog), and a
- * timeline of what has been written, grouped by day, newest first. Notes are
- * edited in place and every action a note offers lives in its own menu.
+ * the same one that opens at the top of the event's feed), and a timeline of
+ * what has been written, grouped by day, newest first. Notes are edited in
+ * place and every action a note offers lives in its own menu.
  *
  * This replaced a notes table whose every write went through a modal - and
  * a second modal for picking a template - and which looked the same whether
@@ -1539,11 +1539,8 @@ function EventNotes<TNote extends BaseModel>(
             ? new ObjectID(props.currentProject._id)
             : null
         }
-        presentation={{
-          type: "inline",
-          isOpen: isComposerOpen,
-          onOpenChange: setIsComposerOpen,
-        }}
+        isOpen={isComposerOpen}
+        onOpenChange={setIsComposerOpen}
         // Asked once, above, for the composer and the notes alike.
         statusPageReach={reachRequest ? reach : undefined}
         onPosted={async () => {

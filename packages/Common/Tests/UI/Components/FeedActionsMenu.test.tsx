@@ -28,8 +28,8 @@ type ClickMock = ReturnType<typeof jest.fn<() => void>>;
 type UserEventController = ReturnType<typeof userEvent.setup>;
 
 interface Rendered {
-  addPublicNote: ClickMock;
-  addPrivateNote: ClickMock;
+  executeRunbook: ClickMock;
+  executePolicy: ClickMock;
 }
 
 const renderMenu: (
@@ -41,31 +41,31 @@ const renderMenu: (
     return ui;
   },
 ): Rendered => {
-  const addPublicNote: ClickMock = jest.fn<() => void>();
-  const addPrivateNote: ClickMock = jest.fn<() => void>();
+  const executeRunbook: ClickMock = jest.fn<() => void>();
+  const executePolicy: ClickMock = jest.fn<() => void>();
 
   render(
     wrap(
       <FeedActionsMenu>
         {[
           <MoreMenuItem
-            key="public"
-            text="Add Public Note"
-            icon={IconProp.Announcement}
-            onClick={addPublicNote}
+            key="runbook"
+            text="Execute Runbook"
+            icon={IconProp.Play}
+            onClick={executeRunbook}
           />,
           <MoreMenuItem
-            key="private"
-            text="Add Private Note"
-            icon={IconProp.Lock}
-            onClick={addPrivateNote}
+            key="policy"
+            text="Execute On-Call Policy"
+            icon={IconProp.Call}
+            onClick={executePolicy}
           />,
         ]}
       </FeedActionsMenu>,
     ),
   );
 
-  return { addPublicNote, addPrivateNote };
+  return { executeRunbook, executePolicy };
 };
 
 const getTrigger: (name?: string) => HTMLElement = (
@@ -104,7 +104,7 @@ describe("FeedActionsMenu", () => {
   });
 
   test("opens the feed's actions, runs the one picked once, and closes", () => {
-    const { addPublicNote, addPrivateNote } = renderMenu();
+    const { executeRunbook, executePolicy } = renderMenu();
 
     fireEvent.click(getTrigger());
 
@@ -116,20 +116,20 @@ describe("FeedActionsMenu", () => {
         .map((item: HTMLElement): string => {
           return (item.textContent || "").trim();
         }),
-    ).toEqual(["Add Public Note", "Add Private Note"]);
+    ).toEqual(["Execute Runbook", "Execute On-Call Policy"]);
 
     fireEvent.click(
-      within(menu).getByRole("menuitem", { name: "Add Private Note" }),
+      within(menu).getByRole("menuitem", { name: "Execute On-Call Policy" }),
     );
 
-    expect(addPrivateNote).toHaveBeenCalledTimes(1);
-    expect(addPublicNote).not.toHaveBeenCalled();
+    expect(executePolicy).toHaveBeenCalledTimes(1);
+    expect(executeRunbook).not.toHaveBeenCalled();
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   });
 
   test("opens from the keyboard and walks its actions with the arrows", async () => {
     const user: UserEventController = userEvent.setup();
-    const { addPublicNote } = renderMenu();
+    const { executeRunbook } = renderMenu();
 
     act(() => {
       getTrigger().focus();
@@ -142,14 +142,14 @@ describe("FeedActionsMenu", () => {
     const menu: HTMLElement = screen.getByRole("menu");
 
     expect(
-      within(menu).getByRole("menuitem", { name: "Add Public Note" }),
+      within(menu).getByRole("menuitem", { name: "Execute Runbook" }),
     ).toHaveFocus();
 
     await act(async () => {
       await user.keyboard("{ArrowDown}{ArrowUp}{Enter}");
     });
 
-    expect(addPublicNote).toHaveBeenCalledTimes(1);
+    expect(executeRunbook).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   });
 
@@ -162,7 +162,7 @@ describe("FeedActionsMenu", () => {
         de: {
           translation: {
             Actions: "Aktionen",
-            "Add Public Note": "Öffentliche Notiz hinzufügen",
+            "Execute Runbook": "Runbook ausführen",
           },
         },
       },
@@ -185,8 +185,59 @@ describe("FeedActionsMenu", () => {
 
     expect(
       within(screen.getByRole("menu")).getByRole("menuitem", {
-        name: "Öffentliche Notiz hinzufügen",
+        name: "Runbook ausführen",
       }),
     ).toBeVisible();
+  });
+
+  // An episode's feed: a menu of one would be a click more to the same place.
+  describe("a feed with one action", () => {
+    function renderOne(isDisabled: boolean = false): ClickMock {
+      const onClick: ClickMock = jest.fn<() => void>();
+
+      render(
+        <FeedActionsMenu>
+          {[
+            <MoreMenuItem
+              key="policy"
+              text="Execute On-Call Policy"
+              icon={IconProp.Call}
+              isDisabled={isDisabled}
+              tooltip={isDisabled ? "The episode is resolved." : undefined}
+              onClick={onClick}
+            />,
+          ]}
+        </FeedActionsMenu>,
+      );
+
+      return onClick;
+    }
+
+    test("shows that action itself, and runs it with one click", () => {
+      const onClick: ClickMock = renderOne();
+      const button: HTMLElement = getTrigger("Execute On-Call Policy");
+
+      expect(screen.queryByRole("button", { name: "Actions" })).toBeNull();
+      expect(button).not.toHaveAttribute("aria-haspopup");
+      expect(getGlyphOfSvg(button.querySelector("svg")!)).toBe(
+        getGlyphOfIcon(IconProp.Call),
+      );
+
+      fireEvent.click(button);
+      expect(onClick).toHaveBeenCalledTimes(1);
+    });
+
+    test("locked, it says why, and runs nothing", async () => {
+      const onClick: ClickMock = renderOne(true);
+      const button: HTMLElement = getTrigger("Execute On-Call Policy");
+
+      expect(button).toBeDisabled();
+      fireEvent.click(button);
+      expect(onClick).not.toHaveBeenCalled();
+
+      expect(
+        await screen.findByText("The episode is resolved."),
+      ).toBeInTheDocument();
+    });
   });
 });

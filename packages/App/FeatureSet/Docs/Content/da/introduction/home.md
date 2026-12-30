@@ -14,7 +14,7 @@ Hjem er den første side, du ser i et projekt. Den viser med et blik, om noget h
 Åbn **Hjem** i bjælken øverst, eller tryk `g` og derefter `h` hvor som helst. Hjem er oversigten over dit projekt, én side uden sidemenu. Fra top til bund viser den:
 
 1. Et søgefelt med **Erklær hændelse** og **Opret** ved siden af.
-2. Én linje, der siger, om noget er galt, over fem tal, der tæller det, der kræver opmærksomhed.
+2. Én bjælke, der siger, om noget er galt, med fem tal, der tæller det, der kræver opmærksomhed.
 3. **Velkommen til OneUptime 👋**, en tjekliste til et nyt projekt, indtil den er gennemført, og derefter **Mere at sætte op**, så længe der er noget tilbage.
 4. **Kræver opmærksomhed**, hvert problem, der er åbent lige nu, ved navn.
 5. **Dit projekt**, hvad projektet består af, og **Kommende vedligeholdelse**, når der er planlagt noget.
@@ -28,13 +28,13 @@ Søgefeltet åbner søgningen, ligesom `Mod` + `K`: skriv navnet på en side, mo
 
 ### Overskriften
 
-Linjen øverst nævner det mest presserende, der er åbent, i en tilsvarende farve:
+Bjælken øverst siger med ord, hvordan det står til. Det mest presserende, der er åbent, afgør det og giver bjælken dens farve:
 
 | Når | Hjem siger |
 | --- | --- |
-| En hændelse er åben | Hvor mange hændelser der er aktive, med rødt |
-| Ingen hændelse er åben, men der er åbne advarsler, monitorer, der ikke er i drift, eller SLO'er i fare | Hvor mange problemer der kræver opmærksomhed, med ravgult |
-| Intet er galt, og en vedligeholdelse er i gang | Hvor mange vedligeholdelseshændelser der er i gang |
+| En hændelse er åben | **Dine brugere er ramt**, med rødt |
+| Ingen hændelse er åben, men der er åbne advarsler, monitorer, der ikke er i drift, eller SLO'er i fare | **Noget kræver opmærksomhed**, med ravgult |
+| Intet er galt, og en vedligeholdelse er i gang | **Vedligeholdelse er i gang** |
 | Monitorer kører, og intet er åbent | **Alle systemer er i drift** |
 | Projektet har ingen monitorer endnu | **Der overvåges ikke noget endnu** |
 
@@ -44,17 +44,17 @@ Så længe intet overvåges endnu, slutter linjen med knappen **Opret din først
 
 ### De fem tal
 
-Hvert tal tæller noget, siger, om det kræver din opmærksomhed, og åbner listen bag det i det produkt, den hører til.
+Ved siden af overskriften tæller hvert tal noget og åbner listen bag det i det produkt, den hører til. Et tal over nul har en farve, og et nul er gråt.
 
-| Tal | Hvad det tæller | Når tallet er nul | Åbner |
-| --- | --- | --- | --- |
-| **Aktive hændelser** | Hændelser, der ikke er løst | **Alt er i orden** | **Hændelser → Aktive hændelser** |
-| **Aktive advarsler** | Advarsler, der ikke er løst | **Alt er i orden** | **Advarsler → Aktive advarsler** |
-| **Ikke-operationelle monitorer** | Monitorer, hvis status ikke er en driftsstatus. Arkiverede monitorer, og monitorer med overvågning slået fra, tæller ikke med. | **Alle i drift** | **Monitorer → Ikke operationel** |
-| **Igangværende vedligeholdelse** | Vedligeholdelseshændelser, der er i gang | **Ingen i gang** | **Planlagt vedligeholdelse → Igangværende vedligeholdelseshændelser** |
-| **SLO'er i fare** | Aktive SLO'er, der er i fare eller har brugt deres fejlbudget op | **Budgetterne er sunde** | **SLOs** |
+| Tal | Hvad det tæller | Åbner |
+| --- | --- | --- |
+| **Aktive hændelser** | Hændelser, der ikke er løst | **Hændelser → Aktive hændelser** |
+| **Aktive advarsler** | Advarsler, der ikke er løst | **Advarsler → Aktive advarsler** |
+| **Ikke-operationelle monitorer** | Monitorer, hvis status ikke er en driftsstatus. Arkiverede monitorer, og monitorer med overvågning slået fra, tæller ikke med. | **Monitorer → Ikke operationel** |
+| **Igangværende vedligeholdelse** | Vedligeholdelseshændelser, der er i gang | **Planlagt vedligeholdelse → Igangværende vedligeholdelseshændelser** |
+| **SLO'er i fare** | Aktive SLO'er, der er i fare eller har brugt deres fejlbudget op | **SLOs** |
 
-Et tal over nul viser **Kræver opmærksomhed**, eller **I gang** og **Budgettet bruges op** for vedligeholdelse og SLO'er. Så længe en SLO er i fare, åbner **SLO'er i fare** listen **SLOs** filtreret til netop dem. Et projekt uden monitorer ser **Ingen monitorer endnu**, og et uden SLO'er ser **Ingen SLO'er endnu**: et tomt projekt er ikke det samme som et sundt. De to åbner så listerne **Monitorer** og **SLOs**, hvor du opretter en.
+Så længe en SLO er i fare, åbner **SLO'er i fare** listen **SLOs** filtreret til netop dem. Et projekt uden monitorer ser **Ingen monitorer endnu**, og et uden SLO'er ser **Ingen SLO'er endnu**: et tomt projekt er ikke det samme som et sundt. De to åbner så listerne **Monitorer** og **SLOs**, hvor du opretter en.
 
 ### Filtrer Hjem efter ejer
 
@@ -62,7 +62,7 @@ Når flere teams deler et projekt, begrænser chippen **Ejer** over overskriften
 
 Så længe Hjem er filtreret, tæller overskriften, de fem tal, **Kræver opmærksomhed** og **Kommende vedligeholdelse** kun det, der matcher, og linjen under overskriften siger det. De opdateres stadig, når noget ændrer sig, også når nogen tilføjer en ejer til en hændelse eller advarsel eller fjerner en. Hvert tal og **Vis alle** åbner sin liste med den samme chip **Ejer**, så listen viser det, Hjem talte. Når intet åbent matcher, står der i overskriften **Intet åbent matcher ejerfilteret**. **Dit projekt** og **Udforsk OneUptime** viser stadig hele projektet, ligesom antallet af monitorer og SLO'er, der skelner et tomt projekt fra et sundt. Sikkerhedssager, playbook-kørsler, dataproblemer, undtagelser og AI-indsigter har ingen ejere, så **Kræver opmærksomhed** udelader dem, så længe Hjem er filtreret, og **Opsætning** også. Filteret viser dig aldrig mere, end du kunne se før: en privat hændelse vises stadig kun for de personer, der må se den.
 
-Filteret gemmes i sidens adresse: gem et filtreret Hjem som bogmærke, del det, eller åbn en liste derfra og gå tilbage, og Hjem er stadig filtreret. **Ryd alt** viser hele projektet igen, og ellers åbner Hjem altid med hele projektet. Chippen tilbydes til personer, der må se, hvem der ejer hændelser, advarsler, monitorer, planlagt vedligeholdelse og SLO'er. For alle andre har Hjem ingen chip, og et link til et filtreret Hjem viser hele projektet.
+Filteret gemmes i sidens adresse: gem et filtreret Hjem som bogmærke, del det, eller åbn en liste derfra og gå tilbage, og Hjem er stadig filtreret. Hjem husker det også for dig: det er stadig sat, næste gang du åbner Hjem. **Ryd alt** viser hele projektet igen. Chippen tilbydes til personer, der må se, hvem der ejer hændelser, advarsler, monitorer, planlagt vedligeholdelse og SLO'er. For alle andre har Hjem ingen chip, og et link til et filtreret Hjem viser hele projektet.
 
 ### Velkomsttjeklisten
 
@@ -114,6 +114,8 @@ Når tjeklisten er gennemført, tager **Mere at sætte op** dens plads under ove
 ### Kræver opmærksomhed
 
 **Kræver opmærksomhed** viser ved navn det, tallene tæller: de åbne hændelser, de åbne advarsler, de monitorer, der ikke er i drift, SLO'erne i fare og de igangværende vedligeholdelser, det mest presserende først. For de produkter, dit projekt bruger, viser den også de åbne sikkerhedssager, de playbook-kørsler, der venter på godkendelse, de åbne problemer med datasikkerhed og dataobservabilitet, de uløste undtagelser og de nye AI-indsigter. Hver række viser sin alvor eller status, siger, hvornår en hændelse eller advarsel begyndte, og hvornår vedligeholdelsen slutter, og åbner posten. Hver slags viser op til fem, med **Vis alle** for resten, som åbner den samme liste som dens tal. Når intet er åbent, står der **Intet kræver din opmærksomhed**.
+
+Blandt hændelser og advarsler står det, som ingen har bekræftet endnu, først og med fed, ligesom en ulæst mail. Så snart nogen tager sig af det, bliver rækken afdæmpet. Rækkerne for hændelser, advarsler, monitorer, SLO'er og vedligeholdelse siger også, hvem der ejer dem, eller **Ingen ejer**. **Til dig** markerer det, du skal se på: du eller et af dine teams ejer det, du har en rolle i det, eller du har vagt for en vagtpolitik, det alarmerer.
 
 ### Opsætningens tilstand
 
@@ -175,6 +177,7 @@ Over hver sides titel viser et spor som *Projekt › Docker › Indstillinger �
 
 - **Lister holder sig selv opdaterede.** Når en hændelse, en advarsel, en monitor eller en vedligeholdelseshændelse oprettes, ændres eller slettes et sted, viser listerne over hændelser, advarsler, episoder, monitorer og vedligeholdelseshændelser det inden for få sekunder, uden at du skal genindlæse, og det samme gør tallene ved siden af dem i sidemenuerne. Klokkens tal og listerne **Aktive hændelser**, **Aktive advarsler**, **Aktive hændelsesepisoder** og **Aktive advarselsepisoder** følger alle de projekter, du er med i, ikke kun det, der er åbent. Mens du er midt i noget på en liste, for eksempel med rækker markeret eller en dialog åben, venter den og indhenter det, når du er færdig.
 - **På en telefon foldes filterchipsene væk** bag **Filter**, så listen starter længere oppe. De chips, du har sat, bliver i syne sammen med **Ryd alt**. Tryk på **Filter** for at se alle chips, og igen for at folde dem væk.
+- **Lister husker dine filtre.** Hjem og listerne over hændelser, advarsler, deres episoder, monitorer, vagtpolitikker, vagtplaner og indgående opkaldspolitikker åbner med de filtre, du sidst satte på dem, hvert projekt med sine egne. Chipsene viser, hvad der er sat, og **Ryd alt** rydder det også til næste gang. Et link, der sætter sine egne filtre, viser dem og lader dine være, som de var. De gemmes i denne browser, indtil du logger ud. En søgning huskes ikke.
 - **Mig** og **Mine teams** står øverst i filteret **Ejer** på hver liste med ejere, som hændelser, advarsler, monitorer og vagtpolitikker: **Mig** finder det, du ejer, og **Mine teams** det, som de teams, du er medlem af, ejer. Et link eller en gemt visning beholder dem, som de er, så den, der åbner det, ser sit eget, og **Mine teams** følger dig, når du kommer med i og forlader teams. Så længe du ikke er med i noget team, tilbydes **Mine teams** ikke.
 - **Kolonner**, i menuen **⋯** på en liste, vælger, hvilke kolonner listen viser og i hvilken rækkefølge, og husker dem for dig i denne browser. En Projektejer eller en Projektadministrator kan også sætte flueben ved **Vis disse kolonner for alle i dette projekt** der: alle, der ikke har valgt deres egne kolonner til listen, ser dem, og **Nulstil til projektets standard** sætter dine egne tilbage til dem.
 - **Kompakte rækker**, i samme menu, gør rækkerne i alle lister lavere, så en lang liste viser omkring en femtedel flere af dem. Valget huskes i denne browser.

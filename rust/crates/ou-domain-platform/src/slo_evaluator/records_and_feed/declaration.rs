@@ -76,7 +76,7 @@ pub(in super::super) fn build_burn_rate_declaration(
         ],
     );
     SloRecordDeclaration {
-        root_cause: root_cause.into_string(),
+        root_cause: said_with_service_hours(ctx, root_cause),
         variables,
         alert,
         incident,
@@ -122,11 +122,25 @@ pub(in super::super) fn build_policy_tier_declaration(
         ],
     );
     SloRecordDeclaration {
-        root_cause: root_cause.into_string(),
+        root_cause: said_with_service_hours(ctx, root_cause),
         variables,
         alert,
         incident,
     }
+}
+
+/// Why a record was raised, and that only service hours count when the SLO has any: its burn rate
+/// and its budget are theirs.
+fn said_with_service_hours(ctx: &RecordContext<'_>, root_cause: MarkdownText) -> String {
+    let Some(timezone) = ctx.template.service_hours_timezone else {
+        return root_cause.into_string();
+    };
+    let measured = FeedMarkdown::template(
+        &["It is measured during service hours (", ")."],
+        &[MarkdownArg::Text(timezone)],
+    );
+    let said = [&root_cause, &measured].map(MarkdownArg::Markdown);
+    FeedMarkdown::join(&said, " ").into_string()
 }
 
 /// The numbers a raised item quotes, the ones the record carries

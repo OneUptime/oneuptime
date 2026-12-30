@@ -14,7 +14,7 @@ Hjem er den første siden du ser i et prosjekt. Den viser med et blikk om noe tr
 Åpne **Hjem** i linjen øverst, eller trykk `g` og deretter `h` hvor som helst. Hjem er oversikten over prosjektet ditt, én side uten sidemeny. Fra topp til bunn viser den:
 
 1. Et søkefelt, med **Erklær hendelse** og **Opprett** ved siden av.
-2. Én linje som sier om noe er galt, over fem tall som teller det som trenger oppmerksomhet.
+2. Én stripe som sier om noe er galt, med fem tall som teller det som trenger oppmerksomhet.
 3. **Velkommen til OneUptime 👋**, en sjekkliste for et nytt prosjekt, til den er fullført, og deretter **Mer å sette opp** så lenge noe gjenstår.
 4. **Krever oppmerksomhet**, hvert problem som er åpent akkurat nå, ved navn.
 5. **Prosjektet ditt**, hva prosjektet består av, og **Kommende vedlikehold** når noe er planlagt.
@@ -28,13 +28,13 @@ Søkefeltet åpner søket, akkurat som `Mod` + `K`: skriv navnet på en side, mo
 
 ### Overskriften
 
-Linjen øverst nevner det mest presserende som er åpent, i en farge som passer:
+Stripen øverst sier med ord hvordan det står til. Det mest presserende som er åpent, avgjør, og gir stripen fargen:
 
 | Når | Hjem sier |
 | --- | --- |
-| En hendelse er åpen | Hvor mange hendelser som er aktive, i rødt |
-| Ingen hendelse er åpen, men det finnes åpne varsler, monitorer som ikke er i drift, eller SLO-er i faresonen | Hvor mange problemer som krever oppmerksomhet, i gult |
-| Ingenting er galt, og vedlikehold pågår | Hvor mange vedlikeholdshendelser som pågår |
+| En hendelse er åpen | **Brukerne dine er berørt**, i rødt |
+| Ingen hendelse er åpen, men det finnes åpne varsler, monitorer som ikke er i drift, eller SLO-er i faresonen | **Noe krever oppmerksomhet**, i gult |
+| Ingenting er galt, og vedlikehold pågår | **Vedlikehold pågår** |
 | Monitorer kjører, og ingenting er åpent | **Alle systemer er i drift** |
 | Prosjektet har ingen monitorer ennå | **Ingenting overvåkes ennå** |
 
@@ -44,17 +44,17 @@ Så lenge ingenting overvåkes ennå, slutter linjen med knappen **Opprett din f
 
 ### De fem tallene
 
-Hvert tall teller noe, sier om det trenger deg, og åpner listen bak det i produktet den hører til.
+Ved siden av overskriften teller hvert tall noe og åpner listen bak det i produktet den hører til. Et tall over null har farge, og en null er grå.
 
-| Tall | Hva det teller | Når tallet er null | Åpner |
-| --- | --- | --- | --- |
-| **Aktive hendelser** | Hendelser som ikke er løst | **Alt er i orden** | **Hendelser → Aktive hendelser** |
-| **Aktive varsler** | Varsler som ikke er løst | **Alt er i orden** | **Varsler → Aktive varsler** |
-| **Ikke-operative monitorer** | Monitorer med en status som ikke er en driftsstatus. Arkiverte monitorer, og monitorer med overvåking slått av, telles ikke. | **Alle i drift** | **Monitorer → Ikke operativ** |
-| **Pågående vedlikehold** | Vedlikeholdshendelser som pågår | **Ingen pågår** | **Planlagt vedlikehold → Pågående vedlikeholdshendelser** |
-| **SLO-er i faresonen** | Påslåtte SLO-er som er i faresonen eller har brukt opp feilbudsjettet | **Budsjettene er sunne** | **SLOs** |
+| Tall | Hva det teller | Åpner |
+| --- | --- | --- |
+| **Aktive hendelser** | Hendelser som ikke er løst | **Hendelser → Aktive hendelser** |
+| **Aktive varsler** | Varsler som ikke er løst | **Varsler → Aktive varsler** |
+| **Ikke-operative monitorer** | Monitorer med en status som ikke er en driftsstatus. Arkiverte monitorer, og monitorer med overvåking slått av, telles ikke. | **Monitorer → Ikke operativ** |
+| **Pågående vedlikehold** | Vedlikeholdshendelser som pågår | **Planlagt vedlikehold → Pågående vedlikeholdshendelser** |
+| **SLO-er i faresonen** | Påslåtte SLO-er som er i faresonen eller har brukt opp feilbudsjettet | **SLOs** |
 
-Et tall over null viser **Krever oppmerksomhet**, eller **Pågår** og **Budsjettet brukes opp** for vedlikehold og SLO-er. Så lenge en SLO er i faresonen, åpner **SLO-er i faresonen** listen **SLOs** filtrert til akkurat dem. Et prosjekt uten monitorer ser **Ingen monitorer ennå**, og ett uten SLO-er ser **Ingen SLO-er ennå**: et tomt prosjekt er ikke det samme som et sunt. De to åpner da listene **Monitorer** og **SLOs**, der du oppretter en.
+Så lenge en SLO er i faresonen, åpner **SLO-er i faresonen** listen **SLOs** filtrert til akkurat dem. Et prosjekt uten monitorer ser **Ingen monitorer ennå**, og ett uten SLO-er ser **Ingen SLO-er ennå**: et tomt prosjekt er ikke det samme som et sunt. De to åpner da listene **Monitorer** og **SLOs**, der du oppretter en.
 
 ### Filtrer Hjem etter eier
 
@@ -62,7 +62,7 @@ Når flere team deler et prosjekt, begrenser brikken **Eier** over overskriften 
 
 Så lenge Hjem er filtrert, teller overskriften, de fem tallene, **Krever oppmerksomhet** og **Kommende vedlikehold** bare det som samsvarer, og linjen under overskriften sier det. De oppdateres fortsatt når noe endrer seg, også når noen legger til en eier på en hendelse eller et varsel, eller fjerner en. Hvert tall og **Vis alle** åpner listen sin med den samme brikken **Eier**, så listen viser det Hjem talte. Når ingenting åpent samsvarer, står det i overskriften **Ingenting åpent samsvarer med eierfilteret**. **Prosjektet ditt** og **Utforsk OneUptime** viser fortsatt hele prosjektet, det samme gjør antallet monitorer og SLO-er som skiller et tomt prosjekt fra et sunt. Sikkerhetssaker, playbook-kjøringer, dataproblemer, unntak og KI-innsikt har ingen eiere, så **Krever oppmerksomhet** utelater dem så lenge Hjem er filtrert, og **Oppsett** også. Filteret viser deg aldri mer enn du kunne se før: en privat hendelse vises fortsatt bare for dem som har lov til å se den.
 
-Filteret lagres i sidens adresse: lagre et filtrert Hjem som bokmerke, del det, eller åpne en liste derfra og gå tilbake, og Hjem er fortsatt filtrert. **Tøm alt** viser hele prosjektet igjen, og ellers åpner Hjem alltid med hele prosjektet. Brikken tilbys til dem som har lov til å se hvem som eier hendelser, varsler, monitorer, planlagt vedlikehold og SLO-er. For alle andre har Hjem ingen brikke, og en lenke til et filtrert Hjem viser hele prosjektet.
+Filteret lagres i sidens adresse: lagre et filtrert Hjem som bokmerke, del det, eller åpne en liste derfra og gå tilbake, og Hjem er fortsatt filtrert. Hjem husker det også for deg: det er fortsatt satt neste gang du åpner Hjem. **Tøm alt** viser hele prosjektet igjen. Brikken tilbys til dem som har lov til å se hvem som eier hendelser, varsler, monitorer, planlagt vedlikehold og SLO-er. For alle andre har Hjem ingen brikke, og en lenke til et filtrert Hjem viser hele prosjektet.
 
 ### Velkomstsjekklisten
 
@@ -115,6 +115,8 @@ Når sjekklisten er fullført, tar **Mer å sette opp** plassen dens under overs
 
 **Krever oppmerksomhet** viser ved navn det tallene teller: de åpne hendelsene, de åpne varslene, monitorene som ikke er i drift, SLO-ene i faresonen og vedlikeholdet som pågår, det mest presserende først. For produktene prosjektet ditt bruker, viser den også de åpne sikkerhetssakene, playbook-kjøringene som venter på godkjenning, de åpne problemene med datasikkerhet og dataobserverbarhet, de uløste unntakene og den nye KI-innsikten. Hver rad viser alvorlighetsgrad eller status, sier når en hendelse eller et varsel startet og når vedlikeholdet slutter, og åpner oppføringen. Hver type viser opptil fem, med **Vis alle** for resten, som åpner den samme listen som tallet. Når ingenting er åpent, står det **Ingenting krever oppmerksomheten din**.
 
+Blant hendelsene og varslene kommer det ingen har bekreftet ennå, først og i fet skrift, som en ulest e-post. Så snart noen tar tak i det, blir raden dempet. Radene for hendelser, varsler, monitorer, SLO-er og vedlikehold sier også hvem som eier dem, eller **Ingen eier**. **Til deg** merker det du bør se på: du eller et av teamene dine eier det, du har en rolle i det, eller du har vakt for en vaktpolicy det varsler.
+
 ### Oppsettets helse
 
 Når noe i prosjektets oppsett ville hindre at folk blir varslet, slutter **Krever oppmerksomhet** med **Oppsett**: hvor mange ting som bør ses på. Den åpner **Oppsettets helse**, som begynner med én linje i fargen til det alvorligste funnet: hvor mange problemer som ville hindre at folk blir varslet, hvor mange ting som er verdt å rette, eller **Ingenting å rette**. Under den viser siden hva som er satt opp feil, det verste først, under **Varsler kommer ikke frem**, **Verdt å rette** og **Forslag**: en monitor som ikke varsler noen, en vaktpolicy som ingenting kjører, en person som ikke kan varsles, SMS slått av, en vakttidsplan uten noen på vakt, en statusside som ikke viser noen monitor, et egendefinert domene der SSL-sertifikatet ikke kunne utstedes, en inntaksnøkkel som det aldri har kommet data inn med. Hvert funn sier i én setning hva som er galt, med navnene på monitorene, policyene og personene dine i fet skrift, monitorene eller policyene funnet rammer etter **Gjelder**, og rett under det knappen som åpner rettingen. To kan rettes rett der, etter at en dialog har sagt nøyaktig hva som endres: **Slå på SMS** (eller telefonanrop, WhatsApp eller Telegram) for den som kan slå det på, og **Opprett vaktregel**, som varsler vaktpolicyen du velger for en monitor som ikke varslet noen. Funnene for en monitor er bruddene som kortet **Når den går ned** nevner, og en vaktpolicy som ingenting kjører, eller et egendefinert domene som ikke åpner statussiden sin, sier det også øverst på policyens eller statussidens egen side. Hver eier som e-posten om opprettelsen ifølge kortet aldri når, er også et funn som er verdt å rette, med den samme siden for å rette det. Et prosjekts egen Twilio-konfigurasjon eller e-postserver der meldingene feiler, er et funn om at varsler ikke kommer frem, med siden når den feiler og, for Prosjekteiere og Prosjektadministratorer, hva Twilio eller e-postserveren sa under **Detaljer**: **Åpne Twilio-konfigurasjon** eller **Åpne egendefinerte SMTP-konfigurasjoner** åpner tabellen. En Slack- eller Microsoft Teams-tilkobling som avviser innleggene fra OneUptime, for eksempel en app som er avinstallert fra Slack, er et funn om at varsler ikke kommer frem, og en varslingsregel der kanalen avviser innleggene, for eksempel en arkivert kanal, er verdt å rette: Hvert av dem sier siden når og, for den som kan lese tilkoblingen eller regelen, hva Slack eller Microsoft Teams sa under **Detaljer**. **Koble til på nytt** åpner arbeidsområdets side, og **Åpne varslingsregler** prosjektets varslingsregler. En vert, Kubernetes-klynge eller Docker-vert som rapporterer til OneUptime uten at noen monitor varsler om den, er et eget forslag: **Legg til monitorer** åpner dens **Anbefalinger**, der de anbefalte monitorene opprettes for den, eller for alle av samme slag på én gang. Et funn som teamet ditt lar være med vilje, kan skjules med en begrunnelse, for alle, og gjenopprettes fra **Avvist**. Søk finner siden som **Oppsettets helse**, og Spør AI svarer på «er oppsettet mitt i orden?» ut fra den.
@@ -148,16 +150,16 @@ To linjer går over toppen av hver side.
 | Hvor | Hva som er der |
 | --- | --- |
 | Øverst til venstre | Prosjektvelgeren: bytt til et annet av prosjektene dine, eller opprett et nytt. |
-| Øverst til høyre | **Søk** og **Spør AI**, **På vakt** mens du har vakt, varselklokken med [det som venter på deg](#hva-varselklokken-teller), **Hjelp**, og bildet ditt, som åpner menyen for [kontoen](/docs/introduction/your-account) din. |
+| Øverst til høyre | **Søk** og **Spør AI**, **På vakt** mens du har vakt, varslingsbjellen med [det som venter på deg](#hva-varslingsbjellen-teller), **Hjelp**, og bildet ditt, som åpner menyen for [kontoen](/docs/introduction/your-account) din. |
 | Under dem | **Hjem** og **Produkter** til venstre, **Brukerinnstillinger** til høyre: hvordan OneUptime når deg i dette prosjektet. |
 
 **Hjelp** starter med det som hjelper deg å lære: **Hurtigstart**, **Slik fungerer OneUptime**, **Ordliste** og denne dokumentasjonen (**Dokumentasjon**). Under dem ligger listen **Hurtigtaster** og støtte på e-post og på Slack. På et nettbrett eller i et smalt vindu er **Spør AI** utelatt for å spare plass: den finnes blant handlingene i **Søk**. På en telefon flytter **Søk** og **Hjelp** øverst i listen til menyknappen, **Hjelp** rett under **Søk**; klokken og bildet ditt blir værende.
 
 Et ord med en prikket linje under, som **Sonder** i skjemaet for en ny monitor, forteller hva det betyr når du peker på det, tabber til det eller trykker på det. **Les mer** åpner ordet i [Ordliste](/docs/introduction/glossary).
 
-### Hva varselklokken teller
+### Hva varslingsbjellen teller
 
-Varselklokken teller hendelsene, varslene og episodene som ingen har bekreftet ennå, i alle prosjektene du hører til, og skiller dine fra alle andres.
+Varslingsbjellen teller hendelsene, varslene og episodene som ingen har bekreftet ennå, i alle prosjektene du hører til, og skiller dine fra alle andres.
 
 | På klokken | Hva det betyr |
 | --- | --- |
@@ -175,6 +177,7 @@ Over tittelen på hver side viser et spor som *Prosjekt › Docker › Innstilli
 
 - **Listene holder seg oppdatert selv.** Når en hendelse, et varsel, en monitor eller en vedlikeholdshendelse opprettes, endres eller slettes hvor som helst, viser listene over hendelser, varsler, episoder, monitorer og vedlikeholdshendelser det i løpet av sekunder, uten å laste inn på nytt, og det samme gjør tallene ved siden av dem i sidemenyene. Klokkens tall, og listene **Aktive hendelser**, **Aktive varsler**, **Aktive hendelsesepisoder** og **Aktive varselepisoder**, følger alle prosjektene du er med i, ikke bare det som er åpent. Mens du er midt i noe på en liste, for eksempel med rader avkrysset eller en dialog åpen, venter den og tar igjen alt når du er ferdig.
 - **På en telefon foldes filterbrikkene sammen** bak **Filter**, så listen starter høyere opp. Brikkene du har satt, blir stående synlige, med **Tøm alt**. Trykk på **Filter** for å se alle brikkene, og en gang til for å folde dem sammen igjen.
+- **Listene husker filtrene dine.** Hjem og listene over hendelser, varsler, episodene deres, monitorer, vaktpolicyer, vaktplaner og policyer for innkommende anrop åpner med filtrene du sist satte på dem, egne for hvert prosjekt. Brikkene viser hva som er satt, og **Tøm alt** tømmer det også til neste gang. En lenke som setter egne filtre, viser dem og lar dine være som de var. De lagres i denne nettleseren til du logger ut. Et søk huskes ikke.
 - **Meg** og **Mine team** står øverst i filteret **Eier** på hver liste med eiere, som hendelser, varsler, monitorer og vaktpolicyer: **Meg** finner det du eier, og **Mine team** det som teamene du er medlem av, eier. En lenke eller en lagret visning beholder dem som de er, så den som åpner den, ser sitt eget, og **Mine team** følger deg når du blir med i og forlater team. Så lenge du ikke er med i noe team, tilbys ikke **Mine team**.
 - **Kolonner**, i menyen **⋯** på en liste, velger hvilke kolonner listen viser og i hvilken rekkefølge, og husker dem for deg i denne nettleseren. En Prosjekteier eller en Prosjektadministrator kan også krysse av for **Vis disse kolonnene for alle i dette prosjektet** der: alle som ikke har valgt egne kolonner for listen, ser disse, og **Tilbakestill til prosjektets standard** setter dine egne tilbake til dem.
 - **Kompakte rader**, i samme meny, gjør radene i alle lister lavere, så en lang liste viser omtrent en femtedel flere av dem. Valget huskes i denne nettleseren.

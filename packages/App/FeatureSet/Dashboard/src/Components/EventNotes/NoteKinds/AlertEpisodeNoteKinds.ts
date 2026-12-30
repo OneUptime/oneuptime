@@ -7,9 +7,9 @@ import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import { EventNoteKind } from "../EventNoteKind";
 
 /*
- * An alert episode's private notes, as its Private Notes page and the Episode
- * Feed's "Add Private Note" both write them. Alert episodes have no public
- * notes; they use the alerts' note templates and have no Draft with AI.
+ * An alert episode's private notes, as its Private Notes page and its feed
+ * both write them. Alert episodes have no public notes; they use the alerts'
+ * note templates and have no Draft with AI.
  */
 export function getAlertEpisodePrivateNoteKind(data: {
   alertEpisodeId: ObjectID;

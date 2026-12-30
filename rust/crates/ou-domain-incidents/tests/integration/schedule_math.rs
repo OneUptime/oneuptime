@@ -9,11 +9,11 @@ use ou_domain_incidents::schedule_math::{
     align_to_rotation_grid, apply_restrictions, group_events_into_timeline_shifts, is_turn_pausing,
     is_turn_resuming, off_hours_until, parse_timezone, roster_turn_key, schedule_on_call_hours,
     step_rotation, subtract_holidays, DailyRestriction, DayOfWeek, HolidayDates, LayerConfig,
-    LayerInput, LayerUtil, NextInRotation, RestrictionTimes, RestrictionType, RotationCheckpoint,
-    RotationInterval, RotationUnit, ScheduleEvent, ScheduleLayersSaveUtil, ScheduleLayersState,
-    ScheduleLayersStateLayer, ScheduleLayersStateLayerUser, ScheduleResolution, SimulationCaps,
-    TimeLogStint, UserOverrideRecord, WallClockTime, WeeklyRestriction,
-    ON_CALL_HOURS_SETTLE_SECONDS,
+    LayerInput, LayerUtil, NextInRotation, OverrideContext, RestrictionTimes, RestrictionType,
+    RotationCheckpoint, RotationInterval, RotationUnit, ScheduleEvent, ScheduleLayersSaveUtil,
+    ScheduleLayersState, ScheduleLayersStateLayer, ScheduleLayersStateLayerUser,
+    ScheduleResolution, SimulationCaps, TimeLogStint, UserOverrideRecord, WallClockTime,
+    WeeklyRestriction, ON_CALL_HOURS_SETTLE_SECONDS,
 };
 use ou_domain_incidents::schedule_math::{roster_state, RosterShift};
 use std::collections::{HashMap, HashSet};
@@ -144,7 +144,7 @@ fn resolve(
     let resolved = ScheduleResolution::resolve(
         layers,
         &[],
-        None,
+        OverrideContext::default(),
         t(from)?,
         t(to)?,
         SimulationCaps::default(),
@@ -590,7 +590,7 @@ fn on_call_at(layers: &[LayerInput], instants: &[&str]) -> Result<Vec<Option<Str
             Ok(ScheduleResolution::current_on_call_user(
                 layers,
                 &[],
-                None,
+                OverrideContext::default(),
                 t(at)?,
             ))
         })
@@ -653,6 +653,7 @@ fn away(
         override_user_id: user.to_string(),
         route_alerts_to_user_id: to.map(str::to_string),
         on_call_duty_policy_id: policy.map(str::to_string),
+        on_call_duty_policy_schedule_id: None,
         starts_at: jun1(from, 0, 0)?,
         ends_at: jun1(until, 0, 0)?,
     })
@@ -682,7 +683,7 @@ fn on_call_hours(
             Ok(ScheduleResolution::current_on_call_user(
                 layers,
                 overrides,
-                Some(POLICY),
+                OverrideContext::of_policy(Some(POLICY)),
                 jun1(*hour, 30, 0)?,
             ))
         })
@@ -743,14 +744,23 @@ fn letter(user: &str) -> &str {
         .map_or(user, |(_, name)| *name)
 }
 
-/// June 1 from 08:00 to 18:00 for `POLICY`, as `"B 10:00-14:00 skips A (3)"`: who,
+/// June 1 from 08:00 to 18:00 for `POLICY`, as `"B 10:00-14:00 skips A (5)"`: who,
 /// from when to when (UTC), and in whose place - for a skip or a cover - with the
 /// override's precedence.
 fn day(layers: &[LayerInput], overrides: &[UserOverrideRecord]) -> Result<Vec<String>, AnyError> {
+    day_in(OverrideContext::of_policy(Some(POLICY)), layers, overrides)
+}
+
+/// That day in the schedule, and for the policy, of `context`.
+fn day_in(
+    context: OverrideContext<'_>,
+    layers: &[LayerInput],
+    overrides: &[UserOverrideRecord],
+) -> Result<Vec<String>, AnyError> {
     let resolved = ScheduleResolution::resolve(
         layers,
         overrides,
-        Some(POLICY),
+        context,
         jun1(8, 0, 0)?,
         jun1(18, 0, 0)?,
         SimulationCaps::default(),
@@ -798,8 +808,8 @@ fn a_cover_cuts_only_its_persons_turn_where_it_starts_and_ends() -> TestResult {
         )?,
         vec![
             "A 08:00-10:00",
-            "B 10:00-14:00 covers A (2)",
-            "C 14:00-16:00 covers A (2)",
+            "B 10:00-14:00 covers A (4)",
+            "C 14:00-16:00 covers A (4)",
             "A 16:00-18:00"
         ]
     );
@@ -816,16 +826,17 @@ fn a_cover_meets_a_turn_to_the_second_as_node_compares_them() -> TestResult {
         override_user_id: A.to_string(),
         route_alerts_to_user_id: Some(B.to_string()),
         on_call_duty_policy_id: None,
+        on_call_duty_policy_schedule_id: None,
         starts_at: from,
         ends_at: until,
     };
     // Starting 400 ms into the second the turn starts in: it takes the turn from its start.
     let late = day(&layers, &[cover(jun1(8, 0, 0)? + ms(400), jun1(10, 0, 0)?)])?;
-    assert_eq!(late, vec!["B 08:00-10:00 covers A (2)", "A 10:00-18:00"]);
+    assert_eq!(late, vec!["B 08:00-10:00 covers A (4)", "A 10:00-18:00"]);
     let resolved = ScheduleResolution::resolve(
         &layers,
         &[cover(jun1(8, 0, 0)? + ms(400), jun1(10, 0, 0)?)],
-        Some(POLICY),
+        OverrideContext::of_policy(Some(POLICY)),
         jun1(8, 0, 0)?,
         jun1(18, 0, 0)?,
         SimulationCaps::default(),
@@ -851,7 +862,7 @@ fn a_skip_splits_only_the_turn_it_hands_on_as_node_splits_it() -> TestResult {
     let skip = away(A, None, 10, 14, None)?;
     let handed_on = [
         "A 08:00-10:00",
-        "B 10:00-14:00 skips A (3)",
+        "B 10:00-14:00 skips A (5)",
         "A 14:00-18:00",
     ];
     assert_eq!(
@@ -868,9 +879,9 @@ fn a_skip_splits_only_the_turn_it_hands_on_as_node_splits_it() -> TestResult {
         day(&layers, &[skip, away(B, Some(D), 11, 12, None)?])?,
         [
             "A 08:00-10:00",
-            "B 10:00-11:00 skips A (3)",
-            "C 11:00-12:00 skips A (3)",
-            "B 12:00-14:00 skips A (3)",
+            "B 10:00-11:00 skips A (5)",
+            "C 11:00-12:00 skips A (5)",
+            "B 12:00-14:00 skips A (5)",
             "A 14:00-18:00",
         ]
     );
@@ -886,8 +897,8 @@ fn a_skip_splits_only_the_turn_it_hands_on_as_node_splits_it() -> TestResult {
         )?,
         [
             "A 08:00-10:00",
-            "B 10:00-13:00 skips A (1)",
-            "B 13:00-14:00 skips A (3)",
+            "B 10:00-13:00 skips A (3)",
+            "B 13:00-14:00 skips A (5)",
             "A 14:00-18:00",
         ]
     );
@@ -904,11 +915,181 @@ fn a_skip_splits_only_the_turn_it_hands_on_as_node_splits_it() -> TestResult {
         )?,
         [
             "A 08:00-10:00",
-            "B 10:00-12:00 skips A (3)",
-            "D 12:00-14:00 covers A (2)",
-            "B 14:00-16:00 skips A (3)",
+            "B 10:00-12:00 skips A (5)",
+            "D 12:00-14:00 covers A (4)",
+            "B 14:00-16:00 skips A (5)",
             "A 16:00-18:00",
         ]
+    );
+    Ok(())
+}
+
+/// Two schedules one policy uses (#16273).
+const PRIMARY: &str = "16273000-0000-4000-8000-0000000000e1";
+const SECONDARY: &str = "16273000-0000-4000-8000-0000000000e2";
+
+/// The same override, on `SECONDARY` alone.
+fn on_secondary(record: UserOverrideRecord) -> UserOverrideRecord {
+    UserOverrideRecord {
+        on_call_duty_policy_schedule_id: Some(SECONDARY.to_string()),
+        ..record
+    }
+}
+
+#[test]
+fn of_every_set_of_overrides_the_narrowest_decides_and_only_where_it_is_for() -> TestResult {
+    // The six A can have at once, in the order they count: each of the schedule, the policy and
+    // every policy, with a cover and as a skip, whose turn B takes.
+    let six = [
+        on_secondary(away(A, Some("of the schedule"), 10, 12, None)?),
+        on_secondary(away(A, None, 10, 12, None)?),
+        away(A, Some("of the policy"), 10, 12, Some(POLICY))?,
+        away(A, None, 10, 12, Some(POLICY))?,
+        away(A, Some("global"), 10, 12, None)?,
+        away(A, None, 10, 12, None)?,
+    ];
+    for (rank, record) in six.iter().enumerate() {
+        assert_eq!(usize::from(record.precedence()), rank);
+    }
+    let shouted = SECONDARY.to_uppercase();
+    let in_schedule = OverrideContext::in_schedule;
+    let places: [(OverrideContext<'_>, &[usize]); 7] = [
+        (
+            in_schedule(SECONDARY).for_policy(Some(POLICY)),
+            &[0, 1, 2, 3, 4, 5],
+        ),
+        (
+            in_schedule(&shouted).for_policy(Some(POLICY)),
+            &[0, 1, 2, 3, 4, 5],
+        ),
+        (in_schedule(SECONDARY), &[0, 1, 4, 5]),
+        // A policy attached to it later finds it as well, and none of another policy's.
+        (
+            in_schedule(SECONDARY).for_policy(Some("another")),
+            &[0, 1, 4, 5],
+        ),
+        // Primary keeps to the policy's and the global ones, as before.
+        (in_schedule(PRIMARY).for_policy(Some(POLICY)), &[2, 3, 4, 5]),
+        (in_schedule(PRIMARY), &[4, 5]),
+        (OverrideContext::of_policy(Some(POLICY)), &[2, 3, 4, 5]),
+    ];
+    let layers = [week_of_a()?];
+    let noon = jun1(11, 0, 0)?;
+    for picked in 0_u32..64 {
+        let mut overrides: Vec<UserOverrideRecord> = Vec::new();
+        for (rank, record) in six.iter().enumerate() {
+            if picked & (1 << rank) != 0 {
+                overrides.push(record.clone());
+            }
+        }
+        for is_reversed in [false, true] {
+            if is_reversed {
+                overrides.reverse();
+            }
+            for (context, applicable) in places {
+                let decides = applicable.iter().find(|rank| picked & (1 << **rank) != 0);
+                let expected = match decides {
+                    None => A,
+                    Some(rank) if rank % 2 == 1 => B,
+                    Some(rank) => six
+                        .get(*rank)
+                        .and_then(|record| record.route_alerts_to_user_id.as_deref())
+                        .ok_or("no such override")?,
+                };
+                let found = ScheduleResolution::current_on_call(&layers, &overrides, context, noon)
+                    .ok_or("nobody is on call")?;
+                let case = format!("{picked:06b} {context:?}");
+                assert_eq!(found.user_id, expected, "{case}");
+                // What the calendar says of it: whose turn it was, and what it is for.
+                let meta = found.override_meta;
+                assert_eq!(
+                    meta.as_ref().map(|meta| usize::from(meta.precedence)),
+                    decides.copied(),
+                    "{case}"
+                );
+                if let (Some(meta), Some(rank)) = (meta, decides) {
+                    let of_schedule = (*rank < 2).then_some(SECONDARY);
+                    let of_policy = (2..4).contains(rank).then_some(POLICY);
+                    assert_eq!(meta.original_user_id, A, "{case}");
+                    assert_eq!(meta.on_call_duty_policy_schedule_id.as_deref(), of_schedule);
+                    assert_eq!(meta.on_call_duty_policy_id.as_deref(), of_policy);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_schedules_own_override_gives_way_to_the_wider_ones_as_it_ends() -> TestResult {
+    let layers = [week_of_a()?];
+    let overrides = [
+        away(A, Some(B), 9, 17, None)?,
+        away(A, Some(C), 10, 15, Some(POLICY))?,
+        on_secondary(away(A, Some(D), 11, 13, None)?),
+    ];
+    let of_policy = |schedule| OverrideContext::in_schedule(schedule).for_policy(Some(POLICY));
+    assert_eq!(
+        day_in(of_policy(SECONDARY), &layers, &overrides)?,
+        [
+            "A 08:00-09:00",
+            "B 09:00-10:00 covers A (4)",
+            "C 10:00-11:00 covers A (2)",
+            "D 11:00-13:00 covers A (0)",
+            "C 13:00-15:00 covers A (2)",
+            "B 15:00-17:00 covers A (4)",
+            "A 17:00-18:00",
+        ]
+    );
+    assert_eq!(
+        day_in(of_policy(PRIMARY), &layers, &overrides)?,
+        [
+            "A 08:00-09:00",
+            "B 09:00-10:00 covers A (4)",
+            "C 10:00-15:00 covers A (2)",
+            "B 15:00-17:00 covers A (4)",
+            "A 17:00-18:00",
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_skip_on_a_schedule_hands_the_turn_on_there_and_nowhere_else() -> TestResult {
+    let layers = [week_of_a()?];
+    // B is away from Secondary as well, for an hour: C has that hour there.
+    let overrides = [
+        on_secondary(away(A, None, 10, 14, None)?),
+        on_secondary(away(B, None, 11, 12, None)?),
+    ];
+    let secondary = OverrideContext::in_schedule(SECONDARY);
+    assert_eq!(
+        day_in(secondary, &layers, &overrides)?,
+        [
+            "A 08:00-10:00",
+            "B 10:00-11:00 skips A (1)",
+            "C 11:00-12:00 skips A (1)",
+            "B 12:00-14:00 skips A (1)",
+            "A 14:00-18:00",
+        ]
+    );
+    assert_eq!(
+        day_in(OverrideContext::in_schedule(PRIMARY), &layers, &overrides)?,
+        ["A 08:00-18:00"]
+    );
+
+    // Who is next leaves out whoever is away from the schedule it is asked in.
+    let next = |context, overrides: &[UserOverrideRecord]| -> Result<_, AnyError> {
+        let at = jun1(11, 30, 0)?;
+        Ok(ScheduleResolution::next_in_rotation_user(
+            &layers, overrides, context, at,
+        ))
+    };
+    let b_is_away = [on_secondary(away(B, Some(D), 10, 14, None)?)];
+    assert_eq!(next(secondary, &b_is_away)?, someone(C));
+    assert_eq!(
+        next(OverrideContext::in_schedule(PRIMARY), &b_is_away)?,
+        someone(B)
     );
     Ok(())
 }
@@ -931,7 +1112,7 @@ fn next_up(
     Ok(ScheduleResolution::next_in_rotation_user(
         &[layer],
         overrides,
-        policy,
+        OverrideContext::of_policy(policy),
         jun1(11, 30, 0)?,
     ))
 }
@@ -991,18 +1172,18 @@ fn next_in_rotation_passes_over_whoever_is_away_or_on_call_already() -> TestResu
 #[test]
 fn an_overrides_ids_are_read_as_node_reads_them_untrimmed() -> TestResult {
     // UserOverrideUtil.isSkip is `!routeAlertsToUserId` and getPrecedence
-    // `onCallDutyPolicyId ? 0 : 2`: only an empty id is no id.
+    // `onCallDutyPolicyId ? 2 : 4`: only an empty id is no id.
     let blank = away(A, Some(" "), 10, 12, Some(" "))?;
     assert!(!blank.is_skip());
-    assert_eq!(blank.precedence(), 0);
+    assert_eq!(blank.precedence(), 2);
     let empty = away(A, Some(""), 10, 12, Some(""))?;
     assert!(empty.is_skip());
-    assert_eq!(empty.precedence(), 3);
+    assert_eq!(empty.precedence(), 5);
     let none = away(A, None, 10, 12, None)?;
     assert!(none.is_skip());
-    assert_eq!(none.precedence(), 3);
-    assert_eq!(away(A, None, 10, 12, Some(POLICY))?.precedence(), 1);
-    assert_eq!(away(A, Some(B), 10, 12, None)?.precedence(), 2);
+    assert_eq!(none.precedence(), 5);
+    assert_eq!(away(A, None, 10, 12, Some(POLICY))?.precedence(), 3);
+    assert_eq!(away(A, Some(B), 10, 12, None)?.precedence(), 4);
 
     // A cover to " " is a cover: " " is on call in A's place.
     let layers = [week_of_a()?];
@@ -1815,8 +1996,12 @@ fn somebody_is_on_call_in_the_second_before_a_layer_takes_over() -> TestResult {
     for (what, layers, overrides, at) in take_overs()? {
         for before in [2000, 1000, 999, 500, 1, 0, -1] {
             let moment = at - Duration::milliseconds(before);
-            let on_call =
-                ScheduleResolution::current_on_call_user(&layers, &overrides, None, moment);
+            let on_call = ScheduleResolution::current_on_call_user(
+                &layers,
+                &overrides,
+                OverrideContext::default(),
+                moment,
+            );
             let on_call = on_call.ok_or(format!("{what}: nobody {before} ms before"))?;
             if before <= 0 {
                 assert!([A, C].contains(&on_call.as_str()), "{what}: {on_call}");
@@ -1829,7 +2014,12 @@ fn somebody_is_on_call_in_the_second_before_a_layer_takes_over() -> TestResult {
                 _ => B,
             };
             assert_eq!(
-                ScheduleResolution::next_in_rotation(&layers, &overrides, None, moment),
+                ScheduleResolution::next_in_rotation(
+                    &layers,
+                    &overrides,
+                    OverrideContext::default(),
+                    moment
+                ),
                 NextInRotation::Person(next.to_string()),
                 "{what}: {before} ms before, with {on_call} on call"
             );
@@ -1855,7 +2045,13 @@ fn the_roster_changes_hands_when_the_pages_do() -> TestResult {
         let day = Duration::days(1);
         let hand_off = t(start)? + day * 2;
         let now = hand_off - Duration::hours(3);
-        let roster = ScheduleResolution::roster_snapshot(&turns, &[], None, false, now);
+        let roster = ScheduleResolution::roster_snapshot(
+            &turns,
+            &[],
+            OverrideContext::default(),
+            false,
+            now,
+        );
         let person = |user: &str| Some(user.to_string());
         assert_eq!(
             (
@@ -1875,7 +2071,9 @@ fn the_roster_changes_hands_when_the_pages_do() -> TestResult {
             (person(C), Some(hand_off), Some(hand_off + day)),
             "{start}"
         );
-        let paged = |at| ScheduleResolution::current_on_call_user(&turns, &[], None, at);
+        let paged = |at| {
+            ScheduleResolution::current_on_call_user(&turns, &[], OverrideContext::default(), at)
+        };
         assert_eq!(
             [paged(hand_off - Duration::milliseconds(1)), paged(hand_off)],
             [person(B), person(C)],
@@ -1895,10 +2093,23 @@ fn assert_as_in_the_timeline(
     let years = Duration::days(1_500);
     let caps = SimulationCaps::default();
     let (from, until) = (now - years, now + years);
-    let resolved = ScheduleResolution::resolve(layers, overrides, None, from, until, caps);
+    let resolved = ScheduleResolution::resolve(
+        layers,
+        overrides,
+        OverrideContext::default(),
+        from,
+        until,
+        caps,
+    );
     let shifts = group_events_into_timeline_shifts(&resolved.events);
     let timeline = roster_state(&shifts, now, None);
-    let roster = ScheduleResolution::roster_snapshot(layers, overrides, None, false, now);
+    let roster = ScheduleResolution::roster_snapshot(
+        layers,
+        overrides,
+        OverrideContext::default(),
+        false,
+        now,
+    );
     let stated = |shift: Option<RosterShift>| {
         shift.map(|shift| (shift.user_id, shift.start, shift.end, shift.turn_ends_at))
     };
@@ -1944,7 +2155,7 @@ fn the_roster_names_the_whole_of_a_turn_however_long_it_is() -> TestResult {
         Ok(ScheduleResolution::roster_snapshot(
             &quarterly,
             &[],
-            None,
+            OverrideContext::default(),
             false,
             now,
         ))
@@ -1972,7 +2183,7 @@ fn the_roster_names_the_whole_of_a_turn_however_long_it_is() -> TestResult {
     let roster = ScheduleResolution::roster_snapshot(
         std::slice::from_ref(&late),
         &[],
-        None,
+        OverrideContext::default(),
         false,
         t("2026-02-20T10:11:12Z")?,
     );
@@ -2002,7 +2213,13 @@ fn the_roster_names_the_whole_of_a_turn_however_long_it_is() -> TestResult {
         assert_as_in_the_timeline(&office, &[], t(at)?);
     }
     let january = t("2026-01-20T10:00:00Z")?;
-    let roster = ScheduleResolution::roster_snapshot(&office, &[], None, false, january);
+    let roster = ScheduleResolution::roster_snapshot(
+        &office,
+        &[],
+        OverrideContext::default(),
+        false,
+        january,
+    );
     assert_eq!(
         roster.current_turn_ends_at,
         Some(t("2026-07-04T17:00:00Z")?)
@@ -2019,6 +2236,7 @@ fn the_roster_names_the_whole_of_a_cover() -> TestResult {
             override_user_id: A.to_string(),
             route_alerts_to_user_id: Some(D.to_string()),
             on_call_duty_policy_id: None,
+            on_call_duty_policy_schedule_id: None,
             starts_at: t(from)?,
             ends_at: t(until)?,
         }])
@@ -2060,7 +2278,13 @@ fn the_roster_names_the_whole_of_a_cover() -> TestResult {
     ] {
         let minute = |at: DateTime<Utc>| at.format("%Y-%m-%dT%H:%M").to_string();
         let some = |text: &str| Some(text.to_string());
-        let roster = ScheduleResolution::roster_snapshot(layers, overrides, None, false, t(now)?);
+        let roster = ScheduleResolution::roster_snapshot(
+            layers,
+            overrides,
+            OverrideContext::default(),
+            false,
+            t(now)?,
+        );
         assert_eq!(
             (
                 roster.current_user_id,
@@ -2094,8 +2318,15 @@ fn a_turn_of_decades_beside_an_hourly_one_names_who_is_on_call() -> TestResult {
             rotating("L1", decades, &[A, B], start, RotationUnit::Year, 60)?,
             rotating("L2", hourly, &[C, D], start, RotationUnit::Hour, 1)?,
         ];
-        let roster = ScheduleResolution::roster_snapshot(&layers, &[], None, false, now);
-        let paged = ScheduleResolution::current_on_call_user(&layers, &[], None, now);
+        let roster = ScheduleResolution::roster_snapshot(
+            &layers,
+            &[],
+            OverrideContext::default(),
+            false,
+            now,
+        );
+        let paged =
+            ScheduleResolution::current_on_call_user(&layers, &[], OverrideContext::default(), now);
         assert!(paged.is_some());
         assert_eq!(roster.current_user_id, paged, "decades {decades}");
     }
@@ -2124,12 +2355,12 @@ fn nobody_is_on_call_outside_the_hours_of_a_schedule() -> TestResult {
         five + Duration::hours(1),
     ] {
         assert_eq!(
-            ScheduleResolution::current_on_call_user(&layers, &[], None, at),
+            ScheduleResolution::current_on_call_user(&layers, &[], OverrideContext::default(), at),
             None,
             "{at}"
         );
         assert_eq!(
-            ScheduleResolution::next_in_rotation(&layers, &[], None, at),
+            ScheduleResolution::next_in_rotation(&layers, &[], OverrideContext::default(), at),
             NextInRotation::NobodyOnCall,
             "{at}"
         );
@@ -2168,7 +2399,7 @@ fn a_cover_takes_its_stretch_of_the_turn() -> TestResult {
         day(&[week_of_a()?], &[away(A, Some(D), 10, 12, None)?])?,
         [
             "A 08:00-10:00",
-            "D 10:00-12:00 covers A (2)",
+            "D 10:00-12:00 covers A (4)",
             "A 12:00-18:00"
         ]
     );
@@ -2261,7 +2492,13 @@ fn a_schedule_is_in_its_off_hours_until_the_active_hours_it_covers_only_begin() 
     }
     // Monday is the day the office changes hands.
     let settled = t("2026-12-14T07:00:00Z")? + Duration::seconds(ON_CALL_HOURS_SETTLE_SECONDS);
-    assert!(ScheduleResolution::current_on_call_user(&[office()?], &[], None, settled).is_some());
+    assert!(ScheduleResolution::current_on_call_user(
+        &[office()?],
+        &[],
+        OverrideContext::default(),
+        settled
+    )
+    .is_some());
     Ok(())
 }
 
@@ -2373,6 +2610,7 @@ fn nobody_on_call_within_the_hours_is_a_gap_in_the_roster() -> TestResult {
             override_user_id: A.to_string(),
             route_alerts_to_user_id: None,
             on_call_duty_policy_id: None,
+            on_call_duty_policy_schedule_id: None,
             starts_at: t(from)?,
             ends_at: t(until)?,
         }])
@@ -2380,7 +2618,13 @@ fn nobody_on_call_within_the_hours_is_a_gap_in_the_roster() -> TestResult {
     // Whether A is on call, until when nobody is meant to be, and when A is on call next.
     let minute = |at: DateTime<Utc>| at.format("%Y-%m-%dT%H:%M").to_string();
     let roster = |away: &[UserOverrideRecord], at: &str| -> Result<_, AnyError> {
-        let roster = ScheduleResolution::roster_snapshot(&layers, away, None, true, t(at)?);
+        let roster = ScheduleResolution::roster_snapshot(
+            &layers,
+            away,
+            OverrideContext::default(),
+            true,
+            t(at)?,
+        );
         assert_eq!(roster.next_user_id.as_deref(), Some(A), "{at}");
         Ok((
             roster.current_user_id.is_some(),
@@ -2426,7 +2670,7 @@ fn everyone_on_call_in_a_window_is_counted_once() -> TestResult {
     let users = ScheduleResolution::distinct_users_in_window(
         &layers,
         &[away(A, Some(D), 10, 12, None)?],
-        None,
+        OverrideContext::default(),
         t("2026-06-01T00:00:00Z")?,
         t("2026-06-04T00:00:00Z")?,
     );
@@ -2531,7 +2775,7 @@ fn a_rotation_too_long_for_the_calendar_ends_at_the_end_of_time() -> TestResult 
     let resolved = ScheduleResolution::resolve(
         &[layer],
         &[],
-        None,
+        OverrideContext::default(),
         start,
         start + Duration::days(1),
         SimulationCaps::default(),
@@ -2594,6 +2838,7 @@ fn timeline_shifts_normalize_seams_merge_overnight_and_carry_override_window() -
         override_user_id: "alice".to_string(),
         route_alerts_to_user_id: Some("carol".to_string()),
         on_call_duty_policy_id: None,
+        on_call_duty_policy_schedule_id: None,
         starts_at: utc(2026, 6, 1, 11, 0, 0)?,
         ends_at: utc(2026, 6, 1, 14, 0, 0)?,
     };
@@ -2601,7 +2846,7 @@ fn timeline_shifts_normalize_seams_merge_overnight_and_carry_override_window() -
     let resolved = ScheduleResolution::resolve(
         &[layer1, layer2],
         std::slice::from_ref(&cover),
-        None,
+        OverrideContext::default(),
         day1_start,
         day2_start,
         SimulationCaps::calendar_feed(),
@@ -2682,7 +2927,7 @@ fn timeline_shifts_normalize_seams_merge_overnight_and_carry_override_window() -
     let night_resolved = ScheduleResolution::resolve(
         &[overnight_layer.clone()],
         &[],
-        None,
+        OverrideContext::default(),
         day1_start,
         day3_start,
         SimulationCaps::calendar_feed(),
@@ -2703,7 +2948,7 @@ fn timeline_shifts_normalize_seams_merge_overnight_and_carry_override_window() -
     let continuous_resolved = ScheduleResolution::resolve(
         &[overnight_layer.clone()],
         &[],
-        None,
+        OverrideContext::default(),
         day1_start,
         day2_noon,
         SimulationCaps::calendar_feed(),
@@ -2753,7 +2998,7 @@ fn a_turn_of_active_hours_is_kept_between_its_windows_and_ends_with_its_last() -
         Ok(ScheduleResolution::roster_snapshot(
             &layers,
             &[],
-            None,
+            OverrideContext::default(),
             false,
             t(text)?,
         ))
@@ -2983,8 +3228,12 @@ fn an_overnight_daily_shift_has_no_gap_on_midnight_fallback_nights() -> TestResu
         layer.config.restriction_times = daily((22, 0, 0), (6, 0, 0));
 
         let mid = t(repeated_hour_mid)?;
-        let current =
-            ScheduleResolution::current_on_call(std::slice::from_ref(&layer), &[], None, mid);
+        let current = ScheduleResolution::current_on_call(
+            std::slice::from_ref(&layer),
+            &[],
+            OverrideContext::default(),
+            mid,
+        );
         assert_eq!(
             current.as_ref().map(|ev| ev.user_id.as_str()),
             Some(A),
@@ -2994,7 +3243,7 @@ fn an_overnight_daily_shift_has_no_gap_on_midnight_fallback_nights() -> TestResu
         let resolved = ScheduleResolution::resolve(
             &[layer],
             &[],
-            None,
+            OverrideContext::default(),
             t(window_start)?,
             t(window_end)?,
             SimulationCaps::default(),

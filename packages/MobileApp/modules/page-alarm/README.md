@@ -28,6 +28,7 @@ neither while the app is closed:
 | `PageMessagingService.kt`           | Stands before Expo's Firebase service: draws the pushes that arrive while the app is not open                            |
 | `PageNotificationsService.kt`       | Stands before Expo's notification service: draws the notifications the app posts itself (app open, UnifiedPush, preview) |
 | `PagePresentationDelegate.kt`       | Draws both: Expo's builder, on the alarm channel, with the category                                                      |
+| `PageRinger.kt`                     | Keeps a critical page ringing until somebody answers it, for a person who turned that on                                 |
 | `PhoneReader.kt`, `PhoneWatcher.kt` | The phone's sound mode, Do Not Disturb and volumes, and when they change                                                 |
 | `PageAlarmModule.kt`                | What JavaScript can ask                                                                                                  |
 
@@ -44,6 +45,54 @@ neither while the app is closed:
 The Android column was measured on emulators. The Samsung column comes from One
 UI 7 and 9's own code and from a person's report (#21022), not from a phone in
 our hands: see [On a device](#on-a-device).
+
+## Ringing until somebody answers
+
+**Ring Until Answered** in the app's Settings is off until a person turns it
+on. A critical page is then marked insistent (`Notification.FLAG_INSISTENT`),
+and Android repeats its sound and vibration by itself: with the app closed, on a
+phone in Doze, without a service or a permission. The preview of an alarm sound
+plays once. Two pages at once are one alarm, the last page's. It ends when:
+
+| What happens                                      | Who ends it         | The page                                     |
+| ------------------------------------------------- | ------------------- | -------------------------------------------- |
+| Somebody taps a page or a button under it         | `PageRinger`        | Goes, and any other page stays, silently     |
+| Somebody opens the app, touches it or types in it | `PageRinger`        | Every page stays in the shade, silently      |
+| Somebody swipes the page away                     | Android             | Goes                                         |
+| Somebody opens the notification shade             | Android             | Stays                                        |
+| Another app's notification makes a sound          | Android             | Stays: Android plays one sound at a time     |
+| 10 minutes pass, as long as Android's Clock rings | `RingLimitReceiver` | Is put back silently: nobody has seen it yet |
+
+A page that arrives while somebody is using the app keeps ringing for the few
+seconds its banner is shown, so that a touch meant for the screen does not take
+the banner away.
+
+Silencing the phone while a page rings does not end it, and a volume key does so
+on Android 17 but not on 8 and 10. Nothing tells the phone that somebody else
+has answered the page. A Samsung phone on Vibrate or Mute stays silent here too.
+
+Android goes on ringing for a page that is only updated to be silent, so
+`PageRinger` takes the page away and posts it again without a sound. The app's
+other notifications are posted silently while a page rings, since their sound
+would end the ringing. Android does not tell the app that opening the shade has
+ended it, so they stay silent until somebody answers the page or its 10 minutes
+are over.
+
+Android ends a sound and a vibration with the notification they belong to, and a
+notification of another app can take them over from a page while they go on:
+
+- **the sound**, when it arrives during a phone call, and before Android 10 on a
+  phone on Mute or Vibrate as well;
+- **the vibration**, before Android 16.
+
+Answering the page would then end neither, and only the notification shade
+would. So a second after a page has gone quiet, `PageRinger.endLeftovers()` ends
+what is left of it. It replaces the vibration with one of its own that does not
+move, and stops that. If an alarm still plays, it shows the page once more for a
+second, with its sound: the sound belongs to that notification then, and ends
+with it. An app cannot tell whose alarm it meets: another app's notification that
+plays as an alarm at that moment goes quiet too, and before Android 16 an alarm
+clock stops vibrating, but rings on.
 
 ## Rules to keep
 
@@ -71,6 +120,10 @@ our hands: see [On a device](#on-a-device).
 (`OneUptimePageAlarm`). `prepareChannels()` makes the channels,
 `readPageSound(channelId)` says what a page on that channel would do on this
 phone now, and a `phoneChange` event says that the answer may have changed.
+`readRingsUntilAnswered()` and `setRingsUntilAnswered()` hold the person's choice
+of [Ring Until Answered](#ringing-until-somebody-answers), and `appIsUsed()`
+ends the ringing (`src/App.tsx` calls it for what `src/auth/userActivity.ts`
+counts as using the app).
 `src/notifications/criticalAlerts.ts` turns the answer into words.
 
 Android 7 has no channels: a push says itself how it sounds there, and the
@@ -97,9 +150,13 @@ the web build does not use the module.
   ./gradlew :page-alarm:compileReleaseKotlin :page-alarm:testReleaseUnitTest :expo:compileReleaseKotlin
   ```
 
-  `testReleaseUnitTest` runs `AlarmRulesTest`; `:expo:compileReleaseKotlin`
-  compiles the module list Expo generates, which names `PageAlarmModule`. The
-  **MobileApp Android Modules** workflow runs them for every change here.
+  `testReleaseUnitTest` runs `AlarmRulesTest`, plain Kotlin, and two suites
+  that Robolectric runs with Android's own notification code (it fetches 200 MB
+  the first time): `PagePresentationDelegateTest`, from a push to the
+  notification Android gets, and `PageRingerTest`. They ask Android whether it
+  would play the page. `:expo:compileReleaseKotlin` compiles the module list
+  Expo generates, which names `PageAlarmModule`. The **MobileApp Android
+  Modules** workflow runs them for every change here.
 
 ## On a device
 
@@ -128,3 +185,10 @@ test notification from User Settings > Notification Methods):
    channel per alarm sound, none twice.
 7. **The app open**: a page rings the same way, and so does the preview of
    each sound under Settings > Alarm Sound.
+8. **Ring Until Answered** on, the app closed, the phone locked: the page rings
+   until you pick up the phone and swipe it away, tap it or press Acknowledge,
+   and by itself for 10 minutes. After that it is still in the shade. Page
+   yourself twice: one alarm, and answering a page ends it. With the app open,
+   Send Test Page rings until you tap the page or touch the app. On Vibrate,
+   have another app notify you while a page rings, and once more during a phone
+   call: answering the page still ends the vibration and the sound.

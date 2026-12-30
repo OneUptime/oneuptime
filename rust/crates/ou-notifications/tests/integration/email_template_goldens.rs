@@ -609,7 +609,11 @@ fn every_template_renders_as_nodes() -> TestResult {
     let ours = TEMPLATE_SOURCES.iter().map(|(name, _)| *name);
     let without: Vec<&str> = ours.filter(|name| !templates.contains(*name)).collect();
     // Node had every other email.
-    assert_eq!(without, ["NewSignIn.hbs"], "templates without goldens");
+    assert_eq!(
+        without,
+        ["NewSignIn.hbs", "WorkflowFailing.hbs"],
+        "templates without goldens"
+    );
     Ok(())
 }
 

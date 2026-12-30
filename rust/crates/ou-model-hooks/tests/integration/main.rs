@@ -59,6 +59,7 @@ mod rum_session_erasure;
 mod saved_monitor_steps;
 mod scim_team_locks;
 mod server_providers;
+mod service_hours;
 mod service_reference_hooks;
 mod settings_change_log;
 mod state_guards;

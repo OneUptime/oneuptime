@@ -293,10 +293,7 @@ describe("Create Monitor, opened from an alert card", () => {
 
   test("the form waits for the prefill, and shows itself whether or not it could be made", () => {
     expect(create).toContain(
-      "if (networkEventAlertId) { setIsLoading(true); preSeedFromNetworkEventAlert(",
-    );
-    expect(create).toContain(
-      ").finally(() => { setIsLoading(false); }); return; } const monitorTypeParam",
+      "if (networkEventAlertId) { setIsLoading(true); preSeedFromNetworkEventAlert( networkEventAlertId.trim(), Navigation.getQueryStringByName( NETWORK_EVENT_DEVICE_QUERY_PARAM, )?.trim() || null, ).finally(() => { setIsLoading(false); }); return; }",
     );
   });
 });

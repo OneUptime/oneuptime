@@ -50,6 +50,8 @@ flowchart TB
 
 Uma regra não pode disparar até o SLO ter uma janela longa completa de histórico de monitoramento: senão, a primeiríssima verificação com falha de um monitor, dividida por poucos minutos de histórico, daria uma taxa de consumo enorme. Então um SLO novo não pode disparar a regra **Fast burn** na primeira hora, a regra **Slow burn** nas primeiras seis, nem a regra **Slow leak** nos primeiros três dias. Se depois um SLO deixar de ter tanto histórico, por exemplo depois que seus monitores foram trocados por novos, a regra resolve o que abriu em vez de deixar pendurado. Uma regra também não dispara enquanto algum dos monitores do SLO está em uma manutenção programada: veja [Manutenção programada](#manutenção-programada).
 
+Para um SLO com [horário de serviço](/docs/slo/introduction#horário-de-serviço), as duas janelas contêm somente horas de serviço. Com um horário das 09:00 às 17:00, a janela de 6 horas às 10:00 de uma terça-feira volta até as 12:00 de segunda-feira. Fora do horário de serviço as janelas ficam paradas: uma regra não gera nada novo, e o que ela tem aberto continua aberto até o próximo horário de serviço.
+
 ## Regras padrão
 
 Todo SLO novo recebe três regras de taxa de consumo. Para uma janela de 30 dias:

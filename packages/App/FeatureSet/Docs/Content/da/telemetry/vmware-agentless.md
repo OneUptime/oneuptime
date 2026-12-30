@@ -30,8 +30,9 @@ Med få minutters mellemrum logger sonden på vCenter med den konto, du har gemt
 | Største vCenter | Omkring 48 MiB metrikker pr. indsamling | Ingen grænse |
 | ESXi-syslog og AI-agenten | Ikke med | Med |
 | Om en VM swapper lige nu | vSpheres egne swaprater (`mem.swapoutRate`, `mem.swapinRate`) | Udregnet ud fra, hvordan dens swappede hukommelse ændrer sig mellem to rapporter |
+| Problemer, som vCenter rapporterer | Hvert ved navn, alarmer og konfigurationsproblemer | Hvor mange alarmer hver vært og hver datastore har |
 
-Begge sender de samme data, og en sonde tilføjer vSpheres egne swaprater, som agentens collector ikke kan læse: se [Swappet hukommelse betyder ikke, at der swappes](/docs/telemetry/vmware#swappet-hukommelse-betyder-ikke-at-der-swappes). Du kan skifte en vCenter fra den ene til den anden når som helst på dens side **Indstillinger**.
+Begge sender de samme data, og en sonde tilføjer vSpheres egne swaprater, som agentens collector ikke kan læse: se [Swappet hukommelse betyder ikke, at der swappes](/docs/telemetry/vmware#swappet-hukommelse-betyder-ikke-at-der-swappes). En sonde nævner også de alarmer og konfigurationsproblemer, vCenter rapporterer, ved navn, hvor agenten kun tæller alarmer: se [Problemer, som vCenter rapporterer](/docs/telemetry/vmware#problemer-som-vcenter-rapporterer). Du kan skifte en vCenter fra den ene til den anden når som helst på dens side **Indstillinger**.
 
 ## Før du begynder
 

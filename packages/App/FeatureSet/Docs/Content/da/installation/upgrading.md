@@ -276,6 +276,10 @@ At gå tilbage til den udgivelse, du kørte før en opgradering, tager OneUptime
 | Kubernetes med Helm | `helm rollback my-oneuptime` | Databasen, som den nyere udgivelses migrerings-Job efterlod den, og hvert persistent volume. | Når en hovedversions noter siger det: gendan det volume-snapshot eller den PostgreSQL-backup, du tog før opgraderingen. |
 | Kubernetes med Helm og CloudNativePG | `helm rollback my-oneuptime` | CloudNativePG-klyngen og dens data: chartet sletter aldrig sin `Cluster`. | Når en hovedversions noter siger det: CloudNativePG gendanner et volume-snapshot som en ny klynge, der starter fra det (`bootstrap.recovery`). |
 
+En udgivelse, der endnu ikke kender følgende, behandler det anderledes. Tag hånd om det, før du går tilbage:
+
+- **Tilsidesættelser i én vagtplan** gælder i en udgivelse før 19.1.0 for alle politikker og alle vagtplaner: den, der dækker, får alle den fraværende persons tilkald, og en person, der springes over uden nogen til at dække, tilkaldes slet ikke, før tilsidesættelsen slutter. Slet dem, der ikke er slut endnu, under **Tilsidesættelser** i hver vagtplan, og tilføj i stedet dem, du stadig har brug for, i en politik.
+
 #### Gå tilbage med Docker Compose
 
 ```bash

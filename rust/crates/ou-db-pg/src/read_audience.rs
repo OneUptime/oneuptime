@@ -370,7 +370,7 @@ pub fn references(
     if !OwnerTableRegistry::has_owner_tables(table.table_name) {
         if let Some(model) = owned_through(table.table_name).filter(|model| !model.is_list) {
             for key in model.keys() {
-                for kind in model.kinds() {
+                for kind in model.kinds_named_by(key) {
                     add(key, find_table(kind));
                 }
             }

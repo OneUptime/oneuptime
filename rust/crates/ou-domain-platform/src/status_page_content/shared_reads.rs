@@ -275,15 +275,17 @@ pub(super) async fn shared_overview(
     kept_or_read(&reads.overviews, (page_id, generation), read).await
 }
 
-/// `overview` with its uptime history cut into the days of `timezone`, and with the rows of its
-/// timeline if asked for: read only then.
+/// `overview` with its uptime history cut into days, and with the rows of its timeline if asked
+/// for: read only then. The days are those of `timezone`, or of the time zone of the page's service
+/// hours: a day it is closed on is one day for every reader.
 pub(super) async fn shared_answer(
     state: &Arc<PlatformDomainState>,
     overview: Arc<SharedOverview>,
     timezone: Option<&str>,
     with_timeline_rows: bool,
 ) -> Result<Arc<SharedAnswer>, PlatformError> {
-    let (_, timezone) = resolve_timezone(timezone);
+    let of_service_hours = overview.uptime.service_hours_timezone();
+    let (_, timezone) = resolve_timezone(of_service_hours.or(timezone));
     let Some(reads) = &state.status_page_reads else {
         let answer = overview.answer(state, &timezone, with_timeline_rows).await;
         return answer.map(Arc::new);

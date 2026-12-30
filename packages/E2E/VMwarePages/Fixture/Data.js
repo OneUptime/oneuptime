@@ -18,6 +18,18 @@
  *   new    a vCenter that has just connected and reported nothing yet;
  *   large  forty hosts and four hundred VMs, a few of them in trouble;
  *   standby a datacenter whose powered-off and standby hosts report no use.
+ *
+ * What vCenter itself reports as wrong - triggered alarms and configuration
+ * issues (#21623) - reaches a row as far as what collects the vCenter tells
+ * it, scenario.problems:
+ *
+ *   counts    (default) an agent on files before 0.167.2: how many hosts,
+ *             VMs and clusters of each datacenter vCenter marks, not which;
+ *   agent     an agent on files from 0.167.2: also how many alarms each host
+ *             and datastore has, not their names;
+ *   probe     a probe: each part's alarms and configuration issues by name,
+ *             since when, and whether somebody acknowledged them;
+ *   old-probe a probe from before that: the counts of the datacenters.
  */
 
 export const PROJECT_ID = "10000000-0000-4000-8000-000000000001";
@@ -882,6 +894,244 @@ function largeEstate(loadedAt) {
   return rows;
 }
 
+const HOUR = 60 * MINUTE;
+
+function problem(type, severity, name, startedAt, more) {
+  return {
+    type: type,
+    severity: severity,
+    name: name,
+    startedAt: startedAt.toISOString(),
+    isAcknowledged: false,
+    ...more,
+  };
+}
+
+/*
+ * What vCenter reports on the busy estate's parts, by their external id: the
+ * names are the ones vCenter ships (its default alarms, its events), and one
+ * alarm somebody at Acme defined with a long name. dc-east's counts are of
+ * the same parts: esx02 and esx03 red, esx01 and esx04 yellow, web-01 red,
+ * dev-cluster red.
+ */
+function busyProblems(loadedAt) {
+  const ago = (milliseconds) => {
+    return new Date(loadedAt - milliseconds);
+  };
+  return {
+    "host/dc-east/esx01.acme.example": [
+      problem(
+        "alarm",
+        "warning",
+        "Storage: path redundancy to the Pure FA-C40 in rack 14 lost, call the storage on-call before you touch it",
+        ago(26 * HOUR),
+      ),
+      problem(
+        "configuration-issue",
+        "warning",
+        "SSH for the host esx01.acme.example has been enabled",
+        ago(9 * 24 * HOUR),
+      ),
+      problem(
+        "configuration-issue",
+        "warning",
+        "System logs on host esx01.acme.example are stored on non-persistent storage. Consult product documentation to configure a syslog server or a scratch partition",
+        ago(94 * 24 * HOUR),
+      ),
+    ],
+    "host/dc-east/esx02.acme.example": [
+      problem(
+        "alarm",
+        "critical",
+        "Host hardware power status",
+        ago(3 * HOUR + 12 * MINUTE),
+        { systemName: "alarm.PowerHealthAlarm" },
+      ),
+      // What the host's own CPU rule already says.
+      problem("alarm", "critical", "Host cpu usage", ago(48 * MINUTE), {
+        systemName: "alarm.HostCPUUsageAlarm",
+      }),
+    ],
+    // vCenter lost contact with it: its status says so already.
+    "host/dc-east/esx03.acme.example": [
+      problem(
+        "alarm",
+        "critical",
+        "Host connection and power state",
+        ago(24 * MINUTE),
+        { systemName: "alarm.HostConnectionStateAlarm" },
+      ),
+      problem("alarm", "critical", "vSphere HA host status", ago(23 * MINUTE), {
+        systemName: "alarm.HAhostStatus",
+      }),
+    ],
+    "host/dc-east/esx04.acme.example": [
+      problem(
+        "alarm",
+        "warning",
+        "Network uplink redundancy lost",
+        ago(5 * 24 * HOUR),
+        {
+          systemName: "alarm.NetworkRedundancyLostAlarm",
+          isAcknowledged: true,
+        },
+      ),
+    ],
+    "vm/web-01": [
+      problem(
+        "alarm",
+        "critical",
+        "Virtual machine Consolidation Needed status",
+        ago(2 * 24 * HOUR),
+        { systemName: "alarm.VmDiskConsolidationNeededAlarm" },
+      ),
+      problem("alarm", "warning", "Virtual machine memory usage", ago(HOUR), {
+        systemName: "alarm.VmMemoryUsageAlarm",
+      }),
+    ],
+    // A VM's yellow ones are on its own page only.
+    "vm/web-02": [
+      problem(
+        "alarm",
+        "warning",
+        "Virtual machine cpu usage",
+        ago(35 * MINUTE),
+        { systemName: "alarm.VmCPUUsageAlarm" },
+      ),
+    ],
+    "cluster/dc-east/dev-cluster": [
+      problem(
+        "configuration-issue",
+        "critical",
+        "Insufficient resources to satisfy vSphere HA failover level on cluster dev-cluster in dc-east",
+        ago(4 * HOUR),
+      ),
+    ],
+    "datastore/dc-east/ds-dev": [
+      problem(
+        "alarm",
+        "warning",
+        "Thin-provisioned volume capacity threshold exceeded",
+        ago(6 * HOUR),
+        { systemName: "alarm.ThinProvisionedLunAlarm" },
+      ),
+    ],
+    // Fuller than its rule allows: said once, by the rule.
+    "datastore/dc-east/ds-prod-01": [
+      problem("alarm", "critical", "Datastore usage on disk", ago(30 * HOUR), {
+        systemName: "alarm.DatastoreDiskUsageAlarm",
+      }),
+    ],
+  };
+}
+
+/*
+ * Nine of the large estate's hosts with an alarm of a power supply (every
+ * fourth from esx-fra-02) and one vCenter lost contact with.
+ */
+function largeProblems(loadedAt) {
+  const problems = {
+    "host/dc-fra/esx-fra-27.acme.example": [
+      problem(
+        "alarm",
+        "critical",
+        "Host connection and power state",
+        new Date(loadedAt - 24 * MINUTE),
+        { systemName: "alarm.HostConnectionStateAlarm" },
+      ),
+    ],
+  };
+  for (let index = 2; index <= 34; index += 4) {
+    problems[
+      `host/dc-fra/esx-fra-${String(index).padStart(2, "0")}.acme.example`
+    ] = [
+      problem(
+        "alarm",
+        "critical",
+        "Host hardware power status",
+        new Date(loadedAt - index * HOUR),
+        { systemName: "alarm.PowerHealthAlarm" },
+      ),
+    ];
+  }
+  return problems;
+}
+
+/*
+ * Writes what vCenter reports onto the inventory, as far as the scenario's
+ * agent or probe tells it, and the datacenters' counts of the same parts.
+ */
+function reportProblems(inventory, scenario, loadedAt) {
+  if (scenario.estate !== "busy" && scenario.estate !== "large") {
+    return;
+  }
+  const problems =
+    scenario.estate === "busy"
+      ? busyProblems(loadedAt)
+      : largeProblems(loadedAt);
+  const has = (list, severity) => {
+    return list.some((entry) => {
+      return entry.severity === severity;
+    });
+  };
+  const problemsOf = (record) => {
+    return (
+      problems[
+        record.kind === "VirtualMachine"
+          ? `vm/${record.name}`
+          : record.externalId
+      ] || []
+    );
+  };
+
+  for (const record of inventory) {
+    const list = problemsOf(record);
+    const isCounted = record.kind === "Host" || record.kind === "Datastore";
+
+    if (record.kind === "Datacenter") {
+      const count = (kind, matches) => {
+        return inventory.filter((part) => {
+          return (
+            part.kind === kind &&
+            part.datacenterName === record.datacenterName &&
+            matches(problemsOf(part))
+          );
+        }).length;
+      };
+      const isRed = (entries) => {
+        return has(entries, "critical");
+      };
+      record.criticalHostCount = count("Host", isRed);
+      record.warningHostCount = count("Host", (entries) => {
+        return !isRed(entries) && has(entries, "warning");
+      });
+      record.criticalVmCount = count("VirtualMachine", isRed);
+      record.criticalClusterCount = count("Cluster", isRed);
+      continue;
+    }
+
+    if (scenario.problems === "probe") {
+      // A probe always counts a host's and a datastore's, 0 too.
+      if (list.length > 0 || isCounted) {
+        record.problems = list.length > 0 ? list : undefined;
+        record.criticalProblemCount = list.filter((entry) => {
+          return entry.severity === "critical";
+        }).length;
+        record.warningProblemCount = list.length - record.criticalProblemCount;
+      }
+    } else if (scenario.problems === "agent" && isCounted) {
+      // The receiver counts alarms, never a configuration issue.
+      const alarms = list.filter((entry) => {
+        return entry.type === "alarm";
+      });
+      record.criticalProblemCount = alarms.filter((entry) => {
+        return entry.severity === "critical";
+      }).length;
+      record.warningProblemCount = alarms.length - record.criticalProblemCount;
+    }
+  }
+}
+
 export function buildEstate(scenario, loadedAt) {
   rowNumber = 0;
   const disconnected = scenario.collector === "disconnected";
@@ -898,6 +1148,20 @@ export function buildEstate(scenario, loadedAt) {
     inventory = largeEstate(loadedAt);
   } else if (scenario.estate === "standby") {
     inventory = standbyEstate(loadedAt);
+  }
+
+  reportProblems(inventory, scenario, loadedAt);
+
+  const isProbe =
+    scenario.problems === "probe" || scenario.problems === "old-probe";
+  const collection = {
+    otelCollectorStatus: disconnected ? "disconnected" : "connected",
+    collectionMethod: isProbe ? "Probe" : "Agent",
+    lastSeenAt: scenario.estate === "new" ? undefined : lastSeen,
+  };
+  for (const record of inventory) {
+    // The relation every part is read with.
+    record.vmwareVCenter = collection;
   }
 
   if (disconnected) {
@@ -917,10 +1181,31 @@ export function buildEstate(scenario, loadedAt) {
       _id: VCENTER_ID,
       name: VCENTER_NAME,
       description: "Production vSphere estate",
-      otelCollectorStatus: disconnected ? "disconnected" : "connected",
-      collectionMethod: "Agent",
-      agentVersion: "0.161.0",
-      lastSeenAt: scenario.estate === "new" ? undefined : lastSeen,
+      ...collection,
+      agentVersion: isProbe
+        ? undefined
+        : scenario.problems === "agent"
+          ? "0.167.2"
+          : "0.161.0",
+      // A vCenter a probe reads: its settings, and how the last reading went.
+      ...(isProbe
+        ? {
+            vcenterUrl: "https://vcenter.acme.example",
+            vcenterUsername: "oneuptime@vsphere.local",
+            isVCenterPasswordSet: true,
+            collectionProbeId: uuid("5b000000", 1),
+            collectionProbe: {
+              _id: uuid("5b000000", 1),
+              name: "Rack 14 probe",
+            },
+            collectionIntervalInMinutes: 2,
+            collectionStatus: "Succeeded",
+            collectionSettingsVersion: 1,
+            lastCollectionAt: lastSeen,
+            lastSuccessfulCollectionAt: lastSeen,
+            nextCollectionAt: new Date(loadedAt + MINUTE),
+          }
+        : {}),
       isArchived: false,
       datacenterCount: inventory.filter((record) => {
         return record.kind === "Datacenter";

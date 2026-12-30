@@ -509,6 +509,37 @@ fn oracle_listener(kind: u8, words: &str) -> std::io::Result<u16> {
     Ok(port)
 }
 
+/// The server gives memory back a second after it was last used, on a thread of its own, and a
+/// helper process of it does so at once: the allocator says so as the program ends.
+#[cfg(target_os = "linux")]
+#[test]
+fn memory_goes_back_after_a_second_or_at_once() -> Result<(), Box<dyn std::error::Error>> {
+    let (name, at_once) = ou_runtime::helper_process::HANDS_MEMORY_BACK_AT_ONCE;
+    let and_say_so = "stats_print:true";
+    for (settings, says) in [
+        (
+            and_say_so.to_string(),
+            ["opt.background_thread: true", "opt.dirty_decay_ms: 1000 "],
+        ),
+        (
+            format!("{at_once},{and_say_so}"),
+            ["opt.retain: false", "opt.dirty_decay_ms: 0 "],
+        ),
+    ] {
+        let ended = std::process::Command::new(env!("CARGO_BIN_EXE_oneuptime"))
+            .arg("--version")
+            .env(name, settings)
+            .output()?;
+        let said = String::from_utf8(ended.stderr)?;
+        for setting in says {
+            assert!(said.contains(setting), "no {setting:?} in {said}");
+        }
+        // It names each setting that it does not know, or not this value of.
+        assert!(!said.contains("<jemalloc>:"), "{said}");
+    }
+    Ok(())
+}
+
 /// The server starts its own binary again to read an Oracle database, and connects to its hosts
 /// itself.
 #[cfg(target_os = "linux")]

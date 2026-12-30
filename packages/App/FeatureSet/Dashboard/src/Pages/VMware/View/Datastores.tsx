@@ -6,9 +6,11 @@ import ResourceTable, {
 } from "../../../Components/Infrastructure/ResourceTable";
 import {
   VMwareResourceKind,
-  fetchVMwareInventoryResources,
+  fetchVMwareInventoryRows,
   routeParamFromExternalId,
 } from "../Utils/VMwareResourceUtils";
+import VMwareResourceModel from "Common/Models/DatabaseModels/VMwareResource";
+import OneUptimeDate from "Common/Types/Date";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -35,7 +37,10 @@ import {
   VMwareHealthRuleBook,
   getVMwareHealthRulesForPart,
 } from "Common/Types/VMware/VMwareHealthRuleOverrides";
-import { getVMwarePartOfResource } from "../../../Components/VMware/VMwareResourceColumns";
+import {
+  getVMwarePartOfResource,
+  toVMwareListResources,
+} from "../../../Components/VMware/VMwareResourceColumns";
 
 const DATASTORE_NOT_REPORTED: string = translationKey("Not reported");
 
@@ -73,7 +78,7 @@ const VMwareVCenterDatastores: FunctionComponent<
   // Where each bar turns amber and red: the project's datastore rules.
   const rules: VMwareHealthRuleBook = useVMwareHealthRuleBook();
 
-  const [resources, setResources] = useState<Array<InfrastructureResource>>([]);
+  const [rows, setRows] = useState<Array<VMwareResourceModel>>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string>("");
 
@@ -87,13 +92,12 @@ const VMwareVCenterDatastores: FunctionComponent<
        * the custom column below; CPU/memory columns are hidden —
        * datastores have neither.
        */
-      const datastoreList: Array<InfrastructureResource> =
-        await fetchVMwareInventoryResources({
+      setRows(
+        await fetchVMwareInventoryRows({
           vmwareVCenterId: modelId,
           kind: VMwareResourceKind.Datastore,
-        });
-
-      setResources(datastoreList);
+        }),
+      );
     } catch (err) {
       setError(API.getFriendlyMessage(err));
     }
@@ -110,6 +114,13 @@ const VMwareVCenterDatastores: FunctionComponent<
     return <PageSkeleton shape="table" />;
   }
 
+  const resources: Array<InfrastructureResource> = toVMwareListResources(rows, {
+    datacenters: [],
+    hosts: [],
+    now: OneUptimeDate.getCurrentDate(),
+    rules: rules,
+  });
+
   return (
     <ResourceTable
       error={error}
@@ -123,7 +134,14 @@ const VMwareVCenterDatastores: FunctionComponent<
       })}
       showGroupColumn={true}
       groupColumnTitle="Datacenter"
-      showStatus={false}
+      /*
+       * A bar says how full each datastore is; a status is worth a column
+       * only while vCenter reports a problem on one of them (#21623).
+       */
+      showStatus={resources.some((resource: InfrastructureResource) => {
+        return (resource.statusReasons || []).length > 0;
+      })}
+      showAge={false}
       showResourceMetrics={false}
       tableIdPrefix="vmware"
       emptyMessage="No datastores reported yet. Make sure the VMware agent is sending metrics and that its read-only role is propagated to child objects."

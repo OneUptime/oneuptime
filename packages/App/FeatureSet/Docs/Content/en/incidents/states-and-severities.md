@@ -124,6 +124,7 @@ Drag a row by its grip to move it. The new order is saved as you drop it; there 
 | **Name**        | Yes      | At least two characters. The placeholder suggests something like "Investigating".                                                                                                                                                                                  |
 | **Description** | No       | Free text explaining when an incident sits in this state.                                                                                                                                                                                                          |
 | **Color**       | Yes      | Already picked when the form opens: a color none of the states in the list uses yet, so a new state never comes out the same red as the one above it. Pick another from the row of named colors (Red, Orange, Lime, Green, Teal, Blue, Indigo, Purple, Magenta, Pink), or use **Custom color** for an exact brand color such as `#fd625e`. |
+| **Only for incidents with these labels** | No | Under **More fields**, for a state you added. With labels, the state is offered only on incidents that have one of them; empty, on every incident. See [Limiting a state to some incidents](#limiting-a-state-to-some-incidents). |
 
 The color tints the state's pill and the dot before its name in every state picker: the declare and template forms, the **Change State** bulk action, the header's state menu, and rule and filter conditions. Every one of those pickers lists the states in the order this page puts them in.
 
@@ -138,6 +139,29 @@ You cannot set the three flags from this form — they belong to the seeded rows
 
 > [!NOTE]
 > On OneUptime Cloud, adding or changing incident states and severities takes the **Growth** plan or above. Every plan can read them, use them and delete those you added.
+
+## Limiting a state to some incidents
+
+Some steps belong to one kind of incident: "Regulator notified" means something on a data breach, and nothing on a slow page. Give such a state a label, and it is offered only on incidents that have that label.
+
+:::steps
+### Label the incidents
+
+Whoever declares the incident can pick the label, or a rule adds it: on **Incidents → Rules → Label Rules**, a rule can match an incident by its title, its severity, its monitors, their labels or their **Monitor Type**. See [Label and Owner Rules](/docs/configuration/label-and-owner-rules).
+
+### Give the state the label
+
+Go to **Incidents → Settings → States & Severities → Incident State** and edit the state. Under **More fields**, pick the label in **Only for incidents with these labels**; of several labels, an incident needs only one. The list now shows an **Offered on** column with each state's labels, or **Every incident** for a state without any.
+:::
+
+An incident without the label is no longer offered the state: not by the buttons and the progress bar on its page, not by **Change State** in the list, not on its state timeline, and not in Slack, Microsoft Teams, Mattermost or the mobile app. A bulk change leaves such an incident as it is and says why. When you declare an incident, **Initial State** offers the state once you pick the label.
+
+- **The built-in states are for every incident.** Acknowledging and resolving, by hand or automatically, work from any state.
+- **An incident stays in the state it is in**, even after it loses the label, and moves on from there.
+- **Filters still list every state**, so you can find the incidents in any of them.
+- **An episode goes by its own labels**, which a rule on the **Episode Rules** tab can add. Its incidents move with it, whatever labels they have.
+- **If you delete the label**, it leaves the state too. A state left without labels is offered on every incident again.
+- **Labels decide what is offered, not what is allowed.** The API, Terraform and workflows can move an incident to any later state. In the API, the labels are the state's `onlyForLabels`.
 
 ## Order is a real constraint, not a display preference
 

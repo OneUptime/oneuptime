@@ -37,11 +37,11 @@ import React, {
  * An add of a Meraki organization's devices on OneUptime 16.0.0 added a
  * site for every Meraki network before it could add a device, and then
  * added none: hundreds of sites with nothing in them, to delete one by one.
- * This lists the project's empty sites - no device, no site under them, and
- * nothing that names them (Common/Server/Utils/NetworkSite/NetworkSiteUsage)
- * - names the first few, and deletes exactly the ones listed once the
- * person confirms. A site something went into since it was listed is kept,
- * and the toast says so.
+ * This lists the project's empty sites - no device, monitor or site in them,
+ * and nothing that names them
+ * (Common/Server/Utils/NetworkSite/NetworkSiteUsage) - names the first few,
+ * and deletes exactly the ones listed once the person confirms. A site
+ * something went into since it was listed is kept, and the toast says so.
  */
 
 export interface ComponentProps {

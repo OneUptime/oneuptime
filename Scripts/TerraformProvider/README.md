@@ -262,6 +262,12 @@ then:
   time (`mod_timestamp`, and `mtime` for `LICENSE` and `README.md`), where
   GoReleaser used to stamp the build's, so a rebuild made other zips with the
   same files in them (`Tests/GoReleaserConfig.test.ts` builds one twice);
+- and the same bytes as the published ones, for anyone who builds the tag. A
+  release builds its zips in shards (`build-release-shard.sh`), before the
+  tagged commit exists. From 18.1.0 on, Go stamped the commit of each shard's
+  own repository into the binary, so the tags built other zips than the
+  published ones, until `-buildvcs=false` kept the commit out (the same test
+  builds one as a shard and from its tag);
 - and built with the same Go and GoReleaser, however much later: every job
   that builds or tests the provider for a release installs the exact versions
   in `.github/actions/setup-release-toolchain/versions.env`, where they used

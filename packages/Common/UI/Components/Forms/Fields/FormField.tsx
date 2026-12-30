@@ -911,6 +911,16 @@ const FormField: <T extends GenericObject>(
                 descriptionField={props.field.dropdownModal.descriptionField}
                 extraSelect={props.field.dropdownModal.extraSelect}
                 formatOption={props.field.dropdownModal.formatOption}
+                isOptionOffered={
+                  props.field.dropdownModal.isOptionOffered
+                    ? (option: DropdownOption): boolean => {
+                        return props.field.dropdownModal!.isOptionOffered!(
+                          option,
+                          props.currentValues,
+                        );
+                      }
+                    : undefined
+                }
                 allowQuickCreate={
                   props.field.dropdownModal.allowQuickCreate !== undefined
                     ? props.field.dropdownModal.allowQuickCreate

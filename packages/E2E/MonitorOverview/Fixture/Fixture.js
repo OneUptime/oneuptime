@@ -168,6 +168,25 @@
  *              "several" naming people (#13790): the incident is owned by
  *              Sam Rivera, Jordan Patel and Checkout SRE, its Incident
  *              Commander is Sam, and the alert is Maya's.
+ *   ?template= behind | many | keeps | same: the subject monitor (?type=api)
+ *              is linked to a template, "Public API availability", with two
+ *              more API monitors (#16490). The template's page (/monitors/
+ *              settings/templates/<MONITOR_TEMPLATE_ID>) and the subject's
+ *              Criteria and Probes & Interval pages are the production ones.
+ *              "behind": the template opens an incident and an alert, the
+ *              subject and Orders API an alert alone, and the subject is
+ *              checked every 5 minutes rather than every minute. "many": the
+ *              same, of 23,425 linked monitors, and the template's name is a
+ *              long one. "keeps": the template leaves each monitor what it
+ *              watches itself. "same": every monitor has what the template
+ *              says. A sync brings the monitors what they lack: of all of
+ *              them it is a change (POST /monitor-template-change/start) that
+ *              runs for three reads and is done at the next.
+ *   ?sites=    stores: the project has network sites, a region and three of
+ *              its stores, and so uses Network (#22009): Create Monitor asks
+ *              the network site under More fields, and the subject monitor is
+ *              at the Indianapolis store, which its Details card names.
+ *              Without it the project has no site and is asked for none.
  *
  * A telemetry monitor's rule preview (POST /telemetry/<signal>/monitor-
  * preview) is answered with a steady count per window and one spike two
@@ -209,13 +228,17 @@ import { followLanguageForDates } from "Common/UI/Utils/DateDisplayLanguage";
 import TelemetryRulePreviewUtil from "Common/Types/Monitor/TelemetryRulePreview";
 import EN from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
 import { localeResources } from "../../SuiteHelpers/FixtureLocales";
+import { answerSharedNames } from "../../SuiteHelpers/SharedNameAnswers";
 import { answerUniqueNames } from "../../SuiteHelpers/UniqueNameAnswers";
+import { countByGroupOf } from "../../SuiteHelpers/CountByGroupAnswers";
 import MonitorViewLayout from "../../../App/FeatureSet/Dashboard/src/Pages/Monitor/View/Layout";
 import MonitorView from "../../../App/FeatureSet/Dashboard/src/Pages/Monitor/View/Index";
 import MonitorLogs from "../../../App/FeatureSet/Dashboard/src/Pages/Monitor/View/Logs";
 import MonitorCreate from "../../../App/FeatureSet/Dashboard/src/Pages/Monitor/Create";
 import MonitorTemplates from "../../../App/FeatureSet/Dashboard/src/Pages/Monitor/Settings/MonitorTemplates";
+import MonitorTemplatesView from "../../../App/FeatureSet/Dashboard/src/Pages/Monitor/Settings/MonitorTemplatesView";
 import MonitorCriteriaPage from "../../../App/FeatureSet/Dashboard/src/Pages/Monitor/View/Criteria";
+import MonitorProbesPage from "../../../App/FeatureSet/Dashboard/src/Pages/Monitor/View/Probes";
 import MonitorSettingsPage from "../../../App/FeatureSet/Dashboard/src/Pages/Monitor/View/Settings";
 import {
   applyRecipe,
@@ -224,6 +247,7 @@ import {
 } from "../../../App/FeatureSet/Dashboard/src/Utils/Form/Monitor/TelemetryRule/TelemetryRuleRecipes";
 import { createTranslator } from "Common/UI/Utils/TranslateTemplate";
 import RouteMap from "../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
+import { REMEMBERED_PROJECT_PRODUCTS_KEY_PREFIX } from "../../../App/FeatureSet/Dashboard/src/Utils/ProjectProducts/ProjectProductsStore";
 import PageMap from "../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
 import ChangeEvent from "Common/Models/AnalyticsModels/ChangeEvent";
 import Metric from "Common/Models/AnalyticsModels/Metric";
@@ -255,6 +279,7 @@ import MonitorTemplate from "Common/Models/DatabaseModels/MonitorTemplate";
 import MonitorTest from "Common/Models/DatabaseModels/MonitorTest";
 import NetworkDevice from "Common/Models/DatabaseModels/NetworkDevice";
 import NetworkInterface from "Common/Models/DatabaseModels/NetworkInterface";
+import NetworkSite from "Common/Models/DatabaseModels/NetworkSite";
 import TableView from "Common/Models/DatabaseModels/TableView";
 import OnCallDutyPolicy from "Common/Models/DatabaseModels/OnCallDutyPolicy";
 import Probe, {
@@ -303,6 +328,11 @@ import MonitorStep from "Common/Types/Monitor/MonitorStep";
 import { MonitorStepKubernetesMonitorUtil } from "Common/Types/Monitor/MonitorStepKubernetesMonitor";
 import ExternalStatusPageProviderType from "Common/Types/Monitor/ExternalStatusPageProviderType";
 import MonitorSteps from "Common/Types/Monitor/MonitorSteps";
+import {
+  emptyMonitorTemplateChangeProgress,
+  MonitorTemplateChangeStatus,
+} from "Common/Types/Monitor/MonitorTemplateChange";
+import MonitorTemplateSyncFieldUtil from "Common/Types/Monitor/MonitorTemplateSyncField";
 import MonitorType from "Common/Types/Monitor/MonitorType";
 import {
   MONITOR_UPTIME_ROLLING_WINDOWS,
@@ -312,12 +342,19 @@ import Name from "Common/Types/Name";
 import ObjectID from "Common/Types/ObjectID";
 import Permission from "Common/Types/Permission";
 import { PlanType } from "Common/Types/Billing/SubscriptionPlan";
+import ProductKey from "Common/Types/Product/ProductKey";
+import { ProductUsage } from "Common/Types/Product/ProductUsage";
+import {
+  getEmptyProjectProductsAnswer,
+  toProjectProductsAnswerJSON,
+} from "Common/Types/Product/ProjectProductsAnswer";
 import { APP_API_URL } from "Common/UI/Config";
 import AnalyticsModelAPI from "Common/UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
 import API from "Common/UI/Utils/API/API";
 import BaseAPI from "Common/Utils/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import { FormType } from "Common/UI/Components/Forms/ModelForm";
+import ToastRegion from "Common/UI/Components/Toast/ToastRegion";
 import Navigation from "Common/UI/Utils/Navigation";
 import PermissionUtil from "Common/UI/Utils/Permission";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
@@ -394,6 +431,14 @@ const criteriaMode = ["logs", "several", "owners"].includes(
 )
   ? params.get("criteria")
   : null;
+// The template the subject monitor is linked to (?template=).
+const templateMode = ["behind", "many", "keeps", "same"].includes(
+  params.get("template"),
+)
+  ? params.get("template")
+  : null;
+// Whether the project has network sites, the subject monitor at one (?sites=).
+const sitesMode = params.get("sites") === "stores" ? "stores" : "none";
 // ?settings=1: the subject monitor's Settings page is the production one.
 const settingsMode = params.get("settings") === "1";
 // ?content=off: the subject monitor keeps no response content.
@@ -515,6 +560,7 @@ const ID = {
   secret: (number) => uuid("86000000", number),
   kubernetesCluster: (number) => uuid("87000000", number),
   cloudResource: (number) => uuid("88000000", number),
+  networkSite: (number) => uuid("89000000", number),
 };
 let rowCounter = 0;
 function rowId() {
@@ -1116,7 +1162,7 @@ for (const modelType of [
   table(modelType);
 }
 
-// Settings > Monitor Templates: no template yet, and no saved view of its table.
+// Settings > Monitor Templates: no template but ?template='s, and no saved view of its table.
 table(MonitorTemplate);
 table(TableView);
 table(MonitorSecret);
@@ -2446,6 +2492,37 @@ for (const typeKey of TYPE_KEYS) {
 }
 
 /*
+ * ?sites=stores: the project's network sites (#22009). The Dashboard's
+ * header, which this page does without, asks the server which products the
+ * project uses; the answer it left in the browser says Network, as it does
+ * for a project with a site.
+ */
+if (sitesMode === "stores") {
+  const stores = [
+    "Great Lakes",
+    "Chicago Loop",
+    "Indianapolis",
+    "Milwaukee Third Ward",
+  ].map((name, index) => {
+    return insert(NetworkSite, { _id: ID.networkSite(index + 1), name });
+  });
+  const subject = table(Monitor).find((record) => {
+    return record._id === ID.monitor(MONITOR_DEFINITIONS[subjectType].number);
+  });
+  Object.assign(subject, { siteId: stores[2].id, site: stores[2] });
+
+  window.localStorage.setItem(
+    `${REMEMBERED_PROJECT_PRODUCTS_KEY_PREFIX}${PROJECT_ID}`,
+    JSON.stringify(
+      toProjectProductsAnswerJSON({
+        ...getEmptyProjectProductsAnswer(),
+        usage: { [ProductKey.Network]: ProductUsage.InUse },
+      }),
+    ),
+  );
+}
+
+/*
  * ?criteria=: the telemetry monitor whose Criteria page is the real one. Its
  * criteria are what Create Monitor stores for the Too many errors recipe
  * (the recipe's own code builds them), with "several" adding a second rule
@@ -2564,6 +2641,338 @@ if (criteriaMode) {
 }
 
 fixture.telemetryMonitorId = TELEMETRY_MONITOR_ID;
+
+/*
+ * ?template=: the template, and what each monitor linked to it lacks of it
+ * (#16490). A monitor holds a copy of its template's criteria, and an edit of
+ * the template reaches it when somebody syncs.
+ */
+const MONITOR_TEMPLATE_ID = uuid("74000000", 1);
+const templateLinks = [];
+// "many": linked monitors the fixture has no rows of, only their numbers.
+const UNSEEN_LINKS =
+  templateMode === "many"
+    ? { linked: 23422, lackCriteria: 22904 }
+    : { linked: 0, lackCriteria: 0 };
+const LINKED_MONITORS = 3 + UNSEEN_LINKS.linked;
+
+// An API monitor's steps that open an alert when it is offline, and an incident if they say so.
+function templatedSteps({ destination, opensIncident }) {
+  const steps = stepsFor("api", {
+    ...MONITOR_DEFINITIONS.api,
+    destination,
+  });
+  const step = steps.data.monitorStepsInstanceArray[0];
+  const offline =
+    step.data.monitorCriteria.data.monitorCriteriaInstanceArray[0];
+  const title = "{{monitorName}} is offline";
+
+  offline.data = {
+    ...offline.data,
+    createIncidents: opensIncident,
+    incidents: opensIncident
+      ? [
+          {
+            id: "incident-offline",
+            title,
+            description: "",
+            incidentSeverityId: incidentSeverities.sev1.id,
+            autoResolveIncident: true,
+            onCallPolicyIds: [],
+          },
+        ]
+      : [],
+    createAlerts: true,
+    alerts: [
+      {
+        id: "alert-offline",
+        title,
+        description: "",
+        alertSeverityId: alertSeverities.high.id,
+        autoResolveAlert: true,
+        onCallPolicyIds: [],
+      },
+    ],
+  };
+  return steps;
+}
+
+if (templateMode) {
+  const steps = templatedSteps({
+    destination: "https://api.example.com/health",
+    opensIncident: true,
+  });
+  if (templateMode === "keeps") {
+    steps.data.monitorStepsInstanceArray[0].data.doNotSyncFields =
+      MonitorTemplateSyncFieldUtil.getTargetFields(MonitorType.API).map(
+        (field) => {
+          return field.path;
+        },
+      );
+  }
+  const template = insert(MonitorTemplate, {
+    _id: MONITOR_TEMPLATE_ID,
+    templateName:
+      templateMode === "many"
+        ? "Availability of every public storefront, checkout and partner API in all regions"
+        : "Public API availability",
+    templateDescription: "Every public API answers, checked each minute.",
+    monitorName: "",
+    monitorType: MonitorType.API,
+    monitorSteps: steps,
+    monitoringInterval: "* * * * *",
+    minimumProbeAgreement: 2,
+    labels: [labels.production],
+    customFields: {},
+    createdAt: ago(200 * DAY),
+  });
+  const isBehind = templateMode !== "same";
+
+  for (const [number, name, destination, lacksCriteria, lacksInterval] of [
+    [1, "Checkout API", null, isBehind, isBehind],
+    [
+      301,
+      "Orders API",
+      "https://api.acme-commerce.example/v1/orders",
+      isBehind,
+      false,
+    ],
+    [
+      302,
+      "Search API",
+      "https://api.acme-commerce.example/v1/search",
+      false,
+      false,
+    ],
+  ]) {
+    const id = ID.monitor(number);
+    const steps = templatedSteps({
+      destination: destination || MONITOR_DEFINITIONS.api.destination,
+      opensIncident: !lacksCriteria,
+    });
+    const record = {
+      monitorTemplateId: new ObjectID(MONITOR_TEMPLATE_ID),
+      monitorTemplate: template,
+      monitorSteps: steps,
+      monitoringInterval: lacksInterval ? "*/5 * * * *" : "* * * * *",
+      minimumProbeAgreement: 2,
+      isArchived: false,
+    };
+    const subject = table(Monitor).find((monitor) => {
+      return String(monitor._id) === id;
+    });
+
+    if (subject) {
+      Object.assign(subject, record);
+    } else {
+      insert(Monitor, {
+        _id: id,
+        name,
+        description: "",
+        monitorType: MonitorType.API,
+        labels: [labels.production],
+        createdAt: ago(90 * DAY),
+        currentMonitorStatusId: statuses.operational.id,
+        currentMonitorStatus: statuses.operational,
+        disableActiveMonitoring: false,
+        disableActiveMonitoringBecauseOfManualIncident: false,
+        disableActiveMonitoringBecauseOfScheduledMaintenanceEvent: false,
+        customFields: {},
+        ...record,
+      });
+    }
+    templateLinks.push({ id, name, lacksCriteria, lacksInterval });
+  }
+}
+
+// One monitor's row takes what a sync of `fields` writes.
+function syncFromTemplate(link, fields) {
+  const record = table(Monitor).find((monitor) => {
+    return String(monitor._id) === link.id;
+  });
+  const isSynced = (field) => {
+    return !Array.isArray(fields) || fields.includes(field);
+  };
+
+  if (isSynced("monitorSteps")) {
+    record.monitorSteps = templatedSteps({
+      destination:
+        record.monitorSteps.data.monitorStepsInstanceArray[0].data.monitorDestination.toString(),
+      opensIncident: true,
+    });
+    link.lacksCriteria = false;
+  }
+  if (isSynced("monitoringInterval")) {
+    record.monitoringInterval = "* * * * *";
+    link.lacksInterval = false;
+  }
+}
+
+// GET /monitor-template/:id/differences, by what the monitors lack.
+function templateDifferences() {
+  const areCriteriaSynced =
+    templateChange?.status === MonitorTemplateChangeStatus.Completed;
+  const lacking = (key, unseen) => {
+    const links = templateLinks.filter((link) => {
+      return link[key];
+    });
+    return {
+      count: links.length + unseen,
+      monitors: links.map((link) => {
+        return { id: link.id, name: link.name };
+      }),
+    };
+  };
+
+  return {
+    linkedMonitors: LINKED_MONITORS,
+    criteria: lacking(
+      "lacksCriteria",
+      areCriteriaSynced ? 0 : UNSEEN_LINKS.lackCriteria,
+    ),
+    interval: lacking("lacksInterval", 0),
+  };
+}
+
+// The change that syncs every linked monitor, once one was asked for.
+let templateChange = null;
+
+/*
+ * A read of the change: at a third of the way the first times, so that its
+ * progress can be seen, and then done, when the monitors have what it brings.
+ */
+function readTemplateChange() {
+  templateChange.reads += 1;
+  const isDone = templateChange.reads > 3;
+  const processed = isDone ? LINKED_MONITORS : Math.ceil(LINKED_MONITORS / 3);
+
+  if (
+    isDone &&
+    templateChange.status !== MonitorTemplateChangeStatus.Completed
+  ) {
+    templateChange.status = MonitorTemplateChangeStatus.Completed;
+    templateChange.completedAt = NOW.toISOString();
+    for (const link of templateLinks) {
+      syncFromTemplate(link, templateChange.settings.sync.fields);
+    }
+  }
+  return templateChangeView(processed);
+}
+
+function templateChangeView(processed) {
+  const { reads, upToDate, ...change } = templateChange;
+  const unchanged = Math.min(upToDate, processed);
+
+  return {
+    ...change,
+    monitorTemplateId: MONITOR_TEMPLATE_ID,
+    monitorTemplateName: table(MonitorTemplate)[0].templateName,
+    progress: {
+      ...emptyMonitorTemplateChangeProgress(LINKED_MONITORS),
+      processed,
+      changed: processed - unchanged,
+      unchanged,
+    },
+    lines: [],
+    isLinesTruncated: false,
+    isStopRequested: false,
+    retryableCount: 0,
+    isTemplateDeleted: false,
+    isAutoImportRulePointed: false,
+  };
+}
+
+/*
+ * What the Dashboard asks of a template (?template=): the changes of its
+ * monitors, how they differ from it, and the sync of one of them. Undefined
+ * for a request of anything else.
+ */
+function answerMonitorTemplate(method, path, body) {
+  if (!templateMode) {
+    return undefined;
+  }
+  if (method === "GET" && path.endsWith("/active")) {
+    return {
+      changes:
+        templateChange &&
+        templateChange.status !== MonitorTemplateChangeStatus.Completed
+          ? [templateChangeView(Math.ceil(LINKED_MONITORS / 3))]
+          : [],
+    };
+  }
+  if (method === "POST" && path.endsWith("/monitor-template-change/start")) {
+    const isCriteria = body.settings.sync.fields.includes("monitorSteps");
+    const { criteria, interval } = templateDifferences();
+
+    templateChange = {
+      id: uuid("75000000", 1),
+      status: MonitorTemplateChangeStatus.Running,
+      settings: body.settings,
+      createdAt: NOW.toISOString(),
+      startedAt: NOW.toISOString(),
+      reads: 0,
+      upToDate:
+        LINKED_MONITORS - (isCriteria ? criteria.count : interval.count),
+    };
+    return { change: templateChangeView(0) };
+  }
+  if (method === "GET" && path.includes("/monitor-template-change/change/")) {
+    return { change: readTemplateChange() };
+  }
+  if (method === "GET" && path.endsWith("/differences")) {
+    return templateDifferences();
+  }
+
+  const link = templateLinks.find((item) => {
+    return path.endsWith(`/${item.id}`);
+  });
+
+  if (method === "GET" && path.includes("/differences/")) {
+    return { criteria: link.lacksCriteria, interval: link.lacksInterval };
+  }
+  if (method === "POST" && path.includes("/sync-to-monitor/")) {
+    syncFromTemplate(link, body.fields);
+    return {
+      syncedMonitorsCount: 1,
+      resolvedIncidentCount: 0,
+      resolvedAlertCount: 0,
+    };
+  }
+  return undefined;
+}
+
+/*
+ * What the list of a template's monitors asks about its rows: when each was
+ * checked last and how long that took (#12427), and which of them share a
+ * name (#11021).
+ */
+function answerMonitorList(method, path, url) {
+  if (method === "POST" && path.endsWith("/monitor/list-telemetry")) {
+    return {
+      monitors: templateLinks.map((link, index) => {
+        return {
+          monitorId: link.id,
+          lastCheckedAt: ago((20 + 15 * index) * SECOND).toISOString(),
+          responseTimeInMs: 148 + 27 * index,
+        };
+      }),
+    };
+  }
+  if (method !== "GET") {
+    return null;
+  }
+  return answerSharedNames({
+    url,
+    kinds: [
+      {
+        modelType: Monitor,
+        records: () => {
+          return table(Monitor);
+        },
+      },
+    ],
+  });
+}
 
 fixture.monitors = Object.fromEntries(
   TYPE_KEYS.map((typeKey) => {
@@ -3062,9 +3471,33 @@ ModelAPI.count = async (options) => {
   const known = knownTable(options.modelType, "count", {
     query: serialize(options.query),
   });
-  return (known?.records || []).filter((record) => {
+  const found = (known?.records || []).filter((record) => {
     return matches(record, options.query);
-  }).length;
+  });
+  // A template's monitors that no list here holds (?template=many) count too.
+  const unseen =
+    modelName === tableName(Monitor) && options.query?.monitorTemplateId
+      ? UNSEEN_LINKS.linked
+      : 0;
+  return found.length + unseen;
+};
+
+// The tiles over a list of monitors: their number by status, in one read.
+ModelAPI.countByGroup = async (options) => {
+  const query = serialize(options.query);
+  fixture.countRequests.push({
+    modelName: tableName(options.modelType),
+    query,
+    groupBy: [...options.groupBy],
+  });
+  assertCanRead(options.modelType, undefined);
+  const known = knownTable(options.modelType, "countByGroup", { query });
+  return countByGroupOf({
+    records: (known?.records || []).filter((record) => {
+      return matches(record, options.query);
+    }),
+    groupBy: options.groupBy,
+  });
 };
 
 /*
@@ -3099,8 +3532,9 @@ ModelAPI.createOrUpdate = async (options) => {
   /*
    * The Criteria page's Edit (?criteria=), an update: the monitor's row
    * takes the steps it was saved with, as the API stores them, so the page
-   * reads the changed rule back. The update answers with no body, as the
-   * API's does.
+   * reads the changed rule back. The Details card's Edit saves no steps, and
+   * the site the monitor is at, or that it is at none (?sites=). The update
+   * answers with no body, as the API's does.
    */
   const updatedMonitor =
     modelName === tableName(Monitor) &&
@@ -3112,7 +3546,15 @@ ModelAPI.createOrUpdate = async (options) => {
       );
     });
   if (updatedMonitor) {
-    updatedMonitor.monitorSteps = options.model.monitorSteps;
+    if (options.model.monitorSteps) {
+      updatedMonitor.monitorSteps = options.model.monitorSteps;
+    }
+    if (options.model.site !== undefined) {
+      const site = table(NetworkSite).find((record) => {
+        return String(record._id) === idOf(options.model.site);
+      });
+      updatedMonitor.site = site ? make(NetworkSite, site) : null;
+    }
     return new HTTPResponse(200, {}, {});
   }
   if (modelName !== tableName(Monitor)) {
@@ -4266,6 +4708,19 @@ async function handleApi(method, options) {
     return monitorSecurity(body);
   }
 
+  // The template the subject monitor is linked to (?template=).
+  if (parsed.pathname.includes("/monitor-template")) {
+    const answer = answerMonitorTemplate(method, parsed.pathname, body);
+    if (answer) {
+      return ok(answer);
+    }
+  }
+
+  const ofTheList = answerMonitorList(method, parsed.pathname, url);
+  if (ofTheList) {
+    return ok(ofTheList);
+  }
+
   /*
    * A new monitor's name, asked about as it is typed (#10761): no other
    * monitor of the project has it.
@@ -4376,8 +4831,8 @@ function StubPage(props) {
 }
 
 /*
- * Every monitor sub-page but Monitoring Logs (and, with ?criteria=, the
- * Criteria page), and every page the overview links to.
+ * Every monitor sub-page but Monitoring Logs (and, with ?criteria= or
+ * ?template=, the Criteria page), and every page the overview links to.
  */
 const STUB_PAGES = [
   ...Object.values(PageMap)
@@ -4385,7 +4840,11 @@ const STUB_PAGES = [
       return (
         String(pageKey).startsWith("MONITOR_VIEW_") &&
         pageKey !== PageMap.MONITOR_VIEW_LOGS &&
-        !(criteriaMode && pageKey === PageMap.MONITOR_VIEW_CRITERIA) &&
+        !(
+          (criteriaMode || templateMode) &&
+          pageKey === PageMap.MONITOR_VIEW_CRITERIA
+        ) &&
+        !(templateMode && pageKey === PageMap.MONITOR_VIEW_PROBES) &&
         !(settingsMode && pageKey === PageMap.MONITOR_VIEW_SETTINGS)
       );
     })
@@ -4395,6 +4854,7 @@ const STUB_PAGES = [
   [PageMap.INCIDENT_VIEW, "Incident"],
   [PageMap.ALERT_VIEW, "Alert"],
   [PageMap.NETWORK_DEVICE_VIEW, "Network Device"],
+  [PageMap.NETWORK_SITE_VIEW, "Network Site"],
   [PageMap.MONITORS, "Monitors"],
   [PageMap.INCIDENTS, "Incidents"],
   [PageMap.ALERTS, "Alerts"],
@@ -4423,6 +4883,20 @@ function MonitorTemplatesPage() {
   return (
     <main className="py-6">
       <MonitorTemplates {...pageProps(PageMap.MONITORS_SETTINGS_TEMPLATES)} />
+    </main>
+  );
+}
+
+// A template's own page (?template=), under the same hooks.
+function MonitorTemplatePage() {
+  Navigation.setNavigateHook(useNavigate());
+  Navigation.setLocation(useLocation());
+  Navigation.setParams(useParams());
+  return (
+    <main className="py-6">
+      <MonitorTemplatesView
+        {...pageProps(PageMap.MONITORS_SETTINGS_TEMPLATES_VIEW)}
+      />
     </main>
   );
 }
@@ -4490,6 +4964,10 @@ function FixtureApp() {
             element={<MonitorTemplatesPage />}
           />
           <Route
+            path={RouteMap[PageMap.MONITORS_SETTINGS_TEMPLATES_VIEW].toString()}
+            element={<MonitorTemplatePage />}
+          />
+          <Route
             path={CREATED_MONITOR_PATH}
             element={
               <StubPage pageKey="created-monitor" title="Created monitor" />
@@ -4509,7 +4987,17 @@ function FixtureApp() {
                 <MonitorLogs {...pageProps(PageMap.MONITOR_VIEW_LOGS)} />
               }
             />
-            {criteriaMode ? (
+            {templateMode ? (
+              <Route
+                path="probes"
+                element={
+                  <MonitorProbesPage
+                    {...pageProps(PageMap.MONITOR_VIEW_PROBES)}
+                  />
+                }
+              />
+            ) : null}
+            {criteriaMode || templateMode ? (
               <Route
                 path="criteria"
                 element={
@@ -4551,10 +5039,14 @@ function FixtureApp() {
 
 /*
  * Navigates as the Dashboard does (its src/Index.tsx): each navigation renders
- * at once, not in a React transition (Tests/Ops/E2EFixtureRouters).
+ * at once, not in a React transition (Tests/Ops/E2EFixtureRouters). Beside it,
+ * as there, the corner where the Dashboard says a change worked (ToastRegion).
  */
 createRoot(document.getElementById("root")).render(
-  <BrowserRouter useTransitions={false}>
-    <FixtureApp />
-  </BrowserRouter>,
+  <>
+    <BrowserRouter useTransitions={false}>
+      <FixtureApp />
+    </BrowserRouter>
+    <ToastRegion />
+  </>,
 );

@@ -469,6 +469,78 @@ async fn a_record_is_moved_to_any_later_state() -> TestResult {
     Ok(())
 }
 
+/// A state that is only for some labels is a choice for a record that carries one of them, and for
+/// no other: here the project's own Investigating, a step of a certificate's renewal. A record that
+/// is in it goes on from there whatever its labels are.
+#[tokio::test]
+async fn a_state_for_some_labels_is_offered_where_they_are() -> TestResult {
+    let chat = ou_testkit::or_skip!(Chat::new().await?);
+    let w = &chat.on_call;
+    let label = |name: &str| json!({ "projectId": PROJECT, "name": name, "color": "#0000ff" });
+    let certificates = w.create_row("Label", label("Certificates")).await?;
+    let databases = w.create_row("Label", label("Databases")).await?;
+    let records = w.one_of_each().await?;
+    for (states, column) in [
+        ("IncidentState", "incidentStateId"),
+        ("AlertState", "alertStateId"),
+    ] {
+        // Whoever marks a built-in state so past the server's rules changes nothing.
+        let kept = format!(
+            r#"INSERT INTO "{states}OnlyForLabel" ("{column}", "labelId")
+               SELECT "_id", '{certificates}' FROM "{states}"
+               WHERE "name" IN ('Investigating', 'Resolved')"#
+        );
+        run_sql(&w.pool, kept).await?;
+    }
+    for record in records {
+        let opens = format!("ViewChange{}State", record.name);
+        let field = match record.name {
+            "Incident" => "Incident State",
+            "Alert" => "Alert State",
+            "ScheduledMaintenance" => "Scheduled Maintenance State",
+            _ => "Episode State",
+        };
+        if record.name == "ScheduledMaintenance" {
+            let form = chat.opens("U0BOB", &opens, record.id).await?;
+            assert_eq!(form.offered(field)?, ["Ongoing", "Ended", "Completed"]);
+            continue;
+        }
+        let put = |label: Uuid| {
+            format!(
+                r#"INSERT INTO "{}Label" ("{}", "labelId") VALUES ('{}', '{label}')"#,
+                record.name, record.column, record.id
+            )
+        };
+        for (label, offered) in [
+            (None, ["Acknowledged", "Resolved"].as_slice()),
+            (Some(databases), &["Acknowledged", "Resolved"]),
+            (
+                Some(certificates),
+                &["Acknowledged", "Investigating", "Resolved"],
+            ),
+        ] {
+            if let Some(label) = label {
+                run_sql(&w.pool, put(label)).await?;
+            }
+            let form = chat.opens("U0BOB", &opens, record.id).await?;
+            assert_eq!(form.offered(field)?, offered, "{record:?} {label:?}");
+        }
+        let form = chat.opens("U0BOB", &opens, record.id).await?;
+        chat.answers("U0BOB", &form, &json!({ field: "Investigating" }))
+            .await?;
+        w.who_moved(record, "Investigating").await?;
+        let off = format!(
+            r#"DELETE FROM "{}Label" WHERE "{}" = '{}'"#,
+            record.name, record.column, record.id
+        );
+        run_sql(&w.pool, off).await?;
+        let form = chat.opens("U0BOB", &opens, record.id).await?;
+        assert_eq!(form.offered(field)?, ["Resolved"], "{record:?}");
+    }
+    chat.is_quiet().await;
+    Ok(())
+}
+
 /// Execute On-Call Policy starts each policy that was picked for whoever sent the form, and pages
 /// its people. Once the record is resolved, it says so and pages nobody.
 #[tokio::test]

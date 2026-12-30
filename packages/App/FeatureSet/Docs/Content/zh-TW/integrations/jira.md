@@ -1,9 +1,9 @@
 # Jira
 
-讓 [Jira](https://www.atlassian.com/software/jira) 問題與你的 OneUptime 事件和警示雙向保持同步。現成的工作流程範本會為每個事件或警示建立一個問題，隨記錄的進展移動該問題，並把備註作為留言複製過去。另一些範本會根據新問題宣告事件，並把狀態變更、留言和編輯同步回來。無需安裝外掛程式：工作流程呼叫 Jira 的 REST API，Jira 呼叫工作流程的 Webhook URL。
+讓 [Jira](https://www.atlassian.com/software/jira) 問題與你的 OneUptime 事件和警示雙向保持同步。現成的工作流程範本會為每個事件或警示建立一個問題，隨記錄的進展移動該問題，並把備註作為留言複製過去。另一些範本會根據新問題宣告事件，並把狀態變更、留言和編輯同步回來。另有兩個範本會為事後分析的每個行動項目建立問題，並在問題完成後關閉該行動項目。無需安裝外掛程式：工作流程呼叫 Jira 的 REST API，Jira 呼叫工作流程的 Webhook URL。
 
 :::cards
-- [從範本開始](#從範本開始): 17 個範本、它們需要的設定，以及如何設定。
+- [從範本開始](#從範本開始): 19 個範本、它們需要的設定，以及如何設定。
 - [範本的運作方式](#範本的運作方式): 問題和記錄如何保持關聯，而不會形成迴圈。
 - [自己建置](#自己建置): 範本不適用時，手動建置每個方向。
 - [疑難排解](#疑難排解): Jira 的各種回應是什麼意思。
@@ -36,7 +36,7 @@ flowchart TB
 
 ## 從範本開始
 
-**建立工作流程** 對話方塊的類別清單中，**Jira** 下有 17 個 Jira 範本：先是 9 個事件範本，然後是 8 個警示範本，每組都在自己的標題下。它們遵循同一個約定，即 Jira 問題上的標籤，因此任意組合都能一起工作。
+**建立工作流程** 對話方塊的類別清單中，**Jira** 下有 19 個 Jira 範本：9 個事件範本、8 個警示範本和 2 個行動項目範本，每組都在自己的標題下。它們遵循同一個約定，即 Jira 問題上的標籤，因此任意組合都能一起工作。
 
 ### 事件範本
 
@@ -71,7 +71,20 @@ flowchart TB
 | Add Jira comments to the alert as private notes | 把關聯問題上的每條留言作為私人備註複製到警示中。 | 網站 URL、API URL、API 權杖，以及用於 **Comment created** 的 Jira Webhook |
 | Add Jira issue changes to the alert as private notes | 把對關聯問題的每次編輯（優先順序、經辦人、摘要等）作為私人備註記錄到警示中。狀態變更交給上面的範本處理。 | 網站 URL，以及用於 **Issue updated** 的 Jira Webhook |
 
-OneUptime → Jira 範本都不會把標記為 [**私人事件**](/docs/incidents/declaring-incidents#第-1-步事件詳細資訊) 的事件或標記為 **私人警示** 的警示傳送到 Jira：記錄本身、它的狀態、備註和編輯都不會發送。請參閱 [限制](#限制)。
+### 行動項目範本
+
+這兩個範本用於 [事後分析的行動項目](/docs/incidents/postmortems#追蹤行動項目)。它們透過行動項目的 **連結** 找到彼此，該連結就是問題的位址，因此請為兩個範本填寫相同的 **Jira Site URL**。
+
+| 範本 | 作用 | 需要的設定 |
+| --- | --- | --- |
+| **OneUptime → Jira** | | |
+| Create a Jira issue when a postmortem action item is added | 為每個新的行動項目建立一個問題，在描述中寫明擁有者、優先順序和截止日期，並把問題的位址填入行動項目的 **連結**。已有連結的行動項目會被略過。 | 網站 URL、API URL、API 權杖、專案鍵、問題類型、OneUptime URL |
+| **Jira → OneUptime** | | |
+| Close the postmortem action item when its Jira issue is done | 當問題移動到 Done 狀態時，把連結到它的未完成行動項目標記為已完成。如果問題被拒絕或取消，則改為標記為 **不處理**。 | 網站 URL，以及用於 **Issue updated** 的 Jira Webhook |
+
+工作何時完成由 Jira 決定：在 OneUptime 中關閉行動項目，它的問題保持不變。
+
+OneUptime → Jira 範本都不會把標記為 [**私人事件**](/docs/incidents/declaring-incidents#第-1-步事件詳細資訊) 的事件或標記為 **私人警示** 的警示傳送到 Jira：記錄本身、它的狀態、備註、編輯和行動項目都不會發送。請參閱 [限制](#限制)。
 
 ### 警示有何不同
 
@@ -94,14 +107,14 @@ OneUptime → Jira 範本都不會把標記為 [**私人事件**](/docs/incident
 
 ### 範本需要的設定
 
-建立精靈的 **設定** 步驟最多詢問五個值。上面的表格列出了每個範本需要哪些值。
+建立精靈的 **設定** 步驟最多詢問六個值。上面的表格列出了每個範本需要哪些值。
 
 - **Jira Site URL** — 你開啟 Jira 的位址，例如 `https://your-domain.atlassian.net`。在 Jira Data Center 上，是它的基礎 URL，例如 `https://jira.example.com:8443` 或 `https://example.com/jira`。把 Jira 帶入 OneUptime 的範本會在它們寫入的描述或備註中連結問題，而且無論事件內容如何，這個連結總是指向這個網站。因此該欄位只接受網站位址：通訊協定、主機、連接埠（如果有），以及在 Data Center 上 Jira 執行的路徑。它會拒絕網站中某個頁面的位址、查詢或使用者名稱，並告訴你應改為輸入什麼。末尾帶斜線沒關係。如果之後清空了該變數，問題會以不帶連結的方式給出。
 - **Jira API URL** — 工作流程傳送 Jira 請求的位址：你的網站，例如 `https://your-domain.atlassian.net`，末尾不帶斜線。使用帶範圍的 API 權杖（包括所有服務帳戶權杖）時，請改用 `https://api.atlassian.com/ex/jira/<cloudId>`。你的 `cloudId` 位於 `https://your-domain.atlassian.net/_edge/tenant_info` 傳回的 JSON 中。使用經典權杖時，它與 **Jira Site URL** 是同一個位址，因此在同時詢問兩者的範本中，在你自己輸入之前，精靈會用 **Jira Site URL** 填入它。
 - **Jira API Token (base64 of email:token)** — 不是權杖本身，而是把帳戶的電子郵件和權杖編碼在一起的值，這是 Jira Cloud 接受 Basic 驗證的方式。具體做法見 [建立 API 權杖](#建立-api-權杖)。權杖會過期，預設在建立一年後過期，所以請把日期記下來。
 - **Jira Project Key** — 建立新問題的專案（空間）：`OPS-123` 中的 `OPS`。
 - **Jira Issue Type** — 要建立的問題類型，拼寫與該專案中的完全一致，例如 `Task`、`Bug` 或 `Incident`。
-- **OneUptime URL** — 你開啟 OneUptime 的位址：`https://oneuptime.com` 或你自己的主機。問題的描述用它連結回事件或警示。
+- **OneUptime URL** — 你開啟 OneUptime 的位址：`https://oneuptime.com` 或你自己的主機。問題的描述用它連結回事件、警示或事後分析。
 
 ### 建立 API 權杖
 
@@ -135,7 +148,7 @@ OneUptime → Jira 範本都不會把標記為 [**私人事件**](/docs/incident
 
 ### 連接 Webhook 範本
 
-Jira → OneUptime 範本（4 個事件範本和 4 個警示範本）從 [Webhook 觸發器](/docs/workflows/triggers#webhook) 啟動，因此必須告訴 Jira 把事件傳送到哪裡。請按以下順序操作：
+Jira → OneUptime 範本（4 個事件範本、4 個警示範本和 1 個行動項目範本）從 [Webhook 觸發器](/docs/workflows/triggers#webhook) 啟動，因此必須告訴 Jira 把事件傳送到哪裡。請按以下順序操作：
 
 1. 建立工作流程，並且 **先啟用它**。處於關閉狀態的工作流程會以 `400` 回應 Jira，而 Jira 不會重試以 `4xx` 被拒絕的傳遞。在啟用之前傳送的事件會丟失，不會排入佇列。
 2. 開啟工作流程的 **建構器**，點選 **Webhook** 觸發器區塊（`webhook-1`），然後點選其設定頂部的 **複製 URL**。URL 的樣子如下：
@@ -158,6 +171,8 @@ Jira → OneUptime 範本（4 個事件範本和 4 個警示範本）從 [Webhoo
 | Acknowledge or resolve the alert when its Jira issue moves | **Issue updated** | `project = OPS` |
 | Add Jira comments to the alert as private notes | **Comment created** | `project = OPS` |
 | Add Jira issue changes to the alert as private notes | **Issue updated** | `project = OPS` |
+| **行動項目** | | |
+| Close the postmortem action item when its Jira issue is done | **Issue updated** | `project = OPS` |
 
 把 `OPS` 替換為你的專案鍵。兩個建立記錄的範本上的篩選器，讓 OneUptime 建立的問題根本不會到達它們：即使到達，它們也會跳過，但從未到達的事件不佔用執行次數。只用 `labels != oneuptime` 會把所有沒有標籤的問題也排除掉，所以才加上 `labels is EMPTY`。其他範本只處理已關聯的問題，因此對它們來說，`project = OPS AND labels = oneuptime` 是更嚴格的篩選器。
 
@@ -199,6 +214,8 @@ project = OPS AND issuetype = Alert AND (labels is EMPTY OR labels != oneuptime)
 - 事件用 `oneuptime-incident-<incident id>`，警示用 `oneuptime-alert-<alert id>`，用來指明記錄。ID 是記錄在儀表板中位址的最後一部分：`/dashboard/<project id>/incidents/<incident id>`。
 
 兩個建立問題的範本在建立問題時新增這兩個標籤，兩個根據 Jira 問題建立記錄的範本在記錄建立後立即新增這兩個標籤。其他所有範本都透過它們找到對方：OneUptime → Jira 範本在 Jira 中搜索記錄的標籤，Jira → OneUptime 範本從問題的標籤中讀取記錄的 ID。所以不要重新命名或刪除它們。要關聯一個手動建立的問題，請自己新增這兩個標籤，但前提是該記錄還沒有問題。
+
+行動項目自己保存關聯：它的 **連結** 就是問題的位址，例如 `https://your-domain.atlassian.net/browse/OPS-17`，而問題只帶有 `oneuptime`。要關聯一個手動建立的問題，請把它的位址貼到那裡。
 
 **一個問題只關聯到一個事件或一個警示，不會同時關聯兩者。** 建立記錄的範本會跳過任何帶有 `oneuptime`、或帶有以 `oneuptime-incident-` 或 `oneuptime-alert-` 開頭的標籤的問題；一類别範本會忽略關聯到另一類記錄的問題。手動關聯問題時，只給它一個記錄標籤，不要兩種各給一個。
 

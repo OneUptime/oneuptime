@@ -19,6 +19,12 @@ export interface DataSourceTableColumn {
   // Human-facing header; defaults to the key.
   title: string;
   type: DataSourceTableColumnType;
+  /*
+   * The time the query was read at, the same in every row: a PromQL table's
+   * "timestamp". It says nothing about one row that it does not say about
+   * the others, so a new table starts without it (issue #22006).
+   */
+  isQueryTime?: boolean | undefined;
 }
 
 /*

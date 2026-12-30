@@ -48,6 +48,23 @@ export interface StateSettingsBuiltInColumnCopy {
   otherwise: string;
 }
 
+/*
+ * The labels a state of the project's own is only for (#13775,
+ * Common/Utils/StateLabels). The form's field is folded, and the column is on
+ * the page only once a state names a label: a project whose states are for
+ * every record reads neither.
+ */
+export interface StateSettingsOnlyForLabelsCopy {
+  // The column that says which records each state is offered on.
+  columnTitle: string;
+  columnTooltip: string;
+  // What a state that names no label says there: "Every alert".
+  every: string;
+  // The form's field.
+  fieldTitle: string;
+  fieldDescription: string;
+}
+
 export interface StateSettingsPageCopy {
   // The card's title and the sentence under it.
   title: string;
@@ -56,6 +73,8 @@ export interface StateSettingsPageCopy {
   countsAs?: StateSettingsCountsAsCopy | undefined;
   // A column of what each built-in row is for (StateSettingsBuiltInColumnCopy).
   builtInColumn?: StateSettingsBuiltInColumnCopy | undefined;
+  // The states that can be for some labels alone; the other lists' cannot.
+  onlyForLabels?: StateSettingsOnlyForLabelsCopy | undefined;
   // What each built-in row is, by its flag, in the Built-in tag's tooltip.
   builtInTooltips: Record<string, string>;
   // Why a built-in row's Delete is locked.
@@ -82,6 +101,7 @@ export const StateSettingsSharedCopy: {
   colorFieldTitle: string;
   colorFieldDescription: string;
   colorFieldPlaceholder: string;
+  labelsFieldPlaceholder: string;
 } = {
   nameColumnTitle: "Name",
   descriptionColumnTitle: "Description",
@@ -92,6 +112,7 @@ export const StateSettingsSharedCopy: {
   colorFieldDescription:
     "Shown as a dot before the name, wherever this appears.",
   colorFieldPlaceholder: "Please select a color.",
+  labelsFieldPlaceholder: "Select labels",
 };
 
 const INCIDENT_COUNTS_AS: StateSettingsCountsAsCopy = {
@@ -118,6 +139,26 @@ const ALERT_COUNTS_AS: StateSettingsCountsAsCopy = {
   },
 };
 
+const INCIDENT_ONLY_FOR_LABELS: StateSettingsOnlyForLabelsCopy = {
+  columnTitle: "Offered on",
+  columnTooltip:
+    "Which incidents a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every incident.",
+  every: "Every incident",
+  fieldTitle: "Only for incidents with these labels",
+  fieldDescription:
+    "Offered on incidents that have one of these labels, or on every incident when empty. Label rules can label incidents by their monitor or its type.",
+};
+
+const ALERT_ONLY_FOR_LABELS: StateSettingsOnlyForLabelsCopy = {
+  columnTitle: "Offered on",
+  columnTooltip:
+    "Which alerts a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every alert.",
+  every: "Every alert",
+  fieldTitle: "Only for alerts with these labels",
+  fieldDescription:
+    "Offered on alerts that have one of these labels, or on every alert when empty. Label rules can label alerts by their monitor or its type.",
+};
+
 export const STATE_SETTINGS_COPY: Record<StateListType, StateSettingsPageCopy> =
   {
     [StateListType.IncidentState]: {
@@ -125,6 +166,7 @@ export const STATE_SETTINGS_COPY: Record<StateListType, StateSettingsPageCopy> =
       description:
         "Incidents only ever move down this list. Drag a state to change where it sits. A new state is added just above the resolved state.",
       countsAs: INCIDENT_COUNTS_AS,
+      onlyForLabels: INCIDENT_ONLY_FOR_LABELS,
       builtInTooltips: {
         isCreatedState:
           "New incidents start in this state. It can be renamed, but not deleted.",
@@ -146,6 +188,7 @@ export const STATE_SETTINGS_COPY: Record<StateListType, StateSettingsPageCopy> =
       description:
         "Alerts only ever move down this list. Drag a state to change where it sits. A new state is added just above the resolved state.",
       countsAs: ALERT_COUNTS_AS,
+      onlyForLabels: ALERT_ONLY_FOR_LABELS,
       builtInTooltips: {
         isCreatedState:
           "New alerts start in this state. It can be renamed, but not deleted.",
@@ -399,6 +442,10 @@ export const getStateSettingsStrings: () => Array<string> =
         for (const label of Object.values(page.builtInColumn.byBuiltIn)) {
           strings.add(label);
         }
+      }
+
+      for (const text of Object.values(page.onlyForLabels || {})) {
+        strings.add(text);
       }
     }
 

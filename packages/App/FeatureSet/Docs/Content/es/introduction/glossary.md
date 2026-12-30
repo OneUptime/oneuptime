@@ -232,6 +232,12 @@ El tiempo de inactividad que permite el objetivo de un SLO: al 99,9 % durante 30
 
 Consulta [Presupuestos de errores](/docs/slo/error-budget).
 
+### Horario de servicio
+
+Las horas en las que prometes a tus clientes que un servicio funciona. Un SLO o una página de estado con horario de servicio se mide solo en esas horas, mientras las comprobaciones, los incidentes y las alertas siguen las 24 horas.
+
+Otros nombres: **Horario comercial**, **Horario de apertura**. Consulta [Visión general de los SLO](/docs/slo/introduction#horario-de-servicio).
+
 ## Trabajar en un problema
 
 ### Estado

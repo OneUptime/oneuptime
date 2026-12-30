@@ -4,3 +4,12 @@
 # The stack of a test's thread: 8 MiB instead of 2. In a debug build, a check of a monitor that opens an incident and
 # pages somebody needs a little more than 2. The server itself is a release build, which has used a tenth of its 2 so far.
 RUST_MIN_STACK = "8388608"
+# What the allocator of the server (`rust/bins/oneuptime/src/memory.rs`) and of the static agent does with its memory.
+# This is built in, so the Dockerfiles that build one of them copy this file.
+# - It keeps what nothing is on any longer for a second instead of ten: a burst of telemetry needs a third less.
+# - It asks every host for ordinary pages. Where Linux hands out huge ones unasked, memory that was given back would be
+#   taken again in pieces of 2 MiB, each of which has to be zeroed first.
+JEMALLOC_SYS_WITH_MALLOC_CONF = "dirty_decay_ms:1000,thp:never"
+# On arm64, GCC reaches an atomic operation through a helper of its own, which asks glibc what the processor can do. A
+# static program has musl instead: there the allocator's build found no atomic operation that links, and gave up.
+CFLAGS_aarch64_unknown_linux_musl = "-mno-outline-atomics"

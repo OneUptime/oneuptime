@@ -245,6 +245,10 @@ pub const ROLLUP_CATEGORY_BY_EVENT_TYPE: &[(&str, &str)] = &[
         "dashboards-and-automation",
     ),
     (
+        "Send notification when a workflow I own starts failing or works again",
+        "dashboards-and-automation",
+    ),
+    (
         "Send missed call notification when I am the owner of the incoming call policy",
         "incoming-calls",
     ),

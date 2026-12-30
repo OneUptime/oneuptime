@@ -882,9 +882,12 @@ impl PgMonitorEvaluator {
             retention_days,
             &looked_back_on,
         );
-        // On each of them, so that a chart by a label finds every metric of the monitor.
+        // On each of them, so that a chart by a label or a site finds every metric of the monitor.
         for point in &mut points {
             point.attributes.extend(monitor.resource_attributes.clone());
+            if let Some(site) = &monitor.site {
+                site.name_in(&mut point.attributes);
+            }
         }
         if points.is_empty() {
             return points;

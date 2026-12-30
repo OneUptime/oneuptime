@@ -31,7 +31,10 @@ import Wildcard from "../../../Types/BaseDatabase/Wildcard";
 import GreaterThanOrEqual from "../../../Types/BaseDatabase/GreaterThanOrEqual";
 import LessThanOrEqual from "../../../Types/BaseDatabase/LessThanOrEqual";
 import DashboardChartComponentUtil from "../../../Utils/Dashboard/Components/DashboardChartComponent";
+import DashboardDataSourceTableComponentUtil from "../../../Utils/Dashboard/Components/DashboardDataSourceTableComponent";
+import DashboardTableComponentUtil from "../../../Utils/Dashboard/Components/DashboardTableComponent";
 import DashboardTextComponentUtil from "../../../Utils/Dashboard/Components/DashboardTextComponent";
+import DashboardValueComponentUtil from "../../../Utils/Dashboard/Components/DashboardValueComponent";
 import {
   WidgetQueryMode,
   getWidgetQueryMode,
@@ -327,6 +330,124 @@ describe("In-place Visual Builder <-> PromQL / External Data Source switching", 
         ] as any
       ).metricQueryData.filterData.metricName,
     ).toBe("system.cpu.utilization");
+  });
+
+  /*
+   * What a widget says in words and colors (issues #22006 and #16498) reads
+   * its number, wherever that comes from: both kinds have the same settings,
+   * so a switch keeps them.
+   */
+  test("keeps a value's mappings, trend and monitor, and a table's threshold style, both ways", () => {
+    const said: JSONObject = {
+      title: "Core uplink",
+      trendDirection: "LowerIsBetter",
+      valueMappings: {
+        mappings: [{ match: "Value", value: "101", text: "DOWN" }],
+        isValueShown: true,
+      },
+      statusMonitorId: "a0000000-0000-4000-8000-000000016498",
+    };
+    const value: DashboardBaseComponent = {
+      ...DashboardValueComponentUtil.getDefaultComponent(),
+      arguments: { ...said },
+    } as unknown as DashboardBaseComponent;
+
+    const promQL: DashboardBaseComponent = switchWidgetQueryMode({
+      component: value,
+      targetMode: WidgetQueryMode.PromQLExternal,
+    }).component;
+
+    expect(promQL.componentType).toBe(DashboardComponentType.DataSourceValue);
+    expect(promQL.arguments).toMatchObject(said);
+
+    const visual: DashboardBaseComponent = switchWidgetQueryMode({
+      component: promQL,
+      targetMode: WidgetQueryMode.Visual,
+    }).component;
+
+    expect(visual.componentType).toBe(DashboardComponentType.Value);
+    expect(visual.arguments).toMatchObject(said);
+
+    const table: DashboardBaseComponent = {
+      ...DashboardTableComponentUtil.getDefaultComponent(),
+      arguments: { thresholdStyle: "Background" },
+    } as unknown as DashboardBaseComponent;
+
+    expect(
+      (
+        switchWidgetQueryMode({
+          component: table,
+          targetMode: WidgetQueryMode.PromQLExternal,
+        }).component.arguments as JSONObject
+      )["thresholdStyle"],
+    ).toBe("Background");
+  });
+
+  test("a metric table's columns are no Data Source table's: it starts as a new one does, and finds its own when switched back", () => {
+    const metricColumns: Array<JSONObject> = [
+      { id: "errors", kind: "metric", metricName: "http.errors" },
+    ];
+    const table: DashboardBaseComponent = {
+      ...DashboardTableComponentUtil.getDefaultComponent(),
+      arguments: { tableTitle: "Errors", columns: metricColumns },
+    } as unknown as DashboardBaseComponent;
+
+    const toPromQL: ReturnType<typeof switchWidgetQueryMode> =
+      switchWidgetQueryMode({
+        component: table,
+        targetMode: WidgetQueryMode.PromQLExternal,
+      });
+    const promQL: JSONObject = toPromQL.component.arguments as JSONObject;
+
+    // An empty list, as a new table has: the query's own time is left out.
+    expect(promQL["columns"]).toEqual([]);
+    expect(promQL["tableTitle"]).toBe("Errors");
+    expect((promQL["query"] as JSONObject)["query"]).toBe("http_errors");
+
+    // Its columns are set up, and it is switched to the builder and back.
+    const settings: Array<JSONObject> = [{ key: "value", header: "Errors" }];
+    const toVisual: ReturnType<typeof switchWidgetQueryMode> =
+      switchWidgetQueryMode({
+        component: {
+          ...toPromQL.component,
+          arguments: { ...promQL, columns: settings },
+        } as unknown as DashboardBaseComponent,
+        targetMode: WidgetQueryMode.Visual,
+        stashedArguments: toPromQL.previousArguments,
+      });
+
+    expect((toVisual.component.arguments as JSONObject)["columns"]).toEqual(
+      metricColumns,
+    );
+
+    const backToPromQL: DashboardBaseComponent = switchWidgetQueryMode({
+      component: toVisual.component,
+      targetMode: WidgetQueryMode.PromQLExternal,
+      stashedArguments: toVisual.previousArguments,
+    }).component;
+
+    expect((backToPromQL.arguments as JSONObject)["columns"]).toEqual(settings);
+  });
+
+  test("a table saved before columns had settings is not given any by a switch and back", () => {
+    const saved: DashboardBaseComponent = {
+      ...DashboardDataSourceTableComponentUtil.getDefaultComponent(),
+      arguments: { query: { id: "q1", dataSourceId: "pg", query: "select 1" } },
+    } as unknown as DashboardBaseComponent;
+    const toVisual: ReturnType<typeof switchWidgetQueryMode> =
+      switchWidgetQueryMode({
+        component: saved,
+        targetMode: WidgetQueryMode.Visual,
+      });
+
+    expect(toVisual.component.arguments).not.toHaveProperty("columns");
+    expect(
+      switchWidgetQueryMode({
+        component: toVisual.component,
+        targetMode: WidgetQueryMode.PromQLExternal,
+        stashedArguments: toVisual.previousArguments,
+      }).component.arguments,
+    ).toEqual(saved.arguments);
   });
 
   test("ArgumentsForm renders Query Mode switcher and toggles in place", async () => {

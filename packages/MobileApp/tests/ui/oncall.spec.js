@@ -277,9 +277,9 @@ test("coverage recovers from a teammate loading failure and confirms the request
   ).toBe(2 * 60 * 60 * 1000);
 });
 
-test("covering a current shift preserves its end time and does not offer a new duration", async ({
+test("covering a current shift is for its schedule, preserves its end time and does not offer a new duration", async ({
   page,
-}) => {
+}, testInfo) => {
   const { mutations } = await installFixtures(page);
   await page.goto("/");
   await page.getByRole("tab", { name: "On-Call", exact: true }).click();
@@ -293,13 +293,42 @@ test("covering a current shift preserves its end time and does not offer a new d
   ).toHaveCount(0);
   await page.getByTestId("open-user-picker").click();
   await page.getByTestId("user-option-responder-2").click();
+  await expect(page.getByTestId("user-picker-search")).toHaveCount(0);
+
+  // What it changes: this schedule, unless everything is chosen instead.
+  const reach = page.getByTestId("cover-scope-reach");
+  await expect(
+    page.getByRole("tab", { name: "This schedule", exact: true }),
+  ).toHaveAttribute("aria-selected", "true");
+  await expect(reach).toHaveText(
+    "Only Engineering primary. Other schedules stay as they are.",
+  );
+  await page.getByTestId("cover-scope").scrollIntoViewIfNeeded();
+  await capture(page, "oncall-shift-scope", testInfo);
+  await page.getByRole("tab", { name: "All policies", exact: true }).click();
+  await expect(reach).toHaveText(
+    "Every schedule and every on-call policy, not only this schedule.",
+  );
+  await page.getByRole("tab", { name: "This schedule", exact: true }).click();
+  await page.emulateMedia({ colorScheme: "dark" });
+  await capture(page, "oncall-shift-scope-dark", testInfo);
+  await page.emulateMedia({ colorScheme: "light" });
+
   await page.getByTestId("submit-override").click();
   await expect(page.getByTestId("oncall-overview-scroll")).toBeVisible();
   const created = mutations.find((request) => {
     return request.path === "/api/on-call-duty-policy-user-override";
   });
+  expect(created.body.data.onCallDutyPolicyScheduleId).toBe("schedule-1");
+  expect(created.body.data.onCallDutyPolicyId).toBeUndefined();
   expect(created.body.data.overrideUserId).toBe("responder-1");
   expect(created.body.data.routeAlertsToUserId).toBe("responder-2");
   expect(created.body.data.startsAt).toBe("2026-09-10T10:00:00.000Z");
   expect(created.body.data.endsAt).toBe("2026-09-10T16:00:00.000Z");
+
+  await page.getByTestId("row-overrides").click();
+  await expect(page.getByTestId("override-card-override-1")).toContainText(
+    "Only on the schedule Engineering primary",
+  );
+  await capture(page, "oncall-shift-coverage", testInfo);
 });

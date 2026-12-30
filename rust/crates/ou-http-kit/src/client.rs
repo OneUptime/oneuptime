@@ -23,7 +23,7 @@ use http::header::HeaderValue;
 use http::{HeaderMap, Method, StatusCode};
 use ou_config::TextRoom;
 use ou_connect::{
-    ending_before, in_nodes_order, time_left, NotConnected, TunnelRefused, Unreached,
+    ending_before, got_no_answer, in_nodes_order, time_left, NotConnected, TunnelRefused, Unreached,
 };
 use ou_runtime::answer_memory;
 use ou_runtime::job_places::WaitsOutside;
@@ -992,10 +992,9 @@ pub fn unanswered_code(error: &reqwest::Error) -> Option<String> {
     // A name's failed lookup has no kind of its own: getaddrinfo's words tell it.
     let words = chain_words(error);
     if words.contains("dns error") {
-        let code = if words.contains("Temporary failure in name resolution") {
-            "EAI_AGAIN"
-        } else {
-            "ENOTFOUND"
+        let code = match got_no_answer(&words) {
+            true => "EAI_AGAIN",
+            false => "ENOTFOUND",
         };
         return Some(code.to_string());
     }

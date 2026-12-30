@@ -78,6 +78,7 @@ import {
   clusterPoints,
 } from "../../FeatureSet/Dashboard/src/Components/NetworkSite/Geo/GeoClusterUtil";
 import { FastestRun, fastestRun } from "Common/Tests/Helpers/FastestRun";
+import { emptyDeviceHealthCounts } from "Common/Utils/NetworkDevice/DeviceHealthStateUtil";
 
 /*
  * Pins the SiteGeoMap view-model: pin building on the single world
@@ -508,6 +509,8 @@ function mapSite(
     degradedUnits: 0,
     offlineUnits: 0,
     childSiteCount: 0,
+    deviceStats: emptyDeviceHealthCounts(),
+    monitorStats: emptyDeviceHealthCounts(),
     ...overrides,
   };
 }
@@ -716,6 +719,33 @@ describe("describeMarkerSite", () => {
         }),
       ),
     ).toBe("Unit 1042 — Store · Operational");
+  });
+
+  /*
+   * #22009: a red store says what is wrong with it. Its router answers, its
+   * server does not.
+   */
+  test("a site says its devices and its monitors", () => {
+    expect(
+      describeMarkerSite(
+        mapSite({
+          id: "u1",
+          name: "Unit 1042",
+          siteType: "Store",
+          isContainer: false,
+          isUnitLevel: true,
+          isOperational: false,
+          isOffline: true,
+          deviceStats: { ...emptyDeviceHealthCounts(), healthy: 2, total: 2 },
+          monitorStats: {
+            ...emptyDeviceHealthCounts(),
+            healthy: 3,
+            down: 1,
+            total: 4,
+          },
+        }),
+      ),
+    ).toBe("Unit 1042 — Store · Offline · 2 devices · 1 offline of 4 monitors");
   });
 });
 
@@ -1247,43 +1277,55 @@ describe("buildMapMarkers", () => {
       cellSize: CLUSTER_CELL_SIZE,
     });
 
-    expect(marker!.sites).toEqual([
-      {
-        id: "s3",
-        name: "Tyler",
-        health: "offline",
-        status: "Offline",
-        detail: "US / Texas",
-      },
-      {
-        id: "s5",
-        name: "Plano",
-        health: "degraded",
-        status: "Degraded",
-        detail: "US / Texas",
-      },
-      {
-        id: "s1",
-        name: "Austin",
-        health: "operational",
-        status: "Operational",
-        detail: "US / Texas",
-      },
-      {
-        id: "s4",
-        name: "Bryan",
-        health: "operational",
-        status: "Operational",
-        detail: "US / Texas",
-      },
-      {
-        id: "s2",
-        name: "Waco",
-        health: "none",
-        status: "No status yet",
-        detail: "US / Texas",
-      },
-    ]);
+    expect(marker!.sites).toEqual(
+      [
+        {
+          id: "s3",
+          name: "Tyler",
+          health: "offline",
+          status: "Offline",
+          detail: "US / Texas",
+        },
+        {
+          id: "s5",
+          name: "Plano",
+          health: "degraded",
+          status: "Degraded",
+          detail: "US / Texas",
+        },
+        {
+          id: "s1",
+          name: "Austin",
+          health: "operational",
+          status: "Operational",
+          detail: "US / Texas",
+        },
+        {
+          id: "s4",
+          name: "Bryan",
+          health: "operational",
+          status: "Operational",
+          detail: "US / Texas",
+        },
+        {
+          id: "s2",
+          name: "Waco",
+          health: "none",
+          status: "No status yet",
+          detail: "US / Texas",
+        },
+      ].map((site: { id: string }): Record<string, unknown> => {
+        // Each also brings what it is made of, for its card (#22009).
+        return {
+          ...site,
+          contents: expect.objectContaining({
+            id: site.id,
+            deviceStats: emptyDeviceHealthCounts(),
+            monitorStats: emptyDeviceHealthCounts(),
+          }),
+        };
+      }),
+    );
   });
 
   test("a level's marker names no sites: its tooltip counts the units in it", () => {
@@ -1347,6 +1389,34 @@ describe("buildMapMarkers", () => {
     });
     expect(marker!.tooltip).toBe("Dallas — US / Texas · Offline");
     expect(marker!.health).toBe("offline");
+  });
+
+  test("a lone site in all-sites mode says its devices and its monitors", () => {
+    const [marker]: Array<MapMarker> = buildMapMarkers({
+      sites: [
+        mapSite({
+          id: "s1",
+          name: "Dallas",
+          isContainer: false,
+          parentBreadcrumb: "US / Texas",
+          isOperational: false,
+          isOffline: true,
+          deviceStats: { ...emptyDeviceHealthCounts(), healthy: 2, total: 2 },
+          monitorStats: {
+            ...emptyDeviceHealthCounts(),
+            healthy: 3,
+            down: 1,
+            total: 4,
+          },
+        }),
+      ],
+      mode: "all",
+      cellSize: CLUSTER_CELL_SIZE,
+    });
+
+    expect(marker!.tooltip).toBe(
+      "Dallas — US / Texas · Offline · 2 devices · 1 offline of 4 monitors",
+    );
   });
 
   test("clusters in all-sites mode carry no name label", () => {

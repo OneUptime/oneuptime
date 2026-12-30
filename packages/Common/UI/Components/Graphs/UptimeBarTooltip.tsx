@@ -80,6 +80,8 @@ export interface ComponentProps {
   // Of it, what a pause left out, and what paused the monitor (#11433).
   pausedSeconds?: number | undefined;
   pausedBy?: MonitorPausedBy | null | undefined;
+  // Whether the day has no service hours in it (#1599).
+  isOutsideServiceHours?: boolean | undefined;
   incidents: Array<UptimeBarTooltipIncident>;
   onIncidentClick?: ((incidentId: string) => void) | undefined;
   /*
@@ -186,6 +188,7 @@ const UptimeBarTooltip: FunctionComponent<ComponentProps> = (
         monitoringOffSeconds={props.monitoringOffSeconds}
         pausedSeconds={props.pausedSeconds}
         pausedBy={props.pausedBy}
+        isOutsideServiceHours={props.isOutsideServiceHours}
         hasFollowingContent={hasIncidents || hasMaintenance}
         labels={props.labels}
       />

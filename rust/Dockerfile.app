@@ -24,9 +24,13 @@
 #     --build-arg APP_VERSION=18.8.0 --build-arg GIT_SHA=$(git rev-parse HEAD) .
 #
 # Build from the repository root.
+#
+# The server is compiled on Debian 12, and its PostgreSQL tools are Debian 12's,
+# though it runs on Debian 13's distroless: IronBank/App puts the same files on
+# Debian 12, whose glibc is older.
 
 ARG RUST_IMAGE=mirror.gcr.io/library/rust:1.100-bookworm
-ARG DISTROLESS_IMAGE=gcr.io/distroless/cc-debian12:nonroot
+ARG DISTROLESS_IMAGE=gcr.io/distroless/cc-debian13:nonroot
 ARG POSTGRES_TOOLS_IMAGE=mirror.gcr.io/library/postgres:18-bookworm
 
 # ---------------------------------------------------------------------------
@@ -181,7 +185,7 @@ RUN node /usr/src/Common/UI/esbuild-precompress.js --check \
 RUN node -r ts-node/register/transpile-only render-pages.js /usr/src/app
 
 # ---------------------------------------------------------------------------
-# The Community server, as rust/Dockerfile.oneuptime builds it.
+# The Community server.
 # ---------------------------------------------------------------------------
 FROM ${RUST_IMAGE} AS binary
 
@@ -190,6 +194,8 @@ RUN apt-get update -qq && apt-get install -y -qq pkg-config libssl-dev && rm -rf
 # The telemetry write-ahead log's directory (TELEMETRY_WAL_DIR), which the
 # runtime stage gives the app's user (#14872).
 RUN mkdir -p /var/lib/oneuptime/telemetry-wal
+# Cargo's settings for rust/ and ee/Rust/.
+COPY .cargo/ ./.cargo/
 COPY rust/ ./rust/
 WORKDIR /src/rust
 ARG CARGO_BUILD_JOBS=8
@@ -205,11 +211,11 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 # per PostgreSQL major a server may run, as packages/App/Dockerfile.tpl
 # installs Alpine's. These are Debian's, from PostgreSQL's own apt repository,
 # which the postgres image has: in /usr/lib/postgresql/<major>/bin, where
-# ee/Server/Backup/Postgres/PostgresTools.ts looks for them too. Each is
-# copied with the libraries it loads onto distroless, as
-# rust/Dockerfile.oneuptime copies ping, but for those distroless has
-# (glibc's, libgcc's, libstdc++ and OpenSSL), which stay as it has them: the
-# binary loads them as well.
+# ee/Rust/ou-ee/src/postgres_tools.rs looks for them too. Each is
+# copied with the libraries it loads onto distroless, but for those distroless
+# has (glibc's, libgcc's, libstdc++, OpenSSL, zlib and zstd), which stay as it
+# has them. They go into /usr/lib: distroless has /lib as a link to it, and a
+# COPY of a directory onto a link fails.
 # ---------------------------------------------------------------------------
 FROM ${POSTGRES_TOOLS_IMAGE} AS postgres-tools
 
@@ -226,9 +232,11 @@ RUN set -eu; \
           case "$lib" in \
             */libc.so.*|*/libm.so.*|*/libdl.so.*|*/libpthread.so.*|*/librt.so.*|*/libresolv.so.*) continue ;; \
             */libgcc_s.so.*|*/libstdc++.so.*|*/libssl.so.*|*/libcrypto.so.*) continue ;; \
+            */libz.so.*|*/libzstd.so.*) continue ;; \
           esac; \
-          mkdir -p "/out$(dirname "$lib")"; \
-          cp -L "$lib" "/out$lib"; \
+          dir="$(realpath "$(dirname "$lib")")"; \
+          mkdir -p "/out$dir"; \
+          cp -L "$lib" "/out$dir/"; \
         done; \
       done; \
     done

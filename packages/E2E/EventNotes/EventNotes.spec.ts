@@ -651,25 +651,46 @@ test.describe("writing a note", () => {
     );
   });
 
-  test("cancelling a draft asks before throwing it away", async ({
+  test("closing keeps the draft, also over a reload; only Discard draft throws it away, after asking", async ({
     page,
   }: {
     page: Page;
   }) => {
     await open(page, ALERT_PRIVATE);
-    const composer: Locator = await openComposer(page);
+    let composer: Locator = await openComposer(page);
     await page.keyboard.type("Half a thought");
+    await expect(composer.getByTestId("note-draft-saved")).toBeVisible();
 
-    await composer.getByRole("button", { name: "Cancel" }).click();
-    await page.getByRole("button", { name: "Keep writing" }).click();
+    // Closed, the line shows what was started.
+    await composer.getByRole("button", { name: "Close" }).click();
+    await expect(page.getByTestId("note-composer")).toHaveCount(0);
+    const line: Locator = page.getByTestId("note-composer-prompt");
+    await expect(line.getByTestId("note-draft-pill")).toHaveText("Draft");
+    await expect(line).toContainText("Half a thought");
+
+    await page.reload();
+    await expect(line).toContainText("Half a thought");
+    composer = await openComposer(page);
     await expect(composer.locator('[contenteditable="true"]')).toHaveText(
       "Half a thought",
     );
 
-    await composer.getByRole("button", { name: "Cancel" }).click();
-    await page.getByRole("button", { name: "Discard draft" }).click();
+    await composer.getByRole("button", { name: "Discard draft" }).click();
+    const confirm: Locator = page.getByRole("dialog", {
+      name: "Discard this draft?",
+    });
+    await confirm.getByRole("button", { name: "Keep writing" }).click();
+    await expect(confirm).toHaveCount(0);
+    await expect(composer.locator('[contenteditable="true"]')).toHaveText(
+      "Half a thought",
+    );
+
+    await composer.getByRole("button", { name: "Discard draft" }).click();
+    await confirm.getByRole("button", { name: "Discard draft" }).click();
     await expect(page.getByTestId("note-composer")).toHaveCount(0);
-    await expect(page.getByTestId("note-composer-prompt")).toBeVisible();
+    await expect(line.getByTestId("note-draft-pill")).toHaveCount(0);
+    await expect(line).not.toContainText("Half a thought");
+    expect((await fixture(page)).creates).toHaveLength(0);
   });
 
   /*

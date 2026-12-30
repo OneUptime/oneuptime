@@ -15,10 +15,11 @@ import ActivationMilestone from "../Analytics/ActivationMilestone";
  *
  *   - its records exist (a monitor, a status page, a host, a dashboard -
  *     archived ones too), for the products in PRODUCTS_USED_BY_RECORDS;
- *     a few count only the records their first page counts (#7325): the
- *     inventory's items, App Platforms' environments, the databases and
- *     buckets Data Observability watches, the data stores Data Security
- *     scans - none archived - and the sources Security Events reads, on;
+ *     Network's are its devices and its sites (#22009); a few count only
+ *     the records their first page counts (#7325): the inventory's items,
+ *     App Platforms' environments, the databases and buckets Data
+ *     Observability watches, the data stores Data Security scans - none
+ *     archived - and the sources Security Events reads, on;
  *   - its first data arrived, by the project's activation milestones
  *     (#6830), for the telemetry products in PRODUCT_USAGE_MILESTONES - and
  *     AI / LLM, once its first AI call arrived.
@@ -111,40 +112,6 @@ export const PRODUCTS_USED_BY_RECORDS: ReadonlyArray<ProductKey> = [
   ProductKey.Inventory,
   ProductKey.AppPlatforms,
 ];
-
-/*
- * The tables beside the products' main records (ProductOfTable) whose
- * records a product counts to say it is in use (#7325) - the records its
- * first page counts. A first one created, or the last one deleted, changes
- * what the project uses (ProjectUsageCache). ProjectProductsService holds
- * the exact rule of each, which a test holds this to.
- */
-export const PRODUCT_USAGE_TABLES: Readonly<
-  Record<string, ReadonlyArray<ProductKey>>
-> = {
-  InventoryItem: [ProductKey.Inventory],
-  CloudResource: [ProductKey.AppPlatforms],
-  DataStore: [ProductKey.DataObservability, ProductKey.DataSecurity],
-  SecurityEventConnection: [ProductKey.SecurityEvents],
-  SecurityLogSource: [ProductKey.SecurityEvents],
-  SecurityTelemetrySource: [ProductKey.SecurityEvents],
-};
-
-// The products a table's records count for, beside its main record's.
-export const getProductsCountingTable: (
-  tableName: string | null | undefined,
-) => ReadonlyArray<ProductKey> = (
-  tableName: string | null | undefined,
-): ReadonlyArray<ProductKey> => {
-  if (
-    !tableName ||
-    !Object.prototype.hasOwnProperty.call(PRODUCT_USAGE_TABLES, tableName)
-  ) {
-    return [];
-  }
-
-  return PRODUCT_USAGE_TABLES[tableName] || [];
-};
 
 /*
  * The products with nothing to set up, where having nothing is no step left

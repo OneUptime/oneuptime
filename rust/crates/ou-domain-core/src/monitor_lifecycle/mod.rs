@@ -3,7 +3,8 @@
 
 pub(super) use crate::state::{
     CoreStore, MonitorRecord, MonitorStatusTimelineRow, MonitorTemplateChangeRecord,
-    MonitorTemplateChangeSettings, MonitorTemplateRecord, ProbeNotifier,
+    MonitorTemplateChangeSettings, MonitorTemplateRecord, MonitorTemplateSyncSettings,
+    ProbeNotifier,
 };
 pub(super) use crate::DomainError;
 pub(super) use async_trait::async_trait;

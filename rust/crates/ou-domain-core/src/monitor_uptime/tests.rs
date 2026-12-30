@@ -1,4 +1,5 @@
 use super::*;
+use ou_model_hooks::service_hours::testing::{hours, OFFICE};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -136,7 +137,12 @@ fn a_group_is_as_well_as_its_worst_monitor() -> TestResult {
     ];
     periods.sort_by_key(|period| period.span.starts_at);
     let two_days = span("2026-05-01T00:00:00Z", "2026-05-03T00:00:00Z")?.days(Tz::UTC);
-    let uptime = uptime_of_group(&periods, &two_days, &[FINE, DEGRADED, OFFLINE]);
+    let uptime = uptime_of_group(
+        &periods,
+        &two_days,
+        &[FINE, DEGRADED, OFFLINE],
+        &CountedTime::AROUND_THE_CLOCK,
+    );
     let hours = |hours: f64| hours * 3_600.0;
     let in_status = |id: Uuid, seconds: f64| json!({ "monitorStatusId": id, "seconds": seconds });
     assert_eq!(
@@ -171,5 +177,175 @@ fn a_group_is_as_well_as_its_worst_monitor() -> TestResult {
     );
     let downtime = HashSet::from([DEGRADED, OFFLINE]);
     assert_eq!(totals(&uptime, &downtime), (hours(30.0), hours(9.0)));
+    Ok(())
+}
+
+/// One monitor from Friday to Monday, in the order things happened: down from Friday 16:00 to
+/// Saturday noon, paused by an incident on Monday from 08:00 to 10:00, and turned off that evening.
+fn a_long_weekend() -> Result<Vec<StatusPeriod>, chrono::ParseError> {
+    [
+        ("2026-05-01T00:00:00Z", "2026-05-01T16:00:00Z", FINE, None),
+        (
+            "2026-05-01T16:00:00Z",
+            "2026-05-02T12:00:00Z",
+            OFFLINE,
+            None,
+        ),
+        ("2026-05-02T12:00:00Z", "2026-05-04T08:00:00Z", FINE, None),
+        (
+            "2026-05-04T08:00:00Z",
+            "2026-05-04T10:00:00Z",
+            FINE,
+            Some(Some("Incident")),
+        ),
+        ("2026-05-04T10:00:00Z", "2026-05-04T20:00:00Z", FINE, None),
+        (
+            "2026-05-04T20:00:00Z",
+            "2026-05-04T22:00:00Z",
+            FINE,
+            Some(None),
+        ),
+        ("2026-05-04T22:00:00Z", "2026-05-05T00:00:00Z", FINE, None),
+    ]
+    .into_iter()
+    .map(|(from, until, status_id, off)| {
+        Ok(StatusPeriod {
+            monitor_id: Uuid::nil(),
+            status_id,
+            span: span(from, until)?,
+            is_monitoring_off: off.is_some(),
+            paused_by: off.flatten().map(str::to_string),
+        })
+    })
+    .collect()
+}
+
+/// An office from 09:00 to 17:00 on Monday to Friday (#1599): of an outage from Friday 16:00 to
+/// Saturday noon it is down for an hour, a day it is closed on has nothing of either, and only
+/// what of a pause its hours hold is one.
+#[test]
+fn an_outage_while_the_office_is_closed_counts_for_nothing() -> TestResult {
+    let periods = a_long_weekend()?;
+    let all = span("2026-05-01T00:00:00Z", "2026-05-05T00:00:00Z")?;
+    let office = hours("UTC", &OFFICE).map_err(|error| error.to_string())?;
+    let counted = CountedTime::in_period(Some(&office), (all.starts_at, all.ends_at));
+
+    let days = uptime_of_monitor(&periods, &all.days(Tz::UTC), &counted);
+    let hours = |hours: f64| hours * 3_600.0;
+    let in_status = |id: Uuid, seconds: f64| json!({ "monitorStatusId": id, "seconds": seconds });
+    let closed = |starts: &str, ends: &str| {
+        json!({
+            "bucketStart": starts,
+            "bucketEnd": ends,
+            "daySeconds": hours(24.0),
+            "coveredSeconds": 0.0,
+            "statusDurations": [],
+            "serviceSeconds": 0.0,
+        })
+    };
+    assert_eq!(
+        days_json(&days),
+        json!([
+            {
+                "bucketStart": "2026-05-01T00:00:00.000Z",
+                "bucketEnd": "2026-05-02T00:00:00.000Z",
+                "daySeconds": hours(24.0),
+                "coveredSeconds": hours(8.0),
+                "statusDurations": [in_status(FINE, hours(7.0)), in_status(OFFLINE, hours(1.0))],
+                "serviceSeconds": hours(8.0),
+            },
+            closed("2026-05-02T00:00:00.000Z", "2026-05-03T00:00:00.000Z"),
+            closed("2026-05-03T00:00:00.000Z", "2026-05-04T00:00:00.000Z"),
+            {
+                "bucketStart": "2026-05-04T00:00:00.000Z",
+                "bucketEnd": "2026-05-05T00:00:00.000Z",
+                "daySeconds": hours(24.0),
+                "coveredSeconds": hours(7.0),
+                "statusDurations": [in_status(FINE, hours(7.0))],
+                "monitoringOffSeconds": hours(1.0),
+                "pausedSeconds": hours(1.0),
+                "pausedBy": "Incident",
+                "serviceSeconds": hours(8.0),
+            },
+        ])
+    );
+    assert_eq!(
+        totals(&days, &HashSet::from([OFFLINE])),
+        (hours(15.0), hours(1.0))
+    );
+    // A group of this one monitor says the same.
+    let group = uptime_of_group(
+        &periods,
+        &all.days(Tz::UTC),
+        &[FINE, DEGRADED, OFFLINE],
+        &counted,
+    );
+    assert_eq!(days_json(&group), days_json(&days));
+    Ok(())
+}
+
+/// What came before the first check is not known, on a weekend as on any day: only the days from
+/// the first record on tell of the office's hours.
+#[test]
+fn a_day_before_the_first_record_is_not_a_closed_one() -> TestResult {
+    let periods = a_long_weekend()?;
+    // From Thursday two weeks before to the end of that weekend.
+    let all = span("2026-04-16T00:00:00Z", "2026-05-04T00:00:00Z")?;
+    let office = hours("UTC", &OFFICE).map_err(|error| error.to_string())?;
+    let counted = CountedTime::in_period(Some(&office), (all.starts_at, all.ends_at));
+    let days = all.days(Tz::UTC);
+    let ranks = [FINE, DEGRADED, OFFLINE];
+    let expected: Vec<Option<f64>> = std::iter::repeat_n(None, 15)
+        .chain([Some(8.0 * 3_600.0), Some(0.0), Some(0.0)])
+        .collect();
+
+    for uptime in [
+        uptime_of_monitor(&periods, &days, &counted),
+        uptime_of_group(&periods, &days, &ranks, &counted),
+    ] {
+        let in_service: Vec<Option<f64>> = uptime
+            .iter()
+            .map(|day| day.day_json().get("serviceSeconds").and_then(Value::as_f64))
+            .collect();
+        assert_eq!(in_service, expected);
+    }
+    // Of a monitor nothing was ever recorded of, no day is closed.
+    for day in uptime_of_monitor(&[], &days, &counted) {
+        assert_eq!(day.day_json().get("serviceSeconds"), None);
+    }
+    Ok(())
+}
+
+/// Hours that never close count what is counted without any.
+#[test]
+fn service_hours_around_the_clock_change_no_figure() -> TestResult {
+    let periods = a_long_weekend()?;
+    let all = span("2026-05-01T00:00:00Z", "2026-05-05T00:00:00Z")?;
+    let whole_week = [
+        ("Monday", "00:00", "Sunday", "12:00"),
+        ("Sunday", "12:00", "Monday", "00:00"),
+    ];
+    let whole_week = hours("Europe/London", &whole_week).map_err(|error| error.to_string())?;
+    let days = all.days(Tz::UTC);
+    let in_hours = CountedTime::in_period(Some(&whole_week), (all.starts_at, all.ends_at));
+    let ranks = [FINE, DEGRADED, OFFLINE];
+
+    for (with, without) in [
+        (
+            uptime_of_monitor(&periods, &days, &in_hours),
+            uptime_of_monitor(&periods, &days, &CountedTime::AROUND_THE_CLOCK),
+        ),
+        (
+            uptime_of_group(&periods, &days, &ranks, &in_hours),
+            uptime_of_group(&periods, &days, &ranks, &CountedTime::AROUND_THE_CLOCK),
+        ),
+    ] {
+        for (with, without) in with.iter().zip(&without) {
+            let mut said = without.day_json();
+            assert_eq!(said.get("serviceSeconds"), None);
+            said["serviceSeconds"] = said["daySeconds"].clone();
+            assert_eq!(with.day_json(), said);
+        }
+    }
     Ok(())
 }

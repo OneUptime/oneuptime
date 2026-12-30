@@ -20,8 +20,8 @@ import Permission from "../../Types/Permission";
 
 /*
  * A project's holidays (#12639): the days its people do not work - "Denmark",
- * "US office" - kept once, for every schedule layer and on-call rule that
- * reads them.
+ * "US office" - kept once, for every schedule layer, on-call rule, service
+ * level objective and status page that reads them.
  *
  *   - A schedule layer can be off on a calendar's holidays
  *     (OnCallDutyPolicyScheduleLayer.holidayCalendarId): nobody in it is on
@@ -30,6 +30,9 @@ import Permission from "../../Types/Permission";
  *   - An on-call rule that pages only during working hours can leave them out
  *     (workingHoursHolidayCalendarId): a page held on a holiday waits for the
  *     first working hours after it.
+ *   - A service level objective or a status page measured during service hours
+ *     can leave them out (serviceHoursHolidayCalendarId, #1599): nothing on a
+ *     holiday counts, for or against the uptime.
  *
  * The holidays themselves are rows of their own (Holiday): typed in by hand,
  * and those of the iCalendar (.ics) link the calendar follows, if it has one
@@ -46,8 +49,8 @@ import Permission from "../../Types/Permission";
  *     What the last read found, or why it failed, is written here by the
  *     Workers alone: those columns are computed.
  *
- * Deleting a calendar leaves its layers and rules on every day, as they were
- * before they had one.
+ * Deleting a calendar leaves its layers, rules and service hours on every day,
+ * as they were before they had one.
  *
  * Its table access lists are the on-call schedule's own: whoever may create,
  * edit, read or delete schedules may do as much with the holidays they are

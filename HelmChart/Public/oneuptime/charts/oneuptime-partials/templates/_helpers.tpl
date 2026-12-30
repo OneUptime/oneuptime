@@ -2133,6 +2133,10 @@ probes and the global Runner get them in their own templates.
 - name: OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT
   value: "true"
 {{- end }}
+{{- if $.Values.openTelemetryExporter.workflowAttributes }}
+- name: OPENTELEMETRY_WORKFLOW_ATTRIBUTES
+  value: "true"
+{{- end }}
 {{- if $.Values.browserOpenTelemetryExporter.endpoint }}
 - name: PUBLIC_OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT
   value: {{ include "oneuptime.envValue" $.Values.browserOpenTelemetryExporter.endpoint }}

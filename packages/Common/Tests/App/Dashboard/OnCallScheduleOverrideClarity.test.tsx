@@ -244,6 +244,8 @@ function makeLayerUsers(): Dictionary<
 interface OverrideFixture {
   onCallDutyPolicyId: string | null;
   policyName?: string | undefined;
+  // On the schedule itself, whichever policies use it.
+  scheduleId?: string | undefined;
   startsAt: Date;
   endsAt: Date;
 }
@@ -251,11 +253,13 @@ interface OverrideFixture {
 function activeOverride(data: {
   onCallDutyPolicyId: string | null;
   policyName?: string | undefined;
+  scheduleId?: string | undefined;
 }): OverrideFixture {
   const now: Date = OneUptimeDate.getCurrentDate();
   return {
     onCallDutyPolicyId: data.onCallDutyPolicyId,
     ...(data.policyName ? { policyName: data.policyName } : {}),
+    ...(data.scheduleId ? { scheduleId: data.scheduleId } : {}),
     startsAt: OneUptimeDate.addRemoveHours(now, -1),
     endsAt: OneUptimeDate.addRemoveHours(now, 1),
   };
@@ -273,6 +277,9 @@ function toModel(fixture: OverrideFixture): OnCallDutyPolicyUserOverride {
   model.onCallDutyPolicyId = fixture.onCallDutyPolicyId
     ? objectId(fixture.onCallDutyPolicyId)
     : (null as any);
+  model.onCallDutyPolicyScheduleId = fixture.scheduleId
+    ? objectId(fixture.scheduleId)
+    : (null as any);
   model.overrideUser = makeUser(USER_A_ID, USER_A_NAME);
   model.routeAlertsToUser = makeUser(USER_B_ID, USER_B_NAME);
 
@@ -286,21 +293,15 @@ function toModel(fixture: OverrideFixture): OnCallDutyPolicyUserOverride {
   return model;
 }
 
-// Stands in for the server's WHERE clause on onCallDutyPolicyId.
-function matchesPolicyQuery(
-  fixture: OverrideFixture,
-  queryValue: unknown,
-): boolean {
+// Stands in for the server's WHERE clause on a column that names a scope.
+function matchesScopeQuery(value: string | null, queryValue: unknown): boolean {
   if (queryValue instanceof IsNull) {
-    return fixture.onCallDutyPolicyId === null;
+    return value === null;
   }
   if (queryValue instanceof EqualToOrNull) {
-    return (
-      fixture.onCallDutyPolicyId === null ||
-      fixture.onCallDutyPolicyId === queryValue.toString()
-    );
+    return value === null || value === queryValue.toString();
   }
-  return true;
+  return queryValue === undefined || value === String(queryValue);
 }
 
 function setupApi(options: {
@@ -313,7 +314,16 @@ function setupApi(options: {
     if (modelName === "OnCallDutyPolicyUserOverride") {
       const matched: Array<OverrideFixture> = options.overrides.filter(
         (fixture: OverrideFixture) => {
-          return matchesPolicyQuery(fixture, args?.query?.onCallDutyPolicyId);
+          return (
+            matchesScopeQuery(
+              fixture.onCallDutyPolicyId,
+              args?.query?.onCallDutyPolicyId,
+            ) &&
+            matchesScopeQuery(
+              fixture.scheduleId || null,
+              args?.query?.onCallDutyPolicyScheduleId,
+            )
+          );
         },
       );
       return Promise.resolve({
@@ -604,8 +614,53 @@ describe("The overrides card states the substitution in full", () => {
     const card: HTMLElement = await findOverridesCard();
     const pill: HTMLElement = within(card).getByTestId("override-scope-pill");
 
-    expect(pill.textContent).toContain("Global override");
+    expect(pill.textContent).toBe("All policies");
     expect(pill.getAttribute("title")).toContain("every on-call policy");
+  });
+
+  test("an override ON THE SCHEDULE is labelled as this schedule's, and says it changes no other", async () => {
+    setupApi({
+      overrides: [
+        activeOverride({ onCallDutyPolicyId: null, scheduleId: SCHEDULE_ID }),
+      ],
+      attachedPolicyIds: [POLICY_ID],
+    });
+    renderPreview();
+
+    // It covers the shift on the calendar, and says so on the card above it.
+    await findOverrideEvent();
+    const card: HTMLElement = await findOverridesCard();
+    const pill: HTMLElement = within(card).getByTestId("override-scope-pill");
+
+    expect(pill.textContent).toBe("This schedule");
+    expect(pill.getAttribute("title")).toContain("changes nothing else");
+  });
+
+  test("an override on ANOTHER schedule is neither listed nor applied here", async () => {
+    setupApi({
+      overrides: [
+        activeOverride({
+          onCallDutyPolicyId: null,
+          scheduleId: "99999999-9999-4999-8999-999999999999",
+        }),
+      ],
+      attachedPolicyIds: [POLICY_ID],
+    });
+    renderPreview();
+
+    await waitFor(
+      () => {
+        expect(screen.getAllByTestId("calendar-event").length).toBeGreaterThan(
+          0,
+        );
+      },
+      { timeout: TIMEOUT_MS },
+    );
+
+    for (const node of screen.getAllByTestId("calendar-event")) {
+      expect(node.getAttribute("data-event-class")).toBe("");
+    }
+    expect(screen.queryByTestId("active-overrides-card")).toBeNull();
   });
 
   test("a POLICY-SCOPED override names the policy it is limited to", async () => {
@@ -628,8 +683,7 @@ describe("The overrides card states the substitution in full", () => {
     const card: HTMLElement = await findOverridesCard();
     const pill: HTMLElement = within(card).getByTestId("override-scope-pill");
 
-    expect(pill.textContent).toContain(`Only for ${POLICY_NAME}`);
-    expect(pill.textContent).not.toContain("Global");
+    expect(pill.textContent).toBe(`Only for ${POLICY_NAME}`);
   });
 
   test("shows the override's own window, not the shift's", async () => {

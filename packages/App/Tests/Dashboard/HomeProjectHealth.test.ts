@@ -32,7 +32,8 @@ import {
  * The one-line verdict Home leads with (ProjectHealth.ts): which of the
  * project's open problems decides it, the colour it is drawn in and the
  * words it says. Pure, so every combination of counts is checked here; the
- * card that draws it is mounted in Common/Tests/App/Dashboard.
+ * strip that draws it, beside the numbers, is mounted in
+ * Common/Tests/App/Dashboard.
  */
 
 function counts(overrides: Partial<HomeCounts> = {}): HomeCounts {
@@ -55,6 +56,8 @@ function words(value: ProjectHealthText): string {
   return translateProjectHealthText(ENGLISH, value);
 }
 
+const ANY_DIGIT: RegExp = /\d/;
+
 describe("the verdict", () => {
   test("an open incident decides it, whatever else is open", () => {
     const health: ProjectHealth = getProjectHealth(
@@ -72,16 +75,32 @@ describe("the verdict", () => {
     expect(health.kind).toBe(ProjectHealthKind.Incidents);
     expect(health.tone).toBe(ProjectHealthTone.Danger);
     expect(health.icon).toBe(IconProp.Alert);
-    expect(words(health.headline)).toBe("2 active incidents");
+    expect(words(health.headline)).toBe("Your users are affected");
     expect(words(health.summary)).toBe(INCIDENTS_SUMMARY);
   });
 
-  test("one incident reads in the singular", () => {
-    const health: ProjectHealth = getProjectHealth(
-      counts({ activeIncidents: 1, totalMonitors: 1 }),
-    );
+  test("the words never repeat a number that stands beside them (#16257)", () => {
+    /*
+     * "6 active incidents" over a card that said "Active incidents 6": how
+     * many is the numbers' to say, and what it means is the headline's.
+     */
+    for (const count of [1, 2, 21]) {
+      for (const overrides of [
+        { activeIncidents: count },
+        { activeAlerts: count },
+        { notOperationalMonitors: count },
+        { slosNeedingAttention: count },
+        { unresolvedExceptions: count },
+        { ongoingMaintenance: count },
+      ] as Array<Partial<HomeCounts>>) {
+        const health: ProjectHealth = getProjectHealth(
+          counts({ totalMonitors: 30, totalSlos: 30, ...overrides }),
+        );
 
-    expect(words(health.headline)).toBe("1 active incident");
+        expect(words(health.headline)).not.toMatch(ANY_DIGIT);
+        expect(words(health.summary)).not.toMatch(ANY_DIGIT);
+      }
+    }
   });
 
   test("an incident is the verdict even with nothing monitored: a person declared it", () => {
@@ -92,7 +111,7 @@ describe("the verdict", () => {
     expect(health.kind).toBe(ProjectHealthKind.Incidents);
   });
 
-  test("alerts, failing monitors and burning SLOs add up to the issues that need attention", () => {
+  test("alerts, failing monitors and burning SLOs together need attention", () => {
     const health: ProjectHealth = getProjectHealth(
       counts({
         activeAlerts: 2,
@@ -106,7 +125,7 @@ describe("the verdict", () => {
     expect(health.kind).toBe(ProjectHealthKind.NeedsAttention);
     expect(health.tone).toBe(ProjectHealthTone.Warning);
     expect(health.icon).toBe(IconProp.ExclaimationCircle);
-    expect(words(health.headline)).toBe("4 issues need attention");
+    expect(words(health.headline)).toBe("Something needs attention");
     expect(words(health.summary)).toBe(NEEDS_ATTENTION_SUMMARY);
   });
 
@@ -115,14 +134,14 @@ describe("the verdict", () => {
     ["a monitor that is not operational", { notOperationalMonitors: 1 }],
     ["an SLO burning its budget", { slosNeedingAttention: 1 }],
   ])(
-    "%s alone needs attention, in the singular",
+    "%s alone needs attention",
     (_name: string, overrides: Partial<HomeCounts>) => {
       const health: ProjectHealth = getProjectHealth(
         counts({ totalMonitors: 3, totalSlos: 1, ...overrides }),
       );
 
       expect(health.kind).toBe(ProjectHealthKind.NeedsAttention);
-      expect(words(health.headline)).toBe("1 issue needs attention");
+      expect(words(health.headline)).toBe(NEEDS_ATTENTION_HEADLINE);
     },
   );
 
@@ -142,7 +161,7 @@ describe("the verdict", () => {
     expect(health.kind).toBe(ProjectHealthKind.Maintenance);
     expect(health.tone).toBe(ProjectHealthTone.Info);
     expect(health.icon).toBe(IconProp.Clock);
-    expect(words(health.headline)).toBe("2 maintenance events in progress");
+    expect(words(health.headline)).toBe("Maintenance is in progress");
     expect(words(health.summary)).toBe(MAINTENANCE_SUMMARY);
   });
 
@@ -152,7 +171,7 @@ describe("the verdict", () => {
     );
 
     expect(health.kind).toBe(ProjectHealthKind.Maintenance);
-    expect(words(health.headline)).toBe("1 maintenance event in progress");
+    expect(words(health.headline)).toBe(MAINTENANCE_HEADLINE);
   });
 
   test("monitors and nothing open: all systems operational, with how many are watching", () => {
@@ -240,7 +259,7 @@ describe("the verdict", () => {
 
       expect(health.kind).toBe(ProjectHealthKind.NeedsAttention);
       expect(health.tone).toBe(ProjectHealthTone.Warning);
-      expect(words(health.headline)).toBe("1 issue needs attention");
+      expect(words(health.headline)).toBe(NEEDS_ATTENTION_HEADLINE);
     },
   );
 
@@ -328,9 +347,6 @@ describe("the order of the verdicts, over any counts", () => {
 
 describe("the copy", () => {
   const PLURALS: Array<[string, PluralTemplate]> = [
-    ["INCIDENTS_HEADLINE", INCIDENTS_HEADLINE],
-    ["NEEDS_ATTENTION_HEADLINE", NEEDS_ATTENTION_HEADLINE],
-    ["MAINTENANCE_HEADLINE", MAINTENANCE_HEADLINE],
     ["OPERATIONAL_SUMMARY", OPERATIONAL_SUMMARY],
     [
       "ACTIVE_PRODUCTS_OPERATIONAL_SUMMARY",
@@ -362,14 +378,23 @@ describe("the copy", () => {
       expect(sentence).not.toContain("{{");
     }
 
-    expect(OPERATIONAL_HEADLINE).not.toContain("{{");
-    expect(NOT_SET_UP_HEADLINE).not.toContain("{{");
+    for (const headline of [
+      INCIDENTS_HEADLINE,
+      NEEDS_ATTENTION_HEADLINE,
+      MAINTENANCE_HEADLINE,
+      OPERATIONAL_HEADLINE,
+      NOT_SET_UP_HEADLINE,
+    ]) {
+      expect(headline).toMatch(/^[A-Z].*[a-z]$/);
+      expect(headline).not.toContain("{{");
+    }
   });
 
   test("a reader's language words the verdict when it has one", () => {
     const german: Record<string, string> = {
-      "All systems operational": "Alle Systeme betriebsbereit",
-      "{{count}} active incidents": "{{count}} aktive Vorfälle",
+      "Your users are affected": "Ihre Benutzer sind betroffen",
+      "{{count}} monitors are operational, and there are no open incidents or alerts.":
+        "{{count}} Monitore sind in Ordnung.",
     };
     const translator: Translator = createTranslator(
       (key: string): string | undefined => {
@@ -381,15 +406,15 @@ describe("the copy", () => {
     expect(
       translateProjectHealthText(
         translator,
-        getProjectHealth(counts({ totalMonitors: 3 })).headline,
-      ),
-    ).toBe("Alle Systeme betriebsbereit");
-    expect(
-      translateProjectHealthText(
-        translator,
         getProjectHealth(counts({ activeIncidents: 4, totalMonitors: 3 }))
           .headline,
       ),
-    ).toBe("4 aktive Vorfälle");
+    ).toBe("Ihre Benutzer sind betroffen");
+    expect(
+      translateProjectHealthText(
+        translator,
+        getProjectHealth(counts({ totalMonitors: 3 })).summary,
+      ),
+    ).toBe("3 Monitore sind in Ordnung.");
   });
 });

@@ -31,7 +31,6 @@ use ou_http_kit::client::{send_pinned_request, RetryConfig};
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_runtime::job_failures::one_failed;
 use ou_security_connectors::redaction::short_error_text;
-use ou_security_connectors::ConnectorTransport;
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::ExecutorDeps;
@@ -267,7 +266,10 @@ impl SecurityDetectionAndOpsExecutor {
     /// Asks connected security products through `transport`: a test's fake ones.
     #[cfg(any(test, feature = "testkit"))]
     #[must_use]
-    pub fn with_connector_transport(mut self, transport: Arc<dyn ConnectorTransport>) -> Self {
+    pub fn with_connector_transport(
+        mut self,
+        transport: Arc<dyn ou_security_connectors::ConnectorTransport>,
+    ) -> Self {
         self.connections = self.connections.with_transport(transport);
         self
     }

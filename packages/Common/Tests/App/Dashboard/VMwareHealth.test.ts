@@ -1337,14 +1337,14 @@ describe("what a datacenter's own counts say", () => {
       },
       // A lost host is red for its connection: the other red one is counted apart.
       {
-        text: "{{count}} hosts with a critical alarm",
+        text: "{{count}} hosts with a critical problem",
         values: { count: "1" },
-        plural: { one: "{{count}} host with a critical alarm", count: 1 },
+        plural: { one: "{{count}} host with a critical problem", count: 1 },
       },
       {
-        text: "{{count}} hosts with a warning alarm",
+        text: "{{count}} hosts with a warning",
         values: { count: "1" },
-        plural: { one: "{{count}} host with a warning alarm", count: 1 },
+        plural: { one: "{{count}} host with a warning", count: 1 },
       },
     ]);
   });
@@ -1382,12 +1382,12 @@ describe("what a datacenter's own counts say", () => {
       [
         "virtual-machines",
         ResourceAttentionSeverity.Warning,
-        "{{count}} VMs with a critical alarm",
+        "{{count}} VMs with a critical problem",
       ],
       [
         "clusters",
         ResourceAttentionSeverity.Critical,
-        "{{count}} clusters with a critical alarm",
+        "{{count}} clusters with a critical problem",
       ],
     ]);
   });

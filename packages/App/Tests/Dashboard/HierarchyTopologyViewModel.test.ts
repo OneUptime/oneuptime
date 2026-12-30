@@ -85,6 +85,7 @@ const makeSite: MakeSiteFunction = (
     childSiteCount: 0,
     deviceCount: 0,
     deviceStats: emptyDeviceHealthCounts(),
+    monitorStats: emptyDeviceHealthCounts(),
     unitStats: {
       totalUnits: 0,
       operationalUnits: 0,

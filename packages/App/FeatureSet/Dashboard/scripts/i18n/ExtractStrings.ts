@@ -531,6 +531,16 @@ export const SOURCE_ROOTS: Array<SourceRoot> = [
     directory: "packages/Common/Types/Monitor/MonitorTemplateSyncField.ts",
     kind: "keys",
   },
+  /*
+   * How a network site turns the health of its devices and monitors into one
+   * status (#22009): the name of each policy, as the site's Settings offer
+   * and show it. They were never extracted, so both read English in every
+   * language. Only the names the file marks are read.
+   */
+  {
+    directory: "packages/Common/Types/NetworkSite/SiteHealthRollupPolicy.ts",
+    kind: "keys",
+  },
   // A cron schedule in words: the monitor's interval, a workflow's schedule.
   { directory: "packages/Common/Utils/CronScheduleText.ts", kind: "ui" },
   /*

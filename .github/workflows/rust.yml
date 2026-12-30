@@ -12,6 +12,8 @@ on:
       - "rust/**"
       # The Enterprise Edition's Rust workspace, built from rust/crates.
       - "ee/Rust/**"
+      # Cargo's settings for both.
+      - ".cargo/**"
       # The check that ee/Rust/Cargo.lock follows rust/'s (ee-lint).
       - "Scripts/GHA/check_ee_rust_lock.sh"
       - "Scripts/RustCodegen/**"
@@ -32,6 +34,8 @@ on:
       - "rust/**"
       # The Enterprise Edition's Rust workspace, built from rust/crates.
       - "ee/Rust/**"
+      # Cargo's settings for both.
+      - ".cargo/**"
       # The check that ee/Rust/Cargo.lock follows rust/'s (ee-lint).
       - "Scripts/GHA/check_ee_rust_lock.sh"
       - "Scripts/RustCodegen/**"
@@ -1166,7 +1170,8 @@ jobs:
   # on that named errors only Unix has would have broken the Windows agent on
   # release day (#14564). Each system's own target is linted, so the code only
   # that system builds (cfg(windows), cfg(target_os = "macos")) is too; its
-  # other architecture is compiled.
+  # other architecture is compiled. On Linux those are the static programs of
+  # the packages, whose allocator is C code that musl-gcc compiles (#22069).
   agent-platforms:
     name: Rust Agent (${{ matrix.target }})
     runs-on: ${{ matrix.runner }}
@@ -1190,6 +1195,12 @@ jobs:
           - target: x86_64-unknown-freebsd
             runner: ubuntu-latest
             lint: "true"
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-latest
+            lint: "true"
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+            lint: "false"
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
@@ -1218,6 +1229,12 @@ jobs:
           key: ${{ runner.os }}-${{ matrix.target }}-agent-platforms-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml', 'rust/rust-toolchain.toml') }}
           restore-keys: |
             ${{ runner.os }}-${{ matrix.target }}-agent-platforms-
+
+      - name: Install musl toolchain
+        if: endsWith(matrix.target, '-linux-musl')
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends musl-tools
 
       - name: Install FreeBSD cross-compilation toolchain and sysroot
         if: matrix.target == 'x86_64-unknown-freebsd'

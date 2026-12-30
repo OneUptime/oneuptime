@@ -34,6 +34,8 @@ const fixture = buildFixture({
   // The uptime report, which a page may start new subscribers without (#12474).
   sendsReports: ["1", "off"].includes(params.get("reports")),
   reportsStartOff: params.get("reports") === "off",
+  // Uptime measured during a shop's service hours, not around the clock (#1599).
+  hasServiceHours: params.get("serviceHours") === "1",
   // Subscribers pick their resources and event types.
   hasChoices: params.get("choices") === "1",
 });

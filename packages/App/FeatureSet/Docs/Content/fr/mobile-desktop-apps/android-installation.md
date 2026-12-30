@@ -110,11 +110,16 @@ Android ouvre sa liste **Accès à « Ne pas déranger »**. Activez l'accès po
 
 ### Choisir un son d'alarme
 Appuyez sur **Alarm Sound** sous l'interrupteur. En plus du son du téléphone, elle propose Klaxon, Siren, Digital alarm, Smoke alarm et Rising alarm, qui commence doucement et monte. Appuyez sur lecture à côté d'un son pour l'écouter. Une alerte critique joue au volume d'alarme du téléphone : gardez-le donc élevé.
+
+### Sonner jusqu'à votre réponse
+Une alerte joue son signal une seule fois. Activez **Ring Until Answered** sous le son d'alarme : elle continue alors de sonner jusqu'à ce que vous l'ouvriez ou la balayiez, pendant 10 minutes au plus.
 :::
 
 Seules les alertes d'astreinte sonnent malgré tout, et seulement celles des règles d'astreinte réglées sur **Alerte critique**, la valeur par défaut. Une règle sur **Standard** suit les réglages du téléphone quoi qu'indique l'interrupteur : vous pouvez ainsi être réveillé pour un incident critique et alerté discrètement pour un incident mineur. Envoyez une **Notification de test** avec le téléphone en silencieux comme vous le mettez la nuit, pour entendre ce que fera une alerte.
 
 Dans les versions ultérieures à la 1.8.0, une alerte critique sonne comme une alarme : vous l'entendez donc aussi sur un téléphone en vibreur ou en silencieux. Jusqu'à la 1.8.0, elle ne sonne qu'à travers Ne pas déranger : mettez l'application à jour.
+
+**Ring Until Answered** demande aussi une version ultérieure à la 1.8.0. La sonnerie s'arrête aussi quand vous ouvrez ou utilisez l'application ou déroulez le volet des notifications, et quand la notification d'une autre application émet un son. Au bout de 10 minutes, l'alerte reste dans le volet sans sonner.
 
 > [!IMPORTANT]
 > Un téléphone Samsung ne joue aucun son de notification sur **Muet** ni sur **Vibreur** : aucune alerte ne sonne alors. Pour une nuit calme, laissez-le sur **Son** et activez **Ne pas déranger**, ou un mode comme Sommeil, en y autorisant les alarmes. L'écran **Settings** de l'application le signale tant que le téléphone est sur Muet ou sur Vibreur.

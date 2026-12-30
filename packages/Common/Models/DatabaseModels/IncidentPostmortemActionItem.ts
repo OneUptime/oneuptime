@@ -4,6 +4,7 @@ import Project from "./Project";
 import User from "./User";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
+import URL from "../../Types/API/URL";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
@@ -17,6 +18,7 @@ import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
+import PostmortemActionItemPriority from "../../Types/Incident/PostmortemActionItemPriority";
 import PostmortemActionItemStatus from "../../Types/Incident/PostmortemActionItemStatus";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
@@ -249,6 +251,23 @@ export default class IncidentPostmortemActionItem extends BaseModel {
     update: updatePermissions,
   })
   @TableColumn({
+    required: false,
+    type: TableColumnType.ShortText,
+    allowedValues: Object.values(PostmortemActionItemPriority),
+    canReadOnRelationQuery: true,
+    title: "Priority",
+    description:
+      "How much the action item matters: High, Medium or Low. Empty when nobody gave it one.",
+    example: PostmortemActionItemPriority.High,
+  })
+  public priority?: PostmortemActionItemPriority = undefined;
+
+  @ColumnAccessControl({
+    create: createPermissions,
+    read: readPermissions,
+    update: updatePermissions,
+  })
+  @TableColumn({
     manyToOneRelationColumn: "ownerUserId",
     type: TableColumnType.Entity,
     modelType: User,
@@ -286,6 +305,22 @@ export default class IncidentPostmortemActionItem extends BaseModel {
     example: "2026-11-20T00:00:00.000Z",
   })
   public dueDate?: Date = undefined;
+
+  @ColumnAccessControl({
+    create: createPermissions,
+    read: readPermissions,
+    update: updatePermissions,
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.LongURL,
+    canReadOnRelationQuery: true,
+    title: "Link",
+    description:
+      "Where the work is tracked: the http or https address of its issue or task in any tracker, such as Jira or ServiceNow. Tracking the action items a note lists sets it from the first link each one has.",
+    example: "https://tracker.example.com/browse/OPS-1234",
+  })
+  public link?: URL = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({

@@ -36,7 +36,9 @@ pub(super) use crate::executors::support::{failed, ExecutorDeps};
 pub(super) use crate::executors::{
     finding_alerts, health_record, instance_capacity, served_certificate,
 };
-pub(super) use crate::executors::{workspace_reaction_notes, workspace_summaries};
+pub(super) use crate::executors::{
+    workflow_failing, workspace_reaction_notes, workspace_summaries,
+};
 pub(super) use async_trait::async_trait;
 pub(super) use chrono::{DateTime, Duration as ChronoDuration, Utc};
 pub(super) use ou_admin::ingress_certificates::strip_port;
@@ -92,6 +94,7 @@ pub fn register(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
     }
     runner_status::register_notice(registry, deps);
     ai_agent_status::register_notice(registry, deps);
+    workflow_failing::register_notice(registry, deps);
 }
 
 /// Executes AI, platform hygiene, instance health, workflow, runbook, certificate,

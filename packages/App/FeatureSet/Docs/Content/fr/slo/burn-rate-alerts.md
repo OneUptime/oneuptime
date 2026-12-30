@@ -50,6 +50,8 @@ flowchart TB
 
 Une règle ne peut pas se déclencher tant que le SLO n'a pas une fenêtre longue complète d'historique de surveillance : sinon, la toute première vérification ratée d'un moniteur, divisée par quelques minutes d'historique, donnerait un taux de consommation énorme. Un nouveau SLO ne peut donc pas déclencher sa règle **Fast burn** pendant sa première heure, ni sa règle **Slow burn** pendant ses six premières, ni sa règle **Slow leak** pendant ses trois premiers jours. Si un SLO n'a plus autant d'historique plus tard, par exemple après le remplacement de ses moniteurs par de nouveaux, la règle résout ce qu'elle a d'ouvert au lieu de le laisser en suspens. Une règle ne se déclenche pas non plus tant que l'un des moniteurs du SLO est en maintenance planifiée : voir [Maintenance planifiée](#maintenance-planifiée).
 
+Pour un SLO avec des [heures de service](/docs/slo/introduction#heures-de-service), les deux fenêtres ne contiennent que des heures de service. Avec des heures de 09:00 à 17:00, la fenêtre de 6 heures à 10:00 un mardi remonte jusqu'au lundi à 12:00. En dehors des heures de service, les fenêtres ne bougent pas : une règle ne déclenche rien de nouveau, et ce qu'elle a d'ouvert le reste jusqu'aux heures de service suivantes.
+
 ## Règles par défaut
 
 Chaque nouveau SLO reçoit trois règles de taux de consommation. Pour une fenêtre de 30 jours :

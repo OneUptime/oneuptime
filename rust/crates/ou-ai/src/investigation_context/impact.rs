@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 
 use ou_db_pg::{DbError, PgRow};
+use ou_model_hooks::service_hours::ServiceHours;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
@@ -47,7 +48,8 @@ async fn slos(reads: &Reads<'_>, column: &str, ids: &[Uuid]) -> Result<Vec<PgRow
     query.insert(column.to_string(), any_of(ids));
     let select = json!({
         "_id": true, "name": true, "targetPercentage": true, "windowType": true,
-        "windowDays": true, "currentSliPercentage": true, "errorBudgetRemainingPercentage": true,
+        "windowDays": true, "serviceHours": true, "serviceHoursTimezone": true,
+        "currentSliPercentage": true, "errorBudgetRemainingPercentage": true,
         "currentBurnRate": true, "sloStatus": true, "lastEvaluatedAt": true,
         "monitors": { "_id": true, "name": true },
     });
@@ -112,6 +114,10 @@ fn describe(slo: &PgRow, subject: &Subject, monitors: &[(Uuid, String)], this: &
             let days = slo.get("windowDays").and_then(Value::as_i64).unwrap_or(30);
             format!("a rolling {days} days")
         }
+    };
+    let window = match ServiceHours::timezone_of(slo) {
+        Some(timezone) => format!("the service hours ({timezone}) of {window}"),
+        None => window,
     };
     let target = number_at(slo, "targetPercentage").map(rounded);
     let mut facts: Vec<String> = Vec::new();

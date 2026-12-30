@@ -277,6 +277,8 @@ export default class DayUptimeGraphUtil {
      */
     pausedSeconds?: number | undefined;
     pausedBy?: MonitorPausedBy | null | undefined;
+    // Whether the day has no service hours in it (isOutsideServiceHours).
+    isOutsideServiceHours?: boolean | undefined;
     /*
      * The day's maintenance events (UptimeMaintenanceUtil), said after
      * everything else: "Oct 21, 2026: 66.69% uptime, 1 maintenance event".
@@ -318,6 +320,10 @@ export default class DayUptimeGraphUtil {
           labels: labels,
         });
       }
+    } else if (data.isOutsideServiceHours) {
+      noDataLabel = hasIncidents
+        ? labels.dayLabelOutsideServiceHoursWithIncidents
+        : labels.dayLabelOutsideServiceHours;
     }
 
     const label: string = !data.hasEvents
@@ -496,6 +502,20 @@ export default class DayUptimeGraphUtil {
       !data.hasEvents &&
       (data.monitoringOffSeconds || 0) >= MONITORING_OFF_MINIMUM_SECONDS
     );
+  }
+
+  /*
+   * Whether a day has no service hours in it, on a status page whose uptime
+   * is measured during them (issue #1599): a Sunday, a holiday, or today
+   * before it opens. Nothing of such a day counts, so it is closed - neither
+   * up nor down, and not a day without data. A page measured around the
+   * clock gives no serviceSeconds, and none of its days is.
+   */
+  public static isOutsideServiceHours(data: {
+    hasEvents: boolean;
+    serviceSeconds?: number | undefined;
+  }): boolean {
+    return !data.hasEvents && data.serviceSeconds === 0;
   }
 
   /*

@@ -40,6 +40,7 @@ import Select from "../../../Types/BaseDatabase/Select";
 import { Logger } from "../../Utils/Logger";
 import Navigation from "../../Utils/Navigation";
 import { openDocumentationLink } from "../../Utils/DocsLinkEvents";
+import RememberedFilters from "../../Utils/RememberedFilters";
 import TableFilterUrlState from "../../Utils/TableFilterUrlState";
 import CreateFormAddress from "../../Utils/CreateFormAddress";
 import TableViewUrlState, {
@@ -181,6 +182,7 @@ import {
   buildNoAccessState,
   isListEmptyWithNothingApplied,
 } from "./ModelTableEmptyState";
+import { TableSearchedTextContext } from "../Table/TableCellContext";
 import TableColumn from "../Table/Types/Column";
 import FieldType from "../Types/FieldType";
 import ModelTableColumn from "./Column";
@@ -1243,6 +1245,18 @@ export const parseTableLabelMention: (value: string) => TableLabelMention = (
 };
 
 /*
+ * The words a search is for: what is typed, less the "@label" still being
+ * typed after them.
+ */
+const getSearchedText: (value: string) => string = (value: string): string => {
+  const mention: TableLabelMention = parseTableLabelMention(value);
+
+  return (
+    mention.hasMention ? value.substring(0, mention.atIndex) : value
+  ).trim();
+};
+
+/*
  * How many label suggestions "@" draws, and how long it waits for the
  * typing to stop before it searches (#10646).
  */
@@ -1280,6 +1294,44 @@ export const getEntityFilterHeldValues: (rawValue: unknown) => Array<string> = (
     .filter((value: string): boolean => {
       return value.trim() !== "";
     });
+};
+
+/*
+ * The same filter without some of the records it holds, or nothing when it
+ * holds no other: for one remembered from another day (#16266), whose
+ * records can be gone since.
+ */
+export const getEntityFilterWithout: (
+  rawValue: unknown,
+  values: ReadonlyArray<string>,
+) => unknown = (rawValue: unknown, values: ReadonlyArray<string>): unknown => {
+  const left: Array<string> = getEntityFilterHeldValues(rawValue).filter(
+    (value: string): boolean => {
+      return !values.includes(value);
+    },
+  );
+
+  if (left.length === 0) {
+    return undefined;
+  }
+
+  if (rawValue instanceof Includes) {
+    return new Includes(left);
+  }
+
+  if (rawValue instanceof IncludesAll) {
+    return new IncludesAll(left);
+  }
+
+  if (rawValue instanceof IncludesNone) {
+    return new IncludesNone(left);
+  }
+
+  if (rawValue instanceof IncludesNoneOrNull) {
+    return new IncludesNoneOrNull(left);
+  }
+
+  return left;
 };
 
 /*
@@ -2424,6 +2476,21 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
     };
   }, []);
 
+  /*
+   * Set by a change of the filters made by hand - in the Filter dialog, on a
+   * chip, by a saved view - until the change is in the address.
+   */
+  const isFilterChangedByHandRef: MutableRefObject<boolean> =
+    React.useRef<boolean>(false);
+
+  /*
+   * Whether the filters are still what the reader left another day (#16266),
+   * not a link's or a saved view's: a record they name that is gone since is
+   * then taken out of them, once looked up (heldFilterOptions).
+   */
+  const isFilterRememberedRef: MutableRefObject<boolean> =
+    React.useRef<boolean>(RememberedFilters.isRestored(urlStateKey));
+
   // Surfaces two tables on one page accidentally sharing a URL namespace.
   useEffect(() => {
     return TableFilterUrlState.claimKey(urlStateKey);
@@ -2833,6 +2900,9 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
       ...getSharedNameSelect(labelFilterConfig?.entityType),
     };
   };
+
+  // What the rows are searched for, which their cells may say (TableCellContext).
+  const searchedText: string = getSearchedText(debouncedSearchText);
 
   /*
    * The labels "@" suggests, searched on the server as the mention is typed
@@ -3505,11 +3575,12 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
           disableSort: disableSort,
           /*
            * A severity, a state or a status goes worst first on its first
-           * click (ColumnSort's RelationColumnSort).
+           * click (ColumnSort's RelationColumnSort), any other column the
+           * way its page says.
            */
           firstSortOrder: disableSort
             ? undefined
-            : relationSort?.firstSortOrder,
+            : relationSort?.firstSortOrder || column.firstSortOrder,
           key: columnKey,
           /*
            * `key` is only the first declared field, so a cell composed from
@@ -3727,43 +3798,12 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
   const buildSearchQueryFragment: BuildSearchQueryFragmentFunction =
     (): Query<TBaseModel> => {
       const fragment: Query<TBaseModel> = {};
-      /*
-       * Strip the trailing @<prefix> mention before searching — that token
-       * is a label-autocomplete trigger, not part of the user's free-text
-       * query.
-       */
-      const stripTrailingMention: (v: string) => string = (
-        v: string,
-      ): string => {
-        const atIndex: number = v.lastIndexOf("@");
-        if (atIndex < 0) {
-          return v;
-        }
-        if (atIndex > 0) {
-          const prev: string = v[atIndex - 1] || "";
-          if (prev !== " " && prev !== "\t") {
-            return v;
-          }
-        }
-        const after: string = v.substring(atIndex + 1);
-        if (
-          after.includes(" ") ||
-          after.includes("\t") ||
-          after.includes("\n")
-        ) {
-          return v;
-        }
-        return v.substring(0, atIndex).trimEnd();
-      };
-
-      const effectiveSearch: string =
-        stripTrailingMention(debouncedSearchText).trim();
-      if (effectiveSearch.length > 0 && effectiveSearchableFields.length > 0) {
+      if (searchedText.length > 0 && effectiveSearchableFields.length > 0) {
         (fragment as any)._multiFieldSearch = new MultiSearch({
           fields: effectiveSearchableFields.map((f: keyof TBaseModel) => {
             return f as string;
           }),
-          value: effectiveSearch,
+          value: searchedText,
         });
       }
       if (labelFilterConfig && selectedLabels.length > 0) {
@@ -4518,6 +4558,8 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
             }
           }}
           onViewChange={async (tableView: TableView | null) => {
+            isFilterChangedByHandRef.current = true;
+            isFilterRememberedRef.current = false;
             setTableView(tableView);
             setPendingTableViewId(undefined);
 
@@ -5498,7 +5540,9 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
    * reader's reach, so its chip reads "Owner is Payments", never a raw id
    * or nothing at all. A value no record answers to any more reads "No
    * longer available": the filter still applies, as it was saved, until it
-   * is taken out. By filter key, then by value (an id lower-cased).
+   * is taken out. Only one remembered from another day goes by itself:
+   * nobody asked for it today, and it would hide what there is. By filter
+   * key, then by value (an id lower-cased).
    */
   const [heldFilterOptions, setHeldFilterOptions] = useState<
     Record<string, Record<string, DropdownOption>>
@@ -5573,6 +5617,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
 
     (async () => {
       const named: Record<string, Record<string, DropdownOption>> = {};
+      const gone: Record<string, Array<string>> = {};
 
       for (const read of reads) {
         const isIdColumn: boolean = read.search.valueField === "_id";
@@ -5594,6 +5639,10 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
           for (const value of read.values) {
             const lookup: string = isIdColumn ? value.toLowerCase() : value;
             const record: BaseModel | undefined = byValue.get(lookup);
+
+            if (!record) {
+              gone[read.key] = [...(gone[read.key] || []), value];
+            }
 
             options[lookup] = record
               ? // The value as the filter holds it, so its picker finds it.
@@ -5631,6 +5680,20 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
           return next;
         },
       );
+
+      if (isFilterRememberedRef.current && Object.keys(gone).length > 0) {
+        const next: Dictionary<unknown> = { ...filterData };
+
+        for (const [key, values] of Object.entries(gone)) {
+          next[key] = getEntityFilterWithout(next[key], values);
+
+          if (next[key] === undefined) {
+            delete next[key];
+          }
+        }
+
+        onFilterChanged(next as FilterData<TBaseModel>);
+      }
     })();
 
     return () => {
@@ -5690,6 +5753,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
   const onFilterChanged: OnFilterChangedFunction = (
     filterData: FilterData<TBaseModel>,
   ): void => {
+    isFilterChangedByHandRef.current = true;
     setFilterData(filterData);
     setCurrentPageNumber(1);
 
@@ -5731,6 +5795,12 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         },
       ),
     });
+
+    // In the address: a page that remembers its list's filters keeps them.
+    if (isFilterChangedByHandRef.current) {
+      isFilterChangedByHandRef.current = false;
+      RememberedFilters.remember(urlStateKey);
+    }
   }, [
     urlStateKey,
     filterData,
@@ -6897,20 +6967,11 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
       : defaultPlaceholder;
 
     /*
-     * Effective search = input minus the trailing @<prefix> mention. The pill
-     * + result-count UI should reflect this so typing "@bug" doesn't claim
-     * "0 matches" before the user has actually committed the label.
+     * The pill + result-count UI reflects the words alone, so typing "@bug"
+     * doesn't claim "0 matches" before the user has committed the label.
      */
-    const stripTrailingMentionForUi: (v: string) => string = (
-      v: string,
-    ): string => {
-      const m: MentionParseResult = parseLabelMention(v);
-      return m.hasMention ? v.substring(0, m.atIndex).trimEnd() : v;
-    };
-
-    const trimmedSearch: string = stripTrailingMentionForUi(searchText).trim();
-    const trimmedActive: string =
-      stripTrailingMentionForUi(debouncedSearchText).trim();
+    const trimmedSearch: string = getSearchedText(searchText);
+    const trimmedActive: string = searchedText;
     const hasActiveSearch: boolean = trimmedActive.length > 0;
     const hasSelectedLabels: boolean = selectedLabels.length > 0;
     /*
@@ -8021,7 +8082,9 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
 
   return (
     <>
-      <div className="">{getCardComponent()}</div>
+      <TableSearchedTextContext.Provider value={searchedText}>
+        <div className="">{getCardComponent()}</div>
+      </TableSearchedTextContext.Provider>
 
       {showModel ? (
         props.callbacks.showCreateEditModal({

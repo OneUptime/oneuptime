@@ -97,7 +97,7 @@ A device's details â€” its name, description, role, site, labels and addresses â
 | --- | --- | --- |
 | Hostname | The IP address or hostname the probe pings, and walks over SNMP once the device has credentials. | Yes |
 | Name | A friendly name, such as core-switch-01. Leave it empty and the device is named after its hostname. The API does the same: a device created with no name is named after its hostname. | No |
-| Site | The [Network Site](/docs/monitor/network-sites) the device is in. The site's health rolls up from its devices, and a site with a default probe fills in the probe below. | No |
+| Site | The [Network Site](/docs/monitor/network-sites) the device is in. The site's health rolls up from its devices and monitors, and a site with a default probe fills in the probe below. | No |
 | Probe | The probe that pings this device, walks it over SNMP when it has credentials, and receives its traps, syslog and [flow records](/docs/monitor/network-traffic). It must reach the device directly: a probe on the public internet cannot reach a private address. | Yes |
 
 **Probe** fills itself in where it can: a project with exactly one custom probe starts on that one, and picking a site replaces it with the [site's default probe](/docs/monitor/network-sites#monitoring-defaults). It never overwrites a probe you picked yourself. Set a default probe on your sites and a device can be added by its address alone. With no probe of its own, a project is told so under the field: **Add a probe** beside it opens the Overview's dialog in a new tab, so the form stays as you left it, and the project's own probes come first in the list, under **Your probes**.

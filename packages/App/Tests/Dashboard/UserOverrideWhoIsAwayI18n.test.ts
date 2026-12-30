@@ -57,16 +57,23 @@ const NEW_STRINGS: Array<string> = [
   "The override has to end after it starts.",
   /*
    * The overrides list and its cards, on a policy and for every policy. Each
-   * card names the other User Overrides page with the section it is in
-   * (task on-call-product-texts): the global one is under Schedules since
-   * #9701, a policy's own under the policy menu's Advanced.
+   * card says where to add one that covers less, and a policy's where to add
+   * one that covers everything (#16273).
    */
   "Away",
   "Covered by",
-  "While someone is away, their pages from this policy go to whoever covers for them, or to the next person in the rotation. For every policy at once, use On-Call > Schedules > User Overrides.",
-  "While someone is away, their pages from every on-call policy go to whoever covers for them, or to the next person in the rotation. For one policy only, use that policy's User Overrides page, under Advanced.",
+  "While someone is away, this policy pages whoever covers for them, or the next person in the rotation. For one schedule only, use its Overrides page. For everything, use On-Call > Schedules > User Overrides.",
+  "While someone is away, all of their pages go to whoever covers for them, or to the next person in the rotation. For one schedule or policy only, add the override on that schedule or policy.",
+  // Under "Who is away?", for an override on one schedule or one policy.
+  "This schedule does not page them while they are away. Others still do.",
+  "This policy does not page them while they are away. Others still do.",
   // "Skip until..." on a person in a layer opens the same form as "Skip <name>".
-  "This applies to every on-call policy. To end it early, delete it under On-Call > Schedules > User Overrides.",
+  "To end it early, choose End Now on this schedule's Overrides page.",
+  // Where an override added from a schedule applies (#16273).
+  "This schedule",
+  "Only shifts on this schedule, whichever policies use it. No other schedule changes.",
+  "Every schedule and every policy that pages the person who is away.",
+  "Only pages from {{policy}}, on every schedule it uses.",
 ];
 
 /*
@@ -74,7 +81,7 @@ const NEW_STRINGS: Array<string> = [
  * rather than from the Dashboard's code.
  */
 const MODEL_DESCRIPTION: string =
-  "While someone is away, a user override sends the alerts that would page them to the person who covers, for a set time. With nobody named to cover, it skips them instead: each of their turns in an on-call schedule goes to the next person in the rotation. An override on an on-call policy applies to that policy only; one without a policy applies to every on-call policy.";
+  "While someone is away, a user override sends the alerts that would page them to the person who covers, for a set time. With nobody named to cover, it skips them instead: each of their turns in an on-call schedule goes to the next person in the rotation. An override on an on-call schedule applies to their shifts on that schedule only, whichever on-call policies page it. An override on an on-call policy applies to that policy only. One on neither applies to every on-call policy. Where several apply at once, the one on the schedule is used, then the one on the policy, then the one for every policy. One person's overrides on the same schedule, on the same policy, or for every policy, may not overlap in time.";
 
 /*
  * Words the page draws that were there before, translated wherever they
@@ -138,6 +145,13 @@ const RETIRED_STRINGS: Array<string> = [
    */
   "While someone is away, their pages from this policy go to whoever covers for them, or to the next person in the rotation. For every policy at once, use On-Call > Advanced > User Overrides.",
   "This applies to every on-call policy. To end it early, delete it under On-Call > Advanced > User Overrides.",
+  /*
+   * The two pages named each other until an override could be on one
+   * schedule, whose own page is where "Skip until..." is ended (#16273).
+   */
+  "While someone is away, their pages from this policy go to whoever covers for them, or to the next person in the rotation. For every policy at once, use On-Call > Schedules > User Overrides.",
+  "While someone is away, their pages from every on-call policy go to whoever covers for them, or to the next person in the rotation. For one policy only, use that policy's User Overrides page, under Advanced.",
+  "This applies to every on-call policy. To end it early, delete it under On-Call > Schedules > User Overrides.",
 ];
 
 const SENTENCE_ENDINGS: Array<string> = [".", "。", "।"];

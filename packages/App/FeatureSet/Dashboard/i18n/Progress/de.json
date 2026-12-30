@@ -1,7 +1,7 @@
 {
   "baseline": {
-    "keys": 70559,
-    "untranslated": 2407
+    "keys": 70567,
+    "untranslated": 2406
   },
   "sameAsEnglish": [
     "\"/health\"",
@@ -62,6 +62,7 @@
     "Airbyte",
     "Alabama",
     "Alarm",
+    "Alarm: {{name}}",
     "Alaska",
     "Alias",
     "Amazon EKS",

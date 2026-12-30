@@ -16,6 +16,9 @@
  *                  in a few neighboring states
  *   healthy        the same stores with nothing wrong, and two of them new:
  *                  no device in them has been polled yet
+ *   monitors       the same stores, every device up, and three of them with
+ *                  monitors too: a server down in Indianapolis, a slow
+ *                  website in Detroit, and Chicago Loop with nothing wrong
  */
 export const PROJECT_ID = "10000000-0000-4000-8000-0000000022a3";
 
@@ -62,9 +65,10 @@ const store = (number, name, latitude, longitude, health) => {
     isUnitLevel: true,
     latitude,
     longitude,
-    // "operational", "degraded", "offline", or null: nothing polled yet.
+    // Its devices': "operational", "degraded", "offline", or null: nothing polled yet.
     health,
     devices: 3,
+    monitors: [],
     children: [],
   };
 };
@@ -78,7 +82,53 @@ const region = (number, name, children) => {
     latitude: null,
     longitude: null,
     devices: 0,
+    monitors: [],
     children,
+  };
+};
+
+/*
+ * What watches a store's server, tills and website (issue #22009), as
+ * [name, type, health].
+ */
+const MONITORS_OF_STORES = {
+  Indianapolis: [
+    ["Indianapolis back-office server", "Ping", "offline"],
+    ["Indianapolis till 1", "Port", "operational"],
+    ["Indianapolis till 2", "Port", "operational"],
+    ["Indianapolis click & collect", "Website", "operational"],
+  ],
+  "Detroit Midtown": [
+    ["Detroit Midtown back-office server", "Ping", "operational"],
+    ["Detroit Midtown click & collect", "Website", "degraded"],
+  ],
+  "Chicago Loop": [
+    ["Chicago Loop back-office server", "Ping", "operational"],
+    ["Chicago Loop till 1", "Port", "operational"],
+    ["Chicago Loop click & collect", "Website", "operational"],
+  ],
+};
+
+// The same stores with their monitors, and a router and a switch each.
+const withMonitors = (region) => {
+  return {
+    ...region,
+    children: region.children.map((site) => {
+      return {
+        ...site,
+        devices: 2,
+        monitors: (MONITORS_OF_STORES[site.name] || []).map(
+          ([name, type, health], index) => {
+            return {
+              id: `6d000000-0000-4000-8000-${site.id.slice(-9)}${String(index + 1).padStart(3, "0")}`,
+              name,
+              type,
+              health,
+            };
+          },
+        ),
+      };
+    }),
   };
 };
 
@@ -114,6 +164,10 @@ const greatLakes = (isHealthy) => {
 
 // The project's top level, by ?sites=.
 export const estateOf = (sites) => {
+  if (sites === "monitors") {
+    return [withMonitors(greatLakes(true))];
+  }
+
   if (sites === "region" || sites === "healthy") {
     return [greatLakes(sites === "healthy")];
   }
@@ -128,6 +182,7 @@ export const estateOf = (sites) => {
       longitude: -77.4874,
       health: "operational",
       devices: 24,
+      monitors: [],
       children: [],
     },
     // Where the Netherlands and Belgium stores are: one of four is slow.
@@ -173,22 +228,27 @@ const descendantsOf = (site) => {
 
 const WORST_FIRST = ["offline", "degraded", "operational"];
 
-// The worst health of some sites; null when none of them has a status.
-const worstOf = (sites) => {
+// The worst of some healths; null when none of them is one.
+const worstOf = (healths) => {
   return (
     WORST_FIRST.find((health) => {
-      return sites.some((site) => {
-        return site.health === health;
-      });
+      return healths.includes(health);
     }) || null
   );
 };
 
-// A site's own status: a store's, or the worst of the ones in a region.
-const healthOf = (site) => {
-  return site.children.length > 0
-    ? worstOf(descendantsOf(site))
-    : site.health || null;
+/*
+ * A site's own status: the worst of its devices and its monitors, and of the
+ * sites in it.
+ */
+export const healthOf = (site) => {
+  return worstOf([
+    site.health,
+    ...site.monitors.map((monitor) => {
+      return monitor.health;
+    }),
+    ...site.children.map(healthOf),
+  ]);
 };
 
 const unitStatsOf = (site) => {
@@ -197,7 +257,7 @@ const unitStatsOf = (site) => {
   });
   const countOf = (health) => {
     return units.filter((unit) => {
-      return unit.health === health;
+      return healthOf(unit) === health;
     }).length;
   };
 
@@ -229,6 +289,28 @@ const deviceStatsOf = (site) => {
   }
 
   return stats;
+};
+
+// How the monitors at a site and below it are, counted as its devices are.
+const monitorStatsOf = (site) => {
+  const healths = withDescendants(site).flatMap((candidate) => {
+    return candidate.monitors.map((monitor) => {
+      return monitor.health;
+    });
+  });
+  const countOf = (health) => {
+    return healths.filter((candidate) => {
+      return candidate === health;
+    }).length;
+  };
+
+  return {
+    total: healths.length,
+    down: countOf("offline"),
+    degraded: countOf("degraded"),
+    healthy: countOf("operational"),
+    unknown: 0,
+  };
 };
 
 const breadcrumbEntryOf = (site) => {
@@ -264,6 +346,8 @@ const levelOf = (estate, id) => {
   return { path, site, children: site ? site.children : estate };
 };
 
+const NONE = { total: 0, down: 0, degraded: 0, healthy: 0, unknown: 0 };
+
 const UPTIME_OF = {
   operational: 99.98,
   degraded: 99.41,
@@ -289,6 +373,7 @@ export const childrenAnswer = (estate, id) => {
         childSiteCount: child.children.length,
         deviceCount: deviceStats.total,
         deviceStats,
+        monitorStats: monitorStatsOf(child),
         unitStats: unitStatsOf(child),
         uptimePercent: health ? UPTIME_OF[health] : null,
         dailyUptimePercent: health === "offline" ? 61.2 : null,
@@ -296,9 +381,8 @@ export const childrenAnswer = (estate, id) => {
       };
     }),
     links: [],
-    ownDeviceStats: site
-      ? deviceStatsOf({ ...site, children: [] })
-      : { total: 0, down: 0, degraded: 0, healthy: 0, unknown: 0 },
+    ownDeviceStats: site ? deviceStatsOf({ ...site, children: [] }) : NONE,
+    ownMonitorStats: site ? monitorStatsOf({ ...site, children: [] }) : NONE,
     deviceScope: { attachedDeviceCount: attached, unattachedDeviceCount: 2 },
     childrenTruncated: false,
     descendantCountsTruncated: false,
@@ -338,6 +422,8 @@ const markerOf = (site, path) => {
     locatedDescendantCount: located.length,
     unlocatedDescendantCount: 0,
     ...unitStatsOf(site),
+    deviceStats: deviceStatsOf(site),
+    monitorStats: monitorStatsOf(site),
     childSiteCount: site.children.length,
   };
 };
@@ -368,10 +454,16 @@ export const mapAnswer = (estate, id, mode) => {
   };
 };
 
-// Every site of the project as a row, by name, as the widget's list reads it.
-export const siteRows = (estate) => {
-  return estate
-    .flatMap(withDescendants)
+/*
+ * Every site of the project as a row, by name, as the widget's list reads it;
+ * with parentId, the ones right in that site.
+ */
+export const siteRows = (estate, parentId) => {
+  const sites = parentId
+    ? levelOf(estate, String(parentId)).children
+    : estate.flatMap(withDescendants);
+
+  return sites
     .map((site) => {
       const health = healthOf(site);
 
@@ -387,4 +479,36 @@ export const siteRows = (estate) => {
     .sort((a, b) => {
       return a.name.localeCompare(b.name);
     });
+};
+
+// A site by its ID, and the site it is in; null when it is not here.
+export const siteOf = (estate, id) => {
+  const path = pathTo(estate, String(id)) || [];
+
+  return path.length > 0
+    ? { site: path[path.length - 1], parent: path[path.length - 2] || null }
+    : null;
+};
+
+// POST /network-site/{id}/monitor-health: the worst first.
+export const monitorHealthAnswer = (estate, id) => {
+  const { site } = siteOf(estate, id);
+
+  return {
+    monitorStats: monitorStatsOf({ ...site, children: [] }),
+    notOperational: ["offline", "degraded"].flatMap((health) => {
+      return site.monitors
+        .filter((monitor) => {
+          return monitor.health === health;
+        })
+        .map((monitor) => {
+          return {
+            id: monitor.id,
+            name: monitor.name,
+            currentMonitorStatus: STATUSES[health],
+          };
+        });
+    }),
+    isTruncated: false,
+  };
 };

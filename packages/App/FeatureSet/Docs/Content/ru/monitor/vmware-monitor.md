@@ -102,7 +102,7 @@ Receiver `vcenter` отправляет один ресурс OpenTelemetry на
 | Хранилище данных | `vcenter.datacenter.name`, `vcenter.datastore.name` |
 | Пул ресурсов | `vcenter.datacenter.name`, `vcenter.resource_pool.name`, `vcenter.resource_pool.inventory_path` (+ `vcenter.cluster.name` или `vcenter.host.name`) |
 
-В фильтрах монитора и ключах группировки атрибуты ресурса начинаются с `resource.` (`resource.vcenter.host.name`), а атрибуты точек данных — нет (`disk_state`, `power_state`, `status`, `effective`, `direction`, `object`, `type`). Логический атрибут `effective` хранится как текст `"true"` или `"false"`, поэтому фильтруйте его по тексту. Фильтруйте по атрибуту идентификации, чтобы нацелиться на один объект, и группируйте по нему, чтобы оценивать каждый объект отдельно.
+В фильтрах монитора и ключах группировки атрибуты ресурса начинаются с `resource.` (`resource.vcenter.host.name`), а атрибуты точек данных — нет (`disk_state`, `power_state`, `status`, `effective`, `direction`, `object`, `type`, `vcenter.alarm.state`, `vcenter.problem.name`). Логический атрибут `effective` хранится как текст `"true"` или `"false"`, поэтому фильтруйте его по тексту. Фильтруйте по атрибуту идентификации, чтобы нацелиться на один объект, и группируйте по нему, чтобы оценивать каждый объект отдельно.
 
 ## Готовые шаблоны оповещений
 
@@ -156,13 +156,13 @@ VM Memory Swapping и Resource Pool Memory Swapped раньше срабатыв
 
 ## Собираемые метрики
 
-Метрики ниже — это каталог, который предлагает форма монитора: ряды `vcenter.*` receiver-а и скорости подкачки, которые OneUptime записывает как `oneuptime.vmware.*`. Единицы — собственные единицы receiver-а: `MHz`, `%`, `MiBy` (мебибайты), `By` (байты), `KiBy`, `ms`, `us` (микросекунды), `{KiBy/s}`, `By/s` и количества. Метрика с пометкой _выключена по умолчанию_ не собирается, пока вы не включите её в `otel-collector-config.yaml` агента; поставляемая конфигурация уже включает `vcenter.host.memory.capacity`.
+Метрики ниже — это каталог, который предлагает форма монитора: ряды `vcenter.*` receiver-а и скорости подкачки, которые OneUptime записывает как `oneuptime.vmware.*`. Единицы — собственные единицы receiver-а: `MHz`, `%`, `MiBy` (мебибайты), `By` (байты), `KiBy`, `ms`, `us` (микросекунды), `{KiBy/s}`, `By/s` и количества. Метрика с пометкой _выключена по умолчанию_ не собирается, пока вы не включите её в `otel-collector-config.yaml` агента; поставляемая конфигурация уже включает `vcenter.host.memory.capacity`, `vcenter.host.alarm.count` и `vcenter.datastore.alarm.count`.
 
 ### Центр обработки данных
 
 | Метрика | Единица | Описание |
 | --- | --- | --- |
-| `vcenter.datacenter.cluster.count` | `{clusters}` | Кластеры в центре обработки данных с разбивкой по `status` (`red` / `yellow` / `green` / `gray`). Суммируйте для общего числа; фильтруйте `status = red`, чтобы найти кластеры с критической тревогой |
+| `vcenter.datacenter.cluster.count` | `{clusters}` | Кластеры в центре обработки данных с разбивкой по `status` (`red` / `yellow` / `green` / `gray`). Суммируйте для общего числа; фильтруйте `status = red`, чтобы найти кластеры с критической проблемой |
 | `vcenter.datacenter.cpu.limit` | `MHz` | Общий CPU, доступный центру обработки данных, по всем хостам ESXi |
 | `vcenter.datacenter.datastore.count` | `{datastores}` | Хранилища данных в центре обработки данных |
 | `vcenter.datacenter.disk.space` | `By` | Место в хранилищах данных по всему центру обработки данных с разбивкой по `disk_state` (`used` / `available`). used ÷ (used + available) — это использование хранилища по всему центру обработки данных |
@@ -181,6 +181,7 @@ VM Memory Swapping и Resource Pool Memory Swapped раньше срабатыв
 | `vcenter.cluster.memory.limit` | `By` | Общая физическая память всех хостов ESXi в кластере |
 | `vcenter.cluster.vm.count` | `{virtual_machines}` | Виртуальные машины в кластере с разбивкой по `power_state`. Суммируйте для общего числа; фильтруйте `power_state = on`, чтобы найти работающие ВМ |
 | `vcenter.cluster.vm_template.count` | `{virtual_machine_templates}` | Шаблоны виртуальных машин в кластере |
+| `vcenter.cluster.problem` | `{problems}` | 1 для каждой проблемы, о которой vCenter сообщает для объекта: сработавший сигнал тревоги или проблема конфигурации. Какая именно, говорят атрибуты точки данных `vcenter.problem.name`, `vcenter.problem.type` (`alarm` / `configuration-issue`) и `vcenter.problem.severity` (`critical` / `warning`). Пока проблем нет, ничего не отправляется. Есть только у vCenter, который собирает зонд |
 
 ### Хост (ESXi)
 
@@ -206,6 +207,8 @@ VM Memory Swapping и Resource Pool Memory Swapped раньше срабатыв
 | `vcenter.host.network.usage` | `{KiBy/s}` | Суммарная скорость передачи и приёма по сетевым картам хоста, по `object` |
 | `vcenter.host.memory.swap_in.rate` | `By/s` | Как быстро хост считывает выгруженную память обратно из своих файлов подкачки, по `mem.swapinRate` vSphere, в среднем с предыдущего сбора. Отправляется только зондом: receiver агента её не читает |
 | `vcenter.host.memory.swap_out.rate` | `By/s` | Как быстро хост выгружает память в свои файлы подкачки, по `mem.swapoutRate` vSphere, в среднем с предыдущего сбора. Отправляется только зондом |
+| `vcenter.host.alarm.count` | `{alarms}` | Число сигналов тревоги, сработавших в vCenter на хосте ESXi, разбитое по атрибуту точки данных `vcenter.alarm.state` (`red` — критический, `yellow` — предупреждение). 0, пока их нет. По умолчанию выключено в исходном проекте; конфигурация агента OneUptime включает эту метрику начиная с версии 0.167.2 |
+| `vcenter.host.problem` | `{problems}` | 1 для каждой проблемы, о которой vCenter сообщает для объекта: сработавший сигнал тревоги или проблема конфигурации. Какая именно, говорят атрибуты точки данных `vcenter.problem.name`, `vcenter.problem.type` (`alarm` / `configuration-issue`) и `vcenter.problem.severity` (`critical` / `warning`). Пока проблем нет, ничего не отправляется. Есть только у vCenter, который собирает зонд |
 
 ### Виртуальная машина
 
@@ -234,6 +237,7 @@ VM Memory Swapping и Resource Pool Memory Swapped раньше срабатыв
 | `vcenter.vm.network.usage` | `{KiBy/s}` | Суммарная скорость передачи и приёма ВМ по `object` |
 | `oneuptime.vmware.vm.memory.swap_out.rate` | `By/s` | Как быстро хост прямо сейчас выгружает память ВМ на диск: `mem.swapoutRate` vSphere, если vCenter собирает зонд, иначе вычисляется по росту `vcenter.vm.memory.swapped` между двумя отчётами. Записывается OneUptime, с атрибутом `source` (`vsphere` или `derived`) |
 | `oneuptime.vmware.vm.memory.swap_in.rate` | `By/s` | Как быстро ВМ считывает свою выгруженную память обратно: `mem.swapinRate` vSphere, иначе вычисляется по уменьшению её памяти в подкачке. Записывается OneUptime, с атрибутом `source` |
+| `vcenter.vm.problem` | `{problems}` | 1 для каждой проблемы, о которой vCenter сообщает для объекта: сработавший сигнал тревоги или проблема конфигурации. Какая именно, говорят атрибуты точки данных `vcenter.problem.name`, `vcenter.problem.type` (`alarm` / `configuration-issue`) и `vcenter.problem.severity` (`critical` / `warning`). Пока проблем нет, ничего не отправляется. Есть только у vCenter, который собирает зонд |
 
 ### Хранилище данных
 
@@ -241,6 +245,8 @@ VM Memory Swapping и Resource Pool Memory Swapped раньше срабатыв
 | --- | --- | --- |
 | `vcenter.datastore.disk.usage` | `By` | Место в хранилище данных с разбивкой по `disk_state` (`used` / `available`). used + available — это ёмкость хранилища данных |
 | `vcenter.datastore.disk.utilization` | `%` | Процент (0–100) используемой ёмкости хранилища данных. Заполненное хранилище данных приостанавливает каждую ВМ, которая в него пишет, поэтому создавайте оповещения задолго до 100 % |
+| `vcenter.datastore.alarm.count` | `{alarms}` | Число сигналов тревоги, сработавших в vCenter на хранилище данных, разбитое по атрибуту точки данных `vcenter.alarm.state` (`red` — критический, `yellow` — предупреждение). 0, пока их нет. По умолчанию выключено в исходном проекте; конфигурация агента OneUptime включает эту метрику начиная с версии 0.167.2 |
+| `vcenter.datastore.problem` | `{problems}` | 1 для каждой проблемы, о которой vCenter сообщает для объекта: сработавший сигнал тревоги или проблема конфигурации. Какая именно, говорят атрибуты точки данных `vcenter.problem.name`, `vcenter.problem.type` (`alarm` / `configuration-issue`) и `vcenter.problem.severity` (`critical` / `warning`). Пока проблем нет, ничего не отправляется. Есть только у vCenter, который собирает зонд |
 
 ### Пул ресурсов
 

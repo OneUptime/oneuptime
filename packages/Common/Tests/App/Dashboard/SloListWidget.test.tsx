@@ -142,9 +142,11 @@ import DashboardVariable, {
 import DashboardViewConfig from "../../../Types/Dashboard/DashboardViewConfig";
 import { JSONObject, ObjectType } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
+import WorkingHours from "../../../Types/OnCallDutyPolicy/WorkingHours";
 import SloStatus from "../../../Types/ServiceLevelObjective/SloStatus";
 import RangeStartAndEndDateTime from "../../../Types/Time/RangeStartAndEndDateTime";
 import TimeRange from "../../../Types/Time/TimeRange";
+import Timezone from "../../../Types/Timezone";
 import { SLO_LIST_DEFAULT_MAX_ROWS } from "../../../Utils/Slo/SloListWidgetFormat";
 
 const COMPONENT_ID: ObjectID = new ObjectID(
@@ -373,6 +375,9 @@ describe("SLO List widget — what it asks for", () => {
       // A request SLO's budget line is in requests (#8441).
       sliType: true,
       errorBudgetRemainingEvents: true,
+      // The hours its numbers are measured over (#1599).
+      serviceHours: true,
+      serviceHoursTimezone: true,
     });
   });
 
@@ -531,6 +536,40 @@ describe("SLO List widget — what a reader sees", () => {
       within(exhausted).getByText("−10 min over budget"),
     ).toBeInTheDocument();
     expect(within(exhausted).getByText("20×")).toBeInTheDocument();
+  });
+
+  test("says which objectives are measured during service hours, and when those are", async () => {
+    getListMock.mockResolvedValue({
+      data: [
+        FLEET[0]!,
+        buildSlo({
+          name: "Store tills",
+          serviceHours: WorkingHours.getDefaultHours({ timezone: "UTC" }),
+          serviceHoursTimezone: Timezone.UTC,
+        }),
+      ],
+      count: 2,
+      skip: 0,
+      limit: SLO_LIST_DEFAULT_MAX_ROWS,
+    });
+
+    renderList();
+
+    const [aroundTheClock, duringHours] = (await screen.findAllByTestId(
+      "slo-list-row",
+    )) as [HTMLElement, HTMLElement];
+
+    expect(
+      within(aroundTheClock).queryByTestId("service-hours-note"),
+    ).toBeNull();
+
+    const note: HTMLElement =
+      within(duringHours).getByTestId("service-hours-note");
+
+    expect(note).toHaveTextContent("During service hours");
+    expect(note.getAttribute("title")).toMatch(
+      /^Measured during service hours: Mon\u2060–\u2060Fri /,
+    );
   });
 
   test("draws the budget bar clamped to its track while the number stays negative", async () => {

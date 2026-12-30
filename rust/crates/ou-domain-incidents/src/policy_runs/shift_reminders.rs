@@ -475,6 +475,7 @@ pub(crate) fn shift_message(
         cover_shift_link(
             public_base_url,
             shift.project_id,
+            shift.schedule_id,
             Some(shift.start),
             Some(shift.end),
         )

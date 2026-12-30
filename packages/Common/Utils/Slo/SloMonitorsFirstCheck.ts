@@ -5,6 +5,11 @@ import MonitorPauseState, {
   MONITOR_PAUSE_FLAGS_SELECT,
   MonitorPauseFlags,
 } from "../Monitor/MonitorPauseState";
+import SloStatus from "../../Types/ServiceLevelObjective/SloStatus";
+import {
+  ServiceHoursOfRecord,
+  isMeasuredInServiceHours,
+} from "../ServiceHours";
 
 /*
  * A MONITOR UPTIME SLO WAITING FOR ITS MONITORS' FIRST CHECK (issue #9089).
@@ -66,3 +71,26 @@ export const areSloMonitorsWaitingForFirstCheck: AreSloMonitorsWaitingForFirstCh
       )
     );
   };
+
+/*
+ * Whether an SLO that waits does so for its service hours (#1599), rather
+ * than for a first check: what it measures was only measured outside them
+ * so far, as on the evening it was made.
+ */
+export const isSloWaitingForServiceHours: (
+  slo: ServiceHoursOfRecord & {
+    sloStatus?: SloStatus | null | undefined;
+    monitors?: Array<SloMonitorFirstCheckFields> | null | undefined;
+  },
+) => boolean = (
+  slo: ServiceHoursOfRecord & {
+    sloStatus?: SloStatus | null | undefined;
+    monitors?: Array<SloMonitorFirstCheckFields> | null | undefined;
+  },
+): boolean => {
+  return (
+    slo.sloStatus === SloStatus.Waiting &&
+    isMeasuredInServiceHours(slo) &&
+    !areSloMonitorsWaitingForFirstCheck(slo.monitors)
+  );
+};

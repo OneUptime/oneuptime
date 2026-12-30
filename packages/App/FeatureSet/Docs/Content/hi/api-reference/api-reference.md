@@ -342,6 +342,8 @@ restrictionTimes.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:0
 workingHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the rule's time zone, but its startDay is Monday. A window of working hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
 ```
 
+SLO और स्थिति पृष्ठ का `serviceHours` भी यही अवधियाँ रखता है, और `serviceHoursTimezone` में अपने दिनों पर परखा जाता है। `null` चौबीसों घंटे मापता है, और ऐसा सेवा समय जो कभी शुरू न हो, अस्वीकार होता है।
+
 ### प्रोजेक्ट कहाँ से ख़रीदा गया
 
 किसी प्रोजेक्ट का रीसेलर, रीसेलर प्लान और रीसेलर लाइसेंस (`resellerId`, `resellerPlanId`, `resellerLicenseId`, और संबंध `reseller` और `resellerPlan`) केवल OneUptime सेट करता है: जब कोई प्रोजेक्ट किसी रीसेलर के प्रोमो कोड के साथ बनाया जाता है, और जब रीसेलर प्लान बदलता है। प्रोजेक्ट को बनाने या बदलने का जो अनुरोध इनमें से कोई एक भेजता है, वह एक `400` के साथ अस्वीकार होता है जो फ़ील्ड का नाम बताता है, भेजने वाला चाहे कोई भी हो:

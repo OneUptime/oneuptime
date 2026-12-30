@@ -276,6 +276,10 @@ OneUptime 經常發布新版本，而次要版本也可能包含不相容的變�
 | Kubernetes 搭配 Helm | `helm rollback my-oneuptime` | 資料庫（保持較新版本的遷移 Job 留下的狀態），以及每個永久性磁碟區。 | 當某個主要版本的說明如此表示時：還原您在升級前建立的磁碟區快照或 PostgreSQL 備份。 |
 | Kubernetes 搭配 Helm 和 CloudNativePG | `helm rollback my-oneuptime` | CloudNativePG 叢集及其資料：chart 絕不會刪除其 `Cluster`。 | 當某個主要版本的說明如此表示時：CloudNativePG 會將磁碟區快照還原為從該快照啟動的新叢集（`bootstrap.recovery`）。 |
 
+還不認識以下內容的版本會以不同的方式處理它們。請在回到舊版本之前先處理好：
+
+- **只針對一個待命排程的覆寫**，在 19.1.0 之前的版本中會適用於所有策略和所有待命排程：代班的人會收到不在崗者的全部呼叫，而被略過且無人代班的人在覆寫結束前完全不會被呼叫。請在每個待命排程的 **覆寫** 中刪除尚未結束的覆寫，仍然需要的請改為新增到策略上。
+
 #### 在 Docker Compose 上復原
 
 ```bash

@@ -14,7 +14,7 @@ Die Startseite ist die erste Seite, die Sie in einem Projekt sehen. Sie zeigt au
 Öffnen Sie **Startseite** in der Leiste oben, oder drücken Sie von überall `g` und dann `h`. Die Startseite ist die Übersicht Ihres Projekts, eine einzige Seite ohne Seitenmenü. Von oben nach unten zeigt sie:
 
 1. Ein Suchfeld, daneben **Vorfall melden** und **Erstellen**.
-2. Eine Zeile, die sagt, ob etwas nicht stimmt, über fünf Zahlen, die zählen, was Aufmerksamkeit braucht.
+2. Eine Leiste, die sagt, ob etwas nicht stimmt, mit fünf Zahlen, die zählen, was Aufmerksamkeit braucht.
 3. **Willkommen bei OneUptime 👋**, eine Checkliste für ein neues Projekt, bis sie erledigt ist, danach **Was Sie noch einrichten können**, solange noch etwas offen ist.
 4. **Erfordert Aufmerksamkeit**, jedes Problem, das gerade offen ist, mit seinem Namen.
 5. **Ihr Projekt**, woraus das Projekt besteht, und **Bevorstehende Wartung**, wenn eine geplant ist.
@@ -28,13 +28,13 @@ Das Suchfeld öffnet die Suche, genau wie `Mod` + `K`: Tippen Sie den Namen eine
 
 ### Die Schlagzeile
 
-Die Zeile ganz oben nennt das Dringendste, was gerade offen ist, in einer passenden Farbe:
+Die Leiste ganz oben sagt in Worten, wie es steht. Das Dringendste, was gerade offen ist, entscheidet und gibt der Leiste ihre Farbe:
 
 | Wann | Die Startseite sagt |
 | --- | --- |
-| Ein Vorfall ist offen | Wie viele Vorfälle aktiv sind, in Rot |
-| Kein Vorfall ist offen, aber es gibt offene Warnungen, nicht betriebsbereite Monitore oder gefährdete SLOs | Wie viele Probleme Aufmerksamkeit erfordern, in Gelb |
-| Es gibt kein Problem, und eine Wartung läuft gerade | Wie viele Wartungsereignisse gerade laufen |
+| Ein Vorfall ist offen | **Ihre Benutzer sind betroffen**, in Rot |
+| Kein Vorfall ist offen, aber es gibt offene Warnungen, nicht betriebsbereite Monitore oder gefährdete SLOs | **Etwas erfordert Aufmerksamkeit**, in Gelb |
+| Es gibt kein Problem, und eine Wartung läuft gerade | **Wartungsarbeiten laufen** |
 | Monitore laufen, und nichts ist offen | **Alle Systeme betriebsbereit** |
 | Das Projekt hat noch keine Monitore | **Es wird noch nichts überwacht** |
 
@@ -44,17 +44,17 @@ Solange noch nichts überwacht wird, endet die Zeile mit der Schaltfläche **Ers
 
 ### Die fünf Zahlen
 
-Jede Zahl zählt etwas, sagt, ob das Ihre Aufmerksamkeit braucht, und öffnet die Liste dahinter, in dem Produkt, zu dem sie gehört.
+Neben der Schlagzeile zählt jede Zahl etwas und öffnet die Liste dahinter, in dem Produkt, zu dem sie gehört. Eine Zahl über null ist farbig, eine Null grau.
 
-| Zahl | Was sie zählt | Wenn die Zahl null ist | Öffnet |
-| --- | --- | --- | --- |
-| **Aktive Vorfälle** | Vorfälle, die nicht behoben sind | **Alles in Ordnung** | **Vorfälle → Aktive Vorfälle** |
-| **Aktive Warnungen** | Warnungen, die nicht behoben sind | **Alles in Ordnung** | **Warnungen → Aktive Warnungen** |
-| **Nicht betriebsbereite Monitore** | Monitore, deren Status kein betriebsbereiter ist. Archivierte Monitore und Monitore mit ausgeschalteter Überwachung zählen nicht mit. | **Alle betriebsbereit** | **Monitore → Nicht betriebsbereit** |
-| **Laufende Wartung** | Wartungsereignisse, die gerade laufen | **Keine laufenden** | **Geplante Wartung → Laufende Wartungsereignisse** |
-| **Gefährdete SLOs** | Eingeschaltete SLOs, die gefährdet sind oder ihr Fehlerbudget aufgebraucht haben | **Budgets in Ordnung** | **SLOs** |
+| Zahl | Was sie zählt | Öffnet |
+| --- | --- | --- |
+| **Aktive Vorfälle** | Vorfälle, die nicht behoben sind | **Vorfälle → Aktive Vorfälle** |
+| **Aktive Warnungen** | Warnungen, die nicht behoben sind | **Warnungen → Aktive Warnungen** |
+| **Nicht betriebsbereite Monitore** | Monitore, deren Status kein betriebsbereiter ist. Archivierte Monitore und Monitore mit ausgeschalteter Überwachung zählen nicht mit. | **Monitore → Nicht betriebsbereit** |
+| **Laufende Wartung** | Wartungsereignisse, die gerade laufen | **Geplante Wartung → Laufende Wartungsereignisse** |
+| **Gefährdete SLOs** | Eingeschaltete SLOs, die gefährdet sind oder ihr Fehlerbudget aufgebraucht haben | **SLOs** |
 
-Eine Zahl über null zeigt **Erfordert Aufmerksamkeit**, bei Wartung und SLOs **Läuft gerade** und **Budget wird verbraucht**. Solange ein SLO gefährdet ist, öffnet **Gefährdete SLOs** die Liste **SLOs**, gefiltert auf genau diese SLOs. Ein Projekt ohne Monitore sieht **Noch keine Monitore**, eines ohne SLOs **Noch keine SLOs**: Ein leeres Projekt ist nicht dasselbe wie ein gesundes. Diese beiden öffnen dann die Listen **Monitore** und **SLOs**, in denen Sie einen anlegen.
+Solange ein SLO gefährdet ist, öffnet **Gefährdete SLOs** die Liste **SLOs**, gefiltert auf genau diese SLOs. Ein Projekt ohne Monitore sieht **Noch keine Monitore**, eines ohne SLOs **Noch keine SLOs**: Ein leeres Projekt ist nicht dasselbe wie ein gesundes. Diese beiden öffnen dann die Listen **Monitore** und **SLOs**, in denen Sie einen anlegen.
 
 ### Die Startseite nach Eigentümer filtern
 
@@ -62,7 +62,7 @@ Wenn sich mehrere Teams ein Projekt teilen, beschränkt der Chip **Eigentümer**
 
 Solange die Startseite gefiltert ist, zählen die Schlagzeile, die fünf Zahlen, **Erfordert Aufmerksamkeit** und **Bevorstehende Wartung** nur, was zutrifft, und die Zeile unter der Schlagzeile sagt das. Sie werden weiterhin aktualisiert, wenn sich etwas ändert, auch wenn jemand einem Vorfall oder einer Warnung einen Eigentümer hinzufügt oder einen entfernt. Jede Zahl und **Alle anzeigen** öffnen ihre Liste mit demselben Chip **Eigentümer**, sodass die Liste zeigt, was die Startseite gezählt hat. Wenn nichts Offenes zutrifft, steht in der Schlagzeile **Nichts Offenes entspricht dem Eigentümerfilter**. **Ihr Projekt** und **OneUptime erkunden** zeigen weiter das ganze Projekt, ebenso die Anzahl der Monitore und SLOs, an der man ein leeres Projekt von einem gesunden unterscheidet. Sicherheitsfälle, Playbook-Ausführungen, Datenprobleme, Ausnahmen und KI-Einblicke haben keine Eigentümer, deshalb lässt **Erfordert Aufmerksamkeit** sie weg, solange die Startseite gefiltert ist, und **Einrichtung** ebenso. Der Filter zeigt Ihnen nie mehr, als Sie vorher sehen konnten: Ein privater Vorfall erscheint weiterhin nur für die Personen, die ihn sehen dürfen.
 
-Der Filter steht in der Adresse der Seite: Speichern Sie eine gefilterte Startseite als Lesezeichen, teilen Sie sie, oder öffnen Sie von dort eine Liste und gehen Sie zurück, und die Startseite ist weiterhin gefiltert. **Alle löschen** zeigt wieder das ganze Projekt, und sonst öffnet die Startseite immer mit dem ganzen Projekt. Den Chip bekommen Personen angeboten, die sehen dürfen, wem Vorfälle, Warnungen, Monitore, geplante Wartungen und SLOs gehören. Für alle anderen hat die Startseite keinen Chip, und ein Link auf eine gefilterte Startseite zeigt das ganze Projekt.
+Der Filter steht in der Adresse der Seite: Speichern Sie eine gefilterte Startseite als Lesezeichen, teilen Sie sie, oder öffnen Sie von dort eine Liste und gehen Sie zurück, und die Startseite ist weiterhin gefiltert. Die Startseite merkt ihn sich außerdem für Sie: Er ist noch gesetzt, wenn Sie sie das nächste Mal öffnen. **Alle löschen** zeigt wieder das ganze Projekt. Den Chip bekommen Personen angeboten, die sehen dürfen, wem Vorfälle, Warnungen, Monitore, geplante Wartungen und SLOs gehören. Für alle anderen hat die Startseite keinen Chip, und ein Link auf eine gefilterte Startseite zeigt das ganze Projekt.
 
 ### Die Willkommens-Checkliste
 
@@ -114,6 +114,8 @@ Ist die Checkliste erledigt, tritt **Was Sie noch einrichten können** an ihre S
 ### Erfordert Aufmerksamkeit
 
 **Erfordert Aufmerksamkeit** führt mit Namen auf, was die Zahlen zählen: die offenen Vorfälle, die offenen Warnungen, die nicht betriebsbereiten Monitore, die gefährdeten SLOs und die laufenden Wartungen, das Dringendste zuerst. Für die Produkte, die Ihr Projekt nutzt, führt es außerdem die offenen Sicherheitsfälle, die Playbook-Ausführungen, die auf Genehmigung warten, die offenen Datensicherheits- und Data-Observability-Probleme, die ungelösten Ausnahmen und die neuen KI-Einblicke auf. Jede Zeile zeigt ihren Schweregrad oder Status, sagt, wann ein Vorfall oder eine Warnung begonnen hat und wann eine Wartung endet, und öffnet den Eintrag. Von jeder Art erscheinen bis zu fünf, mit **Alle anzeigen** für den Rest: Es öffnet dieselbe Liste wie die Zahl dieser Art. Wenn nichts offen ist, steht dort **Nichts erfordert Ihre Aufmerksamkeit**.
+
+Was noch niemand bestätigt hat, steht bei den Vorfällen und Warnungen zuerst, und zwar fett, wie eine ungelesene E-Mail. Sobald sich jemand darum kümmert, wird die Zeile unauffälliger. Die Zeilen der Vorfälle, Warnungen, Monitore, SLOs und Wartungen sagen auch, wem sie gehören, oder **Kein Eigentümer**. **Für Sie** kennzeichnet, worum Sie sich kümmern sollten: Sie oder eines Ihrer Teams sind Eigentümer, Sie haben eine Rolle darin, oder Sie haben Bereitschaft für eine Bereitschaftsrichtlinie, die dafür alarmiert.
 
 ### Einrichtungsstatus
 
@@ -175,6 +177,7 @@ Die Glocke enthält auch Ihre offenen Einladungen und unter **In diesem Projekt*
 
 - **Listen halten sich selbst aktuell.** Wird irgendwo ein Vorfall, eine Warnung, ein Monitor oder ein Wartungsereignis erstellt, geändert oder gelöscht, zeigen die Listen der Vorfälle, Warnungen, Episoden, Monitore und Wartungsereignisse das innerhalb von Sekunden, ohne Neuladen, und ebenso die Zahlen daneben in den Seitenmenüs. Die Zahlen der Glocke und die Listen **Aktive Vorfälle**, **Aktive Warnungen**, **Aktive Vorfall-Episoden** und **Aktive Warnungs-Episoden** folgen allen Projekten, denen Sie angehören, nicht nur dem geöffneten. Solange Sie auf einer Liste mitten in etwas sind, etwa mit markierten Zeilen oder einem offenen Dialog, wartet sie und holt alles nach, wenn Sie fertig sind.
 - **Auf dem Telefon klappen die Filter-Chips weg**, hinter **Filter**, sodass die Liste weiter oben beginnt. Die Chips, die Sie gesetzt haben, bleiben sichtbar, mit **Alle löschen**. Drücken Sie **Filter**, um alle Chips zu sehen, und noch einmal, um sie wieder zuzuklappen.
+- **Listen merken sich Ihre Filter.** Die Startseite und die Listen der Vorfälle, Warnungen, ihrer Episoden, der Monitore, Bereitschaftsrichtlinien, Bereitschaftspläne und Richtlinien für eingehende Anrufe öffnen sich mit den Filtern, die Sie dort zuletzt gesetzt haben, in jedem Projekt mit eigenen. Die Chips zeigen, was gesetzt ist, und **Alle löschen** löscht es auch für das nächste Mal. Ein Link, der eigene Filter setzt, zeigt diese und lässt Ihre unverändert. Sie bleiben in diesem Browser, bis Sie sich abmelden. Eine Suche wird nicht gemerkt.
 - **Ich** und **Meine Teams** stehen ganz oben im Filter **Eigentümer** jeder Liste mit Eigentümern, etwa der Vorfälle, Warnungen, Monitore und Bereitschaftsrichtlinien: **Ich** findet, was Ihnen gehört, und **Meine Teams**, was den Teams gehört, in denen Sie Mitglied sind. Ein Link oder eine gespeicherte Ansicht behält sie bei, wie sie sind, sodass jeder, der sie öffnet, das Eigene sieht, und **Meine Teams** folgt Ihnen, wenn Sie Teams beitreten und sie verlassen. Solange Sie in keinem Team sind, wird **Meine Teams** nicht angeboten.
 - Der Eintrag **Spalten** im Menü **⋯** einer Liste legt fest, welche Spalten die Liste zeigt und in welcher Reihenfolge, und merkt sie sich für Sie in diesem Browser. Ein Projektinhaber oder ein Projektadministrator kann dort außerdem **Diese Spalten allen in diesem Projekt anzeigen** ankreuzen: Wer für diese Liste keine eigenen Spalten gewählt hat, sieht diese, und **Auf Projektstandard zurücksetzen** setzt Ihre eigenen wieder auf sie zurück.
 - Der Eintrag **Kompakte Zeilen** im selben Menü zeichnet die Zeilen jeder Liste niedriger, sodass eine lange Liste etwa ein Fünftel mehr davon zeigt. Die Wahl bleibt in diesem Browser gespeichert.

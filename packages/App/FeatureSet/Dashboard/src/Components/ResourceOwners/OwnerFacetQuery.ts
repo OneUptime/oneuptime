@@ -337,6 +337,39 @@ export const getPickedOwners: (ownerKeys: Array<string>) => PickedOwners = (
   return { userIds, teamIds, me, myTeams };
 };
 
+// People and teams picked, by their ids, and those of them that were found.
+export interface OwnerPicksRead {
+  picked: { userIds: Array<string>; teamIds: Array<string> };
+  found: Array<OwnerChipCandidate>;
+}
+
+// The picks no longer in the project: a person removed, a team deleted.
+export const getOwnerPicksNotFound: (
+  read: OwnerPicksRead,
+) => Array<OwnerKey> = (read: OwnerPicksRead): Array<OwnerKey> => {
+  const foundKeys: Set<string> = new Set<string>(
+    read.found.map((candidate: OwnerChipCandidate): string => {
+      return getOwnerKey({
+        kind: candidate.kind,
+        id: candidate.id.toLowerCase(),
+      });
+    }),
+  );
+
+  return [
+    ...read.picked.userIds.map((id: string): OwnerKey => {
+      return { kind: "user", id };
+    }),
+    ...read.picked.teamIds.map((id: string): OwnerKey => {
+      return { kind: "team", id };
+    }),
+  ].filter((pick: OwnerKey): boolean => {
+    return !foundKeys.has(
+      getOwnerKey({ kind: pick.kind, id: pick.id.toLowerCase() }),
+    );
+  });
+};
+
 /*
  * The chip's options for the picks a link or a saved view brought back:
  * the people and teams found, then one for each pick that is no longer in
@@ -344,15 +377,15 @@ export const getPickedOwners: (ownerKeys: Array<string>) => PickedOwners = (
  * picker names it ("Unknown user", "Deleted team"), never by its key: the
  * chip read "Owner · user:3a7fce51-9d62-...".
  */
-export const getResolvedOwnerChipOptions: (data: {
-  picked: { userIds: Array<string>; teamIds: Array<string> };
-  found: Array<OwnerChipCandidate>;
-  unknownNames: Record<OwnerSelectionKind, string>;
-}) => Array<FilterChipDropdownOption> = (data: {
-  picked: { userIds: Array<string>; teamIds: Array<string> };
-  found: Array<OwnerChipCandidate>;
-  unknownNames: Record<OwnerSelectionKind, string>;
-}): Array<FilterChipDropdownOption> => {
+export const getResolvedOwnerChipOptions: (
+  data: OwnerPicksRead & {
+    unknownNames: Record<OwnerSelectionKind, string>;
+  },
+) => Array<FilterChipDropdownOption> = (
+  data: OwnerPicksRead & {
+    unknownNames: Record<OwnerSelectionKind, string>;
+  },
+): Array<FilterChipDropdownOption> => {
   const options: Array<FilterChipDropdownOption> = [];
   const foundKeys: Set<string> = new Set<string>();
 
@@ -370,22 +403,7 @@ export const getResolvedOwnerChipOptions: (data: {
     options.push(getOwnerChipOption(candidate));
   }
 
-  const picks: Array<OwnerKey> = [
-    ...data.picked.userIds.map((id: string): OwnerKey => {
-      return { kind: "user", id };
-    }),
-    ...data.picked.teamIds.map((id: string): OwnerKey => {
-      return { kind: "team", id };
-    }),
-  ];
-
-  for (const pick of picks) {
-    if (
-      foundKeys.has(getOwnerKey({ kind: pick.kind, id: pick.id.toLowerCase() }))
-    ) {
-      continue;
-    }
-
+  for (const pick of getOwnerPicksNotFound(data)) {
     options.push(
       getOwnerChipOption({
         kind: pick.kind,

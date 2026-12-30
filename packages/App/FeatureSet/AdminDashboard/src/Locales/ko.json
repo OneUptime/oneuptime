@@ -3103,7 +3103,7 @@
   "Deleting an alert episode also deletes its notes and state timeline. Its alerts stay.": "경고 에피소드를 삭제하면 해당 노트와 상태 타임라인도 삭제됩니다. 에피소드의 경고는 그대로 남습니다.",
   "Deleting a monitor group takes it off status pages. Its monitors stay.": "모니터 그룹을 삭제하면 상태 페이지에서 빠집니다. 그룹의 모니터는 그대로 남습니다.",
   "Deleting an on-call policy also deletes its escalation rules and user overrides, so nobody is paged through it any more.": "온콜 정책을 삭제하면 해당 에스컬레이션 규칙과 사용자 재정의도 삭제되어, 그 정책으로는 더 이상 아무도 호출되지 않습니다.",
-  "Deleting an on-call schedule also deletes its layers and takes it out of every escalation rule that pages it.": "온콜 일정을 삭제하면 해당 레이어도 삭제되고, 그 일정을 호출하는 모든 에스컬레이션 규칙에서 빠집니다.",
+  "Deleting an on-call schedule also deletes its layers and overrides, and takes it out of every escalation rule that pages it.": "온콜 일정을 삭제하면 해당 레이어와 재정의도 삭제되고, 그 일정을 호출하는 모든 에스컬레이션 규칙에서 빠집니다.",
   "Deleting an incoming call policy also releases its phone numbers, so they can no longer be called, and deletes its escalation rules and call logs.": "수신 통화 정책을 삭제하면 해당 전화번호도 해제되어 더 이상 전화를 받을 수 없게 되고, 에스컬레이션 규칙과 통화 로그도 삭제됩니다.",
   "Deleting a workflow also deletes its variables and run logs.": "워크플로를 삭제하면 해당 변수와 실행 로그도 삭제됩니다.",
   "Deleting a dashboard also deletes its custom domains.": "대시보드를 삭제하면 해당 사용자 정의 도메인도 삭제됩니다.",

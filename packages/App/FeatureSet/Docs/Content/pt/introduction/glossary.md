@@ -232,6 +232,12 @@ O tempo de inatividade que a meta de um SLO permite: a 99,9% em 30 dias, 43 minu
 
 Veja [Orçamentos de erros](/docs/slo/error-budget).
 
+### Horário de serviço
+
+As horas em que você promete aos seus clientes que um serviço funciona. Um SLO ou uma página de status com horário de serviço é medido somente nelas, enquanto verificações, incidentes e alertas continuam 24 horas por dia.
+
+Também chamado: **Horário comercial**, **Horário de funcionamento**. Veja [Visão geral dos SLOs](/docs/slo/introduction#horário-de-serviço).
+
 ## Trabalhando em um problema
 
 ### Estado

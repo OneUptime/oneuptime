@@ -413,16 +413,28 @@ async fn schedule(
 async fn covered_by(
     pool: &PgPool,
     project: Uuid,
+    people: (Uuid, Uuid),
+    window: (DateTime<Utc>, DateTime<Utc>),
+) -> TestResult {
+    covered_on(pool, project, None, people, window).await
+}
+
+/// The same, on `schedule` only when one is named.
+async fn covered_on(
+    pool: &PgPool,
+    project: Uuid,
+    schedule: Option<Uuid>,
     (away, cover): (Uuid, Uuid),
     (starts, ends): (DateTime<Utc>, DateTime<Utc>),
 ) -> TestResult {
     sqlx::query(
-        r#"INSERT INTO "OnCallDutyPolicyUserOverride" ("_id", "projectId", "overrideUserId",
-               "routeAlertsToUserId", "startsAt", "endsAt", "version", "createdAt", "updatedAt")
-           VALUES ($1, $2, $3, $4, $5, $6, 1, NOW(), NOW())"#,
+        r#"INSERT INTO "OnCallDutyPolicyUserOverride" ("_id", "projectId", "onCallDutyPolicyScheduleId",
+               "overrideUserId", "routeAlertsToUserId", "startsAt", "endsAt", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, $3, $4, $5, $6, $7, 1, NOW(), NOW())"#,
     )
     .bind(Uuid::new_v4())
     .bind(project)
+    .bind(schedule)
     .bind(away)
     .bind(cover)
     .bind(starts)
@@ -739,5 +751,72 @@ async fn a_change_tells_only_who_lost_or_got_a_shift_off_the_minute() -> TestRes
         ]
     );
     assert_eq!(changed(minutes(21)).await, nothing);
+    Ok(())
+}
+
+/// Bob's turn on Primary and on Secondary starts in an hour, and Dan covers it on Secondary alone:
+/// each is reminded of the schedule on which they are on call (#16273).
+#[tokio::test]
+async fn a_shift_covered_on_one_schedule_is_reminded_of_there_to_whoever_covers() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let (project, team) = project_with_team(&pool).await?;
+    let ana = ("Ana", "ana@acme.test", "+15550100001");
+    let ana = person(&pool, project, team, ana, &[]).await?;
+    let bob = ("Bob", "bob@acme.test", "+15550100002");
+    let bob = person(&pool, project, team, bob, &[60]).await?;
+    let dan = ("Dan", "dan@acme.test", "+15550100004");
+    let dan = person(&pool, project, team, dan, &[60]).await?;
+    let now = Utc::now().duration_trunc(ChronoDuration::minutes(1))?;
+    let starts = now + ChronoDuration::hours(1);
+    let begun = starts - ChronoDuration::days(1);
+    let primary = schedule(&pool, project, "Primary", begun, &[ana, bob]).await?;
+    let secondary = schedule(&pool, project, "Secondary", begun, &[ana, bob]).await?;
+    for (policy, pages) in [
+        ("Payments", primary),
+        ("Search", secondary),
+        ("Billing", secondary),
+    ] {
+        policy_paging(&pool, project, policy, pages).await?;
+    }
+    let the_day = (starts, starts + ChronoDuration::days(1));
+    covered_on(&pool, project, Some(secondary), (bob, dan), the_day).await?;
+
+    let mailbox = Arc::new(Mailbox::default());
+    let deps = deps(&pool, &mailbox);
+    let (twilio, _texts) = start_twilio().await?;
+    let cache = LocalCacheBackend::new(1_000);
+    assert_eq!(sweep_at(&deps, &twilio, &cache, now).await?, 2);
+    let emails = mailbox.take();
+    let sent: Vec<(&str, &str)> = emails
+        .iter()
+        .map(|(to, subject, _)| (to.as_str(), subject.as_str()))
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            ("bob@acme.test", "On-call in 1 hour: Primary"),
+            ("dan@acme.test", "On-call in 1 hour: Secondary"),
+        ]
+    );
+    // Each names the policies that page them, and only whoever has their own turn needs cover: on
+    // the page of the schedule it is on.
+    let (_, _, bobs) = &emails[0];
+    assert!(
+        bobs.contains("Payments") && !bobs.contains("Search"),
+        "{bobs}"
+    );
+    assert!(
+        bobs.contains(&format!(
+            "/dashboard/{project}/on-call-duty/schedules/{primary}/overrides?coverStartsAt"
+        )),
+        "{bobs}"
+    );
+    let (_, _, dans) = &emails[1];
+    for says in ["you are covering for Bob", "Search", "Billing"] {
+        assert!(dans.contains(says), "{says}: {dans}");
+    }
+    assert!(!dans.contains("Get Cover"), "{dans}");
     Ok(())
 }
