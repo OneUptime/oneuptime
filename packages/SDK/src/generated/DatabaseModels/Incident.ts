@@ -47,6 +47,9 @@ import type { XcpNgPool } from "./XcpNgPool";
  */
 export interface Incident {
   _id?: string | null;
+  acknowledgedAt?: Date | null;
+  acknowledgedByActorType?: string | null;
+  acknowledgedByUserId?: string | null;
   alertIncidentGroupingKey?: string | null;
   alertIncidentRuleId?: string | null;
   changeMonitorStatusToId?: string | null;
@@ -110,6 +113,7 @@ export interface Incident {
   title?: string;
   updatedAt?: Date | null;
   version?: number | null;
+  acknowledgedByUser?: User | null;
   alertIncidentRule?: AlertIncidentRule | null;
   cephClusters?: Array<CephCluster>;
   changeMonitorStatusTo?: MonitorStatus | null;
@@ -151,6 +155,9 @@ export interface Incident {
 /** The names of Incident's columns. */
 export type IncidentColumn =
   | "_id"
+  | "acknowledgedAt"
+  | "acknowledgedByActorType"
+  | "acknowledgedByUserId"
   | "alertIncidentGroupingKey"
   | "alertIncidentRuleId"
   | "changeMonitorStatusToId"
@@ -217,6 +224,7 @@ export type IncidentColumn =
 
 /** The names of Incident's relations. */
 export type IncidentRelation =
+  | "acknowledgedByUser"
   | "alertIncidentRule"
   | "cephClusters"
   | "changeMonitorStatusTo"
@@ -288,6 +296,9 @@ export const IncidentDescriptor: DatabaseModelDescriptor<
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
     _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    acknowledgedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
+    acknowledgedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
+    acknowledgedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     alertIncidentGroupingKey: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 500, access: { read: TABLE_READ } },
     alertIncidentRuleId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     changeMonitorStatusToId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
@@ -353,6 +364,7 @@ export const IncidentDescriptor: DatabaseModelDescriptor<
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {
+    acknowledgedByUser: { type: "many-to-one", target: "User", joinColumn: "acknowledgedByUserId", nullable: true, access: { read: TABLE_READ } },
     alertIncidentRule: { type: "many-to-one", target: "AlertIncidentRule", joinColumn: "alertIncidentRuleId", nullable: true, onDelete: "SET NULL", access: { read: TABLE_READ } },
     cephClusters: { type: "many-to-many", target: "CephCluster", joinTable: "IncidentCephCluster", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     changeMonitorStatusTo: { type: "many-to-one", target: "MonitorStatus", joinColumn: "changeMonitorStatusToId", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },

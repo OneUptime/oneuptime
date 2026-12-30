@@ -9,7 +9,7 @@
 
 #[cfg(any(test, feature = "testkit"))]
 use std::collections::VecDeque;
-use std::io::{BufRead, Read, Write};
+use std::io::{BufRead, Write};
 use std::sync::Arc;
 #[cfg(any(test, feature = "testkit"))]
 use std::sync::Mutex;
@@ -376,6 +376,7 @@ pub fn read_secret_with(
     }
 }
 
+#[cfg(unix)]
 fn echo_on_stderr(text: &str) {
     let mut stderr = std::io::stderr().lock();
     let _ = stderr.write_all(text.as_bytes());
@@ -387,6 +388,8 @@ fn echo_on_stderr(text: &str) {
 fn read_secret_from_terminal() -> Result<String, String> {
     #[cfg(unix)]
     {
+        use std::io::Read as _;
+
         if let Some(raw) = raw_mode::RawMode::enter() {
             let result = read_secret_with(
                 |buffer| std::io::stdin().lock().read(buffer),

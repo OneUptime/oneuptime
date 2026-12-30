@@ -10,6 +10,7 @@ use rand::RngCore;
 use scrypt::{scrypt, Params as ScryptParams};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
+use std::borrow::Cow;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 
@@ -258,11 +259,31 @@ pub fn decrypt(ciphertext_b64: &str, secret: &str) -> Result<String, CryptoError
     String::from_utf8(plain[..end].to_vec()).map_err(|_| CryptoError::MalformedCiphertext)
 }
 
+/// What a ciphertext says, read strictly ([`decrypt_strict`]) with the current secret, or else with
+/// the previous one while there is one (`KeyOfCiphertext.textOf`).
+fn decrypt_strict_with_rotation(
+    ciphertext_b64: &str,
+    current_secret: &str,
+    previous_secret: Option<&str>,
+) -> Option<String> {
+    let current = decrypt_strict(ciphertext_b64, current_secret);
+    let previous_secret = previous_secret.filter(|p| !p.is_empty() && *p != current_secret);
+    let Some(previous_secret) = previous_secret else {
+        return current;
+    };
+    if current.as_deref().is_some_and(is_plausible_text) {
+        return current;
+    }
+    decrypt_strict(ciphertext_b64, previous_secret)
+        .filter(|previous| current.is_none() || is_plausible_text(previous))
+        .or(current)
+}
+
 /// Decrypts ciphertext using `current` secret with rotation fallback to `previous`
 /// (`KeyOfCiphertext.textOf` / `Encryption.decrypt`).
 ///
-/// Low-level primitive for `ou-crypto` internals and compatibility tests. Production readers of
-/// stored secrets must use [`read_stored_value`] or [`try_read_stored_value`].
+/// Low-level primitive for compatibility tests. Production readers of stored secrets must use
+/// [`read_stored_value`] or [`try_read_stored_value`].
 pub fn decrypt_with_rotation(
     ciphertext_b64: &str,
     current_secret: &str,
@@ -271,24 +292,18 @@ pub fn decrypt_with_rotation(
     if ciphertext_b64.is_empty() {
         return Ok(String::new());
     }
-    let prev = previous_secret.filter(|p| !p.is_empty() && *p != current_secret);
-    let current_strict = decrypt_strict(ciphertext_b64, current_secret);
-    if let Some(ref text) = current_strict {
-        if prev.is_none() || is_plausible_text(text) {
-            return Ok(text.clone());
-        }
+    match decrypt_strict_with_rotation(ciphertext_b64, current_secret, previous_secret) {
+        Some(text) => Ok(text),
+        None => decrypt(ciphertext_b64, current_secret),
     }
-    if let Some(prev_secret) = prev {
-        if let Some(prev_text) = decrypt_strict(ciphertext_b64, prev_secret) {
-            if current_strict.is_none() || is_plausible_text(&prev_text) {
-                return Ok(prev_text);
-            }
-        }
+}
+
+/// `ciphertext_b64` with the `=` at its end that base64 asks for: crypto-js reads it without.
+fn with_base64_padding(ciphertext_b64: &str) -> Cow<'_, str> {
+    match ciphertext_b64.len() % 4 {
+        0 => Cow::Borrowed(ciphertext_b64),
+        over => Cow::Owned(format!("{ciphertext_b64}{}", "=".repeat(4 - over))),
     }
-    if let Some(text) = current_strict {
-        return Ok(text);
-    }
-    decrypt(ciphertext_b64, current_secret)
 }
 
 /// Unwraps a legacy `HashedString` JSON envelope stored in a non-hashed column:
@@ -317,11 +332,14 @@ pub fn unwrap_hashed_string_envelope(stored: &str) -> Option<String> {
 /// (it was stored before its column was kept encrypted). Legacy `HashedString` JSON envelopes
 /// stored before write-path unwrapping are unwrapped first.
 ///
+/// A ciphertext is read strictly. [`decrypt`] reads about one in 250 of another secret's as a few
+/// random letters, as crypto-js did: nobody may take those for the secret.
+///
 /// Returns the error cause when a stored ciphertext cannot be read:
 /// - [`CryptoError::MissingSecret`] when `current_secret` is empty,
-/// - [`CryptoError::MalformedCiphertext`] when decryption fails,
-/// - [`CryptoError::UnreadableCiphertext`] when decryption yields empty text (empty text is never
-///   encrypted, so an empty decryption means another key sealed the ciphertext).
+/// - [`CryptoError::MalformedCiphertext`] when it is no base64,
+/// - [`CryptoError::UnreadableCiphertext`] when another secret sealed it, or a part of it is
+///   missing.
 pub fn try_read_stored_value(
     stored: &str,
     current_secret: &str,
@@ -335,12 +353,14 @@ pub fn try_read_stored_value(
     if current_secret.is_empty() {
         return Err(CryptoError::MissingSecret);
     }
-    // Nothing is never encrypted: a ciphertext that reads as nothing was read with another key.
-    let read = decrypt_with_rotation(candidate, current_secret, previous_secret)?;
-    if read.is_empty() {
-        return Err(CryptoError::UnreadableCiphertext);
-    }
-    Ok(read)
+    let ciphertext = with_base64_padding(candidate);
+    decrypt_strict_with_rotation(&ciphertext, current_secret, previous_secret)
+        // Nothing is never encrypted: what reads as nothing was read with another secret.
+        .filter(|text| !text.is_empty())
+        .ok_or_else(|| match STANDARD.decode(ciphertext.as_ref()) {
+            Ok(_) => CryptoError::UnreadableCiphertext,
+            Err(_) => CryptoError::MalformedCiphertext,
+        })
 }
 
 /// A value kept encrypted at rest as its readers see it (`DatabaseService.decrypt`): our
@@ -622,8 +642,7 @@ mod tests {
 
     #[test]
     fn a_stored_value_is_read_whether_it_is_ours_or_as_written() {
-        // A salt of the test's own: reading it with another secret goes the same way each run.
-        let stored = encrypt_with_salt("https://hooks.example.com/secret", "now", b"a-salt-1");
+        let stored = encrypt("https://hooks.example.com/secret", "now");
         let read = Some("https://hooks.example.com/secret".to_string());
         assert_eq!(read_stored_value(&stored, "now", None), read);
         assert_eq!(read_stored_value(&stored, "next", Some("now")), read);
@@ -646,10 +665,10 @@ mod tests {
             try_read_stored_value(&stored, "", None),
             Err(CryptoError::MissingSecret)
         );
-        assert!(matches!(
+        assert_eq!(
             try_read_stored_value(&stored, "next", None),
-            Err(CryptoError::MalformedCiphertext | CryptoError::UnreadableCiphertext)
-        ));
+            Err(CryptoError::UnreadableCiphertext)
+        );
         let empty_decrypt_wrong_key = encrypt_with_salt("hello", "key-a", b"saltsalt");
         assert_eq!(
             try_read_stored_value(&empty_decrypt_wrong_key, "key-b", None),
@@ -663,6 +682,50 @@ mod tests {
             try_read_stored_value("plain text", "", None),
             Ok("plain text".to_string())
         );
+    }
+
+    #[test]
+    fn a_value_of_another_secret_is_never_read_as_a_few_random_letters() {
+        let mut read_leniently = 0;
+        for salt in 0..2_000_u64 {
+            let stored = encrypt_with_salt("a-passphrase", "lost", &salt.to_be_bytes());
+            for previous in [None, Some("before")] {
+                assert_eq!(
+                    try_read_stored_value(&stored, "now", previous),
+                    Err(CryptoError::UnreadableCiphertext),
+                    "{stored}"
+                );
+            }
+            read_leniently += usize::from(decrypt(&stored, "now").is_ok_and(|t| !t.is_empty()));
+        }
+        // What crypto-js makes of them: some do read as letters that nobody wrote.
+        assert_ne!(read_leniently, 0);
+    }
+
+    #[test]
+    fn a_stored_value_is_read_without_its_base64_padding_but_not_without_a_part_of_it() {
+        let three_blocks = "a key that takes three blocks of sixteen";
+        for (text, padding) in [("a-key", "="), (three_blocks, "==")] {
+            let stored = encrypt(text, "now");
+            let unpadded = stored.trim_end_matches('=');
+            assert_eq!(format!("{unpadded}{padding}"), stored);
+            for (current, previous) in [("now", None), ("now", Some("old")), ("next", Some("now"))]
+            {
+                assert_eq!(
+                    try_read_stored_value(unpadded, current, previous),
+                    Ok(text.to_string())
+                );
+            }
+        }
+        // Its column was too short for it, say: the text without its end is not the secret.
+        let stored = encrypt(three_blocks, "now");
+        for kept in [84, 64, 44, 28] {
+            assert_eq!(
+                try_read_stored_value(&stored[..kept], "now", None),
+                Err(CryptoError::UnreadableCiphertext),
+                "{kept} letters"
+            );
+        }
     }
 
     #[test]
