@@ -115,8 +115,13 @@ const EXPLICIT_SIZE_CLASS_REGEX: RegExp =
 const SIZE_PROP_CLASSES: Readonly<
   Record<SizeProp, { height: string; width: string }>
 > = {
-  [SizeProp.ExtraSmall]: { height: "h-1", width: "w-1" },
-  [SizeProp.Smaller]: { height: "h-2", width: "w-2" },
+  /*
+   * 12px is the floor: an outline icon's 1.5-unit stroke on its 24-unit box
+   * is 0.75px at 12px, 0.5px at 8px and 0.25px at 4px, where it smears into a
+   * faint grey blot. A smaller mark is a dot, not an icon.
+   */
+  [SizeProp.ExtraSmall]: { height: "h-3", width: "w-3" },
+  [SizeProp.Smaller]: { height: "h-3", width: "w-3" },
   [SizeProp.Small]: { height: "h-3", width: "w-3" },
   [SizeProp.Regular]: { height: "h-4", width: "w-4" },
   [SizeProp.Five]: { height: "h-5", width: "w-5" },
