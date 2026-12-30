@@ -46043,7 +46043,6 @@
   "Show which workers and why": "Show which workers and why",
   "Show which workloads and why": "Show which workloads and why",
   "Show whichever SLO is picked in this dashboard variable — a Telemetry Attribute variable on the sloName key. Ignored while an SLO is pinned above. On a public dashboard, viewers can pick any active SLO in the project.": "Visa den SLO som valts i den här instrumentpanelsvariabeln – en variabel av typen Telemetriattribut på nyckeln sloName. Ignoreras så länge en SLO är fäst ovan. På en offentlig instrumentpanel kan tittarna välja vilken aktiv SLO som helst i projektet.",
-  "Show who was notified": "Visa vem som aviserades",
   "Show whole map": "Visa hela kartan",
   "Show why": "Visa varför",
   "Show {{count}}": "Visa ({{count}})",
@@ -70935,5 +70934,6 @@
   "There was nothing else to sum up, so the page itself went out at {{time}}.": "Det fanns inget annat att sammanfatta, så själva larmet skickades {{time}}.",
   "Those past the limit are held, and one summary goes out in their place. Escalation, acknowledgement, push, email and chat are not affected.": "De som överskrider gränsen hålls inne, och en sammanfattning skickas i deras ställe. Eskalering, bekräftelse, push, e-post och chatt påverkas inte.",
   "View Status Message says when.": "\"Visa statusmeddelande\" visar när.",
-  "Its summary could not be sent yet. OneUptime tries again soon after {{time}}. Last try: {{error}}": "Sammanfattningen av det kunde inte skickas än. OneUptime försöker igen strax efter {{time}}. Senaste försöket: {{error}}"
+  "Its summary could not be sent yet. OneUptime tries again soon after {{time}}. Last try: {{error}}": "Sammanfattningen av det kunde inte skickas än. OneUptime försöker igen strax efter {{time}}. Senaste försöket: {{error}}",
+  "Show owners": "Visa ägare"
 }

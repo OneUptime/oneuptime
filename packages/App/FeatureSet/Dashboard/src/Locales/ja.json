@@ -46043,7 +46043,6 @@
   "Show which workers and why": "Show which workers and why",
   "Show which workloads and why": "Show which workloads and why",
   "Show whichever SLO is picked in this dashboard variable — a Telemetry Attribute variable on the sloName key. Ignored while an SLO is pinned above. On a public dashboard, viewers can pick any active SLO in the project.": "このダッシュボード変数で選ばれた SLO を表示します。sloName キーのテレメトリ属性変数です。上で SLO を固定している間は無視されます。公開ダッシュボードでは、閲覧者がプロジェクト内の有効な SLO を自由に選べます。",
-  "Show who was notified": "通知した相手を表示",
   "Show whole map": "マップ全体を表示",
   "Show why": "理由を表示",
   "Show {{count}}": "表示 ({{count}})",
@@ -70935,5 +70934,6 @@
   "There was nothing else to sum up, so the page itself went out at {{time}}.": "ほかにまとめるものがなかったため、{{time}} に呼び出しそのものが送信されました。",
   "Those past the limit are held, and one summary goes out in their place. Escalation, acknowledgement, push, email and chat are not affected.": "上限を超えた分は保留され、代わりに 1 件の要約が送信されます。エスカレーション、確認、プッシュ、メール、チャットには影響しません。",
   "View Status Message says when.": "日時は「ステータスメッセージを表示」で確認できます。",
-  "Its summary could not be sent yet. OneUptime tries again soon after {{time}}. Last try: {{error}}": "要約はまだ送信できていません。OneUptime は {{time}} を過ぎるとまもなく再試行します。前回の試行: {{error}}"
+  "Its summary could not be sent yet. OneUptime tries again soon after {{time}}. Last try: {{error}}": "要約はまだ送信できていません。OneUptime は {{time}} を過ぎるとまもなく再試行します。前回の試行: {{error}}",
+  "Show owners": "所有者を表示"
 }

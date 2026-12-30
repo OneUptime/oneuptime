@@ -46043,7 +46043,6 @@
   "Show which workers and why": "Show which workers and why",
   "Show which workloads and why": "Show which workloads and why",
   "Show whichever SLO is picked in this dashboard variable — a Telemetry Attribute variable on the sloName key. Ignored while an SLO is pinned above. On a public dashboard, viewers can pick any active SLO in the project.": "इस डैशबोर्ड वेरिएबल में चुना गया SLO दिखाएँ — sloName कुंजी पर टेलीमेट्री एट्रिब्यूट वेरिएबल। ऊपर SLO तय होने पर इसे अनदेखा किया जाता है। सार्वजनिक डैशबोर्ड पर देखने वाले प्रोजेक्ट का कोई भी सक्रिय SLO चुन सकते हैं।",
-  "Show who was notified": "दिखाएँ कि किसे सूचित किया गया",
   "Show whole map": "पूरा मैप दिखाएँ",
   "Show why": "कारण दिखाएँ",
   "Show {{count}}": "दिखाएं ({{count}})",
@@ -70935,5 +70934,6 @@
   "There was nothing else to sum up, so the page itself went out at {{time}}.": "सारांश में जोड़ने के लिए और कुछ नहीं था, इसलिए पेज ही {{time}} को भेजा गया।",
   "Those past the limit are held, and one summary goes out in their place. Escalation, acknowledgement, push, email and chat are not affected.": "सीमा से ऊपर वाले रोक लिए जाते हैं और उनके बदले एक ही सारांश भेजा जाता है। एस्केलेशन, स्वीकृति, पुश, ईमेल और चैट पर कोई असर नहीं पड़ता।",
   "View Status Message says when.": "\"स्थिति संदेश देखें\" बताता है कि कब।",
-  "Its summary could not be sent yet. OneUptime tries again soon after {{time}}. Last try: {{error}}": "इसका सारांश अभी तक नहीं भेजा जा सका। OneUptime {{time}} के तुरंत बाद फिर से कोशिश करेगा। पिछली कोशिश: {{error}}"
+  "Its summary could not be sent yet. OneUptime tries again soon after {{time}}. Last try: {{error}}": "इसका सारांश अभी तक नहीं भेजा जा सका। OneUptime {{time}} के तुरंत बाद फिर से कोशिश करेगा। पिछली कोशिश: {{error}}",
+  "Show owners": "मालिक दिखाएँ"
 }
