@@ -264,6 +264,14 @@ describe("the network site hero's uptime titles", () => {
     ]);
   });
 
+  // They read "(24 ساعت)" over a figure in Persian digits (#22106).
+  test("in Persian the number is in Persian digits", async () => {
+    expect(await drawUptimeTitles("fa")).toEqual([
+      `زمان کارکرد (۲۴${NO_BREAK_SPACE}ساعت)`,
+      `زمان کارکرد (۳۰${NO_BREAK_SPACE}روز)`,
+    ]);
+  });
+
   test("in English they read as before", async () => {
     expect(await drawUptimeTitles("en")).toEqual([
       "Uptime (24h)",

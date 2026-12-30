@@ -1309,17 +1309,15 @@ describe("a card narrower than the rows", () => {
 
 describe("filtering devices (issue #9304)", () => {
   // Types a value into one text chip and applies it, as a person does.
-  async function typeIntoChip(field: string, value: string): Promise<void> {
+  async function typeIntoChip(label: string, value: string): Promise<void> {
     const user: ReturnType<typeof userEvent.setup> = userEvent.setup();
-    const chip: HTMLElement = screen.getByTestId(
-      `discovered-devices-filter-${field}`,
-    );
+    const bar: HTMLElement = screen.getByTestId("discovered-devices-filters");
 
-    await user.click(within(chip).getAllByRole("button")[0]!);
+    await user.click(within(bar).getByRole("button", { name: label }));
 
-    // The value's box, under the operator picker's.
-    const inputs: NodeListOf<HTMLInputElement> = within(chip)
-      .getByRole("dialog")
+    // The value's box, under the operator picker's, in what opened over the page.
+    const inputs: NodeListOf<HTMLInputElement> = screen
+      .getByRole("dialog", { name: label })
       .querySelectorAll('input[type="text"]');
     const input: HTMLInputElement | undefined = inputs[inputs.length - 1];
 
@@ -1364,7 +1362,7 @@ describe("filtering devices (issue #9304)", () => {
   test("each chip set is sent to the server with the search, all of them holding at once, from the first page", async () => {
     await renderList();
 
-    await typeIntoChip("vendor", "Axis");
+    await typeIntoChip("Vendor", "Axis");
 
     await waitFor(() => {
       expect(lastListBody()["filters"]).toEqual([
@@ -1372,7 +1370,7 @@ describe("filtering devices (issue #9304)", () => {
       ]);
     });
 
-    await typeIntoChip("ipAddress", "10.0.0.5");
+    await typeIntoChip("IP Address", "10.0.0.5");
 
     await waitFor(() => {
       expect(lastListBody()["filters"]).toEqual([

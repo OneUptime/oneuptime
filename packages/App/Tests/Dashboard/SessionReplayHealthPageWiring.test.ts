@@ -69,7 +69,8 @@ describe("the Health page is reachable", () => {
     expect(healthItem).toContain(
       "PageMap.RUM_APPLICATION_VIEW_SESSION_REPLAY_HEALTH",
     );
-    expect(healthItem).toContain("IconProp.Heartbeat");
+    // Metrics, higher in the same menu, has the heartbeat.
+    expect(healthItem).toContain("icon={IconProp.Heart}");
     expect((sideMenuSource.match(/title: "Health"/g) ?? []).length).toBe(1);
   });
 
