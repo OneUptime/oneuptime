@@ -31,6 +31,36 @@ fn check_config_succeeds_and_bad_input_fails() -> TestResult {
     Ok(())
 }
 
+/// Help and version are what somebody asked for: a script, or the check of a released package
+/// (`Scripts/PackageManagers`), reads them from standard output and goes by the exit code
+/// (#22168). A wrong option is an error.
+#[test]
+fn help_and_version_are_answers_and_a_wrong_option_is_an_error() -> TestResult {
+    for (asked, said) in [
+        (
+            &["--help"][..],
+            "Usage: oneuptime-agent [OPTIONS] [COMMAND]",
+        ),
+        (&["help"], "Usage: oneuptime-agent [OPTIONS] [COMMAND]"),
+        (&["status", "--help"], "Usage: oneuptime-agent status"),
+        (
+            &["--version"],
+            concat!("oneuptime-agent ", env!("CARGO_PKG_VERSION")),
+        ),
+    ] {
+        let answer = Command::new(BIN).args(asked).output()?;
+        assert_eq!(answer.status.code(), Some(0), "{asked:?}: {answer:?}");
+        assert!(answer.stderr.is_empty(), "{asked:?}: {answer:?}");
+        let printed = String::from_utf8(answer.stdout)?;
+        assert!(printed.contains(said), "{asked:?} says {printed}");
+    }
+    let wrong = Command::new(BIN).arg("--no-such-option").output()?;
+    assert_eq!(wrong.status.code(), Some(1), "{wrong:?}");
+    assert!(wrong.stdout.is_empty(), "{wrong:?}");
+    assert!(String::from_utf8(wrong.stderr)?.contains("--no-such-option"));
+    Ok(())
+}
+
 /// The agent's log file, in the test's directory next to its `config.json`.
 /// Where no certificate is checked, the agent says so at each start (#17957).
 #[test]

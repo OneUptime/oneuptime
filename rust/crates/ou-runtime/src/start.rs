@@ -26,3 +26,14 @@ pub fn choose_tls_cryptography() {
     // An error says that one was chosen before, which only this function does.
     let _ = aws_lc_rs::default_provider().install_default();
 }
+
+/// What `words`, `program`'s command line, ask it to say of itself: its `help` for `--help`, its
+/// name and its version for `--version`. For the programs that read their few words themselves;
+/// clap answers for the others.
+pub fn help_or_version(program: &str, help: &str, words: &[String]) -> Option<String> {
+    words.iter().find_map(|word| match word.as_str() {
+        "-h" | "--help" => Some(help.trim_end().to_string()),
+        "-V" | "--version" => Some(format!("{program} {}", env!("CARGO_PKG_VERSION"))),
+        _ => None,
+    })
+}
