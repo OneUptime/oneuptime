@@ -1540,6 +1540,8 @@ jobs:
       - name: Install grype
         id: grype
         uses: anchore/scan-action/download-grype@v7
+        with:
+          grype-version: v0.124.0
 
       - name: Audit Android agent Gradle runtime dependencies
         env:
@@ -3679,6 +3681,8 @@ jobs:
 
       - name: Install syft
         uses: anchore/sbom-action/download-syft@v0
+        with:
+          syft-version: v1.42.3
 
       # Headroom for the docker-pull fallback in generate_sboms.sh. The fast
       # path streams blobs and needs almost no disk, but falling back means
@@ -3743,6 +3747,8 @@ jobs:
       - name: Install grype
         id: grype
         uses: anchore/scan-action/download-grype@v7
+        with:
+          grype-version: v0.124.0
 
       - name: Write a vulnerability report for each SBOM
         env:
