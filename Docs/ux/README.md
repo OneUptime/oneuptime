@@ -1599,7 +1599,8 @@ then `npm run i18n:validate` from the root.
   [PhoneNumberTextGuard](../../packages/Common/Tests/UI/PhoneNumberTextGuard.test.ts).
 - **A right-to-left page reads right to left.** Use start and end, never an inline left or right; a
   canvas's panels are mirrored once, by the page; a name in a table reads the way its words do; a
-  sentence in a flex row is one item of it. Enforced by
+  sentence in a flex row is one item of it; a key or a code, which reads from the left on every
+  page, keeps its gap on the side of the words it stands beside. Enforced by
   [ReadingDirectionGuard](../../packages/Common/Tests/UI/ReadingDirectionGuard.test.ts),
   [CanvasPanelsMirroredOnceGuard](../../packages/Common/Tests/UI/CanvasPanelsMirroredOnceGuard.test.ts),
   [TableNameColumnsLineTextGuard](../../packages/Common/Tests/UI/Components/Table/TableNameColumnsLineTextGuard.test.ts),

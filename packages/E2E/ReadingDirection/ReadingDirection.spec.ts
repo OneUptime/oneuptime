@@ -2208,6 +2208,41 @@ test.describe("what reads left to right in every language", () => {
     expect(ctrl.right).toBeLessThanOrEqual(k.left);
   });
 
+  /*
+   * A key's own start is its left on every page, so a gap at its start was
+   * on its far side here, and the key touched the button's words.
+   */
+  for (const buttons of [
+    { language: "en", hint: "Create Rule", key: "New" },
+    { language: "fa", hint: "ساخت قاعده", key: "جدید" },
+  ]) {
+    test(`${buttons.language}: the key that presses a button stands 8px after its words`, async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      await open(page, `lang=${buttons.language}`);
+
+      for (const [testId, title] of [
+        ["button-with-hint", buttons.hint],
+        ["button-with-key", buttons.key],
+      ] as Array<[string, string]>) {
+        const button: Locator = page.getByTestId(testId);
+        const [words, key] = (await boxesOf([
+          [button, title],
+          button.locator("kbd"),
+        ])) as [Box, Box];
+
+        expect(
+          buttons.language === "fa"
+            ? words.left - key.right
+            : key.left - words.right,
+          title,
+        ).toBeCloseTo(8, 0);
+      }
+    });
+  }
+
   test("fa: code reads left to right, a block from the left and a variable in a sentence as an island", async ({
     page,
   }: {
