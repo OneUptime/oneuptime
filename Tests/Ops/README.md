@@ -2177,6 +2177,17 @@ What keeps the images free of the rest of what scanners reported, for every
 - the collector version is the same everywhere the container agents run it or
   it is validated.
 
+### `NewestPackagesInImages.test.js`
+
+An image that a release ships has its distribution's newest packages each time
+it is built, so a fix that Debian or Alpine publishes needs no change of ours:
+running the release's workflow again brings it, as the Vulnerability gate says
+(#22177). The suite holds each image the gate reads to one of the ways: it
+upgrades its packages, or it stands on distroless and takes the libraries that
+Debian has newer from Debian, or it has no packages. The second is
+`Scripts/Docker/NewerDebianLibraries.sh`, which runs here with stand-ins for apt
+and dpkg.
+
 ### `AppImageRuntime.test.js`
 
 Opt-in (`RUN_APP_IMAGE_RUNTIME_TESTS=1`, `APP_IMAGE_TAG=<tag>`): starts
