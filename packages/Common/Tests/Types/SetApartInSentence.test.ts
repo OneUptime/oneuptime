@@ -113,6 +113,14 @@ describe("a sentence in a sentence read right to left", () => {
     );
   });
 
+  test("reads from the right by its first letter as before", () => {
+    const window: string = "۱ مارس، ۱۴:۳۰ – ۱۸:۴۵";
+
+    expect(setApartInSentence(window, RIGHT_TO_LEFT, true)).toBe(
+      isolated(window),
+    );
+  });
+
   test("reads from the left in English, whatever name it quotes", () => {
     for (const english of [
       "The connection was refused.",

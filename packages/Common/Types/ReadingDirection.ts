@@ -567,6 +567,7 @@ export const setApartInSentence: (
   const isolate: string =
     isSentence &&
     sentenceDirection === RIGHT_TO_LEFT &&
+    getTextReadingDirection(value) === LEFT_TO_RIGHT &&
     hasRightToLeftWords(value) &&
     !hasEnglishWords(value)
       ? RIGHT_TO_LEFT_ISOLATE
