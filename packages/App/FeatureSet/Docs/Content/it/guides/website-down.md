@@ -46,7 +46,7 @@ In **Chi deve essere avvisato?**, ciò che vedi dipende dal progetto:
 
 - Se il progetto non ha ancora né una policy di reperibilità né una regola di reperibilità, sei già in **Chi viene chiamato**. Fai clic su **Aggiungi membri del team** per aggiungere persone che fanno già parte del progetto, poi fai clic su **Salva e continua**. Questo crea la **Policy di reperibilità predefinita**, che avvisa queste persone per ogni nuovo incidente e ogni nuovo avviso del progetto. Ogni persona viene chiamata come dice il suo **Come contattarmi**: il link apre il tuo in una nuova scheda.
 - Se il progetto ha una policy o una regola di reperibilità, sono le sue regole a decidere chi viene chiamato: fai clic su **Continua**.
-- As a member, who may not set up paging, you own the monitor. **Monitor status changed** email starts off by default: if it is off for you, the step says so and offers to turn it on there before you click **Continue**; if you keep it off, you are not emailed when the monitor changes status.
+- Se sei un membro, non puoi configurare le chiamate, ma il monitor è tuo. L'email **Stato del monitor modificato** è disattivata per impostazione predefinita: se lo è anche per te, il passaggio te lo dice e ti propone di attivarla lì, prima di fare clic su **Continua**; se la lasci disattivata, non ricevi un'email quando lo stato del monitor cambia.
 
 ### Inviarti un test
 

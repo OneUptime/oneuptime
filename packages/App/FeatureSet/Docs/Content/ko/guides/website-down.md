@@ -46,7 +46,7 @@ flowchart TB
 
 - 아직 온콜 정책이나 온콜 규칙이 없다면 여러분은 이미 **호출 대상**에 들어 있습니다. 이미 프로젝트에 속한 사람을 추가하려면 **팀 멤버 추가**를 클릭한 뒤 **저장하고 계속**을 클릭합니다. 이렇게 하면 **기본 온콜 정책**이 만들어지고, 프로젝트의 새 인시던트와 경고마다 이 사람들을 호출합니다. 각 사람은 자신의 **나에게 연락하는 방법**대로 호출됩니다. 이 링크는 여러분의 설정을 새 탭에서 엽니다.
 - 온콜 정책이나 규칙이 이미 있다면 누구를 호출할지는 프로젝트 자체의 규칙이 정합니다. **계속**을 클릭합니다.
-- As a member, who may not set up paging, you own the monitor. **Monitor status changed** email starts off by default: if it is off for you, the step says so and offers to turn it on there before you click **Continue**; if you keep it off, you are not emailed when the monitor changes status.
+- 호출을 설정할 수 없는 멤버라도 모니터의 소유자는 본인입니다. **모니터 상태 변경됨** 이메일은 기본적으로 꺼져 있습니다. 본인에게도 꺼져 있으면 이 단계에서 그렇게 알려 주고, **계속**을 클릭하기 전에 그 자리에서 켤 수 있게 해 줍니다. 꺼 둔 채로 두면 모니터의 상태가 바뀌어도 이메일을 받지 않습니다.
 
 ### 나에게 테스트 보내기
 
