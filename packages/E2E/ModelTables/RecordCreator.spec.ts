@@ -641,6 +641,68 @@ test.describe("who created each monitor, and when", () => {
     await expect(tooltip).toContainText(/Created Oct 0?6,? 2026/);
   });
 
+  /*
+   * With long names and labels the German list scrolls whatever is
+   * switched on, and squeezes the names to the width of a short word: there
+   * the line stood wider than its column, every word cut off at its end.
+   */
+  for (const shown of [["createdByUser", "createdAt"], ["createdAt"]]) {
+    test(`in the narrowest column, no word of the line is cut off: ${shown.join(" and ")}`, async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      await page.setViewportSize({
+        width: LAPTOPS_BESIDE_THE_SIDE_MENU[0]!,
+        height: 900,
+      });
+      await page.goto(`${MONITORS}&names=long&wide=1&lang=de`);
+      await settled(page);
+
+      const picker: Locator = await openPicker(page, "de");
+
+      for (const column of shown) {
+        await picker.getByTestId(`column-toggle-${column}`).check();
+      }
+
+      await picker.getByTestId("modal-footer-submit-button").click();
+      await expect(picker).toHaveCount(0);
+
+      const lines: Locator = page.locator(
+        `#${TABLE_ID}-body [data-testid="table-folded-value"]:visible`,
+      );
+
+      await expect(lines).toHaveCount(CREATORS.length);
+      await settled(page);
+
+      const pastTheColumn: Array<number> = await lines.evaluateAll(
+        (values: Array<Element>): Array<number> => {
+          return values.map((value: Element): number => {
+            const range: Range = document.createRange();
+
+            range.selectNodeContents(value);
+
+            const end: number = Math.max(
+              ...Array.from(range.getClientRects()).map(
+                (line: DOMRect): number => {
+                  return line.right;
+                },
+              ),
+            );
+
+            return end - value.parentElement!.getBoundingClientRect().right;
+          });
+        },
+      );
+
+      for (const past of pastTheColumn) {
+        expect(past).toBeLessThanOrEqual(0.5);
+      }
+
+      await screenshot(page, `record-creator-line-de-${shown.length}`);
+    });
+  }
+
   test("the pointer reads who it was in full, and when", async ({
     page,
   }: {

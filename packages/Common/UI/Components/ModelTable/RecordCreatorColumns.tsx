@@ -182,7 +182,7 @@ const SentenceDay: FunctionComponent<{ date: Date }> = (props: {
  * What stands under a record's name where the list has no room for the
  * columns, in the reader's words: "Created Oct 14 by Ada Lovelace", or what
  * is shown of the two. One small line, that wraps rather than widen the
- * name's column, and is never narrower than a short word.
+ * name's column.
  */
 interface RecordCreatedLineProps {
   by: RecordActivityActor | null;
@@ -210,10 +210,8 @@ const RecordCreatedLine: FunctionComponent<RecordCreatedLineProps> = (
   }
 
   return (
-    <span className="block min-w-[4rem] text-xs">
-      <span className="line-clamp-3 leading-5 [overflow-wrap:anywhere]">
-        <TranslatedSentence template={template} slots={slots} />
-      </span>
+    <span className="line-clamp-3 text-xs leading-5 [overflow-wrap:anywhere]">
+      <TranslatedSentence template={template} slots={slots} />
     </span>
   );
 };
