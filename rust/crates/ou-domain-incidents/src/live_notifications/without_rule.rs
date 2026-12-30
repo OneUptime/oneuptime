@@ -634,14 +634,15 @@ impl LiveNotificationDispatcher {
         .await
     }
 
-    /// Says in the log where `page` went, which none of its person's rules can send, and tells
-    /// those who can change that what became of it, once its notifications were tried.
+    /// Says in the log where `page` went, which none of its person's rules can send, or that
+    /// messages of it are `held`, and tells those who can change that what became of it, once its
+    /// notifications were tried.
     pub(super) async fn note_fallback(
         &self,
         page: &LoadedPageRow,
         scope: &RuleScope,
         why: NoRuleSends,
-        fallback: Fallback,
+        (fallback, held): (Fallback, Option<&str>),
         first_tries: FirstTries,
     ) -> Result<(), sqlx::Error> {
         let without_rule = self.without_rule(page, scope, why).await;
@@ -653,7 +654,10 @@ impl LiveNotificationDispatcher {
             Fallback::NoMethod => self.person_named(page.user_id).await,
             Fallback::To(_) | Fallback::SwitchedOff => None,
         };
-        let message = without_rule.message(&fallback, person.as_deref());
+        let message = match held {
+            Some(line) => line.to_string(),
+            None => without_rule.message(&fallback, person.as_deref()),
+        };
         let message = fit(&message, 500);
         let noted = self
             .note_page(page, status, &message, (line_status, &message))

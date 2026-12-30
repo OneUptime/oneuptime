@@ -91,7 +91,7 @@ Abre **Guardia** desde el menú **Productos** de la barra superior. Se abre en *
 | **Avanzado** | **Registros de ejecución** y **Políticas archivadas** |
 | **Informes** | **Tiempo de guardia del usuario**: cuánto tiempo estuvo de guardia cada persona |
 | **Espacio de trabajo** | **Slack**, **Microsoft Teams**, **Mattermost** y **Matrix**: reglas que publican los eventos de guardia en un canal |
-| **Ajustes** | **Campos personalizados**, **Reglas de etiquetas** y **Reglas del propietario** |
+| **Ajustes** | **Campos personalizados**, **Reglas de etiquetas**, **Reglas del propietario** y **Límites de SMS y llamadas**: cuántos SMS y llamadas envía una tormenta de alertas a una persona |
 | **Desarrolladores** | **Terraform**, **Crossplane**, **API**, **CLI** y **Asistentes de IA**: las guardias configuradas desde código |
 
 **Políticas** y **Programaciones** están abiertas; las demás secciones empiezan plegadas, y una sección se abre sola cuando estás en una de sus páginas. **Espacio de trabajo** muestra las herramientas de chat que el proyecto ha conectado, o **Conectar un espacio de trabajo** si no tiene ninguna.

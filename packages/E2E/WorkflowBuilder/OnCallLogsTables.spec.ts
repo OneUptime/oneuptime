@@ -1414,3 +1414,73 @@ test.describe("On-call logs: a run's own page", () => {
     }
   });
 });
+
+/*
+ * In an alert storm a project can hold the SMS messages and calls past what
+ * one person may get, and send one summary in their place (#14381). The
+ * person was paged all the same - by push, email and chat - so their line
+ * stays Notification Sent, and says under it, in small grey words and never
+ * as a warning, which of their messages was held. What it says is unit
+ * tested in packages/Common (OnCallHeldMessages); here, that it is drawn
+ * whole and readable in the phone's cards, in both themes.
+ *
+ * On the phone only: the words are the same element in the laptop's row.
+ */
+test.describe("On-call logs: a run in an alert storm, whose SMS and call were held", () => {
+  let pageErrors: Array<string> = [];
+
+  test.beforeEach(async ({ page }: { page: Page }) => {
+    pageErrors = [];
+    page.on("pageerror", (error: Error) => {
+      pageErrors.push(error.message);
+    });
+  });
+
+  test.afterEach(() => {
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("each says what was held under Notification Sent, in one quiet line that reads in both themes", async ({
+    page,
+    isMobile,
+  }: {
+    page: Page;
+    isMobile: boolean;
+  }) => {
+    test.skip(!isMobile, "Its laptop half's group is at its budget.");
+
+    for (const theme of ["light", "dark"]) {
+      await page.goto(
+        `/?page=on-call-timeline&run=held-messages&theme=${theme}`,
+      );
+
+      const held: Locator = page.getByTestId("on-call-timeline-message-held");
+
+      await expect(held).toHaveText(["SMS held", "Call held"]);
+      // All three were paged; the one whose messages went out says no more.
+      await expect(
+        page.getByTestId("pill").filter({ hasText: "Notification Sent" }),
+      ).toHaveCount(3);
+
+      for (const words of [held.first(), held.last()]) {
+        const text: string = (await colorsOf(words)).text;
+        const box: Box = await boxOf(words);
+
+        expect({
+          theme,
+          readable: contrastOf(text, await backgroundBehind(words)) >= 4.5,
+          isNearGrey: saturationOf(text) <= 40,
+          // One line of small words, not two.
+          isOneLine: box.height < 24,
+        }).toEqual({
+          theme,
+          readable: true,
+          isNearGrey: true,
+          isOneLine: true,
+        });
+      }
+
+      await expectNoSidewaysScroll(page);
+    }
+  });
+});

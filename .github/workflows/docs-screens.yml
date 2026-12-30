@@ -59,7 +59,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     container:
-      image: mcr.microsoft.com/playwright:v1.63.0-noble
+      image: mcr.microsoft.com/playwright:v1.66.1-noble
       options: --user 1001 --ipc=host
     defaults:
       run:
@@ -96,7 +96,7 @@ jobs:
           # Skip the preinstall hook that downloads every browser: the
           # image has them.
           args: --ignore-scripts
-      # Twenty shots in seventeen languages: about ten minutes. Fails when a
+      # Every shot in seventeen languages: about ten minutes. Fails when a
       # shot is stale or could not be drawn, once every language has written
       # what it found.
       - name: Draw and compare every shot

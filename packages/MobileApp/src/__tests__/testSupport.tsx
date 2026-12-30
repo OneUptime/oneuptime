@@ -78,6 +78,20 @@ export function createQueryWrapper(
   };
 }
 
+/**
+ * What a request is rejected with when the server refuses it and says why:
+ * axios' error, the server's sentence in its answer.
+ */
+export function makeServerRefusal(
+  message: string,
+  status: number = 400,
+): Error {
+  return Object.assign(new Error(`Request failed with status code ${status}`), {
+    isAxiosError: true,
+    response: { status, data: { message } },
+  });
+}
+
 export function makeColor(overrides: Partial<ColorField> = {}): ColorField {
   return { r: 220, g: 38, b: 38, ...overrides };
 }

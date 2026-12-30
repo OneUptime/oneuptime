@@ -155,7 +155,11 @@ fn waiting_of(row: &PgRow) -> Result<Waiting, sqlx::Error> {
     })
 }
 
-async fn read_pages(pool: &PgPool, ids: &[Uuid]) -> Result<HashMap<Uuid, PgRow>, sqlx::Error> {
+/// The pages `ids`, each with its run.
+pub(super) async fn read_pages(
+    pool: &PgPool,
+    ids: &[Uuid],
+) -> Result<HashMap<Uuid, PgRow>, sqlx::Error> {
     sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"{PAGE_WITH_ITS_RUN} AND u."_id" = ANY($1)"#
     )))
@@ -178,7 +182,7 @@ async fn look_after(
     let worked = async {
         let ctx = page.and_then(|row| PendingLogCtx::from_row(row, page_id, Utc::now()));
         let why_not = match &ctx {
-            Some(ctx) => why_not_needed(deps, ctx).await?,
+            Some(ctx) => why_not_needed(deps.pool, ctx).await?,
             None => Some("the page was deleted".to_string()),
         };
         let mut again = Vec::new();
@@ -215,22 +219,23 @@ async fn look_after(
     report
 }
 
-/// Why nobody needs the notifications of a page any more; none while somebody does.
-async fn why_not_needed(
-    deps: &UserOnCallPendingDeps<'_>,
-    ctx: &PendingLogCtx,
-) -> Result<Option<String>, sqlx::Error> {
-    let is_answered = ctx.acknowledged_at.is_some()
+/// Whether the person of a page acknowledged or escalated it.
+pub(super) fn is_answered(ctx: &PendingLogCtx) -> bool {
+    ctx.acknowledged_at.is_some()
         || matches!(
             parse_page_status(&ctx.status_str),
             UserOnCallPageStatus::Acknowledged
                 | UserOnCallPageStatus::Escalated
                 | UserOnCallPageStatus::PassedOn
-        );
-    if is_answered {
+        )
+}
+
+/// Why nobody needs the notifications of a page any more; none while somebody does.
+async fn why_not_needed(pool: &PgPool, ctx: &PendingLogCtx) -> Result<Option<String>, sqlx::Error> {
+    if is_answered(ctx) {
         return Ok(Some("the page was answered".to_string()));
     }
-    if !is_project_member(deps.pool, ctx).await? {
+    if !is_project_member(pool, ctx).await? {
         let why = "the person is no longer a member of the project";
         return Ok(Some(why.to_string()));
     }
@@ -238,7 +243,7 @@ async fn why_not_needed(
         let why = "the page names no incident, alert or episode";
         return Ok(Some(why.to_string()));
     };
-    let lifecycle = record_lifecycle_state(deps.pool, ctx.project_id, kind, record).await?;
+    let lifecycle = record_lifecycle_state(pool, ctx.project_id, kind, record).await?;
     let reason = why_over(ctx, kind, lifecycle);
     Ok(reason.map(|reason| match reason.strip_prefix(kind.noun()) {
         Some(_) => format!("the {reason}"),

@@ -156,7 +156,7 @@ pub(crate) struct PendingRunRow {
     pub(crate) execute_next_in_minutes: i64,
     /// Whether somebody on its level has escalated their page.
     pub(crate) has_escalated_page: bool,
-    /// Whether a message of its level failed, or is not out yet.
+    /// Whether a message of its level failed, or is not out yet, or held.
     pub(crate) has_unsent_page: bool,
     pub(crate) page_again_number: i32,
     pub(crate) is_observer_page: bool,
@@ -209,6 +209,11 @@ impl PendingRecordKind {
             Self::IncidentEpisode => "incident episode",
             Self::AlertEpisode => "alert episode",
         }
+    }
+
+    /// Whether it is an incident, or a group of them, rather than alerts.
+    pub(crate) const fn is_about_incidents(self) -> bool {
+        matches!(self, Self::Incident | Self::IncidentEpisode)
     }
 
     /// The column of a run that names the record it pages about.
@@ -423,7 +428,7 @@ const RUN_COLUMNS: &str = r#"SELECT e."_id", e."projectId", e."status", e."statu
        EXISTS (SELECT 1 FROM "UserOnCallLogTimeline" sent
                WHERE sent."onCallDutyPolicyExecutionLogId" = e."_id"
                  AND sent."onCallDutyPolicyEscalationRuleId" = e."lastExecutedEscalationRuleId"
-                 AND sent."status" IN ('Error', 'Sending')
+                 AND sent."status" IN ('Error', 'Sending', 'Held')
                  AND sent."deletedAt" IS NULL) AS has_unsent_page,
        COALESCE(e."pageAgainNumber", 0) AS page_again_num,
        COALESCE(e."isObserverPage", false) AS is_observer_page,

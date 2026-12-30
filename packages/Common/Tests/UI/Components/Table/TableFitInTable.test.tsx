@@ -473,6 +473,30 @@ describe("a list given one more column", () => {
     );
   });
 
+  test("a value that says what it is in its own words has no title before it, seen or heard", () => {
+    boxWidth = 1300;
+    columnWidth = 300;
+    draw({
+      columns: WITH_WHO_ACKNOWLEDGED.map(
+        (column: Columns<Incident>[number]) => {
+          return column.key === "acknowledgedBy"
+            ? { ...column, isTitleInFoldedValue: true }
+            : column;
+        },
+      ),
+      data: ACKNOWLEDGED_INCIDENTS,
+    });
+
+    const lines: Array<string> = screen
+      .getAllByTestId(TABLE_FOLDED_VALUE_TEST_ID)
+      .map((line: HTMLElement): string => {
+        return line.textContent || "";
+      });
+
+    expect(lines.length).toBeGreaterThan(0);
+    expect(lines.join("\n")).not.toContain("Acknowledged By");
+  });
+
   test("under the state it is as wide as the column, and never widens it", () => {
     boxWidth = 1300;
     columnWidth = 300;

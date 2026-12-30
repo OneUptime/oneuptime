@@ -645,7 +645,7 @@ describe("the helpers this suite reads the workflows with", () => {
       isBrowserInstall({ run: "npx playwright install --with-deps chromium" }),
     ).toBe(true);
     expect(
-      isBrowserInstall({ run: "npx --yes playwright@1.63.0 install chromium" }),
+      isBrowserInstall({ run: "npx --yes playwright@1.66.1 install chromium" }),
     ).toBe(true);
     expect(isBrowserInstall({ run: "npx playwright test" })).toBe(false);
     expect(

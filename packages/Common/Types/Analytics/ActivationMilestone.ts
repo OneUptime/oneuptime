@@ -303,7 +303,9 @@ export const ACTIVATION_MILESTONE_OF_TELEMETRY_KIND: Readonly<
  * The statuses of an on-call notification that say it reached its person:
  * its provider accepted it (Sent), they answered it (Acknowledged), passed
  * the page on from it (Passed On), or a call rang and was not picked up
- * (Not Answered). Not one still Sending, an Error or one Skipped.
+ * (Not Answered); or it was held, and the summary that went out in its place
+ * told them (Sent in Summary). Not one still Sending or Held, an Error or
+ * one Skipped.
  * FirstNotificationDelivered is reached on the first of these.
  */
 export const DELIVERED_NOTIFICATION_STATUSES: ReadonlyArray<UserNotificationStatus> =
@@ -312,6 +314,7 @@ export const DELIVERED_NOTIFICATION_STATUSES: ReadonlyArray<UserNotificationStat
     UserNotificationStatus.Acknowledged,
     UserNotificationStatus.PassedOn,
     UserNotificationStatus.NotAnswered,
+    UserNotificationStatus.SentInSummary,
   ];
 
 export const isNotificationDeliveredStatus: (

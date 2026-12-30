@@ -18,6 +18,15 @@ enum SmsStatus {
   Delivered = "Delivered", // carrier confirmed delivery to the handset
   Undelivered = "Undelivered", // carrier could not deliver (e.g. filtered, unreachable)
   Failed = "Failed", // Twilio could not send the message
+
+  /*
+   * An on-call page's SMS that did not go out when it was due: its person
+   * had had as many as the project lets its pages send somebody within a
+   * few minutes (OnCallHeldLine).
+   */
+  Held = "Held", // waiting for the one summary of all that are held
+  SentInSummary = "Sent in Summary", // the summary told of it, and has a log of its own
+  Skipped = "Skipped", // no summary had to tell of it: its message says why
 }
 
 export default SmsStatus;

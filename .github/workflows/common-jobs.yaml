@@ -195,4 +195,4 @@ jobs:
         run: npm run docs:check-anchors
       - name: Show how to fix translation sync failures
         if: ${{ failure() }}
-        run: echo "Run 'npm run i18n:validate' to see locale, frontend key, Docs, API Reference, or setup-guide translation sync/mistranslation failures; 'npm run i18n:server-check' (fix with 'npm run i18n:server-sync') for server locales; and 'npm run docs:check-anchors' for broken in-page doc anchors."
+        run: echo "Run 'npm run i18n:validate' to see locale, frontend key, Docs, API Reference, or setup-guide translation sync/mistranslation failures; 'npm run i18n:server-check' (fix with 'npm run i18n:server-sync') for server locales; and 'npm run docs:check-anchors' for docs links whose anchor names no heading."

@@ -110,8 +110,8 @@ export const planLanguages: (
 
 /*
  * The address a shot opens, from its page's RouteMap pattern: the fixture's
- * project, the shot's own params, its query, and the language for a fixture
- * told by the address.
+ * project, the shot's own params, its query, and for a fixture told by the
+ * address the language, with its reading direction.
  */
 export const screenAddress: (
   shot: DocsScreen,
@@ -134,6 +134,7 @@ export const screenAddress: (
 
   if (fixture.languageBy === "query" && lang !== FALLBACK_LANGUAGE) {
     query.set("lang", lang);
+    query.set("dir", "auto");
   }
 
   const search: string = query.toString();

@@ -41,7 +41,6 @@
     "signOut": "साइन आउट करें"
   },
   "overview": {
-    "uptimeSuffix": "% अपटाइम",
     "uptimePercent": "{{percent}} अपटाइम",
     "operational": "कार्यरत",
     "notMonitored": "निगरानी नहीं",

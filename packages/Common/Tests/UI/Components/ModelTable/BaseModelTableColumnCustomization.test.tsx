@@ -103,6 +103,13 @@ import IconProp from "../../../../Types/Icon/IconProp";
 
 const PREFS_KEY: string = "monitors-columns-table";
 
+/*
+ * "Created By" and "Created", which every list of records is offered after
+ * its own columns, off (RecordCreatorColumns): their own suite is
+ * BaseModelTableRecordCreator.
+ */
+const RECORD_CREATOR_COLUMN_IDS: Array<string> = ["createdByUser", "createdAt"];
+
 type GetListCall = {
   query: Query<Monitor>;
   select: JSONObject;
@@ -973,6 +980,7 @@ describe("BaseModelTable column customization", () => {
         "currentMonitorStatus",
         "description",
         "name",
+        ...RECORD_CREATOR_COLUMN_IDS,
       ]);
       expect(
         screen
@@ -1002,11 +1010,12 @@ describe("BaseModelTable column customization", () => {
         "currentMonitorStatus",
         "labels",
         "monitorType",
+        ...RECORD_CREATOR_COLUMN_IDS,
       ]);
 
       expect(
         screen.getByTestId("column-customization-count").textContent,
-      ).toContain("3 of 4 columns shown");
+      ).toContain("3 of 6 columns shown");
     });
 
     test("saving a change updates the table and stores the layout", async () => {
@@ -1026,12 +1035,16 @@ describe("BaseModelTable column customization", () => {
       const stored: JSONObject | null = readPreference(PREFS_KEY);
 
       expect(stored).not.toBeNull();
-      expect(stored?.["hidden"]).toEqual(["description"]);
+      expect(stored?.["hidden"]).toEqual([
+        "description",
+        ...RECORD_CREATOR_COLUMN_IDS,
+      ]);
       expect(stored?.["order"]).toEqual([
         "name",
         "description",
         "currentMonitorStatus",
         "labels",
+        ...RECORD_CREATOR_COLUMN_IDS,
       ]);
     });
 

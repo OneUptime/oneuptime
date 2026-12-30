@@ -41,7 +41,6 @@
     "signOut": "خروج از حساب"
   },
   "overview": {
-    "uptimeSuffix": "٪ زمان کارکرد",
     "uptimePercent": "{{percent}} زمان کارکرد",
     "operational": "عملیاتی",
     "notMonitored": "پایش نشده",

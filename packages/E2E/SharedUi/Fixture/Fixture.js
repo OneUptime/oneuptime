@@ -138,6 +138,7 @@ import AIChatPermissionMode from "Common/Types/AI/AIChatPermissionMode";
 import PermissionModePicker from "../../../App/FeatureSet/Dashboard/src/Components/AIChat/PermissionModePicker";
 import ProviderPicker from "../../../App/FeatureSet/Dashboard/src/Components/AIChat/ProviderPicker";
 import CodePicker from "../../../App/FeatureSet/Dashboard/src/Components/Code/CodePicker";
+import FilterChipDateRange from "../../../App/FeatureSet/Dashboard/src/Components/ResourceOwners/FilterChipDateRange";
 import ReplayUserSessionsMenu from "../../../App/FeatureSet/Dashboard/src/Components/SessionReplay/ReplayUserSessionsMenu";
 import WorkflowDuplicatePlan from "../../../App/FeatureSet/Dashboard/src/Utils/DuplicatePlans/WorkflowDuplicatePlan";
 import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
@@ -1906,7 +1907,9 @@ function Popups() {
  *     LLM provider and "what the AI may do" pickers;
  *   - Code's request box, which clips, with its repository picker;
  *   - a session replay player that rounds its corners, with its "N
- *     sessions" menu.
+ *     sessions" menu;
+ *   - a list's filter by date (#22133), whose popover holds two fields with
+ *     a calendar each: a popup that opens from inside another.
  *
  * Each popup must open whole, over the page, and keep its keys.
  */
@@ -2019,6 +2022,10 @@ function LayeredPopups() {
   const [provider, setProvider] = useState("provider-0");
   const [mode, setMode] = useState(AIChatPermissionMode.AskForApproval);
   const [repository, setRepository] = useState("checkout-api");
+  const [lastSeen, setLastSeen] = useState({
+    values: [],
+    operator: "between",
+  });
 
   return (
     <div className="space-y-6" data-testid="section-layered-popups">
@@ -2101,6 +2108,24 @@ function LayeredPopups() {
           onOpenUserSession={() => {}}
           nowUnixMs={REPLAY_NOW}
         />
+      </div>
+
+      {/* A list's filter by date, in a card that rounds its corners. */}
+      <div
+        className="overflow-hidden rounded-lg border border-gray-200 bg-white px-3 py-2"
+        data-testid="layered-filter"
+      >
+        <FilterChipDateRange
+          label="Last Seen"
+          values={lastSeen.values}
+          operator={lastSeen.operator}
+          onChange={(values, operator) => {
+            setLastSeen({ values: values, operator: operator });
+          }}
+        />
+        <button type="button" className="ms-2 text-sm text-gray-700">
+          Clear all
+        </button>
       </div>
     </div>
   );

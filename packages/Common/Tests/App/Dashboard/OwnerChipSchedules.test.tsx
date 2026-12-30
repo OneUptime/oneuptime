@@ -331,9 +331,7 @@ const openChip: (label: string) => HTMLElement = (
     fireEvent.click(chip);
   }
 
-  return chip
-    .closest('[data-testid="filter-chip"]')!
-    .parentElement!.querySelector('[role="dialog"]') as HTMLElement;
+  return screen.getByRole("dialog", { name: label });
 };
 
 const pick: (label: string, option: string) => Promise<void> = async (
@@ -354,19 +352,7 @@ const setOperator: (label: string, operator: string) => Promise<void> = async (
   label: string,
   operator: string,
 ): Promise<void> => {
-  openChip(label);
-
-  // The popover opens on the next render.
-  const dialog: HTMLElement = await waitFor((): HTMLElement => {
-    const found: HTMLElement | null = screen
-      .getByRole("button", {
-        name: new RegExp(`^${escapeRegExp(label)}(?:$| ·)`),
-      })
-      .closest('[data-testid="filter-chip"]')!
-      .parentElement!.querySelector('[role="dialog"]');
-    expect(found).not.toBeNull();
-    return found as HTMLElement;
-  });
+  const dialog: HTMLElement = openChip(label);
 
   /*
    * The operator is the shared Dropdown, its options in their words. Its

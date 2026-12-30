@@ -243,7 +243,9 @@ impl<'a> Reader<'a> {
             }
             let read = self.read(table_of(kind), &query, select_of(kind)).await?;
             let read = read.map(|row| log_of(kind, row));
-            logs.rows.extend(read.rows);
+            // One that was held, and was not needed any more, told nobody anything.
+            let told = read.rows.into_iter().filter(|log| log.status != "Skipped");
+            logs.rows.extend(told);
             logs.hidden += read.hidden;
             logs.is_truncated |= read.is_truncated;
         }

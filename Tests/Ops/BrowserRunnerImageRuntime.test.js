@@ -17,6 +17,9 @@
  *   - a synthetic check runs in Chromium and in Firefox, with nothing of the
  *     runner's in its script's reach, and its result comes back as the
  *     probe reads it;
+ *   - a check goes on with its page after an address that answers 204 No
+ *     Content, which one Playwright release waited for until the check's time
+ *     was up;
  *   - nothing in its log says a module could not be found;
  *   - and the image has no npm, npx or corepack, which the runner starts none
  *     of (#22070).
@@ -35,6 +38,7 @@
 
 const crypto = require("crypto");
 const fs = require("fs");
+const http = require("http");
 const net = require("net");
 const path = require("path");
 const yaml = require("js-yaml");
@@ -117,6 +121,44 @@ function freePort() {
       });
     });
   });
+}
+
+/**
+ * A page whose link, and whose own address once /leave was asked for, answer
+ * 204 No Content. A check may reach a private address, never the loopback one,
+ * so it listens on Docker's bridge, which only this machine reaches.
+ */
+async function startNoContentSite() {
+  const gateways = docker([
+    "network",
+    "inspect",
+    "bridge",
+    "--format",
+    "{{range .IPAM.Config}}{{println .Gateway}}{{end}}",
+  ]).stdout.split("\n");
+  const address = gateways.find((gateway) => {
+    return net.isIPv4(gateway);
+  });
+  let left = false;
+  const server = http.createServer((request, response) => {
+    if (request.url === "/leave") {
+      left = true;
+      response.end("left");
+      return;
+    }
+    if (request.url === "/nothing" || left) {
+      response.writeHead(204).end();
+      return;
+    }
+    response.setHeader("content-type", "text/html");
+    response.end(`<h1>Still here</h1><a href="/nothing">Nothing</a>
+      <button onclick="this.textContent = 'Pressed'">Press</button>`);
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, address, resolve);
+  });
+  return { server, url: `http://${address}:${server.address().port}/` };
 }
 
 function sleep(milliseconds) {
@@ -242,6 +284,59 @@ describeRuntime(
           requireType: "undefined",
         });
         expect(answer.body.logMessages).toEqual(["set"]);
+      },
+    );
+
+    /*
+     * The browser stays on its page then. Playwright 1.64 kept waiting for the
+     * navigation in Chromium, so the click below, and after the reload the
+     * wait for an element, timed out (microsoft/playwright#43279).
+     */
+    test.each(
+      ["Chromium", "Firefox"].flatMap((browserType) => {
+        return [
+          [
+            "a click on a link",
+            browserType,
+            `await page.click("a");
+             await page.click("button");
+             return { data: await page.textContent("button") };`,
+            "Pressed",
+          ],
+          [
+            "a reload",
+            browserType,
+            `await page.evaluate(async () => {
+               await fetch("/leave");
+               location.reload();
+             });
+             await page.waitForSelector("h1");
+             return { data: await page.textContent("h1") };`,
+            "Still here",
+          ],
+        ];
+      }),
+    )(
+      "goes on with its page when %s is answered 204, in %s",
+      async (_action, browserType, script, expected) => {
+        const { server, url } = await startNoContentSite();
+        try {
+          const answer = await run({
+            browserType,
+            allowPrivateNetworks: true,
+            script: `
+              page.setDefaultTimeout(10000);
+              await page.goto("${url}");
+              ${script}
+            `,
+          });
+
+          expect(answer.body.scriptError).toBeUndefined();
+          expect(answer.body.result).toBe(expected);
+        } finally {
+          server.closeAllConnections();
+          server.close();
+        }
       },
     );
 

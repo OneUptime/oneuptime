@@ -216,16 +216,19 @@ export const FILLED_BUTTON_STYLES: ReadonlyArray<ButtonStyleType> = [
 /*
  * The key a button answers to, in a chip after its words (shortcutHint):
  * on a filled button a pale chip on its fill, on a plain one a grey one.
- * Never on a phone, which has no keyboard to tell about.
+ * Never on a phone, which has no keyboard to tell about. A key reads left
+ * to right in every language (Theme.css), so its start is its left: on a
+ * page read right to left, where the words are at its right, the gap
+ * between them is at its end.
  */
 export const BUTTON_KEY_HINT_CLASS_NAMES: {
   filled: string;
   plain: string;
 } = {
   filled:
-    "ms-2 rounded bg-white/15 px-1.5 py-0.5 font-sans text-[11px] font-medium leading-4 text-indigo-50 max-sm:hidden",
+    "ms-2 rtl:me-2 rtl:ms-0 rounded bg-white/15 px-1.5 py-0.5 font-sans text-[11px] font-medium leading-4 text-indigo-50 max-sm:hidden",
   plain:
-    "ms-2 rounded border border-gray-200 px-1.5 font-sans text-[11px] font-medium leading-4 text-gray-500 max-sm:hidden",
+    "ms-2 rtl:me-2 rtl:ms-0 rounded border border-gray-200 px-1.5 font-sans text-[11px] font-medium leading-4 text-gray-500 max-sm:hidden",
 };
 
 /*

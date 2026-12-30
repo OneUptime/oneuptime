@@ -24,13 +24,14 @@ import type {
 export const PASS_ON_TEXT: Readonly<{
   button: string;
   notDoneTitle: string;
-  failed: string;
+  failedTitle: string;
   passedOnStatus: string;
   passedOnLabel: string;
 }> = {
   button: "Escalate",
   notDoneTitle: "Nothing to escalate",
-  failed: "Could not escalate. Please try again.",
+  // The title of a failure; under it, what the server or the phone says.
+  failedTitle: "Could not escalate",
   // The page's status on the server, kept from the action's first name...
   passedOnStatus: "Passed On",
   // ...and the label My Pages shows for it.

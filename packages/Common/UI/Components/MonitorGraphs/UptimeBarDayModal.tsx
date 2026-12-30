@@ -13,6 +13,7 @@ import Pill from "../Pill/Pill";
 import Color from "../../../Types/Color";
 import MonitorPausedBy from "../../../Types/Monitor/MonitorPausedBy";
 import DayUptimeGraphUtil from "../../../Utils/Uptime/DayUptimeGraphUtil";
+import { formatReaderNumber } from "../../../Types/DateLanguage";
 import { isRecordNameAsWritten } from "../../../Utils/DefaultRecordNames";
 import { StateListType } from "../../../Utils/StateOrder";
 import { MAINTENANCE_MARK_COLOR } from "../../../Utils/StatusPage/HistoryChartBarColors";
@@ -104,10 +105,9 @@ const UptimeBarDayModal: FunctionComponent<ComponentProps> = (
   if (props.incidents.length === 1) {
     description = labels.oneIncidentOnThisDay;
   } else if (props.incidents.length > 1) {
-    description = labels.incidentsOnThisDay.replace(
-      "{{total}}",
-      String(props.incidents.length),
-    );
+    description = DayUptimeGraphUtil.fillLabel(labels.incidentsOnThisDay, {
+      total: formatReaderNumber(props.incidents.length),
+    });
   }
 
   return (

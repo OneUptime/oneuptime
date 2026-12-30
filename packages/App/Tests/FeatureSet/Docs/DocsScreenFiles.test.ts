@@ -155,17 +155,19 @@ describe("a shot's files and address", () => {
     );
   });
 
-  it("tells a fixture that reads the address the language, beside the shot's query", () => {
+  it("tells a fixture that reads the address the language and its reading direction, beside the shot's query", () => {
     const byQuery: DocsScreenFixture = { ...FIXTURE, languageBy: "query" };
 
-    expect(screenAddress(SHOT, byQuery, "de")).toBe(
-      "/dashboard/10000000-0000-4000-8000-000000000001/monitors/50000000-0000-4000-8000-000000000001?seed=monitor&lang=de",
+    expect(screenAddress(SHOT, byQuery, "fa")).toBe(
+      "/dashboard/10000000-0000-4000-8000-000000000001/monitors/50000000-0000-4000-8000-000000000001?seed=monitor&lang=fa&dir=auto",
     );
-    // English is the fixture's own: no ?lang=.
-    expect(screenAddress(SHOT, byQuery, "en")).not.toContain("lang=");
+    // English is the fixture's own: no ?lang=, and left to right.
+    expect(screenAddress(SHOT, byQuery, "en")).toBe(
+      screenAddress(SHOT, FIXTURE, "en"),
+    );
     expect(
       screenAddress({ ...SHOT, query: undefined }, byQuery, "zh-CN"),
-    ).toMatch(/\?lang=zh-CN$/);
+    ).toMatch(/\?lang=zh-CN&dir=auto$/);
   });
 });
 

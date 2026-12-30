@@ -1,7 +1,9 @@
 import SelectEntityField from "../../Types/SelectEntityField";
 import Query from "../../../Types/BaseDatabase/Query";
 import { DropdownOption } from "../Dropdown/Dropdown";
+import FilterOperator from "../Filters/Types/FilterOperator";
 import FieldType from "../Types/FieldType";
+import ModelAPI from "../../Utils/ModelAPI/ModelAPI";
 import AnalyticsBaseModel, {
   AnalyticsBaseModelType,
 } from "../../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
@@ -21,8 +23,22 @@ export default interface Filter<
     | {
         label: string;
         value: string;
+        // Drawn small beside the name: a person's email (EntityFilterSearch).
+        description?: string | undefined;
       }
     | undefined;
+  /*
+   * The API the records of filterEntityType are read through, where the
+   * list's own reads do not find them: a project's people, who are found
+   * through its teams (RecordCreatorsAPI). Unset, the list's own.
+   */
+  filterModelAPI?: typeof ModelAPI | undefined;
+  /*
+   * An Entity filter that takes several values, and the operators it offers
+   * (the classic Filter's fields of the same names).
+   */
+  isMultiSelect?: boolean | undefined;
+  operators?: Array<FilterOperator> | undefined;
   /*
    * The filter's choices. For a filter whose choices are records of the
    * project's database (filterEntityType), searched on the server: the

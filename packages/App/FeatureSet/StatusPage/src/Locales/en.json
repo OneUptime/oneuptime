@@ -41,7 +41,6 @@
     "signOut": "Sign Out"
   },
   "overview": {
-    "uptimeSuffix": "% uptime",
     "uptimePercent": "{{percent}} uptime",
     "operational": "Operational",
     "notMonitored": "Not monitored",

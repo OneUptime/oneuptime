@@ -31,6 +31,7 @@ mod label_and_parent_scope;
 mod label_groups_live;
 mod list_ties_live;
 mod lists_by_entry;
+mod lists_of_creators;
 mod lists_of_names;
 mod migration_keys;
 mod migrations_before_applying;

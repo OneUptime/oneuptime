@@ -522,7 +522,13 @@ describe.each(PAGE_CASES)("the $page list, rendered", (pageCase: PageCase) => {
     await renderList({ pageCase });
     await openColumnsPicker();
 
-    expect(getPickerColumnIds()).toEqual(["name", "description"]);
+    // Its own two, and the two every list of records is offered.
+    expect(getPickerColumnIds()).toEqual([
+      "name",
+      "description",
+      "createdByUser",
+      "createdAt",
+    ]);
 
     const picker: HTMLElement = screen.getByTestId(
       "column-customization-modal",

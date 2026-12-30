@@ -41,8 +41,7 @@
     "signOut": "登出"
   },
   "overview": {
-    "uptimeSuffix": "% 正常運作時間",
-    "uptimePercent": "正常運作時間 {{percent}}",
+    "uptimePercent": "可用率 {{percent}}",
     "operational": "運作中",
     "notMonitored": "未監控",
     "notMonitoredYet": "尚未監控",

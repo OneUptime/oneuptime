@@ -27,6 +27,8 @@ flowchart TB
 
 De flesta meddelanden kan bekräfta larmet: e-post, SMS och meddelanden i WhatsApp, Telegram, Slack, Microsoft Teams och Mattermost har en bekräftelselänk, och ett samtal ber dig trycka 1. Kan du inte ta ett larm kan du eskalera det från samma meddelanden, och ett samtal ber dig trycka 2: policyn larmar nästa nivå direkt, och du larmas inte om det igen. Se [Eskalera ett larm](/docs/on-call/escalation-rules#eskalera-ett-larm). Varje larm du får finns under **Användarinställningar → Jourlarm och samtal → Jourloggar**, där **Visa tidslinje** visar varje skickat meddelande och vad som hände med det, så som dess aviseringslogg säger det: **Levererade** för ett SMS som operatören har levererat, **Läst** för ett WhatsApp-meddelande som du har öppnat, och **Ringer** medan ett samtal fortfarande ringer.
 
+I en larmstorm kan ditt projekt hålla inne sms och samtal när du har fått så många som det tillåter, och i stället skicka en enda sammanfattning till dig: se [Begränsa sms och samtal i en larmstorm](/docs/on-call/policies#begränsa-sms-och-samtal-i-en-larmstorm).
+
 ### Vad ett samtal säger
 
 Ett samtal säger vem det kommer från, vad som har hänt, hur allvarligt det är och vilket nummer det har, sedan vilken knapp som gör vad och till sist titeln. Du kan trycka på en knapp när som helst, även medan samtalet fortfarande talar. Trycker du inte på någon säger samtalet detaljerna och knapparna en gång till, väntar i 10 sekunder och lägger på, och larmet förblir obekräftat:

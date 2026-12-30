@@ -223,8 +223,15 @@ interface FeedCase {
   iconFn: (eventType: string) => IconProp;
   // What the feed says when the resource has no activity at all.
   noItemsMessage: string;
-  hasActionsMenu: boolean;
+  /*
+   * What can be done about the event from its feed: a menu, "Actions", or the
+   * only action by its own name, a button (FeedActionsMenu). None in a feed
+   * without one.
+   */
+  mainAction?: string | undefined;
 }
+
+const ACTIONS_MENU_NAME: string = "Actions";
 
 /*
  * The seven feeds with their own component. ResourceFeed, which backs the
@@ -244,7 +251,6 @@ const FEED_CASES: Array<FeedCase> = [
     storageKey: "monitor",
     iconFn: getMonitorFeedEventIcon,
     noItemsMessage: "Nothing has happened to this monitor yet.",
-    hasActionsMenu: false,
   },
   {
     name: "IncidentFeed",
@@ -259,7 +265,7 @@ const FEED_CASES: Array<FeedCase> = [
     storageKey: "incident",
     iconFn: getIncidentFeedEventIcon,
     noItemsMessage: "Nothing has happened to this incident yet.",
-    hasActionsMenu: true,
+    mainAction: ACTIONS_MENU_NAME,
   },
   {
     name: "AlertFeed",
@@ -274,7 +280,7 @@ const FEED_CASES: Array<FeedCase> = [
     storageKey: "alert",
     iconFn: getAlertFeedEventIcon,
     noItemsMessage: "Nothing has happened to this alert yet.",
-    hasActionsMenu: true,
+    mainAction: ACTIONS_MENU_NAME,
   },
   {
     name: "IncidentEpisodeFeed",
@@ -289,7 +295,7 @@ const FEED_CASES: Array<FeedCase> = [
     storageKey: "incident-episode",
     iconFn: getIncidentEpisodeFeedEventIcon,
     noItemsMessage: "Nothing has happened to this episode yet.",
-    hasActionsMenu: true,
+    mainAction: "Execute On-Call Policy",
   },
   {
     name: "AlertEpisodeFeed",
@@ -304,7 +310,7 @@ const FEED_CASES: Array<FeedCase> = [
     storageKey: "alert-episode",
     iconFn: getAlertEpisodeFeedEventIcon,
     noItemsMessage: "Nothing has happened to this episode yet.",
-    hasActionsMenu: true,
+    mainAction: "Execute On-Call Policy",
   },
   {
     name: "ScheduledMaintenanceFeed",
@@ -321,7 +327,7 @@ const FEED_CASES: Array<FeedCase> = [
     storageKey: "scheduled-maintenance",
     iconFn: getScheduledMaintenanceFeedEventIcon,
     noItemsMessage: "Nothing has happened to this maintenance event yet.",
-    hasActionsMenu: true,
+    mainAction: "Execute Runbook",
   },
   {
     name: "OnCallDutyPolicyFeed",
@@ -336,7 +342,6 @@ const FEED_CASES: Array<FeedCase> = [
     storageKey: "on-call-policy",
     iconFn: getOnCallDutyPolicyFeedEventIcon,
     noItemsMessage: "Nothing has happened to this on-call policy yet.",
-    hasActionsMenu: false,
   },
 ];
 
@@ -952,22 +957,26 @@ describe("the header", () => {
       expect(getFilterBoxTitle()).toBeNull();
 
       /*
-       * The header's menu buttons, in order: the feed's Actions when it has
-       * them - its main action stays in sight - and the ⋯ last.
+       * What can be done about the event stays in sight, before the ⋯, which
+       * is the header's last menu.
        */
       const menuButtons: Array<Element> = Array.from(
         card.querySelectorAll('[aria-haspopup="menu"]'),
       );
 
-      if (feedCase.hasActionsMenu) {
-        const actions: Element | null = within(card)
-          .getByText("Actions")
-          .closest('[aria-haspopup="menu"]');
+      if (feedCase.mainAction) {
+        const action: HTMLElement = within(card).getByText(feedCase.mainAction);
+        const actionsMenu: Element | null = action.closest(
+          '[aria-haspopup="menu"]',
+        );
 
-        expect(actions).not.toBeNull();
-        expect(menuButtons).toEqual([actions, more]);
+        expect(actionsMenu !== null).toBe(
+          feedCase.mainAction === ACTIONS_MENU_NAME,
+        );
+        expect(isBefore(action, more)).toBe(true);
+        expect(menuButtons).toEqual(actionsMenu ? [actionsMenu, more] : [more]);
       } else {
-        expect(within(card).queryByText("Actions")).toBeNull();
+        expect(within(card).queryByText(ACTIONS_MENU_NAME)).toBeNull();
         expect(menuButtons).toEqual([more]);
       }
 

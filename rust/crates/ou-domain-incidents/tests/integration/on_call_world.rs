@@ -531,6 +531,26 @@ pub(crate) struct OnCallWorld {
     schedule_change_teller: OnceLock<Arc<ScheduleChangeTeller>>,
 }
 
+/// The services that take messages to phones, where a test stands in for them.
+#[derive(Clone, Default)]
+struct Services {
+    expo: Option<ExpoPushClient>,
+    /// Where Twilio's stand-in listens.
+    twilio: Option<String>,
+}
+
+impl Services {
+    fn used_by(self, mut dispatcher: LiveNotificationDispatcher) -> LiveNotificationDispatcher {
+        if let Some(expo) = self.expo {
+            dispatcher = dispatcher.with_expo_push_client(expo);
+        }
+        if let Some(twilio) = self.twilio {
+            dispatcher = dispatcher.with_twilio_base_url(twilio);
+        }
+        dispatcher
+    }
+}
+
 /// A project's AI service that nothing holds back. No test here has it write anything.
 #[derive(Debug)]
 struct WillingAi;
@@ -693,7 +713,7 @@ async fn seed(pool: &PgPool) -> TestResult {
 impl OnCallWorld {
     /// `None` when there is no database to test on.
     pub(crate) async fn new() -> TestResult<Option<Self>> {
-        Self::made_with(PgPool::clone, None).await
+        Self::made_with(PgPool::clone, Services::default()).await
     }
 
     /// [`Self::new`], with what starts pages reading and writing through the connections that
@@ -701,24 +721,37 @@ impl OnCallWorld {
     pub(crate) async fn with_pagers_pool(
         pool_of: impl FnOnce(&PgPool) -> PgPool,
     ) -> TestResult<Option<Self>> {
-        Self::made_with(pool_of, None).await
+        Self::made_with(pool_of, Services::default()).await
     }
 
     /// [`Self::new`], with `expo` for the pushes to phones.
     pub(crate) async fn with_phones(expo: ExpoPushClient) -> TestResult<Option<Self>> {
-        Self::made_with(PgPool::clone, Some(expo)).await
+        let services = Services {
+            expo: Some(expo),
+            ..Services::default()
+        };
+        Self::made_with(PgPool::clone, services).await
+    }
+
+    /// [`Self::new`], with what stands in for Twilio at `address`.
+    pub(crate) async fn with_twilio(address: String) -> TestResult<Option<Self>> {
+        let services = Services {
+            twilio: Some(address),
+            ..Services::default()
+        };
+        Self::made_with(PgPool::clone, services).await
     }
 
     async fn made_with(
         pool_of: impl FnOnce(&PgPool) -> PgPool,
-        expo: Option<ExpoPushClient>,
+        services: Services,
     ) -> TestResult<Option<Self>> {
         let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(None);
         };
         let pagers = pool_of(&pool);
         let pools = (db, pool.clone(), pagers, pool);
-        Ok(Some(Self::on_with(pools, expo).await?))
+        Ok(Some(Self::on_with(pools, services).await?))
     }
 
     /// One on `db`, a fresh one, which it asks over `pool`, what starts pages over `pagers`, and
@@ -729,13 +762,13 @@ impl OnCallWorld {
         pagers: PgPool,
         mails: PgPool,
     ) -> TestResult<Self> {
-        Self::on_with((db, pool, pagers, mails), None).await
+        Self::on_with((db, pool, pagers, mails), Services::default()).await
     }
 
-    /// [`Self::on`], with `expo` for the pushes to phones.
+    /// [`Self::on`], with `services` for what goes to phones.
     async fn on_with(
         (db, pool, pagers, mails): (TestPgDatabase, PgPool, PgPool, PgPool),
-        expo: Option<ExpoPushClient>,
+        services: Services,
     ) -> TestResult<Self> {
         seed(&pool).await?;
         let dashboard = DashboardUrl::new(true, "oneuptime.example.com");
@@ -798,10 +831,7 @@ impl OnCallWorld {
                 allowlist: vec![AllowlistEntry::ExactHost("127.0.0.1".to_string())],
                 ..SsrfPolicy::default()
             });
-            Arc::new(match &expo {
-                Some(expo) => dispatcher.with_expo_push_client(expo.clone()),
-                None => dispatcher,
-            })
+            Arc::new(services.clone().used_by(dispatcher))
         };
         let live = dispatcher_on(pool.clone());
         let pager = dispatcher_on(pagers);

@@ -11,9 +11,10 @@
 //!
 //! - every person's page at the level is done (Completed, or ended in Error) and was not
 //!   answered; every notification of those pages ended undelivered, at least one of them, or
-//!   did not go out yet and waits for its next try - never the stuck check's verdict, which a
-//!   send that finishes late writes over. Whoever escalated their page has left the level to the
-//!   others, and counts neither way;
+//!   did not go out yet and waits for its next try, by itself or in a summary - never the stuck
+//!   check's verdict, which a send that finishes late writes over, nor one that is held until its
+//!   summary is due. Whoever escalated their page has left the level to the others, and counts
+//!   neither way;
 //! - the level reached somebody as it paged: one that did not moved on at once already;
 //! - the run is still on that level, in the same pass, has finished paging it, and its wait
 //!   has not run out;
@@ -39,6 +40,7 @@ use crate::policy_runs::run_message::{refresh_in_background, RunMessageConfig};
 use crate::state::{DomainError, NotificationDispatcher, OnCallStore, SystemClock};
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::CacheBackend;
+use ou_notifications::held_messages::is_summary_not_sent_yet;
 use ou_runtime::job_failures::one_failed;
 use ou_runtime::job_places::WaitsOutside;
 use sqlx::PgPool;
@@ -82,6 +84,7 @@ impl Notification {
         let line = self.status_message.as_deref();
         (self.status == "Error" && !is_stuck_verdict(line))
             || waits_for_its_next_try(Some(&self.status), line)
+            || is_summary_not_sent_yet(&self.status, line)
     }
 }
 
@@ -429,6 +432,7 @@ impl UndeliveredLevelsRelay {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_notifications::held_messages::{held_line, HeldBecame, LimitedChannel, HELD};
 
     fn sent(status: &str, status_message: Option<&str>) -> Notification {
         Notification {
@@ -455,6 +459,19 @@ mod tests {
             text_and_call(),
             page("Error", "Error", vec![sent("Skipped", None)]),
         ]));
+        // One that was held counts once its summary did not go out, not while it waits for it.
+        let held = held_line(LimitedChannel::Sms, (10, 5), Utc::now());
+        let not_sent_yet = HeldBecame::NotSentYet {
+            due: Utc::now(),
+            why: "Error sending SMS.",
+        }
+        .line(&held);
+        let of_held = |line: &str| {
+            let messages = vec![refused(), sent(HELD, Some(line))];
+            page("Completed", "Notification Sent", messages)
+        };
+        assert!(is_level_not_delivered(&[of_held(&not_sent_yet)]));
+        assert!(!is_level_not_delivered(&[of_held(&held)]));
         // Whoever escalated has left the level to the others.
         let escalated = || {
             page(

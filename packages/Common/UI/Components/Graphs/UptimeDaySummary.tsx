@@ -1,5 +1,6 @@
 import OneUptimeDate from "../../../Types/Date";
 import Color from "../../../Types/Color";
+import { formatReaderFigure } from "../../../Types/DateLanguage";
 import UptimeHistoryLabels, {
   DefaultUptimeHistoryLabels,
 } from "../../../Types/Monitor/UptimeHistoryLabels";
@@ -162,6 +163,46 @@ const LeftOutLine: FunctionComponent<{
   );
 };
 
+// A percent sign with the space its language sets before it: "%", " %", "٪".
+const PERCENT_SIGN: RegExp = /\s*[%\u066a]/;
+
+/*
+ * A day's uptime as its reader writes it, the sign smaller than the figure:
+ * "99.95%", "99,95 %", "۹۹٫۹۵٪". One text rather than two boxes side by
+ * side, so that a page read from the right keeps the sign on the side of the
+ * figure where its language writes it.
+ */
+const UptimeFigure: FunctionComponent<{
+  percent: number;
+  color: string;
+}> = (props: { percent: number; color: string }): ReactElement => {
+  const figure: string = formatReaderFigure(Math.min(props.percent, 100), {
+    decimals: props.percent >= 100 ? 0 : 2,
+    isPercent: true,
+  });
+  const signAt: number = figure.search(PERCENT_SIGN);
+
+  return (
+    <span
+      data-testid="uptime-day-figure"
+      {...getStatusTextProps(props.color, {
+        fontSize: "14px",
+        fontWeight: 600,
+        fontVariantNumeric: "tabular-nums",
+        lineHeight: 1,
+        letterSpacing: "-0.03em",
+      })}
+    >
+      {figure.slice(0, signAt)}
+      <span
+        style={{ fontSize: "11px", marginInlineStart: "1px", opacity: 0.7 }}
+      >
+        {figure.slice(signAt)}
+      </span>
+    </span>
+  );
+};
+
 /*
  * One day of uptime: the percentage, a bar showing how the day was spent, and
  * a row per monitor status with how long the day spent in it.
@@ -315,31 +356,7 @@ const UptimeDaySummary: FunctionComponent<ComponentProps> = (
             >
               {labels.uptime}
             </span>
-            <div style={{ display: "flex", alignItems: "baseline" }}>
-              <span
-                {...getStatusTextProps(uptimeColor, {
-                  fontSize: "14px",
-                  fontWeight: 600,
-                  fontVariantNumeric: "tabular-nums",
-                  lineHeight: 1,
-                  letterSpacing: "-0.03em",
-                })}
-              >
-                {props.uptimePercent >= 100
-                  ? "100"
-                  : props.uptimePercent.toFixed(2)}
-              </span>
-              <span
-                {...getStatusTextProps(uptimeColor, {
-                  fontSize: "11px",
-                  fontWeight: 600,
-                  marginInlineStart: "1px",
-                  opacity: 0.7,
-                })}
-              >
-                %
-              </span>
-            </div>
+            <UptimeFigure percent={props.uptimePercent} color={uptimeColor} />
           </div>
           {/* Segmented bar */}
           {totalSeconds > 0 && sortedDurations.length > 1 ? (

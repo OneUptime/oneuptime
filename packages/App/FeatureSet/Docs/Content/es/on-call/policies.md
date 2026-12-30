@@ -111,13 +111,40 @@ Algunos avisos siguen después del reconocimiento, hasta que responde alguien a 
 
 Una política iniciada a mano es la que se inicia con **Ejecutar política de guardia**, o con un aviso desde Slack o Microsoft Teams que la nombra. Avisa nivel por nivel como cualquier ejecución, con llamadas y notificaciones push repetidas incluidas, y que otra persona reconozca el incidente no la detiene: así se avisa a otro equipo para un incidente del que ya se ocupa alguien. Quien recibió su aviso responde desde el mensaje del aviso, una llamada o un SMS, o reconociendo el incidente en persona; cuando el incidente ya está reconocido, su página le ofrece **Reconocer de nuevo**. **Escalar** la pasa al siguiente nivel. En un incidente, una alerta o un episodio resuelto no se inicia nada, y se te explica por qué: el panel desactiva **Ejecutar política de guardia** y muestra el motivo. Sus notificaciones dicen quién inició qué política e incluyen el mensaje enviado con un aviso desde Slack o Microsoft Teams.
 
+## Limitar los SMS y las llamadas en una tormenta de alertas
+
+Cuando falla algo que comparten muchos servicios, cientos de alertas pueden avisar a una misma persona en pocos minutos, cada una con su SMS y su llamada. Un propietario o un administrador del proyecto puede decir cuántos bastan: abre **Guardia → Ajustes → Límites de SMS y llamadas** y activa **Limitar los SMS y las llamadas a una misma persona**. Está desactivado hasta que alguien lo activa, y empieza con estos ajustes:
+
+| Ajuste | Empieza en | Qué decide |
+| --- | --- | --- |
+| **SMS** | 10 | Cuántos SMS envían los avisos de tu proyecto a una persona dentro de la ventana de tiempo, 100 como máximo. |
+| **Llamadas telefónicas** | 5 | Cuántas llamadas recibe, contadas aparte, 100 como máximo. |
+| **Ventana de tiempo** | 5 minutos | En cuánto tiempo se cuentan, 30 minutos como máximo. También es, más o menos, lo máximo que un aviso retenido espera su resumen. |
+| **Gravedades que siempre pasan** | La más grave de los incidentes y la de las alertas | Los avisos de estas gravedades nunca se retienen, sin importar cuántos haya. Un aviso ya retenido sale por sí solo en cuanto su incidente o alerta sube a una de ellas. |
+
+Los SMS y las llamadas siguientes se retienen, y no se pierde ningún aviso:
+
+- **En su lugar sale un solo resumen**, por el mismo canal, como «12 alertas más en los últimos 5 minutos.», con un enlace a los **Registros de guardia** de la persona si es un SMS. Después, los avisos vuelven a la normalidad. Cuando todo lo retenido es de un solo incidente o alerta, sale su propio aviso, y se puede reconocer como siempre.
+- **Todo lo demás sigue**: las notificaciones push, los correos y los mensajes de chat salen al momento, se avisa al nivel siguiente cuando se agota la espera de este, y reconocer y escalar funcionan como siempre.
+- **Nadie se despierta por algo de lo que ya se ocupó alguien**: cuando alguien reconoció o resolvió todos los incidentes y alertas cuyos avisos se retuvieron, no sale ningún resumen. Si no, el resumen los cuenta todos, también los que se resolvieron solos.
+- **El resumen sigue a la persona**: va al número que tenga en ese momento, o por correo si ya no tiene ninguno, y se vuelve a intentar si no se pudo enviar.
+
+Un aviso retenido aparece como **Retenido**, y después como **Enviado en un resumen**, en los **Registros de guardia** de la persona y en los [registros de notificaciones](/docs/notifications/notification-logs), con el momento en que sale o salió su resumen y cuántos avisos reunía. En la **Cronología de ejecución**, la fila de la persona dice **SMS retenido** o **Llamada retenida**.
+
+Los avisos de prueba y los que alguien envía a mano nunca se retienen. Cuando OneUptime no puede saber cuántos mensajes recibió alguien, el aviso sale. Las novedades de los elementos de los que alguien es propietario y los mensajes a los suscriptores no cuentan ni se retienen.
+
+> [!TIP]
+> Un proyecto nuevo tiene dos gravedades de alerta, **Alta** y **Baja**, así que sus alertas de gravedad Alta siempre pasan. Si la mayoría de tus alertas son de gravedad Alta, quítala de **Gravedades que siempre pasan**, para que también se retenga una tormenta de ellas.
+
+En la API, estos ajustes son los campos `limitOnCallSmsAndCalls`, `onCallSmsLimit`, `onCallPhoneCallLimit`, `onCallLimitMinutes` y `onCallLimitExemptSeverityIds` del proyecto.
+
 ## Probar una política
 
 **Probar esta política**, en las reglas de escalado de una política, avisa a su primer nivel como prueba, sin ningún incidente detrás: cada mensaje dice TEST, y no se informa a ninguna página de estado, suscriptor ni canal. Activa **Recorrer cada nivel de escalado** para avisar a cada nivel por turno, con 2 minutos de separación como mucho, hasta que alguien lo reconozca. En **Gravedad**, elige qué representa la prueba: un incidente, un episodio de incidente, una alerta o un episodio de alerta, con una de sus gravedades. Llega a cada persona como dice su **Cómo contactarme** para ello. Antes de enviar nada, el diálogo indica a quién avisa la prueba y cómo, y cuánto cuesta en OneUptime Cloud.
 
 **Enviar aviso de prueba** sigue desactivado mientras la prueba no llegaría a nadie: cada persona a la que avisa se dio de baja de esa gravedad, no tiene ninguna regla para ella ni nada a lo que recurrir, o solo tiene métodos sin verificar o desactivados en el proyecto. Una línea debajo de la lista indica por qué. Cuando solo se puede llegar a un nivel posterior, la línea ofrece **Recorrer cada nivel de escalado** con un clic.
 
-Quien recibe el aviso reconoce la prueba desde cualquiera de sus mensajes: el enlace de un correo, de un SMS o de un mensaje de chat, el 1 de una llamada, o su notificación push en la app OneUptime On-Call, en versiones posteriores a la 1.6.0. Una política se puede probar una vez cada 5 minutos, y un proyecto envía como mucho 20 pruebas por hora.
+Quien recibe el aviso reconoce la prueba desde cualquiera de sus mensajes: el enlace de un correo, de un SMS o de un mensaje de chat, el 1 de una llamada, o su notificación push en la app OneUptime On-Call, en versiones posteriores a la 1.6.0. Una política se puede probar una vez cada 5 minutos, y un proyecto envía como mucho 20 pruebas por hora. Una persona también envía como mucho 20 por hora, entre todos sus proyectos, y los SMS y las llamadas de prueba que envía desde los ajustes también cuentan.
 
 ### Hacer un simulacro en un monitor
 
@@ -125,7 +152,7 @@ Quien recibe el aviso reconoce la prueba desde cualquiera de sus mensajes: el en
 
 Un simulacro avisa al primer nivel de cada política. En **Más campos**, activa **Recorrer cada nivel de escalado** para avisar a los niveles de cada política por turno, con 2 minutos de separación como mucho, hasta que alguien lo reconozca: el diálogo muestra entonces cada nivel al que llega cada política y lo que cuesta el recorrido como mucho. Cuando no se puede llegar a nadie de los primeros niveles pero sí a un nivel posterior, la línea bajo la lista ofrece **Recorrer cada nivel de escalado** con un clic.
 
-**Iniciar simulacro** sigue desactivado mientras una de esas políticas sea una que no puedes probar, porque no puedes editarla, o mientras no se pueda llegar a nadie de los que avisan. Cada política de un simulacro cuenta como una prueba propia: una política probada en los últimos 5 minutos detiene todo el simulacro, y un simulacro de tres políticas ocupa tres de las 20 pruebas por hora del proyecto.
+**Iniciar simulacro** sigue desactivado mientras una de esas políticas sea una que no puedes probar, porque no puedes editarla, o mientras no se pueda llegar a nadie de los que avisan. Cada política de un simulacro cuenta como una prueba propia: una política probada en los últimos 5 minutos detiene todo el simulacro, y un simulacro de tres políticas ocupa tres de las 20 pruebas por hora del proyecto, y tres de tus propias 20.
 
 Una vez cerrado el diálogo, **Último simulacro** en la tarjeta dice qué fallo ensayó el último simulacro del monitor, cuándo y quién lo inició, y cuántas de sus pruebas se reconocieron. **Mostrar detalles** muestra la prueba de cada política: si se reconoció, quién, por qué medio y con qué rapidez. Cada prueba queda en los registros de ejecución de su política, marcada como simulacro del monitor. Los resultados de un simulacro los ve quien puede leer el monitor y cada uno de esos registros de ejecución.
 

@@ -616,50 +616,89 @@ pub async fn assert_kept_postmortem_statuses_are_the_projects(
     project_table: &'static PgTableDescriptor,
     update_by: &mut UpdateBy,
 ) -> Result<(), DbError> {
-    let Some(status_ids) = update_by
-        .data
-        .get("keepIncidentsInPostmortemStatusIds")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(|s| s.trim().to_ascii_lowercase())
-                .collect::<Vec<_>>()
-        })
-        .filter(|v| !v.is_empty())
-    else {
-        return Ok(());
+    let chosen = ChosenIds {
+        column: "keepIncidentsInPostmortemStatusIds",
+        tables: &["IncidentPostmortemStatus"],
+        refusal: KEPT_POSTMORTEM_STATUS_NOT_THE_PROJECTS_MESSAGE,
     };
-    let Some(status_table) = find_table("IncidentPostmortemStatus") else {
-        return Ok(());
-    };
-    let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
-    let projects = service
-        .find_rows_and_hold_update_to_them(project_table, update_by, &select)
-        .await?;
+    chosen
+        .assert_are_the_projects(service, project_table, update_by)
+        .await
+}
 
-    let id_values: Vec<Value> = status_ids.iter().cloned().map(Value::String).collect();
-    for row in &projects {
-        let Some(project_id) = row.get("_id").and_then(ou_db_pg::relation_id::read) else {
-            continue;
-        };
-        let mut q = Map::new();
-        q.insert("projectId".to_string(), Value::String(project_id));
-        q.insert(
-            "_id".to_string(),
-            json!({ "_type": "Includes", "value": id_values }),
-        );
-        let found = service
-            .count_by(status_table, q, None, &root_no_hooks(), false)
-            .await?
-            .count;
-        if found as usize != status_ids.len() {
-            return Err(DbError::BadData(
-                KEPT_POSTMORTEM_STATUS_NOT_THE_PROJECTS_MESSAGE.to_string(),
-            ));
+/// Verifies every id in `onCallLimitExemptSeverityIds` is an incident severity or an alert
+/// severity of the project being updated.
+pub async fn assert_severities_let_through_are_the_projects(
+    service: &PgService,
+    project_table: &'static PgTableDescriptor,
+    update_by: &mut UpdateBy,
+) -> Result<(), DbError> {
+    let chosen = ChosenIds {
+        column: "onCallLimitExemptSeverityIds",
+        tables: &["IncidentSeverity", "AlertSeverity"],
+        refusal: SEVERITY_LET_THROUGH_NOT_THE_PROJECTS_MESSAGE,
+    };
+    chosen
+        .assert_are_the_projects(service, project_table, update_by)
+        .await
+}
+
+/// A setting of a project that names records of its own by their ids.
+struct ChosenIds {
+    column: &'static str,
+    /// Where these records are.
+    tables: &'static [&'static str],
+    /// What refuses one that is not the project's.
+    refusal: &'static str,
+}
+
+impl ChosenIds {
+    async fn assert_are_the_projects(
+        &self,
+        service: &PgService,
+        project_table: &'static PgTableDescriptor,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        let ids: Vec<Value> = update_by
+            .data
+            .get(self.column)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(|id| Value::String(id.trim().to_ascii_lowercase()))
+            .collect();
+        if ids.is_empty() {
+            return Ok(());
         }
+        let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+        let projects = service
+            .find_rows_and_hold_update_to_them(project_table, update_by, &select)
+            .await?;
+        for row in &projects {
+            let Some(project_id) = row.get("_id").and_then(ou_db_pg::relation_id::read) else {
+                continue;
+            };
+            let query = Map::from_iter([
+                ("projectId".to_string(), Value::String(project_id)),
+                (
+                    "_id".to_string(),
+                    json!({ "_type": "Includes", "value": ids }),
+                ),
+            ]);
+            let mut found = 0;
+            for table in self.tables.iter().filter_map(|table| find_table(table)) {
+                found += service
+                    .count_by(table, query.clone(), None, &root_no_hooks(), false)
+                    .await?
+                    .count;
+            }
+            if found as usize != ids.len() {
+                return Err(DbError::BadData(self.refusal.to_string()));
+            }
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 /// Holds each share of a signal that the update sets to what the server's admin gives the project

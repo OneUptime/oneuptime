@@ -1020,8 +1020,11 @@ const isAiHoldMode = params.get("hold") === "1";
  * Slack message, with the quote and the file the message carried, a
  * callout, links to another incident and to the docs, and the note's
  * attachment (see "Links and quotes in a note" below).
+ * ?feed=owners-told: two notifications to incident #1042's owners, as the
+ * server writes their entries (owner_words.rs) - one that did not reach
+ * each of them, and one that reached nobody (#21996).
  */
-const FEED_MODES = ["oncall-run", "links-and-quotes"];
+const FEED_MODES = ["oncall-run", "links-and-quotes", "owners-told"];
 const feedMode = FEED_MODES.includes(params.get("feed"))
   ? params.get("feed")
   : "default";
@@ -2473,16 +2476,22 @@ const mainIncident = defineIncident({
   rootCause: MAIN_INCIDENT_ROOT_CAUSE,
   evaluationDetails: incidentEvaluationDetails(),
 });
+/*
+ * The feed's entries say what the server writes into a feed: a run's start
+ * as rust/crates/ou-domain-incidents/src/paging_feed/run_text.rs writes it,
+ * a note as rust/crates/ou-model-hooks/src/note_entries.rs does. The docs'
+ * quickstart shows this feed (App/FeatureSet/Docs/Screens).
+ */
+const checkoutPolicy = `[${policies.checkout.name}](${dashboard}/on-call-duty/policies/${policies.checkout._id})`;
 insert(IncidentFeed, {
   incidentId: mainIncident.id,
   incidentFeedEventType: IncidentFeedEventType.OnCallPolicy,
-  feedInfoInMarkdown: `**📞 On Call Policy Started Executing:** On Call Policy **${policies.checkout.name}** started executing for [Incident #${INCIDENT_NUMBER}](${incidentLink(INCIDENT_NUMBER)}). Users on call on this policy will now be notified.`,
+  feedInfoInMarkdown: `On-call policy **${checkoutPolicy}** started paging.`,
   displayColor: new Color("#6366f1"),
   postedAt: at("18:01", 10),
   createdAt: at("18:01", 10),
 });
 if (feedMode === "oncall-run") {
-  const checkoutPolicy = `[${policies.checkout.name}](${dashboard}/on-call-duty/policies/${policies.checkout._id})`;
   const sam = `[${people.sam.name.toString()}](${dashboard}/users/${people.sam._id})`;
   const runStep = (seconds, markdown, color) => {
     insert(IncidentFeed, {
@@ -2524,6 +2533,31 @@ if (feedMode === "oncall-run") {
     "#22c55e",
   );
 }
+if (feedMode === "owners-told") {
+  const ownersTold = (time, color, headline, details) => {
+    insert(IncidentFeed, {
+      incidentId: mainIncident.id,
+      incidentFeedEventType: IncidentFeedEventType.OwnerNotificationSent,
+      feedInfoInMarkdown: headline,
+      moreInformationInMarkdown: details,
+      displayColor: new Color(color),
+      postedAt: at(time),
+      createdAt: at(time),
+    });
+  };
+  ownersTold(
+    "18:02",
+    "#ffbf53",
+    "Owners were notified that this incident was created.",
+    `- ${people.maya.name.toString()}\n\nNot notified again, as the on-call page reached them: ${people.sam.name.toString()}.\n\nNot notified, as this notification is off in their settings: ${people.alex.name.toString()}, ${people.jordan.name.toString()}.\n`,
+  );
+  ownersTold(
+    "18:06",
+    "#3b82f6",
+    "No owners were notified that this incident is now **Acknowledged**, as this notification is off in their settings.",
+    `Not notified, as this notification is off in their settings: ${people.alex.name.toString()}, ${people.jordan.name.toString()}, ${people.maya.name.toString()}, ${people.sam.name.toString()}.\n`,
+  );
+}
 insert(IncidentFeed, {
   incidentId: mainIncident.id,
   incidentFeedEventType: IncidentFeedEventType.IncidentMemberAdded,
@@ -2537,8 +2571,11 @@ insert(IncidentFeed, {
 insert(IncidentFeed, {
   incidentId: mainIncident.id,
   incidentFeedEventType: IncidentFeedEventType.PrivateNote,
-  feedInfoInMarkdown:
-    "🔒 **Private note**: Rolling checkout-api back to 2026.09.14-1 to restore `DB_POOL_MAX=40`. Watching p95 on the checkout dashboard.",
+  feedInfoInMarkdown: [
+    `📄 posted **private note** for this [Incident #${INCIDENT_NUMBER}](${incidentLink(INCIDENT_NUMBER)}):`,
+    "",
+    "Rolling checkout-api back to 2026.09.14-1 to restore `DB_POOL_MAX=40`. Watching p95 on the checkout dashboard.",
+  ].join("\n"),
   displayColor: new Color("#64748b"),
   postedAt: at("18:09"),
   createdAt: at("18:09"),
@@ -3731,7 +3768,7 @@ const incidentEpisodeFeed = [
   ],
   [
     IncidentEpisodeFeedEventType.OnCallPolicy,
-    `#### On-Call Policy Executed\n\n**${policies.checkout.name}** started executing for this episode.`,
+    `On-call policy **${checkoutPolicy}** started paging.`,
     "#6366f1",
     at("17:56", 20),
   ],

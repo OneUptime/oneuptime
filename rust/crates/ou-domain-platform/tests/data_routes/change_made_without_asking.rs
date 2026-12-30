@@ -239,6 +239,38 @@ async fn an_owner_who_could_not_be_told_of_a_change_made_without_asking_is_told_
     Ok(())
 }
 
+/// Once no try is left, the timeline says whom the email did not reach.
+#[tokio::test]
+async fn the_timeline_says_which_owners_could_not_be_emailed_of_a_change() -> TestResult {
+    for (refused, says) in [
+        (
+            vec!["ada@example.com"],
+            "1 of the 2 owners of the store and its service was emailed about the change OneUptime AI made. OneUptime could not email the other.",
+        ),
+        (
+            vec!["ada@example.com", "ben@example.com"],
+            "OneUptime could not email any of the 2 owners of the store and its service about the change OneUptime AI made.",
+        ),
+    ] {
+        let Some(w) = World::start().await? else {
+            return Ok(());
+        };
+        w.hide_the_addresses().await?;
+        for address in &refused {
+            w.mail.refuse_address(address);
+        }
+        sqlx::query(
+            r#"UPDATE "ou_jobs" SET "max_attempts" = 1 WHERE "payload" -> 'notice' IS NOT NULL"#,
+        )
+        .execute(&w.platform.pool)
+        .await?;
+        w.tell().await?;
+        assert_eq!(w.mail.taken().len(), 2 - refused.len());
+        assert_eq!(w.says().await?, [says]);
+    }
+    Ok(())
+}
+
 /// The change is made by then, and nothing else knows that it was.
 #[tokio::test]
 async fn a_change_made_without_asking_is_noted_and_told_once_the_database_takes_it() -> TestResult {

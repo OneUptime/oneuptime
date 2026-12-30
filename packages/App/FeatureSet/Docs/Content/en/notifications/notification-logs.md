@@ -17,10 +17,10 @@ Each status is a pill whose colour says where the message is:
 
 | Colour | Where the message is |
 | --- | --- |
-| Grey | Handed over, and nothing has come back yet, such as **Sending**. |
+| Grey | Handed over, or held for a summary, and nothing has come back yet, such as **Sending**. |
 | Blue | The provider has it, and has yet to say how it ended, such as an SMS's **Sent** or a call's **Calling**. |
 | Green | It reached them, such as **Delivered**, or this is the last status it will have. |
-| Yellow | It reached the phone and nobody answered, such as **Missed call**, or it went with a warning. |
+| Yellow | It reached the phone and nobody answered, such as **Missed call**, it went with a warning, or it was held and then not needed. |
 | Red | It did not reach them, such as **Undelivered**, **Failed**, **Error** or **Low Balance**. |
 
 Point at a status, tap it, or move to it with the Tab key, and it says what it means and what comes next. **View Status Message**, in the row's menu, shows what the provider said, such as the message's ID or why it failed. Each tab's **Status** filter lists every status the tab can show, in the order a message moves through them. The SMS, call, WhatsApp, Telegram and webhook tabs can also show an **Attempts** column: how many tries it took to hand the message over. A try that never reached the provider, because its name did not resolve or it refused the connection, is made again a second or two later. A try that may have reached it is never made again, so no message is sent twice.
@@ -47,6 +47,9 @@ flowchart TB
 | **Error** | It was not sent, for example because SMS are off for the project, or Twilio refused the number. **View Status Message** says why. |
 | **Low Balance** | It was not sent: the project's balance was too low to pay for it. |
 | **Success** | It was sent before OneUptime tracked delivery, and Twilio accepted it. |
+| **Held** | The person had reached the project's [limit](/docs/on-call/policies#limit-sms-messages-and-calls-in-an-alert-storm), so it was not sent on its own. One summary goes out in place of all that are held: **View Status Message** says when. |
+| **Sent in Summary** | It was held, and one summary told the person of all that were. **View Status Message** says when. |
+| **Skipped** | It was held, and no summary had to tell of it: nobody needed it any more, or the page itself went out instead. |
 
 An SMS that the server's own SMS and call gateway took stays **Sent**, in green: the gateway does not report delivery, so that is its last status.
 
@@ -90,6 +93,9 @@ A code that is not Twilio's, such as the HTTP status your SMS and call gateway a
 | **Voicemail** | Voicemail answered an on-call call. **View Status Message** says whether a message was left. |
 | **Error** | The call could not be made or connected. |
 | **Low Balance** | It was not made: the project's balance was too low to pay for it. |
+| **Held** | The person had reached the project's [limit](/docs/on-call/policies#limit-sms-messages-and-calls-in-an-alert-storm), so the call was not made on its own. One summary goes out in place of all that are held: **View Status Message** says when. |
+| **Sent in Summary** | It was held, and one summary told the person of all that were. **View Status Message** says when. |
+| **Skipped** | It was held, and no summary had to tell of it: nobody needed it any more, or the page itself went out instead. |
 
 ## WhatsApp and Telegram
 
