@@ -50337,7 +50337,6 @@
   "The days a team does not work, kept once: a schedule layer can be off on them, and an on-call rule can leave them out of its working hours.": "团队不工作的日子，只需保存一次：值班计划的层可以在这些日子不值班，值班规则可以将它们排除在工作时间之外。",
   "The days nobody in a layer off on this calendar is on call, and an on-call rule leaving it out of its working hours does not page: whole days, on each schedule's and rule's own clock.": "在这些日子，按此日历在节假日不值班的层中无人值班，将此日历排除在工作时间之外的值班规则也不会呼叫：按整天计算，以各个计划和规则自己的时区为准。",
   "The days resources run. On the others they stay stopped all day.": "资源运行的日子。其他日子里它们全天保持停止。",
-  "The days your team does not work. Pick one in a schedule layer, and nobody in the layer is on call on its holidays. Pick one in an on-call rule's working hours, and it does not page on them.": "团队不工作的日子。在值班计划的层中选择一个，该层中的人在其节假日都不值班。在值班规则的工作时间中选择一个，规则在这些日子不会呼叫。",
   "The decision was not applied to similar findings.": "该决定未应用到类似发现。",
   "The deepest chain of nested spans": "最深的嵌套跨度链",
   "The default email is used: the custom template \"{{name}}\" has no body.": "将使用默认邮件：自定义模板“{{name}}”没有正文。",

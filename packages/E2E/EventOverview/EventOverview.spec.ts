@@ -2783,7 +2783,11 @@ const INCIDENT_EVIDENCE: ReadonlyArray<EvidenceCase> = [
       { label: "Took", value: withUnit(412, "ms") },
       { label: "Tool", value: "search_incidents" },
     ],
-    openIn: { name: "Open in Incidents", href: `${DASHBOARD}/incidents` },
+    // The whole list: no filter its reader last set there narrows it.
+    openIn: {
+      name: "Open in Incidents",
+      href: `${DASHBOARD}/incidents?filters=none`,
+    },
     isPinned: false,
     expectRows: async (details: Locator): Promise<void> => {
       await expect(details).toContainText('Incident search "checkout latency"');
@@ -3210,7 +3214,7 @@ test.describe("evidence checked", () => {
     ).toBeVisible();
     await expect(
       alerts.getByRole("link", { name: "Open in Alerts" }),
-    ).toHaveAttribute("href", `${DASHBOARD}/alerts`);
+    ).toHaveAttribute("href", `${DASHBOARD}/alerts?filters=none`);
 
     const exceptions: Locator = await expandEvidence(page, "C8");
     await expectRowsLoaded(exceptions);
@@ -15467,6 +15471,26 @@ const SLACK_CHANNEL_URL: string =
 const MATTERMOST_CHANNEL_URL: string =
   "https://chat.acme-commerce.example/acme/channels/incident-1042-checkout-latency";
 
+/*
+ * The chat products' own websites, answered here: a channel opens in a new
+ * tab, and a test of the button that opens it does not depend on another
+ * company's website, nor on a way out to the internet.
+ */
+const CHAT_WEBSITES: RegExp =
+  /^https:\/\/(?:[a-z0-9-]+\.)*(?:slack\.com|teams\.microsoft\.com|chat\.acme-commerce\.example)\//;
+
+async function answerChatWebsites(page: Page): Promise<void> {
+  await page
+    .context()
+    .route(CHAT_WEBSITES, async (route: PlaywrightRoute): Promise<void> => {
+      await route.fulfill({
+        status: 200,
+        contentType: "text/plain",
+        body: "The channel",
+      });
+    });
+}
+
 test.describe("Open in Slack / Microsoft Teams / Mattermost", () => {
   test("no channel, no button", async ({ page }: { page: Page }) => {
     await openReady(page, INCIDENT_PAGE);
@@ -15581,18 +15605,7 @@ test.describe("Open in Slack / Microsoft Teams / Mattermost", () => {
   }: {
     page: Page;
   }) => {
-    await page
-      .context()
-      .route(
-        "https://chat.acme-commerce.example/**",
-        async (route: PlaywrightRoute) => {
-          await route.fulfill({
-            status: 200,
-            contentType: "text/plain",
-            body: "Mattermost",
-          });
-        },
-      );
+    await answerChatWebsites(page);
     await openReady(page, INCIDENT_PAGE, "channels=mattermost,slack");
 
     await expect(heroActions(page).getByRole("link")).toHaveCount(0);
@@ -15643,6 +15656,7 @@ test.describe("Open in Slack / Microsoft Teams / Mattermost", () => {
   }: {
     page: Page;
   }) => {
+    await answerChatWebsites(page);
     await page.setViewportSize({ width: 1280, height: 1000 });
     await openReady(page, INCIDENT_PAGE, "channels=slack,teams&state=created");
 
@@ -15676,7 +15690,7 @@ test.describe("Open in Slack / Microsoft Teams / Mattermost", () => {
       })
       .click();
     const tab: Page = await opened;
-    expect(new URL(tab.url()).host).toBe("teams.microsoft.com");
+    await expect(tab).toHaveURL(/^https:\/\/teams\.microsoft\.com\//);
     await tab.close();
   });
 
@@ -15685,6 +15699,7 @@ test.describe("Open in Slack / Microsoft Teams / Mattermost", () => {
   }: {
     page: Page;
   }) => {
+    await answerChatWebsites(page);
     await openReady(page, INCIDENT_PAGE, "channels=slack,slack2");
 
     const button: Locator = heroActions(page).getByRole("button", {
@@ -15702,7 +15717,7 @@ test.describe("Open in Slack / Microsoft Teams / Mattermost", () => {
     const opened: Promise<Page> = page.context().waitForEvent("page");
     await menu.getByRole("menuitem", { name: "#sre-war-room" }).click();
     const tab: Page = await opened;
-    expect(tab.url()).toContain("C0ACME0002");
+    await expect(tab).toHaveURL(/C0ACME0002/);
     await tab.close();
   });
 

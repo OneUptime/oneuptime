@@ -50337,7 +50337,6 @@
   "The days a team does not work, kept once: a schedule layer can be off on them, and an on-call rule can leave them out of its working hours.": "チームが働かない日を 1 か所にまとめたものです。スケジュールのレイヤーはその日をオンコールなしにでき、オンコールルールはその日を勤務時間から除外できます。",
   "The days nobody in a layer off on this calendar is on call, and an on-call rule leaving it out of its working hours does not page: whole days, on each schedule's and rule's own clock.": "このカレンダーの休日をオンコールなしにしたレイヤーでは誰もオンコールにならず、このカレンダーを勤務時間から除外したオンコールルールも呼び出さない日です。丸一日単位で、スケジュールやルールごとのタイムゾーンで数えます。",
   "The days resources run. On the others they stay stopped all day.": "リソースが稼働する曜日です。それ以外の日は終日停止したままです。",
-  "The days your team does not work. Pick one in a schedule layer, and nobody in the layer is on call on its holidays. Pick one in an on-call rule's working hours, and it does not page on them.": "チームが働かない日です。スケジュールのレイヤーで選ぶと、その休日にはレイヤーの誰もオンコールになりません。オンコールルールの勤務時間で選ぶと、その休日には呼び出しません。",
   "The decision was not applied to similar findings.": "判断は類似の検出結果に適用されませんでした。",
   "The deepest chain of nested spans": "最も深い入れ子のスパンの連鎖",
   "The default email is used: the custom template \"{{name}}\" has no body.": "デフォルトのメールが使われます。カスタムテンプレート「{{name}}」には本文がありません。",

@@ -50337,7 +50337,6 @@
   "The days a team does not work, kept once: a schedule layer can be off on them, and an on-call rule can leave them out of its working hours.": "الأيام التي لا يعمل فيها الفريق، محفوظة مرة واحدة: يمكن لطبقة جدول ألا تكون مناوبة فيها، ويمكن لقاعدة مناوبة أن تستبعدها من ساعات عملها.",
   "The days nobody in a layer off on this calendar is on call, and an on-call rule leaving it out of its working hours does not page: whole days, on each schedule's and rule's own clock.": "الأيام التي لا يكون فيها أحد مناوبًا في طبقة تتوقف في عطلات هذا التقويم، ولا تستدعي فيها قاعدة مناوبة تستبعده من ساعات عملها: أيام كاملة، وفق ساعة كل جدول وكل قاعدة.",
   "The days resources run. On the others they stay stopped all day.": "الأيام التي تعمل فيها الموارد. وفي الأيام الأخرى تبقى متوقفة طوال اليوم.",
-  "The days your team does not work. Pick one in a schedule layer, and nobody in the layer is on call on its holidays. Pick one in an on-call rule's working hours, and it does not page on them.": "الأيام التي لا يعمل فيها فريقك. اختر تقويمًا في طبقة جدول، فلا يكون أحد في الطبقة مناوبًا في عطلاته. واختر تقويمًا في ساعات عمل قاعدة مناوبة، فلا تستدعي القاعدة فيها.",
   "The decision was not applied to similar findings.": "لم يُطبَّق القرار على النتائج المشابهة.",
   "The deepest chain of nested spans": "أعمق سلسلة من الامتدادات المتداخلة",
   "The default email is used: the custom template \"{{name}}\" has no body.": "يُستخدم البريد الإلكتروني الافتراضي: ليس للقالب المخصص «{{name}}» نص.",

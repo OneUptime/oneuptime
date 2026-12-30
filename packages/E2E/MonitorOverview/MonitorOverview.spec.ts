@@ -1288,11 +1288,12 @@ test.describe("probe checks", () => {
       page.getByTestId("monitor-overview-secondary-badge"),
     ).toHaveText(["Checks overdue"]);
     /*
-     * Counted from the check that never came: the first run of the
-     * five-minute schedule after the 11:22 result, at 11:25.
+     * Counted from the check that never came: every five minutes, at the
+     * monitor's own minute of the five, so the one after the 11:22 result
+     * is due at 11:27.
      */
     await expect(page.getByTestId("monitor-overview-overdue")).toHaveText(
-      "Overdue by 35m",
+      "Overdue by 33m",
     );
     await expect(page.getByTestId("monitor-overview-explanation")).toHaveText(
       "No result for 38m, but this monitor checks every 5 minutes. A probe may be overloaded or offline.",

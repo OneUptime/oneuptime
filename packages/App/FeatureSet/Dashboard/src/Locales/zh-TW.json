@@ -50337,7 +50337,6 @@
   "The days a team does not work, kept once: a schedule layer can be off on them, and an on-call rule can leave them out of its working hours.": "團隊不工作的日子，只需儲存一次：待命排程的層可以在這些日子不待命，待命規則可以將它們排除在工作時間之外。",
   "The days nobody in a layer off on this calendar is on call, and an on-call rule leaving it out of its working hours does not page: whole days, on each schedule's and rule's own clock.": "在這些日子，依此行事曆在假日不待命的層中無人待命，將此行事曆排除在工作時間之外的待命規則也不會呼叫：以整天計算，依各個排程和規則自己的時區為準。",
   "The days resources run. On the others they stay stopped all day.": "資源執行的日子。其他日子裡它們整天保持停止。",
-  "The days your team does not work. Pick one in a schedule layer, and nobody in the layer is on call on its holidays. Pick one in an on-call rule's working hours, and it does not page on them.": "團隊不工作的日子。在待命排程的層中選擇一個，該層中的人在其假日都不待命。在待命規則的工作時間中選擇一個，規則在這些日子不會呼叫。",
   "The decision was not applied to similar findings.": "該決定未套用到類似發現。",
   "The deepest chain of nested spans": "最深的巢狀跨度鏈",
   "The default email is used: the custom template \"{{name}}\" has no body.": "將使用預設郵件：自訂範本「{{name}}」沒有內文。",
