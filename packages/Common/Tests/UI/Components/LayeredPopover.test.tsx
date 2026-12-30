@@ -7,6 +7,7 @@ import LayeredPopover, {
   LAYERED_POPOVER_MIN_HEIGHT_PX,
   LAYERED_POPOVER_WINDOW_PADDING_PX,
   LayeredPopoverAlignment,
+  LayeredPopoverCloseReason,
   LayeredPopoverSide,
   chooseLayeredPopoverSide,
   getLayeredMenuHeight,
@@ -119,7 +120,7 @@ interface MenuProps {
   windowPaddingPx?: number | undefined;
   // What the menu holds.
   content?: ReactElement | undefined;
-  onClose?: (() => void) | undefined;
+  onClose?: ((reason: LayeredPopoverCloseReason) => void) | undefined;
   // The control has a Tooltip of its own.
   hasTooltip?: boolean | undefined;
   // Its owner hides it, open.
@@ -159,8 +160,8 @@ function MenuControl(props: MenuProps): ReactElement {
           windowPaddingPx={props.windowPaddingPx}
           isHidden={props.isHidden}
           dataTestId="menu-layer"
-          onClose={() => {
-            props.onClose?.();
+          onClose={(reason: LayeredPopoverCloseReason) => {
+            props.onClose?.(reason);
             setIsOpen(false);
           }}
         >
@@ -1350,6 +1351,103 @@ describe("LayeredPopover - the keyboard goes through it as if it sat after its c
     expect(seenFocus).toEqual([trigger()]);
   });
 
+  /*
+   * The browser's own Tab goes through a date's month, day and year before
+   * it leaves the field, and nothing but the browser knows which one it is
+   * on (jsdom has none). Taken from it, a date typed "1, Tab, 5, Tab, 2026"
+   * went into the field after it.
+   */
+  describe("a date's field in it", () => {
+    const DATES: ReactElement = (
+      <div data-testid="menu">
+        <button type="button">Operator</button>
+        <input type="date" aria-label="From" />
+        <button type="button">Until</button>
+      </div>
+    );
+
+    test.each([
+      ["Tab", { shiftKey: false }],
+      ["Shift+Tab", { shiftKey: true }],
+    ])(
+      "%s in it is the browser's, in a dialog too, which leaves the focus where it is",
+      (_key: string, options: { shiftKey: boolean }) => {
+        render(
+          <Modal title="Add devices" onClose={() => {}}>
+            <MenuControl content={DATES} />
+          </Modal>,
+        );
+        fireEvent.click(trigger());
+
+        const from: HTMLElement = screen.getByLabelText("From");
+
+        act(() => {
+          from.focus();
+        });
+
+        // Not prevented: the browser goes on to its next part, or out of it.
+        expect(pressTab(options)).toBe(true);
+        expect(from).toHaveFocus();
+        expect(screen.getByTestId("menu")).toBeInTheDocument();
+      },
+    );
+
+    test("the menu's own keys still hear that Tab, and the next key is heard by the page as ever", () => {
+      const heardInTheMenu: Array<string> = [];
+      const heardOnThePage: Array<string> = [];
+      const listener: (event: KeyboardEvent) => void = (
+        event: KeyboardEvent,
+      ): void => {
+        heardOnThePage.push(event.key);
+      };
+
+      document.addEventListener("keydown", listener);
+
+      try {
+        openMenu({
+          content: (
+            <div
+              data-testid="menu"
+              onKeyDown={(event: React.KeyboardEvent) => {
+                heardInTheMenu.push(event.key);
+              }}
+            >
+              <input type="date" aria-label="From" />
+              <button type="button">Until</button>
+            </div>
+          ),
+        });
+        act(() => {
+          screen.getByLabelText("From").focus();
+        });
+        pressTab();
+        fireEvent.keyDown(screen.getByLabelText("From"), { key: "F4" });
+
+        expect(heardInTheMenu).toEqual(["Tab", "F4"]);
+        expect(heardOnThePage).toEqual(["F4"]);
+      } finally {
+        document.removeEventListener("keydown", listener);
+      }
+    });
+
+    test("as the last thing in it, Tab goes on from the control, as from anything else", () => {
+      openMenu({
+        content: (
+          <div data-testid="menu">
+            <input type="date" aria-label="From" />
+          </div>
+        ),
+      });
+      act(() => {
+        screen.getByLabelText("From").focus();
+      });
+
+      expect(pressTab()).toBe(true);
+      expect(trigger()).toHaveFocus();
+      expect(screen.queryByTestId("menu")).toBeNull();
+    });
+  });
+
   test("the focus leaving it for the rest of the page closes it", () => {
     const onClose: MockFunction = getJestMockFunction();
     openMenu({ onClose: onClose as () => void });
@@ -1581,6 +1679,262 @@ describe("LayeredPopover - a press", () => {
     });
 
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+/*
+ * A menu may hold a control that opens a menu of its own: a date filter's
+ * popover, the calendar of its field (#22133). The second is drawn on the
+ * layer too, beside the first and not inside it, so what is in it has to be
+ * known as inside the first: the focus going to a day in the calendar closed
+ * the filter around it.
+ */
+describe("LayeredPopover - one opened from something in another", () => {
+  function DateMenu(props: { hasNothingAfter?: boolean }): ReactElement {
+    const [isOpen, setIsOpen] = useState<boolean>(false);
+    const fromRef: RefObject<HTMLButtonElement> =
+      useRef<HTMLButtonElement>(null);
+
+    return (
+      <div data-testid="menu">
+        <button
+          ref={fromRef}
+          type="button"
+          aria-expanded={isOpen}
+          onClick={() => {
+            setIsOpen(!isOpen);
+          }}
+        >
+          From
+        </button>
+        {isOpen ? (
+          <LayeredPopover
+            anchorRef={fromRef}
+            onClose={() => {
+              setIsOpen(false);
+            }}
+          >
+            <div data-testid="calendar">
+              <button type="button">Monday</button>
+              <button type="button">Tuesday</button>
+            </div>
+          </LayeredPopover>
+        ) : null}
+        {props.hasNothingAfter ? null : <button type="button">Until</button>}
+      </div>
+    );
+  }
+
+  function button(name: string): HTMLElement {
+    return screen.getByRole("button", { name: name });
+  }
+
+  // Both open, the focus on the one named.
+  function openBoth(props: {
+    focusOn: string;
+    hasNothingAfter?: boolean;
+    onClose?: (reason: LayeredPopoverCloseReason) => void;
+  }): void {
+    openMenu({
+      content: <DateMenu hasNothingAfter={props.hasNothingAfter} />,
+      onClose: props.onClose,
+    });
+    act(() => {
+      button("From").focus();
+    });
+    fireEvent.click(button("From"));
+    act(() => {
+      button(props.focusOn).focus();
+    });
+  }
+
+  function isOpen(testId: "menu" | "calendar"): boolean {
+    return screen.queryByTestId(testId) !== null;
+  }
+
+  test("the focus going into it, and a press in it, leave the one around it open", () => {
+    openBoth({ focusOn: "Monday" });
+
+    expect(isOpen("menu")).toBe(true);
+    expect(isOpen("calendar")).toBe(true);
+
+    fireEvent.mouseDown(button("Tuesday"));
+
+    expect(isOpen("menu")).toBe(true);
+    expect(isOpen("calendar")).toBe(true);
+  });
+
+  test("Escape closes the one on top, then the one around it, the focus going back the way it came", () => {
+    openBoth({ focusOn: "Tuesday" });
+
+    fireEvent.keyDown(button("Tuesday"), { key: "Escape" });
+
+    expect(isOpen("calendar")).toBe(false);
+    expect(isOpen("menu")).toBe(true);
+    expect(button("From")).toHaveFocus();
+
+    fireEvent.keyDown(button("From"), { key: "Escape" });
+
+    expect(isOpen("menu")).toBe(false);
+    expect(trigger()).toHaveFocus();
+  });
+
+  test("so it does with the focus elsewhere in the one around it, where it stays", () => {
+    openBoth({ focusOn: "Until" });
+
+    fireEvent.keyDown(button("Until"), { key: "Escape" });
+
+    expect(isOpen("calendar")).toBe(false);
+    expect(isOpen("menu")).toBe(true);
+    expect(button("Until")).toHaveFocus();
+  });
+
+  test("so it does with the focus nowhere (both opened with the mouse in Safari)", () => {
+    openMenu({ content: <DateMenu /> });
+    fireEvent.click(button("From"));
+
+    expect(document.body).toHaveFocus();
+
+    fireEvent.keyDown(document.body, { key: "Escape" });
+
+    expect(isOpen("calendar")).toBe(false);
+    expect(isOpen("menu")).toBe(true);
+    expect(button("From")).toHaveFocus();
+  });
+
+  test("in a dialog, each Escape closes one of them, and the dialog last", () => {
+    const onDialogClose: MockFunction = getJestMockFunction();
+
+    render(
+      <Modal title="Add devices" onClose={onDialogClose as () => void}>
+        <MenuControl content={<DateMenu />} />
+      </Modal>,
+    );
+    fireEvent.click(trigger());
+    fireEvent.click(button("From"));
+    act(() => {
+      button("Monday").focus();
+    });
+
+    fireEvent.keyDown(button("Monday"), { key: "Escape" });
+
+    expect(isOpen("calendar")).toBe(false);
+    expect(isOpen("menu")).toBe(true);
+    expect(onDialogClose).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(button("From"), { key: "Escape" });
+
+    expect(isOpen("menu")).toBe(false);
+    expect(onDialogClose).not.toHaveBeenCalled();
+    expect(trigger()).toHaveFocus();
+
+    fireEvent.keyDown(trigger(), { key: "Escape" });
+
+    expect(onDialogClose).toHaveBeenCalledTimes(1);
+  });
+
+  test("Tab on its control goes into it, and Shift+Tab on its first back to that control", () => {
+    openBoth({ focusOn: "From" });
+
+    expect(pressTab()).toBe(false);
+    expect(button("Monday")).toHaveFocus();
+
+    expect(pressTab({ shiftKey: true })).toBe(false);
+    expect(button("From")).toHaveFocus();
+    expect(isOpen("calendar")).toBe(true);
+  });
+
+  test("Tab past its last closes it alone, and goes on to what comes after its control", () => {
+    openBoth({ focusOn: "Tuesday" });
+
+    expect(pressTab()).toBe(false);
+
+    expect(isOpen("calendar")).toBe(false);
+    expect(isOpen("menu")).toBe(true);
+    expect(button("Until")).toHaveFocus();
+  });
+
+  test("with nothing after its control, Tab past its last goes on from the control of the one around it, both closed", () => {
+    openBoth({ focusOn: "Tuesday", hasNothingAfter: true });
+
+    // The browser's own Tab moves on from there.
+    expect(pressTab()).toBe(true);
+
+    expect(isOpen("calendar")).toBe(false);
+    expect(isOpen("menu")).toBe(false);
+    expect(trigger()).toHaveFocus();
+  });
+
+  test("the focus leaving both closes both", () => {
+    const onClose: MockFunction = getJestMockFunction();
+    openBoth({
+      focusOn: "Tuesday",
+      onClose: onClose as (reason: LayeredPopoverCloseReason) => void,
+    });
+
+    act(() => {
+      button("After the control").focus();
+    });
+
+    expect(isOpen("calendar")).toBe(false);
+    expect(isOpen("menu")).toBe(false);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+/*
+ * Most owners only close. One that holds something not applied yet - a
+ * filter's typed value (#22133) - takes Escape for "never mind", and the
+ * others for "done".
+ */
+describe("LayeredPopover - says what closed it", () => {
+  function reasonAfter(close: () => void): Array<unknown> {
+    const onClose: MockFunction = getJestMockFunction();
+    openMenu({
+      onClose: onClose as (reason: LayeredPopoverCloseReason) => void,
+    });
+    act(() => {
+      screen.getByRole("button", { name: "Service" }).focus();
+    });
+    close();
+
+    expect(screen.queryByTestId("menu")).toBeNull();
+
+    return onClose.mock.calls.flat();
+  }
+
+  test("Escape", () => {
+    expect(
+      reasonAfter(() => {
+        fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+      }),
+    ).toEqual(["escape"]);
+  });
+
+  test("a press outside it", () => {
+    expect(
+      reasonAfter(() => {
+        fireEvent.mouseDown(document.body);
+      }),
+    ).toEqual(["press-outside"]);
+  });
+
+  test("the focus leaving it, by Tab past its last or for elsewhere on the page", () => {
+    expect(
+      reasonAfter(() => {
+        pressTab();
+      }),
+    ).toEqual(["focus-left"]);
+
+    cleanup();
+
+    expect(
+      reasonAfter(() => {
+        act(() => {
+          screen.getByRole("button", { name: "After the control" }).focus();
+        });
+      }),
+    ).toEqual(["focus-left"]);
   });
 });
 
