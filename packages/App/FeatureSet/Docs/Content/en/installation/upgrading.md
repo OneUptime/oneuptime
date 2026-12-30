@@ -279,6 +279,7 @@ Going back to the release you ran before an upgrade takes OneUptime's code back,
 A release that does not know these yet handles them differently. See to them before you go back:
 
 - **Overrides on one on-call schedule** count for every policy and schedule in a release before 19.1.0: whoever covers gets all of the away person's pages, and somebody skipped with nobody to cover is not paged at all until the override ends. Delete those that have not ended under each schedule's **Overrides**, and add the ones you still need on a policy instead.
+- **SMS messages and calls that wait for a summary**, in a project that limits them under **On-Call → Settings → SMS & Call Limits**, are not sent by a release before 19.1.0, which knows of no summaries. Turn the limit off half an hour before you go back, so that none is waiting.
 
 #### Going back on Docker Compose
 
