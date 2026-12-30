@@ -5,13 +5,14 @@
  * the default setup configured in the repository's settings (see its header
  * for why, and for the two settings that switch it on).
  *
- * It is a like-for-like replacement except for when it runs and for splitting
- * JavaScript/TypeScript across parallel path shards (#13000): the same
- * languages, build modes and default query suite as default setup, with
- * unsharded languages keeping default setup's categories and JS/TS shards
- * using distinct /language:javascript-typescript/shard:<shard> categories;
- * never on a push to main, which is the scan it exists to drop; and never
- * cancelled by Scripts/Release/PrioritizeReleaseRuns.sh on its nightly run.
+ * It is a like-for-like replacement except for when it runs, for splitting
+ * JavaScript/TypeScript across parallel path shards (#13000), and for Rust,
+ * which it adds and splits too (#22122): the same languages, build modes and
+ * default query suite as default setup, with unsharded languages keeping
+ * default setup's categories and shards using distinct
+ * /language:<lang>/shard:<shard> categories; never on a push to main, which is
+ * the scan it exists to drop; and never cancelled by
+ * Scripts/Release/PrioritizeReleaseRuns.sh on its nightly run.
  * It must also stay inert until default setup is off, because GitHub refuses
  * an advanced setup's results while default setup is on - after the analysis
  * has run.
@@ -32,6 +33,13 @@
  * in .github/codeql/ adds only path partitioning (paths / paths-ignore) on
  * top of that vendored exclusion, and the suite proves the shards form a
  * disjoint, gap-free, balanced partition of the repository's JS/TS code.
+ *
+ * Rust is split by crate, for its extractor's memory. The suite reads the
+ * crates from git's index and from both workspaces' manifests: each belongs to
+ * exactly one part, and the one that names no crate takes those added later.
+ * The crates without which a part would find nothing, and stay green, are read
+ * by every part (SHARED_RUST_CRATES). All that is left out is test code, and no
+ * part holds more lines than a runner has the memory for.
  */
 
 const fs = require("fs");
@@ -54,6 +62,53 @@ const VENDORED_TAILWIND =
 // Upper bound on any single JS/TS shard's share of files or lines of code.
 const MAX_SHARD_SHARE = 0.35;
 const SHARD_CONFIG_ALLOWED_KEYS = new Set(["paths", "paths-ignore"]);
+/*
+ * The crates every part of the Rust analysis reads, each with what CodeQL
+ * would not see without it. A part without one of them does not fail: it finds
+ * less, and stays green.
+ */
+const SHARED_RUST_CRATES = {
+  "rust/crates/ou-auth":
+    "sign-in and sessions, with their queries, keys and password hashes",
+  "rust/crates/ou-base-api":
+    "the routes every record has, where a request's fields and filters come in",
+  "rust/crates/ou-config":
+    "JSON and JavaScript's conversions, which values pass through, and settings with a fixed value that others use as a key",
+  "rust/crates/ou-crypto":
+    "hashing and encryption, where the passwords and keys of the others end up",
+  "rust/crates/ou-db-ch": "the requests that carry a query to ClickHouse",
+  "rust/crates/ou-db-pg":
+    "the queries that are made of a request's filters and a record's fields",
+  "rust/crates/ou-http-kit":
+    "the requests that are sent to an address another crate gives it",
+  "rust/crates/ou-jobs": "the queries that queue a job with its values",
+  "rust/crates/ou-markdown":
+    "what becomes of a text on its way into a mail, a message or a page",
+  "rust/crates/ou-model-hooks":
+    "what else is read and written when a record changes",
+  "rust/crates/ou-runtime":
+    "what is printed: a password that gets into the log does so here",
+  "rust/crates/ou-security":
+    "the reading of a request: its body, its query and who sent it",
+  "rust/crates/ou-sqlx":
+    "any query at all: the code calls its PostgreSQL driver through this crate",
+  "rust/crates/ou-wire": "the values of a request after its JSON is read",
+};
+/*
+ * How many lines of Rust one part may hold. CodeQL's extractor takes 6 GB for
+ * the workspace and about 1.6 GB more for each million lines (#22122), so at
+ * this limit it needs 10 GB of a runner's 16. A part over it gives crates to
+ * another part, or to a new one.
+ */
+const MAX_RUST_PART_LINES = 2_500_000;
+// The folders whose Cargo.toml is a workspace's, which lists its crates.
+const RUST_WORKSPACES = ["rust", "ee/Rust"];
+// Where each crate and program keeps its integration tests.
+const RUST_TEST_FOLDERS = [
+  "rust/crates/*/tests",
+  "rust/bins/*/tests",
+  "ee/Rust/*/tests",
+];
 
 const workflow = yaml.load(
   fs.readFileSync(path.join(REPO_ROOT, WORKFLOW), "utf8"),
@@ -64,6 +119,9 @@ const analyze = workflow.jobs.analyze;
 const matrixEntries = analyze.strategy.matrix.include;
 const jsShardEntries = matrixEntries.filter((entry) => {
   return entry.language === "javascript-typescript";
+});
+const rustPartEntries = matrixEntries.filter((entry) => {
+  return entry.language === "rust";
 });
 const config = yaml.load(
   fs.readFileSync(path.join(REPO_ROOT, CONFIG_FILE), "utf8"),
@@ -308,9 +366,28 @@ function loadCodeQlConfig(configFile) {
   return yaml.load(fs.readFileSync(path.join(REPO_ROOT, configFile), "utf8"));
 }
 
-// Whether a plain path entry matches a repository-relative file path.
-function matchesPlainPath(file, entry) {
-  return file === entry || file.startsWith(`${entry}/`);
+// The shards of matrix entries, each with what its config file says.
+function withConfigs(entries) {
+  return entries.map((entry) => {
+    return { ...entry, config: loadCodeQlConfig(entry["config-file"]) };
+  });
+}
+
+/*
+ * Whether an entry of paths or paths-ignore matches a repository-relative file
+ * path: it names the file or a folder the file is in. A "*" stands for any one
+ * folder, as CodeQL reads it.
+ */
+function matchesPath(file, entry) {
+  if (!entry.includes("*")) {
+    return file === entry || file.startsWith(`${entry}/`);
+  }
+
+  const folders = file.split("/");
+
+  return entry.split("/").every((name, index) => {
+    return name === "*" ? index < folders.length : name === folders[index];
+  });
 }
 
 /*
@@ -325,14 +402,14 @@ function matchesShardConfig(file, shardConfig) {
   if (
     included &&
     !included.some((entry) => {
-      return matchesPlainPath(file, entry);
+      return matchesPath(file, entry);
     })
   ) {
     return false;
   }
 
   return !excluded.some((entry) => {
-    return matchesPlainPath(file, entry);
+    return matchesPath(file, entry);
   });
 }
 
@@ -372,6 +449,62 @@ function partitionFilesByShards(files, shards) {
   }
 
   return { byShard, gaps, overlaps };
+}
+
+/*
+ * That the entries of a language split into shards each have a name, a config
+ * file and a category of their own: results uploaded under a category another
+ * shard uses would replace that shard's.
+ */
+function expectShardsOfTheirOwn(language, entries) {
+  for (const key of ["shard", "name", "config-file", "category"]) {
+    const values = entries.map((entry) => {
+      return entry[key];
+    });
+
+    expect([key, new Set(values).size]).toEqual([key, entries.length]);
+  }
+
+  for (const entry of entries) {
+    expect(typeof entry.shard).toBe("string");
+    expect(entry.shard.trim()).not.toBe("");
+    expect(entry.name).toBe(`${language} / ${entry.shard}`);
+  }
+}
+
+// The folder of every crate and program: of each Cargo.toml but a workspace's.
+function rustCrates(files) {
+  return files
+    .filter((file) => {
+      return path.posix.basename(file) === "Cargo.toml";
+    })
+    .map((manifest) => {
+      return path.posix.dirname(manifest);
+    })
+    .filter((folder) => {
+      return !RUST_WORKSPACES.includes(folder);
+    })
+    .sort();
+}
+
+// The folders of the crates a workspace's Cargo.toml lists as its members.
+function workspaceMembers(workspace) {
+  const manifest = fs.readFileSync(
+    path.join(REPO_ROOT, workspace, "Cargo.toml"),
+    "utf8",
+  );
+  const [, members] = /^members = \[([^\]]*)\]/m.exec(manifest);
+
+  return [...members.matchAll(/"([^"]+)"/g)].map(([, member]) => {
+    return `${workspace}/${member}`;
+  });
+}
+
+// Whether a file is in a crate's folder of integration tests.
+function isRustTest(file) {
+  return RUST_TEST_FOLDERS.some((folder) => {
+    return matchesPath(file, folder);
+  });
 }
 
 // Count lines in a file on disk without decoding UTF-8.
@@ -552,6 +685,10 @@ describe(WORKFLOW, () => {
     expect(analyze["timeout-minutes"]).toBeLessThanOrEqual(360);
   });
 
+  test("an analysis that fails leaves the others running", () => {
+    expect(analyze.strategy["fail-fast"]).toBe(false);
+  });
+
   test("may write security events, and nothing else beyond reading", () => {
     expect(workflow.permissions).toEqual({ contents: "read" });
     expect(analyze.permissions).toEqual({
@@ -582,40 +719,12 @@ describe(`${WORKFLOW}: JavaScript/TypeScript path shards`, () => {
 
   beforeAll(() => {
     allTracked = trackedFiles();
-    shards = jsShardEntries.map((entry) => {
-      return {
-        ...entry,
-        config: loadCodeQlConfig(entry["config-file"]),
-      };
-    });
+    shards = withConfigs(jsShardEntries);
   });
 
   test("splits javascript-typescript into multiple shards with distinct names, config files and categories", () => {
     expect(shards.length).toBeGreaterThanOrEqual(3);
-
-    const shardNames = shards.map((shard) => {
-      return shard.shard;
-    });
-    const displayNames = shards.map((shard) => {
-      return shard.name;
-    });
-    const configFiles = shards.map((shard) => {
-      return shard["config-file"];
-    });
-    const categories = shards.map((shard) => {
-      return shard.category;
-    });
-
-    for (const shard of shards) {
-      expect(typeof shard.shard).toBe("string");
-      expect(shard.shard.trim()).not.toBe("");
-      expect(shard.name).toBe(`javascript-typescript / ${shard.shard}`);
-    }
-
-    expect(new Set(shardNames).size).toBe(shards.length);
-    expect(new Set(displayNames).size).toBe(shards.length);
-    expect(new Set(configFiles).size).toBe(shards.length);
-    expect(new Set(categories).size).toBe(shards.length);
+    expectShardsOfTheirOwn("javascript-typescript", shards);
   });
 
   test("each shard config sets only paths and paths-ignore so the default query suite and overlay analysis stay intact", () => {
@@ -799,6 +908,198 @@ describe(`${WORKFLOW}: JavaScript/TypeScript path shards`, () => {
       });
 
     expect(vendoredMatched).toEqual([]);
+  });
+});
+
+describe(`${WORKFLOW}: Rust parts`, () => {
+  let rustFiles = [];
+  let crates = [];
+  let parts = [];
+
+  // The names of the parts that read a file.
+  function partsThatRead(file) {
+    return parts
+      .filter((part) => {
+        return matchesShardConfig(file, part.config);
+      })
+      .map((part) => {
+        return part.shard;
+      });
+  }
+
+  // Whether every part reads a crate, given its folder.
+  function isShared(crate) {
+    return Object.hasOwn(SHARED_RUST_CRATES, crate);
+  }
+
+  // The part that names no crate, and reads every one the others do not name.
+  function catchAll() {
+    const unnamed = parts.filter((part) => {
+      return !part.config.paths;
+    });
+
+    expect(unnamed).toHaveLength(1);
+
+    return unnamed[0];
+  }
+
+  beforeAll(() => {
+    const tracked = trackedFiles();
+
+    rustFiles = languagesIn(tracked).rust;
+    crates = rustCrates(tracked);
+    parts = withConfigs(rustPartEntries);
+  });
+
+  test("splits rust into parts with a name, a config file and a category of their own", () => {
+    expect(parts.length).toBeGreaterThanOrEqual(2);
+    expectShardsOfTheirOwn("rust", parts);
+  });
+
+  test("every crate and program under rust/ and ee/Rust/ belongs to exactly one part", () => {
+    expect(crates.length).toBeGreaterThan(50);
+    expect(RUST_WORKSPACES.flatMap(workspaceMembers).sort()).toEqual(crates);
+
+    const misplaced = crates
+      .filter((crate) => {
+        return !isShared(crate);
+      })
+      .map((crate) => {
+        return [crate, partsThatRead(`${crate}/Cargo.toml`)];
+      })
+      .filter(([, readBy]) => {
+        return readBy.length !== 1;
+      });
+
+    expect(misplaced).toEqual([]);
+  });
+
+  test("every part reads the shared crates, without which it finds less and stays green", () => {
+    const unread = Object.entries(SHARED_RUST_CRATES).flatMap(
+      ([crate, reason]) => {
+        const readBy = partsThatRead(`${crate}/Cargo.toml`);
+
+        return parts
+          .filter((part) => {
+            return !readBy.includes(part.shard);
+          })
+          .map((part) => {
+            return `${part.shard} does not read ${crate}, so CodeQL does not see there: ${reason}`;
+          });
+      },
+    );
+
+    expect(unread).toEqual([]);
+
+    for (const [crate, reason] of Object.entries(SHARED_RUST_CRATES)) {
+      expect([crate, crates.includes(crate), reason.trim() !== ""]).toEqual([
+        crate,
+        true,
+        true,
+      ]);
+    }
+  });
+
+  test("every Rust file is read by its crate's part, but the crates' integration tests by none", () => {
+    const misread = rustFiles
+      .map((file) => {
+        return [file, partsThatRead(file)];
+      })
+      .filter(([file, readBy]) => {
+        const crate = crates.find((folder) => {
+          return matchesPath(file, folder);
+        });
+        const expected = isRustTest(file)
+          ? []
+          : partsThatRead(`${crate}/Cargo.toml`);
+
+        return !crate || readBy.join() !== expected.join();
+      });
+
+    expect(misread.slice(0, FILES_NAMED)).toEqual([]);
+  });
+
+  test("a crate added later is read by the part that names no crate", () => {
+    const { shard } = catchAll();
+
+    for (const [file, readBy] of [
+      ["rust/crates/ou-added-later/src/lib.rs", [shard]],
+      ["rust/crates/ou-added-later/build.rs", [shard]],
+      ["rust/crates/ou-added-later/tests/api.rs", []],
+      ["rust/bins/added-later/src/main.rs", [shard]],
+      ["rust/bins/added-later/tests/start.rs", []],
+      ["ee/Rust/ou-added-later/src/lib.rs", [shard]],
+      ["ee/Rust/ou-added-later/tests/api.rs", []],
+      // A workspace of its own elsewhere in the repository.
+      ["agents/added-later/src/main.rs", [shard]],
+    ]) {
+      expect([file, partsThatRead(file)]).toEqual([file, readBy]);
+    }
+
+    // A crate whose name begins like one that is named already.
+    for (const crate of crates) {
+      const file = `${crate}-added-later/src/lib.rs`;
+
+      expect([file, partsThatRead(file)]).toEqual([file, [shard]]);
+    }
+  });
+
+  test("each config names whole crates, and leaves out only vendored files, test code and the other parts' own crates", () => {
+    const alwaysLeftOut = [...ignoredPaths, ...RUST_TEST_FOLDERS];
+    const rest = catchAll();
+    const named = parts.filter((part) => {
+      return part !== rest;
+    });
+
+    for (const part of named) {
+      expect([
+        part.shard,
+        Object.keys(part.config),
+        part.config.paths.filter((entry) => {
+          return !crates.includes(entry);
+        }),
+        part.config["paths-ignore"],
+      ]).toEqual([part.shard, ["paths", "paths-ignore"], [], alwaysLeftOut]);
+    }
+
+    const ownCrates = named
+      .flatMap((part) => {
+        return part.config.paths;
+      })
+      .filter((crate) => {
+        return !isShared(crate);
+      });
+
+    expect(Object.keys(rest.config)).toEqual(["paths-ignore"]);
+    expect([...rest.config["paths-ignore"]].sort()).toEqual(
+      [...alwaysLeftOut, ...ownCrates].sort(),
+    );
+  });
+
+  test("test code inside src is left out by cfg(test), as a build leaves it out", () => {
+    const upload = analyze.steps.find((step) => {
+      return /^github\/codeql-action\/analyze@/.test(step.uses || "");
+    });
+
+    expect(upload.env).toEqual({
+      CODEQL_EXTRACTOR_RUST_OPTION_CARGO_CFG_OVERRIDES: "-test",
+    });
+  });
+
+  test("no part holds more lines than its extractor has the memory for", () => {
+    const { byShard } = partitionFilesByShards(rustFiles, parts);
+
+    for (const part of parts) {
+      const lines = byShard[part.shard].reduce((sum, file) => {
+        return sum + countLines(file);
+      }, 0);
+
+      expect({
+        part: part.shard,
+        lines,
+        fits: lines <= MAX_RUST_PART_LINES,
+      }).toEqual({ part: part.shard, lines, fits: true });
+    }
   });
 });
 

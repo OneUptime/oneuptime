@@ -2729,8 +2729,9 @@ default setup configured in the repository settings. The suite pins that it
 scans pull requests, nightly and on demand but never a push, analyses the same
 languages with the same build modes and default query suite (keeping default
 setup's `/language:<lang>` categories for unsharded languages and distinct
-`/language:javascript-typescript/shard:<shard>` categories for the parallel
-JS/TS shards), is never cancelled on its nightly run by
+`/language:<lang>/shard:<shard>` categories for the parallel JS/TS shards and
+Rust parts), lets the other analyses go on when one fails, is never cancelled on
+its nightly run by
 `Scripts/Release/PrioritizeReleaseRuns.sh` (`KEPT_SCHEDULED_SCANS`), and runs
 nothing until the `CODEQL_ADVANCED_SETUP` repository variable is `true` -
 GitHub refuses an advanced setup's results while default setup is on.
@@ -2749,8 +2750,8 @@ fails, and a left-out language whose code is gone comes off the list.
 JavaScript/TypeScript is split into five disjoint path shards
 (`codeql-config-js-*.yml` in `.github/codeql/`) so full-repository scans finish
 well inside GitHub-hosted runner limits (#13000): `common` (`packages/Common`
-outside `Tests`), `common-tests-server` (`packages/Common/Tests/Server`),
-`common-tests` (`packages/Common/Tests` outside `Server`), `app`
+outside `Tests`), `common-tests-ui` (`packages/Common/Tests/UI`),
+`common-tests` (`packages/Common/Tests` outside `UI`), `app`
 (`packages/App`), and the catch-all `other` (omitting `paths` and excluding
 only `packages/Common`, `packages/App` and vendored directories, so new
 packages and top-level directories are covered automatically). The suite checks
@@ -2761,9 +2762,25 @@ files in `.github/codeql/`, partitions every non-vendored file in the
 repository with zero gaps and zero overlaps, and keeps every shard non-empty
 and within 35% of JS/TS files and lines of code.
 
+Rust is split into four parts by crate (`codeql-config-rust-*.yml`), for memory:
+CodeQL's Rust extractor keeps what it has read until the end of a workspace and
+has no option that limits it, so all of the code in one job outgrew the runner
+(#22122). The suite takes the crates and programs from git's index, checks that
+the `members` of `rust/Cargo.toml` and `ee/Rust/Cargo.toml` are the same, and
+that each belongs to exactly one part: `domain`, `ai` and `telemetry` name
+theirs, and the catch-all `other` reads every crate they do not name, so a crate
+added later is scanned. Some crates are read by every part
+(`SHARED_RUST_CRATES`), because a part without them finds less and stays green:
+the list says for each what CodeQL would not see. The suite also checks that the
+parts leave out nothing but vendored files, each other's crates and test code -
+the crates' `tests` folders by path, and what is behind `#[cfg(test)]` by the
+extractor's own option - and that no part holds more lines than its extractor
+has the memory for. A part that outgrows that gives crates to another part, or
+to a new one.
+
 It also pins the base configuration `.github/codeql/codeql-config.yml`: a
 `paths-ignore` and nothing else (queries, packs or threat models would change
-what default setup analysed), naming only `packages/Common/Server/Static/Vendor`,
+what default setup analysed), naming only `packages/Common/Static/Vendor`,
 the third-party browser assets vendored for offline installs. So that list
 cannot grow to hide OneUptime's own code, every directory on it must be a plain
 path with a README that says it holds vendored third-party files, names the
