@@ -247,7 +247,7 @@ describe("an exception's pages say which one they show", () => {
       `Project > Exceptions > ${NAMES[CHECKOUT_ID]} > Settings`,
     );
     expect(document.title).toBe(
-      `OneUptime | Project - Exceptions - ${NAMES[CHECKOUT_ID]} - Settings`,
+      `${NAMES[CHECKOUT_ID]} | Settings | Exceptions | OneUptime`,
     );
 
     // Its next page reads it again, and names it all the while.

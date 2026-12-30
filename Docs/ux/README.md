@@ -249,6 +249,13 @@ The top bar is on every page, so it says only what a person has to know wherever
 - **Every page has a breadcrumb trail.** The trail says where a page is and is the way back up. A new
   routed page gets one. Enforced by
   [EveryPageHasATrail](../../packages/Common/Tests/App/Dashboard/EveryPageHasATrail.test.tsx).
+- **A browser tab begins with what is open.** A row of tabs shows the first word or two of each, and every
+  one began "OneUptime | Project - …", so open pages could not be told apart. A tab says the record by
+  its name, or the page where there is no record, then the rest of the trail from its end back, the
+  project by its name and the product last: "INC-18 Checkout is slow | Owners | Incidents | Payments |
+  OneUptime". `Page` says it from the trail (`DocumentTitle`), so a page does nothing for it. A status
+  page's tab begins with the status page's own name, which is what its visitors look for. Enforced by
+  [DocumentTitle](../../packages/Common/Tests/UI/Utils/DocumentTitle.test.tsx).
 - **Search (Cmd/Ctrl+K) finds every page a menu links to,** by the menu's name for it, and says where
   it lives the way the menu does. Add a new page to `PageSearchIndex.ts`. Enforced by
   [PageSearchIndexCoversMenus](../../packages/Common/Tests/App/Dashboard/PageSearchIndexCoversMenus.test.tsx).

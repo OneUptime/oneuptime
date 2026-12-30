@@ -326,7 +326,7 @@ describe("Profile view — its layout says which profile it is (#22183)", () => 
 
     await waitFor(() => {
       expect(document.title).toBe(
-        "OneUptime | Project - Profiles - CPU time · checkout-web · Dec 30, 14:31:07",
+        "CPU time · checkout-web · Dec 30, 14:31:07 | Profiles | OneUptime",
       );
     });
   });
@@ -340,7 +340,7 @@ describe("Profile view — its layout says which profile it is (#22183)", () => 
 
     await waitFor(() => {
       expect(document.title).toBe(
-        "OneUptime | Project - Profiles - CPU time · Dec 30, 14:31:07",
+        "CPU time · Dec 30, 14:31:07 | Profiles | OneUptime",
       );
     });
   });

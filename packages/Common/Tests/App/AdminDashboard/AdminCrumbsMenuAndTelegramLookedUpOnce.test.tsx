@@ -363,7 +363,7 @@ describe("Settings > Telegram's trail, in Spanish", () => {
       { timeout: WAIT_FOR_TIMEOUT },
     );
     expect(crumbs()).not.toContain(TWICE);
-    expect(document.title).toContain(` - ${ONCE} - `);
+    expect(document.title).toContain(` | ${ONCE} | `);
     expect(document.title).not.toContain(TWICE);
   });
 });

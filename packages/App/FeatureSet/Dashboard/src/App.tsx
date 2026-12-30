@@ -52,6 +52,7 @@ import SSOAuthorizationException from "Common/Types/Exception/SsoAuthorizationEx
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import { APP_API_URL, BILLING_ENABLED } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
+import { setDocumentTitleProject } from "Common/UI/Utils/DocumentTitle";
 import GlobalEvents from "Common/UI/Utils/GlobalEvents";
 import { LazyLibrary } from "Common/UI/Utils/LazyLibrary";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
@@ -637,6 +638,11 @@ const App: () => JSX.Element = () => {
       setSelectedProject(urlMatchedProject);
     }
   }, [urlMatchedProjectId]);
+
+  // Every page's tab says which project it is in, and follows its name.
+  useEffect(() => {
+    setDocumentTitleProject(effectiveSelectedProject?.name);
+  }, [effectiveSelectedProject?.name]);
 
   /*
    * Projects a request was refused for this visit because a master admin
