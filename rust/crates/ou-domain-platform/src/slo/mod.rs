@@ -10,7 +10,7 @@ mod report_reading;
 mod routes;
 mod setup;
 
-pub(crate) use monitored_time::read_monitored_time;
+pub(crate) use monitored_time::{read_monitored_time, what_counts};
 pub use release_check::{
     decide_release_check, parse_release_check_options, ReleaseCheckDecision,
     ReleaseCheckMeasurement, ReleaseCheckOptions, ReleaseCheckVerdict,

@@ -1424,12 +1424,14 @@ pub(super) fn select_for_component(
             "startTime": true, "name": true, "statusCode": true, "durationUnixNano": true,
         }),
         "LogStream" => json!({ "time": true, "severityText": true, "body": true }),
-        // The SLO's headline numbers: its definition stays private.
+        // The SLO's headline numbers, and the hours they are measured over: the rest of its
+        // definition stays private.
         "Slo" => json!({
             "_id": true, "name": true, "targetPercentage": true,
             "currentSliPercentage": true, "errorBudgetRemainingPercentage": true,
             "errorBudgetRemainingSeconds": true, "currentBurnRate": true,
             "sloStatus": true, "sliType": true, "errorBudgetRemainingEvents": true,
+            "serviceHours": true, "serviceHoursTimezone": true,
         }),
         // The same per row, and whether the SLO is measured at all.
         "SloList" => json!({
@@ -1437,7 +1439,8 @@ pub(super) fn select_for_component(
             "currentSliPercentage": true, "errorBudgetRemainingPercentage": true,
             "errorBudgetRemainingSeconds": true, "currentBurnRate": true,
             "sloStatus": true, "isEnabled": true, "sliType": true,
-            "errorBudgetRemainingEvents": true,
+            "errorBudgetRemainingEvents": true, "serviceHours": true,
+            "serviceHoursTimezone": true,
         }),
         _ => return Err(bad("This dashboard widget cannot list public resources.")),
     };

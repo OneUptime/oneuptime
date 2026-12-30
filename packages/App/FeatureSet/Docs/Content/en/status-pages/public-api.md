@@ -87,7 +87,7 @@ The endpoints follow the page's own settings, in the **What your status page sho
 
 The overview is one request for the whole page. It is the same data the status page draws, and it is at most 15 seconds old.
 
-The uptime bars' days are UTC days unless you name a time zone: add `?timezone=Asia/Shanghai` to a `GET`, or send `{"timezone": "Asia/Shanghai"}` as the body of a `POST`, and `uptimeDailyAggregate` and `monitorGroupUptimeDailyAggregate` are cut into that zone's days, as the status page asks for each visitor's. A zone the server does not know is UTC, and both say which zone they were cut in, in their `timezone`.
+The uptime bars' days are UTC days unless you name a time zone: add `?timezone=Asia/Shanghai` to a `GET`, or send `{"timezone": "Asia/Shanghai"}` as the body of a `POST`, and `uptimeDailyAggregate` and `monitorGroupUptimeDailyAggregate` are cut into that zone's days, as the status page asks for each visitor's. A zone the server does not know is UTC, and both say which zone they were cut in, in their `timezone`. On a page with [service hours](/docs/status-pages/resources-and-groups#uptime-percentages-and-history-charts) they are always the days of the service hours' own time zone.
 
 `monitorStatusTimelines` holds the status changes of the page's monitors over the uptime bars' window, newest first, at most 10,000 of them: on a page whose monitors flap, most of the response. The status page draws nothing from them and asks for the overview without them, and so can you: add `?monitorStatusTimelines=false` to a `GET`, or send `{"monitorStatusTimelines": false}` as the body of a `POST`. The bars and uptime percentages are read from `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate` and `monitorGroupMergedDowntime`, which the server measures from every status change.
 
@@ -145,14 +145,14 @@ The overall status is the worst current status of the monitors and monitor group
 | Key | What it holds |
 | --- | ------------- |
 | `overallStatus` | The page's overall status, a monitor status as above. A page with nothing on it gets the project's lowest-priority status, and a page whose resources are all **Not monitored** gets `null`. |
-| `statusPage` | The page's public settings: its title, description, branding and what it shows. |
+| `statusPage` | The page's public settings: its title, description, branding and what it shows. On a page with [service hours](/docs/status-pages/resources-and-groups#uptime-percentages-and-history-charts), also `serviceHours` and `serviceHoursTimezone`, and `serviceHoursExceptHolidays` when holidays are left out. |
 | `statusPageResources` | Each resource: its display name, description, group, monitor or monitor group, and display options. |
 | `resourceGroups` | The groups, with `parentStatusPageGroupId` for nested groups. |
 | `monitorStatuses` | Every monitor status of the project, from the lowest priority to the highest. |
 | `monitorGroupCurrentStatuses`, `monitorsInGroup` | The current status of each monitor group on the page, and the monitors in it. |
 | `notMonitoredResourceIds` | The IDs of the resources the page shows as **Not monitored**: a monitor whose monitoring is off, or a monitor group whose monitors all have it off. It lists the resources in `notMonitoredYetResourceIds` too. They decide no status, and such a group has no entry in `monitorGroupCurrentStatuses`. |
 | `notMonitoredYetResourceIds` | The IDs of the resources the page shows as **Not monitored yet**: a monitor nothing has checked yet, still in the operational status every monitor starts in, or a monitor group none of whose monitors has been checked yet. |
-| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | What the uptime bars are drawn from, and the page's bar color rules. |
+| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | What the uptime bars are drawn from, and the page's bar color rules. On a page with service hours, each day says in `serviceSeconds` how many of its seconds they cover: `0` on a closed day. |
 | `monitorStatusTimelines` | The status changes of the page's monitors over the uptime bars' window, newest first, at most 10,000. Left out when you ask for the overview without them. |
 | `activeIncidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates` | The unresolved incidents the page shows, their public notes and state changes, and the project's incident states. |
 | `timelineIncidents` | The incidents in the uptime bars' window, resolved ones included, for the bars' tooltips. |
@@ -353,7 +353,7 @@ The response:
 | `currentStatus` | `null` when the resource or group does not show its current status. |
 | `isMonitored` | `false` when the page shows the resource as **Not monitored**, and for a group when every resource beneath it is. Its `currentStatus` is then `null`. |
 
-Time counts as downtime when its monitor status is one of the page's **Counts as downtime** statuses.
+Time counts as downtime when its monitor status is one of the page's **Counts as downtime** statuses. On a page with service hours only the time within them counts, and the answer names them with the same keys as the overview's `statusPage`.
 
 ## Incidents, episodes, maintenance and announcements
 

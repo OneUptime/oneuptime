@@ -131,7 +131,7 @@ På hver helligdag, fra dagen begynner til den slutter på vaktplanens klokke, h
 - Den som blir med i laget senere, har fri på helligdagene med en gang, uten at noe må legges til for vedkommende.
 - Kortet til laget nevner kalenderen, og laget, den endelige vaktplanen, **Tidslinje for vaktplaner** og kalenderfeedene utelater helligdagene.
 
-Et lag med vakt mandag til fredag fra 08:00 til 16:00 i Europe/Copenhagen, som har fri på helligdagene i en kalender med 25. desember, har for eksempel ingen på vakt fredag 25. desember 2026, og har vakt igjen fra 08:00 mandag 28. desember. En vaktregel som bare tilkaller i arbeidstiden, kan utelate de samme helligdagene: se [Varselregler og innstillinger](/docs/alerts/settings) og [Hendelsesinnstillinger og automatisering](/docs/incidents/settings).
+Et lag med vakt mandag til fredag fra 08:00 til 16:00 i Europe/Copenhagen, som har fri på helligdagene i en kalender med 25. desember, har for eksempel ingen på vakt fredag 25. desember 2026, og har vakt igjen fra 08:00 mandag 28. desember. En vaktregel som bare tilkaller i arbeidstiden, kan utelate de samme helligdagene: se [Varselregler og innstillinger](/docs/alerts/settings) og [Hendelsesinnstillinger og automatisering](/docs/incidents/settings). Det kan [servicetiden](/docs/slo/introduction#servicetid) til et SLO eller en statusside også.
 
 ## Vakttider
 

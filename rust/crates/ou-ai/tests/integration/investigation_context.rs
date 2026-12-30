@@ -14,6 +14,7 @@ use ou_ai::{
     execute_queued_ai_run, ClickHouseQueryClient, HttpClickHouseQueryClient, PgAiRunLimitsReader,
     QueuedRunServices, AI_ALERT_INVESTIGATION_FEATURE, AI_INCIDENT_INVESTIGATION_FEATURE,
 };
+use ou_model_hooks::service_hours::testing::{stored, OFFICE};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -366,6 +367,19 @@ async fn an_incident_starts_with_the_past_one_like_it_and_what_is_known_around_i
         counts,
     )
     .await?;
+    // One that is measured while the shop is open.
+    let hours = stored("Europe/Berlin", &OFFICE).map_err(|problem| problem.to_string())?;
+    let store_hours = json!({
+        "projectId": shop.project, "name": "Store hours", "slug": "store-hours",
+        "targetPercentage": 99, "currentSliPercentage": 98.5, "currentBurnRate": 1.5,
+        "errorBudgetRemainingPercentage": -50, "sloStatus": "Budget Exhausted",
+        "lastEvaluatedAt": "2026-01-02T03:04:05.000Z",
+        "serviceHours": hours, "serviceHoursTimezone": "Europe/Berlin",
+    });
+    let store_hours = insert(&pool, "ServiceLevelObjective", store_hours).await?;
+    let to_store_hours = ("serviceLevelObjectiveId", store_hours);
+    shop.link("ServiceLevelObjectiveMonitor", to_store_hours, counts)
+        .await?;
     let level = json!({
         "projectId": shop.project, "name": "Open", "slug": "open", "color": "#ef4444", "order": 1,
     });
@@ -411,9 +425,14 @@ async fn an_incident_starts_with_the_past_one_like_it_and_what_is_known_around_i
         ],
     );
     assert!(!question.contains("Root was signed in"), "{question}");
-    assert_says(section(&question, "# Impact"), &[&format!(
-        "- SLO \"Checkout availability\" (sloId: {slo}), counts monitor \"Checkout API\": At Risk - 99.2% against its 99.9% target over a rolling 30 days, 12.5% of its error budget left, burning its budget at 4.25x, measured 2026-01-02T03:04:05.000Z\n"
-    )]);
+    assert_says(section(&question, "# Impact"), &[
+        &format!(
+            "- SLO \"Checkout availability\" (sloId: {slo}), counts monitor \"Checkout API\": At Risk - 99.2% against its 99.9% target over a rolling 30 days, 12.5% of its error budget left, burning its budget at 4.25x, measured 2026-01-02T03:04:05.000Z\n"
+        ),
+        &format!(
+            "- SLO \"Store hours\" (sloId: {store_hours}), counts monitor \"Checkout API\": Budget Exhausted - 98.5% against its 99% target over the service hours (Europe/Berlin) of a rolling 30 days, "
+        ),
+    ]);
     assert_says(
         section(&question, "# Recent changes"),
         &[

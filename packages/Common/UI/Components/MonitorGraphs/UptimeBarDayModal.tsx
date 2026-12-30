@@ -55,6 +55,8 @@ export interface ComponentProps {
    */
   pausedSeconds?: number | undefined;
   pausedBy?: MonitorPausedBy | null | undefined;
+  // Whether the day has no service hours in it (#1599).
+  isOutsideServiceHours?: boolean | undefined;
   /* Defaults to English. The status page passes translated strings. */
   labels?: UptimeHistoryLabels | undefined;
   /*
@@ -133,6 +135,7 @@ const UptimeBarDayModal: FunctionComponent<ComponentProps> = (
               monitoringOffSeconds={props.monitoringOffSeconds}
               pausedSeconds={props.pausedSeconds}
               pausedBy={props.pausedBy}
+              isOutsideServiceHours={props.isOutsideServiceHours}
               hasFollowingContent={true}
               labels={props.labels}
             />

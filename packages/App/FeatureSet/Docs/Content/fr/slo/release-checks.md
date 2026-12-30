@@ -46,6 +46,8 @@ Ce que lit le contrôle dépend de ce que mesure le SLO :
 - Un [SLO de métrique](/docs/slo/request-slos#slo-à-partir-dune-métrique) est jugé sur les événements de sa métrique dans la fenêtre, comptés comme son SLI les compte : `minimumRequestCount`, `goodRequestCount` et `totalRequestCount` sont donc des événements. Avec `serviceVersion`, seuls comptent les points de la métrique dont l'attribut de ressource `service.version` a cette valeur : un SDK OpenTelemetry le définit sur ses métriques comme sur ses spans.
 - Un SLO de disponibilité des moniteurs est jugé sur les chronologies de statut de ses moniteurs pendant la fenêtre. `minimumRequestCount` ne s'applique pas à lui, et un contrôle avec `serviceVersion` est refusé : les moniteurs n'ont pas de version.
 
+Un contrôle de déploiement lit sa fenêtre 24 h/24, quelles que soient les [heures de service](/docs/slo/introduction#heures-de-service) du SLO : un déploiement qui part la nuit est jugé lui aussi.
+
 ## Avant de commencer
 
 Il vous faut un SLO qui mesure ce que la version affecte. Un SLO de requêtes du service que vous déployez est le meilleur juge d'un canari, car il lit les requêtes de ce service lui-même.

@@ -50,6 +50,8 @@ flowchart TB
 
 Eine Regel kann erst auslösen, wenn das SLO ein volles langes Zeitfenster an Überwachungsverlauf hat: Sonst würde die allererste fehlgeschlagene Prüfung eines Monitors, geteilt durch wenige Minuten Verlauf, als riesige Burn-Rate gelten. Ein neues SLO kann seine Regel **Fast burn** also in der ersten Stunde nicht auslösen, seine Regel **Slow burn** nicht in den ersten sechs und seine Regel **Slow leak** nicht in den ersten drei Tagen. Hat ein SLO später nicht mehr so viel Verlauf, etwa nachdem seine Monitore durch neue ersetzt wurden, löst die Regel auf, was sie offen hat, statt es hängen zu lassen. Eine Regel löst auch nicht aus, solange einer der Monitore des SLO in einer geplanten Wartung ist: siehe [Geplante Wartung](#geplante-wartung).
 
+Bei einem SLO mit [Servicezeiten](/docs/slo/introduction#servicezeiten) enthalten beide Zeitfenster nur Servicezeit. Bei Zeiten von 09:00 bis 17:00 reicht das 6-Stunden-Fenster an einem Dienstag um 10:00 bis Montag 12:00 zurück. Außerhalb der Servicezeiten stehen die Zeitfenster still: Eine Regel löst nichts Neues aus, und was sie offen hat, bleibt bis zu den nächsten Servicezeiten offen.
+
 ## Standardregeln
 
 Jedes neue SLO bekommt drei Burn-Rate-Regeln. Für ein 30-Tage-Zeitfenster:

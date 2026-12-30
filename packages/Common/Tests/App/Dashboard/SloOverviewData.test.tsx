@@ -340,6 +340,9 @@ describe("useSloOverviewData", () => {
         "lastEvaluatedAt",
         "monitors",
         "downtimeMonitorStatuses",
+        "serviceHours",
+        "serviceHoursTimezone",
+        "serviceHoursHolidayCalendarId",
       ]),
     );
     expect(SLO_OVERVIEW_SELECT).not.toHaveProperty("monitorLabels");

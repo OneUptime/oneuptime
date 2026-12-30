@@ -131,7 +131,7 @@ An jedem Feiertag hat vom Beginn bis zum Ende des Tages, nach der Uhr des Plans,
 - Wer der Ebene später beitritt, hat an den Feiertagen sofort frei, ohne dass für die Person etwas hinzugefügt werden muss.
 - Die Karte der Ebene nennt den Kalender, und die Ebene, der endgültige Plan, die **Zeitachse der Bereitschaftspläne** und die Kalender-Feeds lassen die Feiertage aus.
 
-Zum Beispiel hat eine Ebene, die montags bis freitags von 08:00 bis 16:00 in Europe/Copenhagen Bereitschaft hat und an den Feiertagen eines Kalenders mit dem 25. Dezember frei hat, am Freitag, dem 25. Dezember 2026, niemanden in Bereitschaft und ist ab Montag, dem 28. Dezember, um 08:00 wieder in Bereitschaft. Eine Bereitschaftsregel, die nur während der Arbeitszeiten alarmiert, kann dieselben Feiertage ausnehmen: siehe [Warnungsregeln & Einstellungen](/docs/alerts/settings) und [Vorfalleinstellungen & Automatisierung](/docs/incidents/settings).
+Zum Beispiel hat eine Ebene, die montags bis freitags von 08:00 bis 16:00 in Europe/Copenhagen Bereitschaft hat und an den Feiertagen eines Kalenders mit dem 25. Dezember frei hat, am Freitag, dem 25. Dezember 2026, niemanden in Bereitschaft und ist ab Montag, dem 28. Dezember, um 08:00 wieder in Bereitschaft. Eine Bereitschaftsregel, die nur während der Arbeitszeiten alarmiert, kann dieselben Feiertage ausnehmen: siehe [Warnungsregeln & Einstellungen](/docs/alerts/settings) und [Vorfalleinstellungen & Automatisierung](/docs/incidents/settings). Das können auch die [Servicezeiten](/docs/slo/introduction#servicezeiten) eines SLO oder einer Statusseite.
 
 ## Bereitschaftszeiten
 

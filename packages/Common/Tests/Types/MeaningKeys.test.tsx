@@ -173,6 +173,8 @@ describe("the keys that name their meaning", () => {
         // How tall a dashboard's rows are (#22008).
         "Standard (row height)",
         "Compact (row height)",
+        // From one number to another, not a time range (#22006).
+        "Range (of values)",
       ].sort(),
     );
     expect(getWordOfMeaningKey(VIEW)).toBe("View");

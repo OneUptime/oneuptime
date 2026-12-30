@@ -102,6 +102,7 @@ O OneUptime conta as requisições boas e o total de requisições de cada SLO e
 - Um SLO novo começa pelas últimas 6 horas. Cada avaliação depois disso conta até um dia de requisições mais antigas, das mais recentes para as mais antigas, até cobrir a janela.
 - Só podem ser contadas as requisições que ainda estão dentro da sua [retenção de telemetria](/docs/telemetry/data-retention#por-quanto-tempo-a-telemetria-é-mantida). As etapas contadas são guardadas por 400 dias, mais do que qualquer janela de conformidade, então uma janela mais longa que a retenção vai se preenchendo à medida que o SLO envelhece.
 - Mudar o que o SLO mede, os serviços dele, o limite de latência ou o filtro de requisições faz as requisições serem contadas de novo desde o início. Uma janela de conformidade mais longa é preenchida contando mais para trás.
+- Um SLO com [horário de serviço](/docs/slo/introduction#horário-de-serviço) continua tendo todas as suas requisições contadas, e é medido a partir das etapas que começam no seu horário de serviço. Por isso mudá-lo não exige uma nova contagem.
 
 Enquanto as contagens cobrem só parte da janela de conformidade, a **Visão geral** avisa com um indicador **Janela 23% preenchida**, e o bloco **Orçamento de erros restante** repete isso abaixo do número. Os dois somem quando as contagens cobrem a janela inteira.
 

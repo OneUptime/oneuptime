@@ -277,6 +277,10 @@ describe("a monitor's SLOs page", () => {
       "windowType",
       "windowDays",
       "timezone",
+      // The hours it is measured over, folded with the rest (#1599).
+      "serviceHours",
+      "serviceHoursTimezone",
+      "serviceHoursHolidayCalendar",
       "labels",
     ]);
     // One page: no stepper for a form this short.

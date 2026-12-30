@@ -69,6 +69,7 @@ import API from "Common/UI/Utils/API/API";
 import ProjectUtil from "Common/UI/Utils/Project";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
+import ServiceHoursNote from "Common/UI/Components/ServiceHours/ServiceHoursNote";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import { getLineDirection } from "Common/UI/Utils/LineDirection";
 import LineChartElement from "Common/UI/Components/Charts/Line/LineChart";
@@ -883,7 +884,10 @@ const DashboardSloComponentElement: FunctionComponent<ComponentProps> = (
             }
           />
         </div>
-        <div className="flex justify-center pt-1">{statusPill}</div>
+        <div className="flex flex-wrap items-center justify-center gap-x-2 pt-1">
+          {statusPill}
+          <ServiceHoursNote record={slo} isBrief={true} />
+        </div>
         {/*
          * The title row is centred and small, so the hint floats over the
          * top corner instead of taking a row from the tile - as on an
@@ -956,6 +960,11 @@ const DashboardSloComponentElement: FunctionComponent<ComponentProps> = (
       ) : (
         <></>
       )}
+      <ServiceHoursNote
+        record={slo}
+        isBrief={true}
+        className="max-w-full truncate text-center"
+      />
 
       {/*
        * An SLO with no status yet has not been evaluated: the line above

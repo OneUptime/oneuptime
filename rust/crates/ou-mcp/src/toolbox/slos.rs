@@ -9,6 +9,7 @@ use ou_ai::setup_actions::words::{
 };
 use ou_db_pg::PgRow;
 use ou_model_hooks::resource_defaults::compute_slo_recommended_burn_rate_rules;
+use ou_model_hooks::service_hours::ServiceHours;
 use ou_sandbox::js::utf16::utf16_len;
 use ou_sandbox::js::value::number_to_js_string;
 use serde_json::{json, Map, Value};
@@ -73,14 +74,19 @@ fn flag(record: &Map<String, Value>, key: &str) -> Option<bool> {
     plain(record, key).and_then(Value::as_bool)
 }
 
-/// The window an SLO is measured over: `Rolling 30d`, `Calendar Month`.
+/// The window an SLO is measured over: `Rolling 30d`, `Calendar Month`, and `during service hours
+/// (America/Detroit)` when only they count.
 fn window_of(slo: &PgRow) -> String {
-    match text(slo, "windowType").as_deref() {
+    let window = match text(slo, "windowType").as_deref() {
         Some("Calendar Month") => "Calendar Month".to_owned(),
         _ => format!(
             "Rolling {}d",
             number_to_js_string(number(slo, "windowDays").unwrap_or(30.0))
         ),
+    };
+    match ServiceHours::timezone_of(slo) {
+        Some(timezone) => format!("{window} during service hours ({timezone})"),
+        None => window,
     }
 }
 
@@ -846,6 +852,7 @@ async fn one_slo(read: Reader<'_>, id: &str) -> Result<ToolOutput, ToolError> {
                 "isArchived": true, "archivedAt": true, "sliType": true,
                 "multiMonitorMode": true, "metricQueryConfig": true, "targetPercentage": true,
                 "windowType": true, "windowDays": true, "timezone": true,
+                "serviceHours": true, "serviceHoursTimezone": true,
                 "atRiskThresholdPercentage": true, "sloStatus": true,
                 "currentSliPercentage": true, "errorBudgetRemainingPercentage": true,
                 "errorBudgetRemainingSeconds": true, "errorBudgetTotalSeconds": true,
@@ -1031,7 +1038,8 @@ pub(super) async fn query_slos(read: Reader<'_>, args: Args<'_>) -> Result<ToolO
             json!({
                 "_id": true, "name": true, "isEnabled": true, "isArchived": true,
                 "sliType": true, "targetPercentage": true, "windowType": true,
-                "windowDays": true, "sloStatus": true, "currentSliPercentage": true,
+                "windowDays": true, "serviceHours": true, "serviceHoursTimezone": true,
+                "sloStatus": true, "currentSliPercentage": true,
                 "errorBudgetRemainingPercentage": true, "currentBurnRate": true,
                 "currentErrorBudgetPolicyTierName": true, "deploymentsAllowed": true,
                 "lastEvaluatedAt": true, "monitors": { "name": true },

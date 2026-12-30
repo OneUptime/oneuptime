@@ -8,8 +8,9 @@
 # of a OneUptime release (rust/Dockerfile.app, --target enterprise), and this
 # copies its compiled `oneuptime` and `oneuptime-healthcheck` binaries, the
 # bundled PostgreSQL client tools, and `/usr/src` (pre-rendered frontends,
-# docs, and agent installers) onto Iron Bank's Debian 12 slim base image. Both
-# use Debian 12 (glibc), with zero Node.js, npm, or TypeScript at runtime.
+# docs, and agent installers) onto Iron Bank's Debian 12 slim base image. The
+# binaries and the tools are Debian 12's builds (glibc), whatever Debian the
+# release's own base is, with zero Node.js, npm, or TypeScript at runtime.
 #
 # The Enterprise Edition is the only edition on Iron Bank. Production use of it
 # needs an Enterprise license (ee/LICENSE). Without one it runs a 14-day

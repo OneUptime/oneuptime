@@ -30,6 +30,7 @@ import {
 } from "Common/Utils/Slo/SloHealth";
 import {
   areSloMonitorsWaitingForFirstCheck,
+  isSloWaitingForServiceHours,
   SLO_MONITOR_FIRST_CHECK_SELECT,
 } from "Common/Utils/Slo/SloMonitorsFirstCheck";
 import React, {
@@ -254,6 +255,9 @@ const SloNoticeBanner: FunctionComponent<ComponentProps> = (
               latencyThresholdInMilliseconds: true,
               // A Metric SLO's metric, for its setup notice (#8445).
               metricQueryConfig: true,
+              // For "Waiting for service hours" (#1599).
+              serviceHours: true,
+              serviceHoursTimezone: true,
             },
           });
 
@@ -349,6 +353,7 @@ const SloNoticeBannerFor: FunctionComponent<SloNoticeBannerForProps> = (
     sliType: slo.sliType,
     monitorCount: monitors.length,
     isWaitingForFirstCheck: areSloMonitorsWaitingForFirstCheck(monitors),
+    isWaitingForServiceHours: isSloWaitingForServiceHours(slo),
     serviceCount: ((slo.services as Array<Service> | undefined) || []).length,
     latencyThresholdInMilliseconds: slo.latencyThresholdInMilliseconds,
     metricQueryConfig: slo.metricQueryConfig,

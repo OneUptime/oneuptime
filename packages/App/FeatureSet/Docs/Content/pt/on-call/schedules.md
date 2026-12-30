@@ -131,7 +131,7 @@ Em cada feriado, do início do dia até o fim dele no relógio do agendamento, n
 - Quem entra na camada depois já fica sem plantão nos feriados, sem nada a adicionar para essa pessoa.
 - O cartão da camada nomeia o calendário, e a camada, o agendamento final, a **Linha do tempo de plantões** e os feeds de calendário deixam os feriados de fora.
 
-Por exemplo, uma camada de plantão de segunda a sexta, das 08:00 às 16:00, em Europe/Copenhagen, sem plantão nos feriados de um calendário com 25 de dezembro, não tem ninguém de plantão na sexta-feira, 25 de dezembro de 2026, e volta a ficar de plantão a partir das 08:00 de segunda-feira, 28 de dezembro. Uma regra de plantão que aciona somente em horário comercial pode deixar de fora os mesmos feriados: veja [Regras e configurações de alertas](/docs/alerts/settings) e [Configurações e automação de incidentes](/docs/incidents/settings).
+Por exemplo, uma camada de plantão de segunda a sexta, das 08:00 às 16:00, em Europe/Copenhagen, sem plantão nos feriados de um calendário com 25 de dezembro, não tem ninguém de plantão na sexta-feira, 25 de dezembro de 2026, e volta a ficar de plantão a partir das 08:00 de segunda-feira, 28 de dezembro. Uma regra de plantão que aciona somente em horário comercial pode deixar de fora os mesmos feriados: veja [Regras e configurações de alertas](/docs/alerts/settings) e [Configurações e automação de incidentes](/docs/incidents/settings). O [horário de serviço](/docs/slo/introduction#horário-de-serviço) de um SLO ou de uma página de status também pode.
 
 ## Horário de plantão
 

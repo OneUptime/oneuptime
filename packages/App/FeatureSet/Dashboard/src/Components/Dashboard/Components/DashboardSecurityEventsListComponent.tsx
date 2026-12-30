@@ -272,8 +272,8 @@ const DashboardSecurityEventsListComponentElement: FunctionComponent<
                 style={{ backgroundColor: severityColor }}
               />
               <span
-                className="text-xs font-medium"
-                style={{ fontSize: "10px", color: severityColor }}
+                className="text-xs font-medium text-gray-600"
+                style={{ fontSize: "10px" }}
               >
                 {severityText}
               </span>

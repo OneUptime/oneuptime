@@ -37,6 +37,10 @@ In de modus **Gemiddelde monitorseconden** wordt het budget geteld in monitorsec
 
 Een SLO met een kalendermaand heeft vanaf de eerste dag het budget van de hele maand: een SLO van 99,9% in een maand van 31 dagen heeft op de 1e al zijn 44 min, 38 sec. Het budget wordt niet naar rato van het verstreken deel van de maand berekend, dus een storing van een minuut op de ochtend van de 1e kost een minuut van het maandbudget.
 
+### Het budget van servicetijden
+
+Een SLO met [servicetijden](/docs/slo/introduction#servicetijden) heeft alleen een budget voor zijn servicetijden: `(100% − target) × service hours in the window`. Dertig dagen bevatten ongeveer 170 service-uren van maandag tot en met vrijdag van 09:00 tot 17:00, dus een doel van 99,9% staat daarin ongeveer 10 minuten downtime toe, geen 43. Downtime erbuiten kost niets. Hoeveel uren een venster bevat, verandert met zijn weekenden en feestdagen, daarom geven de **Instellingen** het budget als deel: "0,1% van de servicetijden".
+
 ## Resterend budget
 
 Naarmate downtime oploopt, toont het **Overzicht** het resterende budget in zijn tegel **Foutbudget over**:
@@ -68,7 +72,7 @@ runway = budget left ÷ (burn rate × (100% − target))
 
 Voor SLO's met een kalendermaand zegt de tegel ook wanneer het budget wordt teruggezet.
 
-De looptijd is een rechtlijnige projectie. In een voortschrijdend venster geeft oude downtime die uit het venster valt budget terug, wat de projectie negeert: lees haar als de minimale tijd die u nog hebt. Ze wordt niet getoond vóór de eerste evaluatie, en ook niet voor SLO's in de modus **Gemiddelde monitorseconden**, waarvan het budget in monitorseconden en niet in kloktijd wordt geteld.
+De looptijd is een rechtlijnige projectie. In een voortschrijdend venster geeft oude downtime die uit het venster valt budget terug, wat de projectie negeert: lees haar als de minimale tijd die u nog hebt. Ze wordt niet getoond vóór de eerste evaluatie, en ook niet voor SLO's in de modus **Gemiddelde monitorseconden**, waarvan het budget in monitorseconden en niet in kloktijd wordt geteld. Bij een SLO met [servicetijden](/docs/slo/introduction#servicetijden) wordt ze in service-uren geteld: 16 uur zijn twee dagen van 09:00 tot 17:00.
 
 ## Verbranding van het foutbudget
 

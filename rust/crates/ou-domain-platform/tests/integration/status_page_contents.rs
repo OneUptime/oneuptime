@@ -1404,6 +1404,7 @@ async fn a_status_page_read_in_british_columbia_starts_its_days_at_its_midnight(
                         merged_downtime_group_ids: &HashSet::new(),
                         ranked_status_ids: &[Uuid::parse_str(&operational)?],
                         downtime_status_ids: &HashSet::new(),
+                        service_hours: None,
                         start: DateTime::parse_from_rfc3339(start)?.with_timezone(&Utc),
                         end: DateTime::parse_from_rfc3339(end)?.with_timezone(&Utc),
                         requested_timezone: Some(zone),

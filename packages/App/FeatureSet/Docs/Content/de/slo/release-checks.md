@@ -46,6 +46,8 @@ Was die Prüfung liest, hängt davon ab, was das SLO misst:
 - Ein [Metrik-SLO](/docs/slo/request-slos#slos-aus-einer-metrik) wird nach den Ereignissen seiner Metrik im Zeitfenster beurteilt, so gezählt, wie sein SLI sie zählt, sodass `minimumRequestCount`, `goodRequestCount` und `totalRequestCount` Ereignisse sind. Mit `serviceVersion` zählen nur die Punkte der Metrik, deren Ressourcenattribut `service.version` diesen Wert hat: Ein OpenTelemetry-SDK setzt es auf seine Metriken wie auf seine Spans.
 - Ein SLO der Monitor-Verfügbarkeit wird nach den Status-Zeitleisten seiner Monitore über das Zeitfenster beurteilt. `minimumRequestCount` gilt dafür nicht, und eine Prüfung mit `serviceVersion` wird abgelehnt: Monitore haben keine Versionen.
 
+Eine Release-Prüfung liest ihr Zeitfenster rund um die Uhr, unabhängig von den [Servicezeiten](/docs/slo/introduction#servicezeiten) des SLO: Auch ein Release, das nachts hinausgeht, wird beurteilt.
+
 ## Bevor Sie beginnen
 
 Sie brauchen ein SLO, das misst, was das Release betrifft. Ein Anfrage-SLO des Dienstes, den Sie ausliefern, beurteilt einen Canary am besten, weil es die eigenen Anfragen genau dieses Dienstes liest.

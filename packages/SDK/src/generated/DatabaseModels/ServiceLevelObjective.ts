@@ -2,6 +2,7 @@
 
 import type { DatabaseModelDescriptor, PermissionList } from "../../runtime/Descriptor";
 import type { JSONValue } from "../../runtime/Json";
+import type { HolidayCalendar } from "./HolidayCalendar";
 import type { Label } from "./Label";
 import type { Monitor } from "./Monitor";
 import type { MonitorStatus } from "./MonitorStatus";
@@ -56,6 +57,9 @@ export interface ServiceLevelObjective {
   nextEvaluationAt?: Date | null;
   projectId?: string;
   requestFilter?: string | null;
+  serviceHours?: JSONValue | null;
+  serviceHoursHolidayCalendarId?: string | null;
+  serviceHoursTimezone?: string | null;
   sliType?: string;
   sloStatus?: string;
   slug?: string;
@@ -76,6 +80,7 @@ export interface ServiceLevelObjective {
   monitorLabels?: Array<Label>;
   monitors?: Array<Monitor>;
   project?: Project | null;
+  serviceHoursHolidayCalendar?: HolidayCalendar | null;
   services?: Array<Service>;
 }
 
@@ -120,6 +125,9 @@ export type ServiceLevelObjectiveColumn =
   | "nextEvaluationAt"
   | "projectId"
   | "requestFilter"
+  | "serviceHours"
+  | "serviceHoursHolidayCalendarId"
+  | "serviceHoursTimezone"
   | "sliType"
   | "sloStatus"
   | "slug"
@@ -143,6 +151,7 @@ export type ServiceLevelObjectiveRelation =
   | "monitorLabels"
   | "monitors"
   | "project"
+  | "serviceHoursHolidayCalendar"
   | "services";
 
 const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateServiceLevelObjective", "SloAdmin"];
@@ -217,6 +226,9 @@ export const ServiceLevelObjectiveDescriptor: DatabaseModelDescriptor<
     nextEvaluationAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
     requestFilter: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    serviceHours: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    serviceHoursHolidayCalendarId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    serviceHoursTimezone: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     sliType: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     sloStatus: { type: "Text", sqlType: "varchar", tsType: "string", required: true, access: { read: TABLE_READ } },
     slug: { type: "Slug", sqlType: "varchar", tsType: "string", required: true, unique: true, computed: true, length: 100, access: { read: TABLE_READ } },
@@ -239,6 +251,7 @@ export const ServiceLevelObjectiveDescriptor: DatabaseModelDescriptor<
     monitorLabels: { type: "many-to-many", target: "Label", joinTable: "ServiceLevelObjectiveMonitorLabel", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     monitors: { type: "many-to-many", target: "Monitor", joinTable: "ServiceLevelObjectiveMonitor", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    serviceHoursHolidayCalendar: { type: "many-to-one", target: "HolidayCalendar", joinColumn: "serviceHoursHolidayCalendarId", nullable: true, onDelete: "SET NULL", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     services: { type: "many-to-many", target: "Service", joinTable: "ServiceLevelObjectiveService", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
   },
 };

@@ -7,11 +7,18 @@ import Navbar, {
 import NavBarOfItems from "../../../UI/Components/Navbar/NavBarOfItems";
 import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
 import "@testing-library/jest-dom";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import React from "react";
 import Route from "../../../Types/API/Route";
 import IconProp from "../../../Types/Icon/IconProp";
 import Navigation from "../../../UI/Utils/Navigation";
+import { firstFrameOf } from "../../Helpers/FirstFrame";
 import { Location } from "react-router-dom";
 
 const ORIGINAL_INNER_WIDTH: number = window.innerWidth;
@@ -347,6 +354,48 @@ describe("Navbar", () => {
 
     beforeEach(() => {
       window.localStorage.clear();
+    });
+
+    function setWindowWidth(width: number): void {
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        writable: true,
+        value: width,
+      });
+    }
+
+    // Drawn a moment later, it would push the whole page down.
+    it("has its bar in the first frame of a page", () => {
+      setWindowWidth(375);
+
+      const page: HTMLElement = firstFrameOf(
+        <Navbar items={[home]} moreMenuItems={products} />,
+      );
+
+      expect(within(page).getByTestId("mobile-nav-toggle")).toBeInstanceOf(
+        HTMLElement,
+      );
+    });
+
+    it("comes and goes as the phone is turned, or the window made narrower", () => {
+      setWindowWidth(375);
+      render(<Navbar items={[home]} moreMenuItems={products} />);
+
+      for (const [width, isPhoneBar] of [
+        [812, false],
+        [375, true],
+        [1280, false],
+      ] as Array<[number, boolean]>) {
+        setWindowWidth(width);
+        fireEvent(window, new Event("resize"));
+
+        expect(screen.queryAllByTestId("mobile-nav-toggle")).toHaveLength(
+          isPhoneBar ? 1 : 0,
+        );
+        expect(screen.queryAllByTestId("nav-children")).toHaveLength(
+          isPhoneBar ? 0 : 1,
+        );
+      }
     });
 
     /*

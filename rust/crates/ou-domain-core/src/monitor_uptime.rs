@@ -5,12 +5,14 @@
 //!
 //! Only time in which something checked the monitor counts. Left out are the time its monitoring
 //! was off or paused, and the time before its first check, in which it is in the status every
-//! monitor is made with.
+//! monitor is made with. A status page with service hours counts what lies in them alone
+//! ([`CountedTime`]).
 
 use crate::state::MonitorStatusRecord;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use futures::TryStreamExt;
 use ou_admin::health_history::{history_window, start_of_day};
+use ou_model_hooks::service_hours::CountedTime;
 use ou_tz::Tz;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row as _};
@@ -63,6 +65,14 @@ impl Span {
 
     fn micros(self) -> i64 {
         self.ends_at.timestamp_micros() - self.starts_at.timestamp_micros()
+    }
+
+    /// How many of its microseconds count.
+    fn counted_micros(self, counted: &CountedTime) -> i64 {
+        counted
+            .parts_of((self.starts_at, self.ends_at))
+            .map(|(starts_at, ends_at)| Self { starts_at, ends_at }.micros())
+            .sum()
     }
 }
 
@@ -191,6 +201,9 @@ pub async fn read_status_periods(
 #[derive(Debug, Clone)]
 pub struct Uptime {
     span: Span,
+    /// How much of the span lies in the service hours it is measured over, if it is, and if
+    /// anything was recorded by its end.
+    in_service: Option<i64>,
     by_status: BTreeMap<Uuid, i64>,
     monitoring_off: i64,
     paused: i64,
@@ -198,14 +211,23 @@ pub struct Uptime {
 }
 
 impl Uptime {
-    fn of(span: Span) -> Self {
+    fn of(span: Span, counted: &CountedTime) -> Self {
         Self {
             span,
+            in_service: (!counted.is_around_the_clock()).then(|| span.counted_micros(counted)),
             by_status: BTreeMap::new(),
             monitoring_off: 0,
             paused: 0,
             paused_by: None,
         }
+    }
+
+    /// A span that was over before the first record has no hours to tell of: whatever the day,
+    /// nothing is known of it.
+    fn known_from(mut self, first_record: Option<DateTime<Utc>>) -> Self {
+        let known = first_record.is_some_and(|first| first < self.span.ends_at);
+        self.in_service = self.in_service.filter(|_| known);
+        self
     }
 
     fn covered(&self) -> i64 {
@@ -243,6 +265,10 @@ impl Uptime {
             day.insert("pausedSeconds".to_string(), paused);
             day.insert("pausedBy".to_string(), json!(paused_by));
         }
+        if let Some(in_service) = self.in_service {
+            let service = json!(seconds(in_service));
+            day.insert("serviceSeconds".to_string(), service);
+        }
         Value::Object(day)
     }
 
@@ -261,15 +287,21 @@ impl Uptime {
     }
 }
 
-/// How one monitor did in each of `spans`, from its own `periods`. The spans follow each other,
-/// as days do.
+/// How one monitor did in what counts of each of `spans`, from its own `periods`. The spans
+/// follow each other, as days do.
 pub fn uptime_of_monitor<'a>(
     periods: impl IntoIterator<Item = &'a StatusPeriod>,
     spans: &[Span],
+    counted: &CountedTime,
 ) -> Vec<Uptime> {
-    let mut uptime: Vec<Uptime> = spans.iter().copied().map(Uptime::of).collect();
+    let mut uptime: Vec<Uptime> = spans
+        .iter()
+        .map(|span| Uptime::of(*span, counted))
+        .collect();
+    let mut first_record = None;
     for period in periods {
-        for (number, spent) in by_span(spans, period.span) {
+        first_record = earlier(first_record, period);
+        for (number, spent) in by_span(spans, period.span, counted) {
             let of_span = &mut uptime[number];
             if !period.is_monitoring_off {
                 *of_span.by_status.entry(period.status_id).or_default() += spent;
@@ -282,11 +314,19 @@ pub fn uptime_of_monitor<'a>(
             }
         }
     }
-    uptime
+    let known = uptime.into_iter().map(|day| day.known_from(first_record));
+    known.collect()
 }
 
-/// How a monitor group did in each of `spans`, from the `periods` of all its monitors in the
-/// order they began: at every moment the group is in the worst status one of its monitors is in.
+/// The start of the first record so far, now that `period` is one.
+fn earlier(first: Option<DateTime<Utc>>, period: &StatusPeriod) -> Option<DateTime<Utc>> {
+    let starts_at = period.span.starts_at;
+    Some(first.map_or(starts_at, |first| first.min(starts_at)))
+}
+
+/// How a monitor group did in what counts of each of `spans`, from the `periods` of all its
+/// monitors in the order they began: at every moment the group is in the worst status one of its
+/// monitors is in.
 /// `worst_last` has the project's statuses, the worst last; one that is not in it does not count.
 ///
 /// Each period adds to every level up to its own what reaches past the periods before it, so a
@@ -296,6 +336,7 @@ pub fn uptime_of_group<'a>(
     periods: impl IntoIterator<Item = &'a StatusPeriod>,
     spans: &[Span],
     worst_last: &[Uuid],
+    counted: &CountedTime,
 ) -> Vec<Uptime> {
     // Below the statuses: any period at all, then the paused ones.
     const ANY: usize = 0;
@@ -309,16 +350,21 @@ pub fn uptime_of_group<'a>(
     // One level more than there are, which stays empty.
     let mut levels = vec![vec![0_i64; spans.len()]; BEST_STATUS + worst_last.len() + 1];
     let mut reached = vec![DateTime::<Utc>::MIN_UTC; levels.len()];
-    let mut uptime: Vec<Uptime> = spans.iter().copied().map(Uptime::of).collect();
+    let mut uptime: Vec<Uptime> = spans
+        .iter()
+        .map(|span| Uptime::of(*span, counted))
+        .collect();
 
+    let mut first_record = None;
     for period in periods {
+        first_record = earlier(first_record, period);
         let level = match (period.is_monitoring_off, &period.paused_by) {
             (false, _) => match level_of.get(&period.status_id) {
                 Some(level) => *level,
                 None => continue,
             },
             (true, Some(paused_by)) => {
-                for (number, _) in by_span(spans, period.span) {
+                for (number, _) in by_span(spans, period.span, counted) {
                     uptime[number].note_pause(paused_by);
                 }
                 PAUSED
@@ -328,7 +374,7 @@ pub fn uptime_of_group<'a>(
         for (level, reached) in levels.iter_mut().zip(&mut reached).take(level + 1) {
             let starts_at = period.span.starts_at.max(*reached);
             let ends_at = period.span.ends_at;
-            for (number, spent) in by_span(spans, Span { starts_at, ends_at }) {
+            for (number, spent) in by_span(spans, Span { starts_at, ends_at }, counted) {
                 level[number] += spent;
             }
             *reached = ends_at.max(*reached);
@@ -347,7 +393,8 @@ pub fn uptime_of_group<'a>(
             }
         }
     }
-    uptime
+    let known = uptime.into_iter().map(|day| day.known_from(first_record));
+    known.collect()
 }
 
 /// The seconds `uptime` covers in all, and those in one of the `downtime` statuses.
@@ -371,6 +418,7 @@ pub(crate) fn monitor_summary(
     statuses: &[MonitorStatusRecord],
 ) -> Value {
     let Span { starts_at, ends_at } = history;
+    let all_time = &CountedTime::AROUND_THE_CLOCK;
     let windows: Vec<Value> = [
         ("24h", ends_at - Duration::hours(24)),
         ("7d", ends_at - Duration::days(7)),
@@ -380,7 +428,7 @@ pub(crate) fn monitor_summary(
     ]
     .into_iter()
     .flat_map(|(key, starts_at)| {
-        let window = uptime_of_monitor(periods, &[Span { starts_at, ends_at }]);
+        let window = uptime_of_monitor(periods, &[Span { starts_at, ends_at }], all_time);
         window
             .into_iter()
             .map(move |window| window.window_json(key))
@@ -405,7 +453,7 @@ pub(crate) fn monitor_summary(
         "generatedAt": iso(ends_at),
         "startDate": iso(starts_at),
         "endDate": iso(ends_at),
-        "buckets": days_json(&uptime_of_monitor(periods, &history.days(zone))),
+        "buckets": days_json(&uptime_of_monitor(periods, &history.days(zone), all_time)),
         "windows": windows,
         "isComplete": true,
         "completeFrom": null,
@@ -435,7 +483,12 @@ pub(crate) fn group_summary(
     let down = ranked.iter().filter(|(is_downtime, _, _)| *is_downtime);
     let downtime: HashSet<Uuid> = down.map(|(_, _, id)| *id).collect();
 
-    let days = uptime_of_group(periods, &history.days(zone), &worst_last);
+    let days = uptime_of_group(
+        periods,
+        &history.days(zone),
+        &worst_last,
+        &CountedTime::AROUND_THE_CLOCK,
+    );
     let (covered, down) = totals(&days, &downtime);
     json!({
         "monitorGroupId": monitor_group_id,
@@ -461,9 +514,13 @@ fn durations_json<'a>(durations: impl IntoIterator<Item = (&'a Uuid, &'a i64)>) 
         .collect()
 }
 
-/// The part of each of `spans` that lies in `within`: the span's number and the microseconds,
-/// spans it does not touch left out.
-fn by_span(spans: &[Span], within: Span) -> impl Iterator<Item = (usize, i64)> + '_ {
+/// What counts of the part of each of `spans` that lies in `within`: the span's number and the
+/// microseconds, spans with none left out.
+fn by_span<'a>(
+    spans: &'a [Span],
+    within: Span,
+    counted: &'a CountedTime,
+) -> impl Iterator<Item = (usize, i64)> + 'a {
     let first = spans.partition_point(|span| span.ends_at <= within.starts_at);
     spans
         .iter()
@@ -475,7 +532,7 @@ fn by_span(spans: &[Span], within: Span) -> impl Iterator<Item = (usize, i64)> +
                 starts_at: span.starts_at.max(within.starts_at),
                 ends_at: span.ends_at.min(within.ends_at),
             };
-            (number, part.micros())
+            (number, part.counted_micros(counted))
         })
         .filter(|(_, spent)| *spent > 0)
 }

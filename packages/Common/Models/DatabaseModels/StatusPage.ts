@@ -1,5 +1,6 @@
 import File from "./File";
 import Form from "./Form";
+import HolidayCalendar from "./HolidayCalendar";
 import Label from "./Label";
 import MonitorStatus from "./MonitorStatus";
 import Project from "./Project";
@@ -31,6 +32,7 @@ import Recurring from "../../Types/Events/Recurring";
 import IconProp from "../../Types/Icon/IconProp";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
+import RestrictionTimes from "../../Types/OnCallDutyPolicy/RestrictionTimes";
 import Permission from "../../Types/Permission";
 import Timezone from "../../Types/Timezone";
 import HashedString from "../../Types/HashedString";
@@ -2648,6 +2650,165 @@ export default class StatusPage extends BaseModel {
       'List of monitors statuses that are considered as "down" for this status page.',
   })
   public downtimeMonitorStatuses?: Array<MonitorStatus> = undefined;
+
+  /*
+   * WHEN THE SERVICES ON THE PAGE ARE PROMISED TO WORK (#1599): what the page's
+   * uptime, its daily bars and its report are measured over. It measures and
+   * never silences: incidents and the current status show around the clock.
+   * Empty is around the clock, as every page was measured before there were
+   * service hours. The same shape, and held to the same rules, as the working
+   * hours of an on-call rule (OnCallRuleBaseModel).
+   */
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.CreateProjectStatusPage,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.StatusPageViewer,
+      Permission.ReadProjectStatusPage,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.EditProjectStatusPage,
+    ],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.JSON,
+    title: "Service Hours",
+    description:
+      "When the services on this status page are promised to work: daily or weekly windows, in the same form as an on-call schedule layer's restriction times, read in the time zone of the service hours. Only this time counts for the uptime the page shows, its percentages and daily bars, and for its report. Incidents, their updates and the current status show around the clock. Empty: around the clock.",
+  })
+  public serviceHours?: RestrictionTimes = undefined;
+
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.CreateProjectStatusPage,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.StatusPageViewer,
+      Permission.ReadProjectStatusPage,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.EditProjectStatusPage,
+    ],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.ShortText,
+    title: "Service Hours Timezone",
+    description:
+      "The IANA time zone the service hours are in: Europe/London. Written without the service hours, a new zone keeps them on its clock: 09:00 to 17:00 stays 09:00 to 17:00, on the same days.",
+    example: "Europe/London",
+  })
+  public serviceHoursTimezone?: Timezone = undefined;
+
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.CreateProjectStatusPage,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.StatusPageViewer,
+      Permission.ReadProjectStatusPage,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.EditProjectStatusPage,
+    ],
+  })
+  @TableColumn({
+    manyToOneRelationColumn: "serviceHoursHolidayCalendarId",
+    type: TableColumnType.Entity,
+    modelType: HolidayCalendar,
+    title: "Service Hours Holiday Calendar",
+    description:
+      "The holiday calendar whose holidays are outside the service hours.",
+  })
+  public serviceHoursHolidayCalendar?: HolidayCalendar = undefined;
+
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.CreateProjectStatusPage,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.StatusPageViewer,
+      Permission.ReadProjectStatusPage,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.EditProjectStatusPage,
+    ],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.ObjectID,
+    title: "Service Hours Holiday Calendar ID",
+    description:
+      "The ID of a holiday calendar whose holidays are outside the service hours: nothing on them counts. Empty: the service hours of every day count.",
+    example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1f",
+  })
+  public serviceHoursHolidayCalendarId?: ObjectID = undefined;
 
   /*
    * Forms attached to this status page so visitors can submit requests and

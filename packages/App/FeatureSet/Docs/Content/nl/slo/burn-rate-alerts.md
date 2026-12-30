@@ -50,6 +50,8 @@ flowchart TB
 
 Een regel kan pas afgaan als de SLO een volledig lang venster aan bewakingsgeschiedenis heeft: anders zou de allereerste mislukte controle van een monitor, gedeeld door een paar minuten geschiedenis, een enorme verbruikssnelheid opleveren. Een nieuwe SLO kan zijn regel **Fast burn** dus niet in het eerste uur laten afgaan, zijn regel **Slow burn** niet in de eerste zes en zijn regel **Slow leak** niet in de eerste drie dagen. Heeft een SLO later niet meer zoveel geschiedenis, bijvoorbeeld nadat zijn monitoren zijn vervangen door nieuwe, dan lost de regel op wat hij had geopend in plaats van het te laten hangen. Een regel gaat ook niet af terwijl een van de monitoren van de SLO in gepland onderhoud is: zie [Gepland onderhoud](#gepland-onderhoud).
 
+Bij een SLO met [servicetijden](/docs/slo/introduction#servicetijden) bevatten beide vensters alleen service-uren. Met tijden van 09:00 tot 17:00 reikt het venster van 6 uur om 10:00 op een dinsdag terug tot 12:00 op maandag. Buiten de servicetijden staan de vensters stil: een regel geeft niets nieuws af, en wat hij open heeft, blijft open tot de volgende servicetijden.
+
 ## Standaardregels
 
 Elke nieuwe SLO krijgt drie regels voor verbruikssnelheid. Voor een venster van 30 dagen:

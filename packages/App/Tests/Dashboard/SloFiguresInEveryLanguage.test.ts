@@ -28,6 +28,7 @@ import {
 } from "../../FeatureSet/Dashboard/src/Pages/Slo/SloFormFields";
 import {
   SLO_CALENDAR_MONTH_ERROR_BUDGET_TEMPLATE,
+  SLO_SERVICE_HOURS_ERROR_BUDGET_TEMPLATE,
   describeSloErrorBudget,
   describeSloWindow,
 } from "../../FeatureSet/Dashboard/src/Pages/Slo/SloSettingsFormFields";
@@ -68,6 +69,7 @@ const NEW_KEYS: ReadonlyArray<string> = [
   SLO_FORM_ERRORS.windowDaysRange,
   SLO_FORM_ERRORS.windowDaysWhole,
   SLO_CALENDAR_MONTH_ERROR_BUDGET_TEMPLATE,
+  SLO_SERVICE_HOURS_ERROR_BUDGET_TEMPLATE,
 ];
 
 // The sentences the figures go into, which every language worded before.
@@ -88,6 +90,7 @@ const FIGURE_KEYS: ReadonlyArray<string> = [
 const SHARE_KEYS: ReadonlyArray<string> = [
   BURN_RATE_RULE_FIRES_WHEN_TEMPLATE,
   SLO_ADVANCED_DEFAULTS_SUMMARY,
+  SLO_SERVICE_HOURS_ERROR_BUDGET_TEMPLATE,
 ];
 
 // A percent sign of any script just before or after a placeholder.

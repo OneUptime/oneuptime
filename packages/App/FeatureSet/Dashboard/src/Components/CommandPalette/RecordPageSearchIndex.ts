@@ -230,6 +230,7 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
         section: "Advanced",
         title: "Settings",
         formerTitles: ["Advanced Settings"],
+        keywords: ["service hours", "business hours", "opening hours"],
       },
       {
         page: PageMap.STATUS_PAGE_VIEW_AUDIT_LOGS,
@@ -1453,6 +1454,7 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
         page: PageMap.SLO_VIEW_SETTINGS,
         section: "Advanced",
         title: "Settings",
+        keywords: ["service hours", "business hours", "opening hours"],
       },
       {
         page: PageMap.SLO_VIEW_AUDIT_LOGS,

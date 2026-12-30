@@ -46,6 +46,8 @@ Wat de controle leest, hangt af van wat de SLO meet:
 - Een [SLO voor een metriek](/docs/slo/request-slos#slos-op-basis-van-een-metriek) wordt beoordeeld op de gebeurtenissen van zijn metriek in het venster, geteld zoals zijn SLI ze telt, dus `minimumRequestCount`, `goodRequestCount` en `totalRequestCount` zijn gebeurtenissen. Met `serviceVersion` tellen alleen de punten van de metriek waarvan het resource-attribuut `service.version` die waarde heeft: een OpenTelemetry-SDK zet het op zijn metrieken net als op zijn spans.
 - Een SLO voor monitorbeschikbaarheid wordt beoordeeld op de statustijdlijnen van zijn monitoren over het venster. `minimumRequestCount` geldt er niet voor, en een controle met `serviceVersion` wordt geweigerd: monitoren hebben geen versies.
 
+Een releasecontrole leest haar venster de klok rond, wat de [servicetijden](/docs/slo/introduction#servicetijden) van de SLO ook zijn: ook een release die 's nachts uitgaat, wordt beoordeeld.
+
 ## Voordat u begint
 
 U hebt een SLO nodig die meet wat de release raakt. Een SLO voor aanvragen van de service die u uitbrengt, beoordeelt een canary het best, omdat hij de eigen aanvragen van die service leest.

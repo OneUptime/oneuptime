@@ -150,6 +150,11 @@ const toClock: (minuteOfDay: number) => string = (
   return `${hour < 10 ? "0" : ""}${hour}:${minute < 10 ? "0" : ""}${minute}`;
 };
 
+const MIDNIGHT: string = "00:00";
+
+// The days by their place in the week, Monday first.
+const EVERY_DAY: ReadonlyArray<number> = [0, 1, 2, 3, 4, 5, 6];
+
 export const WORKING_HOURS_NOT_SET_MESSAGE: string =
   "Set the working hours to page in.";
 export const WORKING_HOURS_TIMEZONE_NOT_SET_MESSAGE: string =
@@ -655,22 +660,165 @@ export default class WorkingHours {
   }
 
   /*
+   * The hours as rows, each the same hours on some of the days: Monday to
+   * Saturday, 08:00 to 20:00, and Sunday, 09:00 to 19:00. It is how the
+   * service hours of an SLO and of a status page are edited (#1599). A row
+   * that does not end after it begins ends the next day, so 00:00 to 00:00
+   * is a whole day. Hours that run on for longer are the days they are made
+   * of: Sunday 17:00 to Friday 17:00 is Sunday from 17:00, Monday to
+   * Thursday all day, and Friday until 17:00. None when they never open.
+   */
+  public static toRows(input: WorkingHoursInput): Array<SimpleWorkingHours> {
+    const rows: Array<SimpleWorkingHours> = [];
+
+    const add: (row: SimpleWorkingHours) => void = (
+      row: SimpleWorkingHours,
+    ): void => {
+      const alike: SimpleWorkingHours | undefined = rows.find(
+        (other: SimpleWorkingHours): boolean => {
+          return other.from === row.from && other.to === row.to;
+        },
+      );
+
+      const days: Array<number> = EVERY_DAY.filter((day: number): boolean => {
+        return row.days.includes(day) || Boolean(alike?.days.includes(day));
+      });
+
+      if (alike) {
+        alike.days = days;
+      } else {
+        rows.push({ ...row, days });
+      }
+    };
+
+    for (const span of this.getSpans(input)) {
+      if (span.endsDaysLater === (this.endsNextDay(span) ? 1 : 0)) {
+        add({ days: span.days, from: span.from, to: span.to });
+        continue;
+      }
+
+      const lastDay: number =
+        span.to === MIDNIGHT ? span.endsDaysLater - 1 : span.endsDaysLater;
+
+      for (let later: number = 0; later <= lastDay; later++) {
+        add({
+          days: span.days.map((day: number): number => {
+            return (day + later) % 7;
+          }),
+          from: later === 0 ? span.from : MIDNIGHT,
+          to: later === lastDay ? span.to : MIDNIGHT,
+        });
+      }
+    }
+
+    return rows;
+  }
+
+  /*
+   * The rows as restriction times: the windows of each, one row's after
+   * another's. A row with no day picked has none.
+   */
+  public static fromRows(data: {
+    rows: ReadonlyArray<SimpleWorkingHours>;
+    timezone: string | null | undefined;
+  }): RestrictionTimes {
+    return this.toWeeklyHours(
+      data.rows.flatMap(
+        (row: SimpleWorkingHours): Array<WeeklyResctriction> => {
+          return this.getWindowsOnDays({
+            ...row,
+            timezone: data.timezone,
+            endsNextDay: this.endsNextDay(row),
+          });
+        },
+      ),
+    );
+  }
+
+  /*
+   * How much of an ordinary week is inside the hours: 40 of its 168 hours
+   * for Monday to Friday, 09:00 to 17:00, and 0 when they never open. Hours
+   * that overlap count once.
+   */
+  public static getShareOfWeek(input: WorkingHoursInput): number {
+    const stretches: Array<[number, number]> = this.getWindows(input)
+      .flatMap((window: WorkingHoursWindow): Array<[number, number]> => {
+        const start: number = window.startMinuteOfWeek;
+        const end: number = start + window.lengthInMinutes;
+
+        // Sunday 22:00 to Monday 06:00 is on both ends of the week.
+        return end > MINUTES_IN_A_WEEK
+          ? [
+              [start, MINUTES_IN_A_WEEK],
+              [0, end - MINUTES_IN_A_WEEK],
+            ]
+          : [[start, end]];
+      })
+      .sort((a: [number, number], b: [number, number]): number => {
+        return a[0] - b[0];
+      });
+
+    let minutes: number = 0;
+    let countedUntil: number = 0;
+
+    for (const [start, end] of stretches) {
+      minutes += Math.max(0, end - Math.max(start, countedUntil));
+      countedUntil = Math.max(countedUntil, end);
+    }
+
+    return minutes / MINUTES_IN_A_WEEK;
+  }
+
+  // Whether a row (toRows) ends the day after it begins: 22:00 to 06:00.
+  public static endsNextDay(row: { from: string; to: string }): boolean {
+    return (this.parseClock(row.to) ?? 0) <= (this.parseClock(row.from) ?? 0);
+  }
+
+  /*
    * The same hours on the days picked, as the rule keeps them: one weekly
    * window a day, on the zone's clock, ending the next morning when it ends
    * earlier than it begins. Hours that end when they begin are kept as
-   * windows that never open, for getProblem to refuse; no day, as none. A
-   * zone OneUptime does not know is read as UTC.
-   *
-   * Only each time's day of the week and time of day count, so they are kept
-   * in one week the clocks change in nowhere - the week of Monday 12 January
-   * 2026 - rather than this week: 01:30 on the Sunday the clocks spring
-   * forward does not exist, and would be kept as 02:30.
+   * windows that never open, for getProblem to refuse; no day, as none.
    */
   public static fromSimpleHours(
     data: SimpleWorkingHours & {
       timezone: string | null | undefined;
     },
   ): RestrictionTimes {
+    return this.toWeeklyHours(
+      this.getWindowsOnDays({
+        ...data,
+        endsNextDay: data.from !== data.to && this.endsNextDay(data),
+      }),
+    );
+  }
+
+  private static toWeeklyHours(
+    windows: Array<WeeklyResctriction>,
+  ): RestrictionTimes {
+    const hours: RestrictionTimes = new RestrictionTimes();
+    hours.restrictionType = RestrictionType.Weekly;
+    hours.dayRestrictionTimes = null;
+    hours.weeklyRestrictionTimes = windows;
+
+    return hours;
+  }
+
+  /*
+   * One weekly window for each of the days, on the zone's clock. A zone
+   * OneUptime does not know is read as UTC.
+   *
+   * Only each time's day of the week and time of day count, so they are kept
+   * in one week the clocks change in nowhere - the week of Monday 12 January
+   * 2026 - rather than this week: 01:30 on the Sunday the clocks spring
+   * forward does not exist, and would be kept as 02:30.
+   */
+  private static getWindowsOnDays(
+    data: SimpleWorkingHours & {
+      timezone: string | null | undefined;
+      endsNextDay: boolean;
+    },
+  ): Array<WeeklyResctriction> {
     const timezone: string = this.isKnownTimezone(data.timezone)
       ? data.timezone!.trim()
       : "UTC";
@@ -682,7 +830,6 @@ export default class WorkingHours {
       this.parseClock(data.from) ?? DEFAULT_WORKDAY_START_HOUR * 60;
     const to: number =
       this.parseClock(data.to) ?? DEFAULT_WORKDAY_END_HOUR * 60;
-    const endsNextDay: boolean = to < from;
 
     const atClock: (dayOfWeek: number, minuteOfDay: number) => Date = (
       dayOfWeek: number,
@@ -714,23 +861,16 @@ export default class WorkingHours {
         return a - b;
       });
 
-    const hours: RestrictionTimes = new RestrictionTimes();
-    hours.restrictionType = RestrictionType.Weekly;
-    hours.dayRestrictionTimes = null;
-    hours.weeklyRestrictionTimes = days.map(
-      (day: number): WeeklyResctriction => {
-        const endDay: number = day + (endsNextDay ? 1 : 0);
+    return days.map((day: number): WeeklyResctriction => {
+      const endDay: number = day + (data.endsNextDay ? 1 : 0);
 
-        return {
-          startDay: WEEK[day]!,
-          endDay: WEEK[endDay % 7]!,
-          startTime: atClock(day, from),
-          endTime: atClock(endDay, to),
-        };
-      },
-    );
-
-    return hours;
+      return {
+        startDay: WEEK[day]!,
+        endDay: WEEK[endDay % 7]!,
+        startTime: atClock(day, from),
+        endTime: atClock(endDay, to),
+      };
+    });
   }
 
   /*

@@ -50,6 +50,8 @@ flowchart TB
 
 Una regola non può scattare finché lo SLO non ha una finestra lunga completa di cronologia di monitoraggio: altrimenti il primissimo controllo fallito di un monitor, diviso per pochi minuti di cronologia, darebbe un tasso di consumo enorme. Quindi un nuovo SLO non può far scattare la sua regola **Fast burn** nella prima ora, né la sua regola **Slow burn** nelle prime sei, né la sua regola **Slow leak** nei primi tre giorni. Se in seguito uno SLO non ha più tanta cronologia, per esempio dopo che i suoi monitor sono stati sostituiti con altri nuovi, la regola risolve ciò che ha aperto invece di lasciarlo in sospeso. Una regola non scatta nemmeno mentre uno dei monitor dello SLO è in una manutenzione programmata: vedi [Manutenzione programmata](#manutenzione-programmata).
 
+Per uno SLO con [orario di servizio](/docs/slo/introduction#orario-di-servizio), entrambe le finestre contengono solo ore di servizio. Con un orario dalle 09:00 alle 17:00, la finestra di 6 ore alle 10:00 di un martedì risale fino alle 12:00 di lunedì. Fuori dall'orario di servizio le finestre restano ferme: una regola non genera nulla di nuovo, e ciò che ha di aperto resta aperto fino al prossimo orario di servizio.
+
 ## Regole predefinite
 
 Ogni nuovo SLO riceve tre regole del tasso di consumo. Per una finestra di 30 giorni:

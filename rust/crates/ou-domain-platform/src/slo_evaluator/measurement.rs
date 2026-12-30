@@ -28,6 +28,7 @@ use ou_db_ch::{
 };
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::js;
+use ou_model_hooks::service_hours::{CountedTime, Period};
 use ou_runtime::job_failures::one_failed;
 use ou_schema_ir::find_ch_table;
 use ou_workers::ExecutorDeps;
@@ -81,30 +82,25 @@ pub(super) async fn evaluate_burn_rate_rule(
         let root_cause = text("Auto-resolved because this SLO burn rate rule no longer has a valid threshold and window configuration, so it can no longer justify staying open.");
         return resolve_source_outputs(ctx, &source, &root_cause, false).await;
     }
-    let long_minutes = i64::from(rule.long_window_minutes);
     // Both windows end where the measurement's do: a request SLI's at its newest settled
     // step, so a 5-minute window holds the newest counted step rather than none.
-    let windows_end = measurement.windows_end;
-    let has_full_long_window = measurement
-        .earliest_data
-        .is_some_and(|earliest| earliest <= windows_end - Duration::minutes(long_minutes));
-    if has_full_long_window {
-        let (long_burn, long_samples) = measure_subwindow_burn_rate(
-            sli_type,
-            measurement,
-            multi_mode,
-            target_percentage,
-            windows_end - Duration::minutes(long_minutes),
-            windows_end,
-        )?;
-        let (short_burn, _) = measure_subwindow_burn_rate(
-            sli_type,
-            measurement,
-            multi_mode,
-            target_percentage,
-            windows_end - Duration::minutes(i64::from(rule.short_window_minutes)),
-            windows_end,
-        )?;
+    let short_window = measurement.last(i64::from(rule.short_window_minutes));
+    let full_long_window = measurement
+        .last(i64::from(rule.long_window_minutes))
+        .filter(|window| (measurement.earliest_data).is_some_and(|earliest| earliest <= window.0));
+    let has_full_long_window = full_long_window.is_some();
+    if let Some((long_window, short_window)) = full_long_window.zip(short_window) {
+        let burn_rate_over = |window: Period| {
+            measure_subwindow_burn_rate(
+                sli_type,
+                measurement,
+                multi_mode,
+                target_percentage,
+                window,
+            )
+        };
+        let (long_burn, long_samples) = burn_rate_over(long_window)?;
+        let (short_burn, _) = burn_rate_over(short_window)?;
         // A request SLI's windows are counted in requests: a rule does not fire on fewer
         // than its minimum in its long window. Every second is a sample of a time SLI.
         let enough_samples = sli_type == SliType::MonitorUptime
@@ -266,10 +262,21 @@ pub(super) struct MeasuredSli {
     pub(super) event_buckets: Vec<SloEventBucket>,
     /// How far back the measured data reaches, for a burn rate rule's full-window gate.
     pub(super) earliest_data: Option<DateTime<Utc>>,
+    /// The time that counts for the SLO.
+    pub(super) service_time: CountedTime,
     /// Where every window of the measurement ends - its burn rates' included: now for a
     /// monitor's time, and the newest settled step for requests or a metric's events
     /// (`countedUntil`), whose steps are summed only once their events have arrived.
     pub(super) windows_end: DateTime<Utc>,
+}
+
+impl MeasuredSli {
+    /// The window that holds the last `minutes` that count; `None` when fewer have.
+    pub(super) fn last(&self, minutes: i64) -> Option<Period> {
+        let length = Duration::minutes(minutes);
+        let start = self.service_time.back_from(self.windows_end, length)?;
+        Some((start, self.windows_end))
+    }
 }
 
 pub(super) struct FullPolicyTier {
@@ -305,8 +312,7 @@ pub(super) fn measure_subwindow_burn_rate(
     measured: &MeasuredSli,
     multi_mode: SloMultiMonitorMode,
     target_percentage: f64,
-    window_start: DateTime<Utc>,
-    now: DateTime<Utc>,
+    (window_start, window_end): Period,
 ) -> Result<(f64, f64), String> {
     match sli_type {
         SliType::MonitorUptime => {
@@ -318,8 +324,8 @@ pub(super) fn measure_subwindow_burn_rate(
                 timelines: &m_ctx.timelines,
                 downtime_status_ids: &m_ctx.downtime_status_ids,
                 window_start,
-                window_end: now,
-                now,
+                window_end,
+                now: window_end,
                 mode: multi_mode,
             });
             let br = compute_burn_rate(res.bad_seconds, res.total_seconds, target_percentage)
@@ -327,7 +333,7 @@ pub(super) fn measure_subwindow_burn_rate(
             Ok((br, res.total_seconds))
         }
         SliType::RequestSuccess | SliType::RequestLatency | SliType::Metric => {
-            let res = compute_event_sli(&measured.event_buckets, window_start, now, None);
+            let res = compute_event_sli(&measured.event_buckets, window_start, window_end, None);
             let total_f = res.total_count as f64;
             let good_f = res.good_count as f64;
             let bad = (total_f - good_f).max(0.0);

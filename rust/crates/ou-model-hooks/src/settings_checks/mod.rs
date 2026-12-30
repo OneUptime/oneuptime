@@ -12,6 +12,7 @@ mod recurrences;
 mod rules;
 mod scrub_rules;
 mod secret_keys;
+mod service_hours;
 mod slo_records;
 
 use crate::feed::columns;
@@ -163,6 +164,9 @@ pub(crate) fn register_settings_checks(
 ) -> Result<(), HookRegistryError> {
     for checks in CHECKS.into_iter().flatten() {
         registry.register_additional(checks.table, Arc::new(*checks))?;
+    }
+    for table in service_hours::TABLES {
+        registry.register_additional(table, Arc::new(service_hours::ServiceHoursHooks))?;
     }
     registry.register_additional(
         slo_records::POLICY_TIER,

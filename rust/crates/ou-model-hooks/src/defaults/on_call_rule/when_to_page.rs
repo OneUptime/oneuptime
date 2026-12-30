@@ -7,11 +7,9 @@
 //! layer's are, and a rule given another zone keeps its hours on the clock: 09:00 to 17:00 in
 //! London is 09:00 to 17:00 in New York.
 
+use crate::hours_columns::HoursColumns;
 use crate::js;
-use crate::weekly_windows::{
-    hold_value_to_its_days, hours_problem, known_zone, windows_held_before, HoursProblem,
-    RestrictionTimes, WrittenWindowsCheck,
-};
+use crate::weekly_windows::{hours_problem, HoursProblem};
 use ou_db_pg::{DbError, HookContext, PgRow, UpdateBy};
 use serde_json::{Map, Value};
 
@@ -22,9 +20,15 @@ pub(super) const AFTER_ONEUPTIME_AI: &str = "After OneUptime AI";
 
 /// The columns a rule says when it pages with.
 const WHEN_TO_PAGE: &str = "whenToPage";
-const HOURS: &str = "workingHours";
-const TIMEZONE: &str = "workingHoursTimezone";
-const COLUMNS: [&str; 3] = [WHEN_TO_PAGE, HOURS, TIMEZONE];
+const WORKING: HoursColumns = HoursColumns {
+    hours: "workingHours",
+    timezone: "workingHoursTimezone",
+    timezone_owner: "the rule's",
+    days_rule: "A window of working hours is on the days it names",
+    days_differ: "This update writes working hours to on-call rules in different time zones, where a day a window leaves out reads otherwise. Name each window's startDay and endDay.",
+    hours_differ: "This update gives on-call rules with different working hours a new time zone, which keeps each rule's hours on its clock. Change each rule's time zone on its own, or send workingHours with it.",
+};
+const COLUMNS: [&str; 3] = [WHEN_TO_PAGE, WORKING.hours, WORKING.timezone];
 
 const HOURS_NOT_SET: &str = "Set the working hours to page in.";
 const TIMEZONE_NOT_SET: &str = "Choose the time zone the working hours are in.";
@@ -50,8 +54,8 @@ impl<'a> Said<'a> {
     fn by(rule: &'a PgRow) -> Self {
         Self {
             when_to_page: rule.get(WHEN_TO_PAGE),
-            hours: rule.get(HOURS),
-            timezone: rule.get(TIMEZONE),
+            hours: rule.get(WORKING.hours),
+            timezone: rule.get(WORKING.timezone),
         }
     }
 
@@ -116,48 +120,13 @@ fn check_ai_hold_time(rule: &PgRow) -> Result<(), DbError> {
     }
 }
 
-fn timezone_of(rule: &PgRow) -> Option<&str> {
-    rule.get(TIMEZONE).and_then(Value::as_str)
-}
-
-/// Hours held to the days their windows name on a zone's clock, as they are to be stored: their
-/// type under its one name, whichever spelling a write gave it, or read from the hours when it
-/// gave none. In no zone OneUptime knows they are on no clock to hold them to: a rule that waits
-/// for them is refused for its zone.
-fn hold_hours(
-    hours: &Value,
-    timezone: Option<&str>,
-    held_before: &[Value],
-) -> Result<Value, DbError> {
-    let held = if known_zone(timezone).is_none() {
-        hours.clone()
-    } else {
-        hold_value_to_its_days(
-            hours,
-            &WrittenWindowsCheck {
-                timezone,
-                held_before,
-                field: HOURS,
-                timezone_owner: "the rule's",
-                days_rule: "A window of working hours is on the days it names",
-            },
-        )?
-    };
-    Ok(RestrictionTimes::read(Some(&held)).map_or(held, |hours| hours.to_json()))
-}
-
-/// The hours a write names, but for null.
-fn written_hours(rule: &PgRow) -> Option<Value> {
-    rule.get(HOURS).filter(|hours| !hours.is_null()).cloned()
-}
-
 /// A new rule, as its create writes it.
 pub(super) fn check_create(rule: &mut PgRow, allows_oneuptime_ai: bool) -> Result<(), DbError> {
     check_ai_hold_time(rule)?;
     Said::by(rule).check(allows_oneuptime_ai)?;
-    if let Some(hours) = written_hours(rule) {
-        let held = hold_hours(&hours, timezone_of(rule), &[])?;
-        rule.insert(HOURS.to_string(), held);
+    if let Some(hours) = WORKING.hours_of(rule) {
+        let held = WORKING.hold(&hours, WORKING.timezone_of(rule), &[])?;
+        rule.insert(WORKING.hours.to_string(), held);
     }
     Ok(())
 }
@@ -178,11 +147,8 @@ pub(super) async fn check_update(
     if writes == 0 {
         return Ok(());
     }
-    let hours = written_hours(written);
-    // A zone OneUptime knows, written without the hours: they move to it.
-    let new_zone = timezone_of(written)
-        .filter(|zone| known_zone(Some(zone)).is_some() && !written.contains_key(HOURS))
-        .map(str::to_string);
+    let hours = WORKING.hours_of(written);
+    let new_zone = WORKING.zone_to_move_to(written);
     // Right away, or a value it cannot be - or all of it: judged as written.
     let is_judged_as_written = writes == COLUMNS.len()
         || written
@@ -194,9 +160,9 @@ pub(super) async fn check_update(
             return Ok(());
         };
         // A window refused as sent may be one a rule holds already, which its row tells.
-        if written.contains_key(TIMEZONE) {
-            if let Ok(held) = hold_hours(hours, timezone_of(written), &[]) {
-                written.insert(HOURS.to_string(), held);
+        if written.contains_key(WORKING.timezone) {
+            if let Ok(held) = WORKING.hold(hours, WORKING.timezone_of(written), &[]) {
+                written.insert(WORKING.hours.to_string(), held);
                 return Ok(());
             }
         }
@@ -212,7 +178,7 @@ pub(super) async fn check_update(
         .await?;
     let written = &mut update_by.data;
     if let Some(zone) = &new_zone {
-        keep_hours_on_the_clock(written, &rules, zone)?;
+        WORKING.keep_on_the_clock(written, &rules, zone)?;
     }
     if !is_judged_as_written {
         for rule in &rules {
@@ -225,62 +191,7 @@ pub(super) async fn check_update(
         Said::by(written).check(allows_oneuptime_ai)?;
     }
     if let Some(hours) = &hours {
-        hold_written_hours(written, &rules, hours)?;
-    }
-    Ok(())
-}
-
-/// The hours an update writes, held to their days in each rule's zone - the one written, else
-/// the one it has - but for the windows it holds already. One value is written to every rule,
-/// so a day left out that reads otherwise in another of their zones is named, not guessed.
-fn hold_written_hours(written: &mut PgRow, rules: &[PgRow], hours: &Value) -> Result<(), DbError> {
-    let mut to_store: Option<Value> = None;
-    for rule in rules {
-        let zone = if written.contains_key(TIMEZONE) {
-            timezone_of(written)
-        } else {
-            timezone_of(rule)
-        };
-        let held_before = windows_held_before(rule.get(HOURS), timezone_of(rule), zone);
-        let held = hold_hours(hours, zone, &held_before)?;
-        if to_store.as_ref().is_some_and(|stored| *stored != held) {
-            return Err(refused(
-                "This update writes working hours to on-call rules in different time zones, where a day a window leaves out reads otherwise. Name each window's startDay and endDay.",
-            ));
-        }
-        to_store = Some(held);
-    }
-    if let Some(held) = to_store {
-        written.insert(HOURS.to_string(), held);
-    }
-    Ok(())
-}
-
-/// A new zone written by itself: each rule's hours keep their days and their times of day on
-/// its clock, as the rule's form moves them. A rule with no hours, or in no zone OneUptime
-/// knew, keeps what it has. One value is written to every rule, so rules whose hours would
-/// move apart are refused, to be changed one at a time.
-fn keep_hours_on_the_clock(
-    written: &mut PgRow,
-    rules: &[PgRow],
-    zone: &str,
-) -> Result<(), DbError> {
-    let moved: Vec<Option<RestrictionTimes>> = rules
-        .iter()
-        .map(|rule| {
-            let hours = RestrictionTimes::read(rule.get(HOURS))?;
-            let had = timezone_of(rule).filter(|had| js::trim(had) != js::trim(zone));
-            Some(hours.moved_to(known_zone(had)?, known_zone(Some(zone))?))
-        })
-        .collect();
-    let first = moved.first().cloned().flatten();
-    if moved.iter().any(|hours| *hours != first) {
-        return Err(refused(
-            "This update gives on-call rules with different working hours a new time zone, which keeps each rule's hours on its clock. Change each rule's time zone on its own, or send workingHours with it.",
-        ));
-    }
-    if let Some(hours) = first {
-        written.insert(HOURS.to_string(), hours.to_json());
+        WORKING.hold_written(written, &rules, hours)?;
     }
     Ok(())
 }

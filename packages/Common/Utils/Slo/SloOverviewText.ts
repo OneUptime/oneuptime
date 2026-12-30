@@ -264,6 +264,8 @@ export interface SloHeadlineData {
   isEnabled?: boolean | undefined | null;
   isArchived?: boolean | undefined | null;
   sloStatus?: SloStatus | undefined | null;
+  // Whether it waits for its service hours, not for a first check (#1599).
+  isWaitingForServiceHours?: boolean | undefined;
   lastEvaluatedAt?: Date | string | undefined | null;
   monitorCount?: number | undefined | null;
 }
@@ -294,7 +296,9 @@ export const getSloHeadline: GetSloHeadlineFunction = (
    * banner's own words, never "Cannot be evaluated".
    */
   if (data.sloStatus === SloStatus.Waiting) {
-    return "Waiting for the first check";
+    return data.isWaitingForServiceHours
+      ? "Waiting for service hours"
+      : "Waiting for the first check";
   }
 
   if (data.sloStatus === SloStatus.Misconfigured) {

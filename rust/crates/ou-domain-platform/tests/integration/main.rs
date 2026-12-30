@@ -140,6 +140,7 @@ mod slo_monthly_report_pg;
 mod slo_recommended_policy_pg;
 mod slo_recommended_rules_pg;
 mod slo_release_check;
+mod slo_service_hours_pg;
 mod slo_sweep_pg;
 mod status_page_address;
 mod status_page_badge;

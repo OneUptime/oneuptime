@@ -23,6 +23,7 @@ import ServiceLevelObjective from "Common/Models/DatabaseModels/ServiceLevelObje
 import ServiceLevelObjectiveBurnRateRule from "Common/Models/DatabaseModels/ServiceLevelObjectiveBurnRateRule";
 import ServiceLevelObjectiveErrorBudgetPolicyTier from "Common/Models/DatabaseModels/ServiceLevelObjectiveErrorBudgetPolicyTier";
 import SloHistory from "Common/Models/AnalyticsModels/SloHistory";
+import { ServiceHoursOfRecord } from "Common/Utils/ServiceHours";
 import { DEFAULT_AT_RISK_THRESHOLD_PERCENTAGE } from "Common/Utils/Slo/SloHealth";
 import { SLO_CURRENT_BURN_RATE_WINDOW_MINUTES } from "Common/Utils/Slo/SloEvaluation";
 import {
@@ -41,6 +42,7 @@ import Card from "Common/UI/Components/Card/Card";
 import EmptyState from "Common/UI/Components/EmptyState/EmptyState";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import RangeStartAndEndDateView from "Common/UI/Components/Date/RangeStartAndEndDateView";
+import ServiceHoursNote from "Common/UI/Components/ServiceHours/ServiceHoursNote";
 import LineChartElement from "Common/UI/Components/Charts/Line/LineChart";
 import { withTranslatedSeriesNames } from "Common/UI/Components/Charts/Utils/SeriesNames";
 import {
@@ -168,6 +170,10 @@ const SloHistoryCharts: FunctionComponent<ComponentProps> = (
   const [atRiskThresholdPercentage, setAtRiskThresholdPercentage] = useState<
     number | null
   >(null);
+  // The hours the three lines are measured over; null around the clock.
+  const [serviceHours, setServiceHours] = useState<ServiceHoursOfRecord | null>(
+    null,
+  );
   const [burnRateRules, setBurnRateRules] = useState<
     Array<ServiceLevelObjectiveBurnRateRule>
   >([]);
@@ -326,6 +332,9 @@ const SloHistoryCharts: FunctionComponent<ComponentProps> = (
             select: {
               targetPercentage: true,
               atRiskThresholdPercentage: true,
+              serviceHours: true,
+              serviceHoursTimezone: true,
+              serviceHoursHolidayCalendarId: true,
             },
           }),
           /*
@@ -411,6 +420,7 @@ const SloHistoryCharts: FunctionComponent<ComponentProps> = (
           atRisk === undefined || atRisk === null ? null : atRisk,
         );
 
+        setServiceHours(slo);
         setBurnRateRules(rules.data);
         setPolicyTiers(tiers);
         setSliPoints(sli);
@@ -660,6 +670,9 @@ const SloHistoryCharts: FunctionComponent<ComponentProps> = (
           }}
         />
       )}
+
+      {/* Why the lines stand still at night: nothing counts then. */}
+      <ServiceHoursNote record={serviceHours} className="mb-4" />
 
       <Card
         className="group/zoomhint"

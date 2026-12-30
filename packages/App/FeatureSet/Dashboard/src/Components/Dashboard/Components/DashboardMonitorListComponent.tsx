@@ -36,8 +36,6 @@ import PageMap from "../../../Utils/PageMap";
 import AppLink from "../../AppLink/AppLink";
 import Route from "Common/Types/API/Route";
 import ObjectID from "Common/Types/ObjectID";
-import Color from "Common/Types/Color";
-import { getStatusTextProps } from "Common/UI/Utils/StatusColorStyle";
 import DashboardLabelVariable from "Common/Utils/Dashboard/LabelVariable";
 import {
   getMonitorListQuery,
@@ -386,7 +384,6 @@ const DashboardMonitorListComponentElement: FunctionComponent<
       const monitorId: string = (monitor._id as string) || "";
       const status: MonitorListRowStatus = getMonitorListRowStatus(monitor);
       const statusName: string = getMonitorListStatusName(status, translator);
-      const statusColor: Color | null = status.color;
       const monitorType: string = getMonitorListTypeText(monitor, translator);
       const name: string =
         (monitor.name as string) || getUnnamedText(translator);
@@ -424,15 +421,7 @@ const DashboardMonitorListComponentElement: FunctionComponent<
                   backgroundColor: getMonitorListStatusColor(status),
                 }}
               ></span>
-              {/*
-               * The status's own colour, and on the dark theme the nearest
-               * lighter shade of it that reads on the dark card.
-               */}
-              {statusColor ? (
-                <span {...getStatusTextProps(statusColor)}>{statusName}</span>
-              ) : (
-                <span className="text-gray-500">{statusName}</span>
-              )}
+              <span className="text-gray-600">{statusName}</span>
             </span>
           </td>
           <td className="px-3 py-2 text-xs text-gray-500">{monitorType}</td>

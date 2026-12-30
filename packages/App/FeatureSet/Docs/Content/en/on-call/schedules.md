@@ -131,7 +131,7 @@ On each holiday, from the start of the day to its end on the schedule's clock, n
 - Someone who joins the layer later is off on the holidays at once, with nothing to add for them.
 - The layer's card names the calendar, and the layer, the final schedule, the **Schedule Timeline** and the calendar feeds leave the holidays out.
 
-For example, a layer on call Monday to Friday from 08:00 to 16:00 in Europe/Copenhagen, off on a calendar with 25 December in it, has nobody on call on Friday 25 December 2026, and is on call again from 08:00 on Monday 28 December. An on-call rule that pages only during working hours can leave the same holidays out: see [Alert Rules & Settings](/docs/alerts/settings) and [Incident Settings & Automation](/docs/incidents/settings).
+For example, a layer on call Monday to Friday from 08:00 to 16:00 in Europe/Copenhagen, off on a calendar with 25 December in it, has nobody on call on Friday 25 December 2026, and is on call again from 08:00 on Monday 28 December. An on-call rule that pages only during working hours can leave the same holidays out: see [Alert Rules & Settings](/docs/alerts/settings) and [Incident Settings & Automation](/docs/incidents/settings). So can the [service hours](/docs/slo/introduction#service-hours) of an SLO or a status page.
 
 ## On-call hours
 

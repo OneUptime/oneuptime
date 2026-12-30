@@ -13,7 +13,11 @@ import StatusPageDisplaySettingsCard from "../../../Components/StatusPage/Status
 import StatusPageFormsCard from "../../../Components/StatusPage/StatusPageFormsCard";
 import StatusPagePoweredBySettings from "../../../Components/StatusPage/StatusPagePoweredBySettings";
 import { getPoweredByFoldedItem } from "../../../Components/StatusPage/StatusPagePoweredByCopy";
+import ServiceHoursCard, {
+  getServiceHoursFoldedItem,
+} from "../../../Components/ServiceHours/ServiceHoursCard";
 import AdvancedPageSection from "Common/UI/Components/AdvancedPageSection/AdvancedPageSection";
+import { ServiceHoursOfRecord } from "Common/Utils/ServiceHours";
 import ArchiveResourceCard from "../../../Components/TelemetryResource/ArchiveResourceCard";
 import { STATUS_PAGE_ARCHIVE_COPY } from "../../../Components/Archive/ResourceArchiveCopy";
 import { UsedByImpactForRecord } from "../../../Components/UsedBy/UsedByImpact";
@@ -35,11 +39,12 @@ import Route from "Common/Types/API/Route";
  * use there, are switched in one place: the Channels card on Subscribers ->
  * Subscriber Settings.
  *
- * Hiding the Powered by OneUptime line - an Enterprise feature few pages
- * use - waits folded under More settings, between what the page shows and
- * what is done to the page as a whole; the folded header says "Off" while
- * the line is hidden, and a link to #powered-by-oneuptime opens it there.
- * Open, the fold says nothing of its own: its one card says what it is.
+ * What few pages use waits folded under More settings, between what the page
+ * shows and what is done to the page as a whole: measuring its uptime during
+ * service hours (#1599), and hiding the Powered by OneUptime line, an
+ * Enterprise feature. The folded header names the hours, and says "Off"
+ * while the line is hidden; a link to #powered-by-oneuptime opens it there.
+ * Open, the fold says nothing of its own: each card says what it is.
  */
 export const STATUS_PAGE_SETTINGS_MORE_TEST_ID: string =
   "status-page-settings-more";
@@ -48,6 +53,11 @@ const StatusPageSettings: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
   const modelId: ObjectID = Navigation.getLastParamAsObjectID(1);
+
+  // The hours the page's uptime is measured over, once read: null until then.
+  const [serviceHours, setServiceHours] = useState<ServiceHoursOfRecord | null>(
+    null,
+  );
 
   // Whether visitors see the Powered by OneUptime line, once read: null until then.
   const [isPoweredByShown, setIsPoweredByShown] = useState<boolean | null>(
@@ -61,13 +71,23 @@ const StatusPageSettings: FunctionComponent<
       <StatusPageFormsCard statusPageId={modelId} />
 
       {/*
-       * The Powered by OneUptime line, under what the page shows: hiding it
-       * is an Enterprise feature few pages use, so it waits folded.
+       * Under what the page shows, what few pages change: the hours its
+       * uptime is measured over, and the Powered by OneUptime line, which an
+       * Enterprise project may hide.
        */}
       <AdvancedPageSection
-        items={[getPoweredByFoldedItem(isPoweredByShown)]}
+        items={[
+          getServiceHoursFoldedItem(serviceHours),
+          getPoweredByFoldedItem(isPoweredByShown),
+        ]}
         dataTestId={STATUS_PAGE_SETTINGS_MORE_TEST_ID}
       >
+        <ServiceHoursCard<StatusPage>
+          modelType={StatusPage}
+          modelId={modelId}
+          name="Status Page Service Hours"
+          onRead={setServiceHours}
+        />
         <StatusPagePoweredBySettings
           statusPageId={modelId}
           onPoweredByChange={(isShown: boolean) => {

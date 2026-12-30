@@ -44,7 +44,7 @@ const TableViewSideMenu: FunctionComponent<ComponentProps> = (
             title: "Metrics",
             to: routeOf(PageMap.DATA_OBSERVABILITY_TABLE_VIEW_METRICS),
           }}
-          icon={IconProp.ChartBar}
+          icon={IconProp.Heartbeat}
         />
         <SideMenuItem
           link={{

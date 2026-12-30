@@ -87,7 +87,7 @@ Keep your API key on the server and never embed a project API key in client-side
 
 概览就是取得整个页面的一个请求。它与状态页绘制的数据相同，最多是 15 秒前的数据。
 
-除非您指定时区，否则可用率条的日期都是 UTC 日期：在 `GET` 中加上 `?timezone=Asia/Shanghai`，或将 `{"timezone": "Asia/Shanghai"}` 作为 `POST` 的请求体发送，`uptimeDailyAggregate` 和 `monitorGroupUptimeDailyAggregate` 就会按该时区的日期划分，就像状态页为每位访问者所请求的那样。服务器不认识的时区按 UTC 处理，两者都会在各自的 `timezone` 中说明是按哪个时区划分的。
+除非您指定时区，否则可用率条的日期都是 UTC 日期：在 `GET` 中加上 `?timezone=Asia/Shanghai`，或将 `{"timezone": "Asia/Shanghai"}` 作为 `POST` 的请求体发送，`uptimeDailyAggregate` 和 `monitorGroupUptimeDailyAggregate` 就会按该时区的日期划分，就像状态页为每位访问者所请求的那样。服务器不认识的时区按 UTC 处理，两者都会在各自的 `timezone` 中说明是按哪个时区划分的。在设有 [服务时间](/docs/status-pages/resources-and-groups#正常运行时间百分比和历史图表) 的页面上，始终是服务时间所在时区的日期。
 
 `monitorStatusTimelines` 包含可用率条时间范围内页面上监视器的状态变化，最新的在前，最多 10,000 条：在监视器状态频繁切换的页面上，它占了响应的大部分。状态页不会用它绘制任何内容，并会请求不含它的概览，您也可以这样做：在 `GET` 中加上 `?monitorStatusTimelines=false`，或将 `{"monitorStatusTimelines": false}` 作为 `POST` 的请求体发送。可用率条和可用率百分比读取自 `uptimeDailyAggregate`、`monitorGroupUptimeDailyAggregate` 和 `monitorGroupMergedDowntime`，它们由服务器根据每一次状态变化测得。
 
@@ -145,14 +145,14 @@ print((overview.get("overallStatus") or {}).get("name"))  # Operational
 | 键 | 内容 |
 | --- | ------------- |
 | `overallStatus` | 页面的总体状态，即上面那样的监视器状态；页面上什么都没有时，是项目中优先级最低的状态；页面上所有资源都是 **未监控** 时，为 `null`。 |
-| `statusPage` | 页面的公开设置：标题、描述、品牌，以及显示的内容。 |
+| `statusPage` | 页面的公开设置：标题、描述、品牌，以及显示的内容。在设有 [服务时间](/docs/status-pages/resources-and-groups#正常运行时间百分比和历史图表) 的页面上，还有 `serviceHours` 和 `serviceHoursTimezone`，排除节假日时还有 `serviceHoursExceptHolidays`。 |
 | `statusPageResources` | 每个资源：显示名称、描述、分组、监视器或监视器分组，以及显示选项。 |
 | `resourceGroups` | 分组；嵌套分组带有 `parentStatusPageGroupId`。 |
 | `monitorStatuses` | 项目的所有监视器状态，按优先级从低到高排列。 |
 | `monitorGroupCurrentStatuses`、`monitorsInGroup` | 页面上每个监视器分组的当前状态，以及其中的监视器。 |
 | `notMonitoredResourceIds` | 页面显示为 **未监控** 的资源的 ID：监控已关闭的监视器，或所有监视器的监控都已关闭的监视器分组。`notMonitoredYetResourceIds` 中的资源也列在这里。它们不决定任何状态，这样的分组在 `monitorGroupCurrentStatuses` 中没有条目。 |
 | `notMonitoredYetResourceIds` | 页面显示为 **尚未监控** 的资源的 ID：尚未被检查过、仍处于每个监视器开始时的正常运行状态的监视器，或其中没有任何监视器被检查过的监视器分组。 |
-| `uptimeDailyAggregate`、`monitorGroupUptimeDailyAggregate`、`monitorGroupMergedDowntime`、`statusPageHistoryChartBarColorRules` | 绘制可用率条所用的数据，以及页面的条形颜色规则。 |
+| `uptimeDailyAggregate`、`monitorGroupUptimeDailyAggregate`、`monitorGroupMergedDowntime`、`statusPageHistoryChartBarColorRules` | 绘制可用率条所用的数据，以及页面的条形颜色规则。在设有服务时间的页面上，每一天用 `serviceSeconds` 说明当天有多少秒属于服务时间：休息日为 `0`。 |
 | `monitorStatusTimelines` | 可用率条时间范围内页面上监视器的状态变化，最新的在前，最多 10,000 条。请求不含它的概览时不返回。 |
 | `activeIncidents`、`incidentPublicNotes`、`incidentStateTimelines`、`incidentStates` | 页面显示的未解决事件、它们的公开备注和状态变化，以及项目的事件状态。 |
 | `timelineIncidents` | 可用率条时间窗口内的事件（包括已解决的），用于条形的提示信息。 |
@@ -353,7 +353,7 @@ for group in uptime["groupUptimes"]:
 | `currentStatus` | 资源或分组不显示当前状态时为 `null`。 |
 | `isMonitored` | 页面将资源显示为 **未监控** 时为 `false`；对分组而言，其下每个资源都如此时也是。此时其 `currentStatus` 为 `null`。 |
 
-当一段时间的监视器状态属于页面的 **计为停机时间** 状态之一时，这段时间计为停机。
+当一段时间的监视器状态属于页面的 **计为停机时间** 状态之一时，这段时间计为停机。在设有服务时间的页面上，只计入服务时间内的时间，响应用与概览中 `statusPage` 相同的键说明这些时间。
 
 ## 事件、片段、维护和公告
 

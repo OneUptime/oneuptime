@@ -102,6 +102,7 @@ OneUptime tæller hvert SLO's gode og samlede anmodninger i trin på 5 minutter 
 - Et nyt SLO starter med de seneste 6 timer. Hver evaluering derefter tæller op til et døgns ældre anmodninger, nyeste først, indtil vinduet er dækket.
 - Kun anmodninger, der stadig er inden for din [opbevaring af telemetri](/docs/telemetry/data-retention#hvor-længe-telemetri-opbevares), kan tælles. Optalte trin gemmes i 400 dage, længere end noget compliancevindue, så et vindue, der er længere end opbevaringen, fyldes op, efterhånden som SLO'et bliver ældre.
 - Ændrer du, hvad SLO'et måler, dets tjenester, dets latensgrænse eller dets anmodningsfilter, tælles dets anmodninger forfra. Et længere compliancevindue fyldes op ved at tælle længere tilbage.
+- For et SLO med [servicetid](/docs/slo/introduction#servicetid) tælles alle anmodninger stadig, og det måles ud fra de trin, der begynder i dets servicetid. Derfor kræver det ingen ny optælling at ændre den.
 
 Så længe optællingerne kun dækker en del af compliancevinduet, siger **Oversigt** det med en indikator **Vinduet er 23 % fyldt**, og feltet **Fejlbudget tilbage** gentager det under sit tal. Begge forsvinder, når optællingerne dækker hele vinduet.
 

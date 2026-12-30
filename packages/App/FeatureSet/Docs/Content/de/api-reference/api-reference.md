@@ -342,6 +342,8 @@ Die `workingHours` einer Bereitschaftsregel und die `activeHours` eines Monitork
 workingHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the rule's time zone, but its startDay is Monday. A window of working hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
 ```
 
+Die `serviceHours` eines SLO und einer Statusseite enthalten dieselben Zeitfenster und werden in der `serviceHoursTimezone` an ihre Tage gebunden. `null` misst rund um die Uhr, und Zeiten, die nie öffnen, werden abgelehnt.
+
 ### Wo ein Projekt gekauft wurde
 
 Der Reseller, der Reseller-Tarif und die Reseller-Lizenz eines Projekts (`resellerId`, `resellerPlanId`, `resellerLicenseId` und die Beziehungen `reseller` und `resellerPlan`) werden allein von OneUptime gesetzt: wenn ein Projekt mit dem Promo-Code eines Resellers angelegt wird und wenn der Reseller den Tarif ändert. Ein Anlegen oder eine Änderung eines Projekts, das einen davon sendet, wird mit einem `400` abgelehnt, das das Feld nennt, egal wer es sendet:

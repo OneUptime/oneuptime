@@ -87,7 +87,7 @@ Les points de terminaison suivent les réglages propres à la page, dans la cart
 
 La vue d'ensemble, c'est une requête pour toute la page. Ce sont les mêmes données que celles que dessine la page de statut, et elles ont au plus 15 secondes.
 
-Les jours des barres de disponibilité sont des jours UTC, sauf si vous indiquez un fuseau horaire : ajoutez `?timezone=Asia/Shanghai` à un `GET`, ou envoyez `{"timezone": "Asia/Shanghai"}` comme corps d'un `POST`, et `uptimeDailyAggregate` et `monitorGroupUptimeDailyAggregate` sont découpés selon les jours de ce fuseau, comme la page de statut le demande pour chaque visiteur. Un fuseau que le serveur ne connaît pas vaut UTC, et les deux indiquent dans leur `timezone` le fuseau dans lequel ils ont été découpés.
+Les jours des barres de disponibilité sont des jours UTC, sauf si vous indiquez un fuseau horaire : ajoutez `?timezone=Asia/Shanghai` à un `GET`, ou envoyez `{"timezone": "Asia/Shanghai"}` comme corps d'un `POST`, et `uptimeDailyAggregate` et `monitorGroupUptimeDailyAggregate` sont découpés selon les jours de ce fuseau, comme la page de statut le demande pour chaque visiteur. Un fuseau que le serveur ne connaît pas vaut UTC, et les deux indiquent dans leur `timezone` le fuseau dans lequel ils ont été découpés. Sur une page avec des [heures de service](/docs/status-pages/resources-and-groups#pourcentages-de-disponibilité-et-graphiques-dhistorique), ce sont toujours les jours du fuseau horaire des heures de service.
 
 `monitorStatusTimelines` contient les changements de statut des moniteurs de la page sur la période des barres de disponibilité, les plus récents d'abord, 10 000 au plus : sur une page dont les moniteurs oscillent, l'essentiel de la réponse. La page de statut n'en dessine rien et demande la vue d'ensemble sans eux, et vous le pouvez aussi : ajoutez `?monitorStatusTimelines=false` à un `GET`, ou envoyez `{"monitorStatusTimelines": false}` comme corps d'un `POST`. Les barres et les pourcentages de disponibilité sont lus dans `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate` et `monitorGroupMergedDowntime`, que le serveur mesure à partir de chaque changement de statut.
 
@@ -145,14 +145,14 @@ Le statut global est le pire statut actuel des moniteurs et groupes de moniteurs
 | Clé | Ce qu'elle contient |
 | --- | ------------- |
 | `overallStatus` | Le statut global de la page, un statut de moniteur comme ci-dessus. Une page qui ne contient rien reçoit le statut du projet de la priorité la plus basse, et une page qui affiche toutes ses ressources comme **Non surveillé** reçoit `null`. |
-| `statusPage` | Les réglages publics de la page : son titre, sa description, sa personnalisation et ce qu'elle montre. |
+| `statusPage` | Les réglages publics de la page : son titre, sa description, sa personnalisation et ce qu'elle montre. Sur une page avec des [heures de service](/docs/status-pages/resources-and-groups#pourcentages-de-disponibilité-et-graphiques-dhistorique), aussi `serviceHours` et `serviceHoursTimezone`, et `serviceHoursExceptHolidays` quand les jours fériés sont exclus. |
 | `statusPageResources` | Chaque ressource : son nom d'affichage, sa description, son groupe, son moniteur ou groupe de moniteurs, et ses options d'affichage. |
 | `resourceGroups` | Les groupes, avec `parentStatusPageGroupId` pour les groupes imbriqués. |
 | `monitorStatuses` | Chaque statut de moniteur du projet, de la priorité la plus basse à la plus élevée. |
 | `monitorGroupCurrentStatuses`, `monitorsInGroup` | Le statut actuel de chaque groupe de moniteurs de la page, et les moniteurs qu'il contient. |
 | `notMonitoredResourceIds` | Les ID des ressources que la page affiche comme **Non surveillé** : un moniteur dont la surveillance est désactivée, ou un groupe de moniteurs dont tous les moniteurs l'ont désactivée. La liste inclut aussi les ressources de `notMonitoredYetResourceIds`. Elles ne décident d'aucun statut, et un tel groupe n'a pas d'entrée dans `monitorGroupCurrentStatuses`. |
 | `notMonitoredYetResourceIds` | Les ID des ressources que la page affiche comme **Pas encore surveillé** : un moniteur que rien n'a encore vérifié, toujours dans le statut opérationnel dans lequel tout moniteur démarre, ou un groupe de moniteurs dont aucun moniteur n'a encore été vérifié. |
-| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Ce à partir de quoi les barres de disponibilité sont dessinées, et les règles de couleur des barres de la page. |
+| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Ce à partir de quoi les barres de disponibilité sont dessinées, et les règles de couleur des barres de la page. Sur une page avec des heures de service, chaque jour dit dans `serviceSeconds` combien de ses secondes elles couvrent : `0` un jour fermé. |
 | `monitorStatusTimelines` | Les changements de statut des moniteurs de la page sur la période des barres de disponibilité, les plus récents d'abord, 10 000 au plus. Absents quand vous demandez la vue d'ensemble sans eux. |
 | `activeIncidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates` | Les incidents non résolus que la page montre, leurs notes publiques et leurs changements d'état, et les états d'incident du projet. |
 | `timelineIncidents` | Les incidents de la fenêtre des barres de disponibilité, résolus compris, pour les infobulles des barres. |
@@ -353,7 +353,7 @@ La réponse :
 | `currentStatus` | `null` quand la ressource ou le groupe n'affiche pas son statut actuel. |
 | `isMonitored` | `false` quand la page affiche la ressource comme **Non surveillé**, et pour un groupe quand c'est le cas de toutes les ressources en dessous. Son `currentStatus` vaut alors `null`. |
 
-Le temps compte comme indisponibilité quand son statut de moniteur fait partie des statuts **Compte comme indisponibilité** de la page.
+Le temps compte comme indisponibilité quand son statut de moniteur fait partie des statuts **Compte comme indisponibilité** de la page. Sur une page avec des heures de service, seul le temps qu'elles couvrent compte, et la réponse les indique avec les mêmes clés que le `statusPage` de la vue d'ensemble.
 
 ## Incidents, épisodes, maintenance et annonces
 

@@ -131,7 +131,7 @@ Chaque jour férié, du début à la fin de la journée selon l'horloge du plann
 - Une personne qui rejoint la couche plus tard est aussitôt hors astreinte les jours fériés, sans rien à ajouter pour elle.
 - La carte de la couche nomme le calendrier, et la couche, le planning final, la **Chronologie des astreintes** et les flux de calendrier laissent de côté les jours fériés.
 
-Par exemple, une couche d'astreinte du lundi au vendredi de 08:00 à 16:00 en Europe/Copenhagen, hors astreinte les jours fériés d'un calendrier qui contient le 25 décembre, n'a personne d'astreinte le vendredi 25 décembre 2026, et est de nouveau d'astreinte à partir de 08:00 le lundi 28 décembre. Une règle d'astreinte qui n'alerte que pendant les heures ouvrées peut exclure les mêmes jours fériés : voir [Règles et paramètres des alertes](/docs/alerts/settings) et [Paramètres et automatisation des incidents](/docs/incidents/settings).
+Par exemple, une couche d'astreinte du lundi au vendredi de 08:00 à 16:00 en Europe/Copenhagen, hors astreinte les jours fériés d'un calendrier qui contient le 25 décembre, n'a personne d'astreinte le vendredi 25 décembre 2026, et est de nouveau d'astreinte à partir de 08:00 le lundi 28 décembre. Une règle d'astreinte qui n'alerte que pendant les heures ouvrées peut exclure les mêmes jours fériés : voir [Règles et paramètres des alertes](/docs/alerts/settings) et [Paramètres et automatisation des incidents](/docs/incidents/settings). Les [heures de service](/docs/slo/introduction#heures-de-service) d'un SLO ou d'une page de statut le peuvent aussi.
 
 ## Heures d'astreinte
 
