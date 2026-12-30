@@ -27,8 +27,8 @@ import { wasLastInputFromKeyboard } from "../../Utils/InputModality";
  * for them:
  *
  *   - one left behind the frontmost dialog or menu, its trigger outside it
- *     (a button whose tooltip was still up when the dialog it opened came
- *     over it);
+ *     (a tooltip that was up when a shortcut opened a dialog over it; the
+ *     press of a button puts the button's own away, TooltipPress);
  *   - one a script brought up by moving the focus after a click, which the
  *     person neither pointed at nor tabbed to: a dialog opened with the
  *     mouse focuses its first field, and a field's (i) there opened as the
