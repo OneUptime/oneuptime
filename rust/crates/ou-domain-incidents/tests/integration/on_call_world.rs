@@ -531,12 +531,14 @@ pub(crate) struct OnCallWorld {
     schedule_change_teller: OnceLock<Arc<ScheduleChangeTeller>>,
 }
 
-/// The services that take messages to phones, where a test stands in for them.
+/// The services that take messages to phones and browsers, where a test stands in for them.
 #[derive(Clone, Default)]
 struct Services {
     expo: Option<ExpoPushClient>,
     /// Where Twilio's stand-in listens.
     twilio: Option<String>,
+    /// Whether browsers may have a push service that the test runs.
+    browsers_anywhere: bool,
 }
 
 impl Services {
@@ -546,6 +548,9 @@ impl Services {
         }
         if let Some(twilio) = self.twilio {
             dispatcher = dispatcher.with_twilio_base_url(twilio);
+        }
+        if self.browsers_anywhere {
+            dispatcher = dispatcher.with_browsers_anywhere();
         }
         dispatcher
     }
@@ -737,6 +742,15 @@ impl OnCallWorld {
     pub(crate) async fn with_twilio(address: String) -> TestResult<Option<Self>> {
         let services = Services {
             twilio: Some(address),
+            ..Services::default()
+        };
+        Self::made_with(PgPool::clone, services).await
+    }
+
+    /// [`Self::new`], with browsers whose push service a test runs itself.
+    pub(crate) async fn with_browsers_anywhere() -> TestResult<Option<Self>> {
+        let services = Services {
+            browsers_anywhere: true,
             ..Services::default()
         };
         Self::made_with(PgPool::clone, services).await

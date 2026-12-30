@@ -160,7 +160,8 @@ impl World {
                     allowed_protocols: vec!["http".to_string(), "https".to_string()],
                     allowlist: vec![AllowlistEntry::ExactHost("127.0.0.1".to_string())],
                     ..SsrfPolicy::default()
-                }),
+                })
+                .with_browsers_anywhere(),
         );
         let store: Arc<dyn OnCallStore> = Arc::new(PgOnCallStore::new(pool.clone(), SECRET, None));
         let dispatcher: Arc<dyn NotificationDispatcher> = live.clone();
