@@ -5100,6 +5100,69 @@ test.describe("a table fits its own card", () => {
     expect(Math.round((await box(unowned)).height)).toBe(unownedHeight);
   });
 
+  /*
+   * "Loading..." is wider than the column's name, and a table holds each
+   * value at the width it measured: the Owners column stood too wide with
+   * the owners in it, and gave the room back at the next measuring - the
+   * window sized, a row that came in - moving every column beside it
+   * (#22201).
+   */
+  test("owners on their way leave every column where it is, and as wide", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    const columns: () => Promise<Array<string>> = async (): Promise<
+      Array<string>
+    > => {
+      return page
+        .locator("thead th")
+        .evaluateAll((headers: Array<Element>): Array<string> => {
+          return headers.map((header: Element): string => {
+            const drawn: DOMRect = header.getBoundingClientRect();
+
+            return `${header.textContent}: ${Math.round(drawn.width)}px at ${Math.round(drawn.x)}`;
+          });
+        });
+    };
+
+    for (const { name, list } of [
+      { name: "monitors", list: MONITORS },
+      { name: "status-pages", list: STATUS_PAGES },
+    ]) {
+      await open(page, `${list}?data=rich&ownersDelay=3000`, 1440);
+      await expect(
+        page.locator("thead th").filter({ hasText: "Owners" }),
+      ).toBeVisible();
+
+      const onTheirWay: Locator = page.locator("[data-table-loading]");
+
+      await expect(onTheirWay.first()).toBeVisible();
+      const drawnFirst: Array<string> = await columns();
+      await screenshot(page, `${name}-owners-on-their-way-1440`);
+
+      await expect(onTheirWay).toHaveCount(0, { timeout: 10000 });
+      expect(await columns()).toEqual(drawnFirst);
+
+      // Measured again: the window a little wider, and back.
+      for (const width of [1460, 1440]) {
+        await page.setViewportSize({ width, height: 900 });
+        await page.evaluate((): Promise<void> => {
+          return new Promise((resolve: () => void): void => {
+            window.requestAnimationFrame((): void => {
+              window.requestAnimationFrame((): void => {
+                window.requestAnimationFrame(resolve);
+              });
+            });
+          });
+        });
+      }
+
+      expect(await columns()).toEqual(drawnFirst);
+      await screenshot(page, `${name}-owners-in-1440`);
+    }
+  });
+
   test("as cards, a list is sorted from the band over them: it says its order, and a column picked asks the server for it", async ({
     page,
   }: {

@@ -118,12 +118,14 @@ impl Judge {
                     Err(no_name) => Some(no_name.clone()),
                 };
             }
-            // What is found after the verdict ends the handshake at once.
-            let is_taken = check == Check::Skipped || !found.judged || found.problem().is_none();
-            if !is_taken {
+            // After the verdict the first problem ends the check at once. OpenSSL would go on, and
+            // compares the addresses of some certificates for a minute (CVE-2026-120664).
+            let goes_on = !found.judged || found.problem().is_none();
+            // It ends the handshake as well, unless the check is skipped.
+            if !goes_on && check != Check::Skipped {
                 refuse(context);
             }
-            is_taken
+            goes_on
         });
         Self {
             check,
