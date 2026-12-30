@@ -267,7 +267,7 @@ fn wal_records_go_to_clickhouse_in_inserts_of_at_most_telemetry_fanin_max_batch_
             .iter()
             .map(|batch| {
                 (
-                    ndjson_rows(&batch.payload),
+                    ndjson_rows(&batch.payload).count(),
                     batch.rows,
                     batch.source_records,
                 )

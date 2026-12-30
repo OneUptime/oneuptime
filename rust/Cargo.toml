@@ -410,6 +410,9 @@ opt-level = 3
 [profile.release.package.ou-db-ch]
 opt-level = 3
 
+[profile.release.package.ou-wire]
+opt-level = 3
+
 [profile.release.package.serde_json]
 opt-level = 3
 

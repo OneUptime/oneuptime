@@ -41,6 +41,7 @@ use ou_runtime::app_metrics::telemetry_ingest;
 use ou_runtime::job_places::WaitsOutside;
 use ou_runtime::own_telemetry::{calls_are_traced, CallSpan, DatabaseCall, DatabaseServer};
 use ou_runtime::turns::out_of_the_way;
+use ou_wire::ndjson_rows;
 use parking_lot::Mutex;
 use reqwest::Client;
 use serde::Deserialize;
@@ -1735,7 +1736,7 @@ impl ClickHouseClient {
                     && is_too_many_partitions_error(&err) =>
             {
                 telemetry_ingest::FANIN_TOO_MANY_PARTITIONS_ROWS.add(
-                    ndjson_row_count(ndjson_bytes) as f64,
+                    ndjson_rows(ndjson_bytes).count() as f64,
                     &[("db.collection.name", collection_name(table))],
                 );
                 self.insert_json_each_row_bytes_with_settings(table, ndjson_bytes, &sync_settings)
@@ -1846,7 +1847,7 @@ impl ClickHouseClient {
                 // ClickHouse takes the table's inserts again (#12765).
                 crate::insert_refusals::clear(table);
                 let tell = || {
-                    let count = ndjson_row_count(&rows) as f64;
+                    let count = ndjson_rows(&rows).count() as f64;
                     telemetry_ingest::PERSISTED_ROWS.add(count, &collection);
                     self.notify_insert_accepted(table, &rows);
                 };

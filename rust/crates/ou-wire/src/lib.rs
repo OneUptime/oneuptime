@@ -13,6 +13,7 @@
 //! - Stored JSON: made so that PostgreSQL takes it, and read back however deep it nests
 //!   ([`stored_json`])
 //! - The order a JSON text names an object's keys in ([`written_order`])
+//! - Rows as lines of JSON, and what one says without reading all of it ([`rows`])
 
 pub mod codec;
 pub mod error;
@@ -23,6 +24,7 @@ pub mod object_type;
 pub mod pagination;
 pub mod record_filters;
 pub mod restriction_type;
+pub mod rows;
 pub mod sanitize;
 pub mod stored_json;
 pub mod written_order;
@@ -53,6 +55,7 @@ pub use restriction_type::{
     restriction_type_in_answer, LEGACY_RESTRICTION_TYPE_KEY, RESTRICTION_TYPE_KEY,
     RESTRICTION_TYPE_KEYS_IN_ANSWERS,
 };
+pub use rows::{ndjson_rows, text_of_row};
 pub use sanitize::{
     copy_safe_json_value, flatten_object, is_unsafe_path_segment, UNSAFE_PATH_SEGMENTS,
 };

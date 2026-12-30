@@ -26,6 +26,7 @@ use ou_http_kit::{InternalServiceClient, MeasuredRequestExt};
 use ou_runtime::app_metrics::http::ClientTarget;
 use ou_runtime::app_metrics::telemetry_ingest;
 use ou_runtime::turns::out_of_the_way;
+use ou_wire::ndjson_rows;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
@@ -334,19 +335,13 @@ fn token_of(table: &str, rows: &[u8]) -> String {
     hex::encode(hash.finalize())
 }
 
-/// The rows of NDJSON `rows`: its lines that hold anything.
-fn rows_of(rows: &[u8]) -> impl Iterator<Item = &[u8]> {
-    rows.split(|byte| *byte == b'\n')
-        .filter(|line| !line.iter().all(u8::is_ascii_whitespace))
-}
-
 /// The rows as NDJSON, after the line that names their table, a token and
 /// their count (`encodeWriterNdjsonHeader`).
 fn ndjson_body(table: &str, rows: &[u8]) -> Result<Vec<u8>, ClickHouseError> {
     let header = json!({
         "tableName": table,
         "dedupToken": token_of(table, rows),
-        "rowCount": rows_of(rows).count(),
+        "rowCount": ndjson_rows(rows).count(),
     });
     let mut body = Vec::with_capacity(rows.len() + 256);
     serde_json::to_writer(&mut body, &header)
@@ -365,7 +360,7 @@ fn envelope_body(table: &str, rows: &[u8]) -> Result<Vec<u8>, ClickHouseError> {
     body.extend_from_slice(b",\"dedupToken\":");
     serde_json::to_writer(&mut body, &token_of(table, rows)).map_err(say)?;
     body.extend_from_slice(b",\"rows\":[");
-    for (index, row) in rows_of(rows).enumerate() {
+    for (index, row) in ndjson_rows(rows).enumerate() {
         if index > 0 {
             body.push(b',');
         }
