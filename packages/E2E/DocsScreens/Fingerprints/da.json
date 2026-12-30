@@ -149,7 +149,7 @@
       "button: Spring testen over"
     ],
     "width": 784,
-    "height": 207
+    "height": 215
   },
   "website-down-summary": {
     "text": [
@@ -195,7 +195,7 @@
       "Intet telefonnummer endnu.",
       "SMS er slået fra i dette projekt, så tilkald, der bruger det, sendes ikke.",
       "Telefonopkald er slået fra i dette projekt, så tilkald, der bruger det, sendes ikke.",
-      "Sms og opkald betales af projektets saldo, som er 0.00 USD. Når du tilføjer et nummer, sendes en sms, så saldoen skal være over 1.00 USD.",
+      "Sms og opkald betales af projektets saldo, som er 0,00 USD. Når du tilføjer et nummer, sendes en sms, så saldoen skal være over 1,00 USD.",
       "Tilføj til saldo",
       "Slå sms og opkald til",
       "Mobilapp eller browser",
@@ -215,7 +215,7 @@
       "button: Kontrollér igen"
     ],
     "width": 784,
-    "height": 687
+    "height": 693
   },
   "paging-phone": {
     "text": [
@@ -226,7 +226,7 @@
       "E-mail · •••mple",
       "Sms og telefonopkald",
       "Intet telefonnummer endnu.",
-      "Sms og opkald betales af projektets saldo, som er 20.00 USD. Når du tilføjer et nummer, sendes en sms, så saldoen skal være over 1.00 USD.",
+      "Sms og opkald betales af projektets saldo, som er 20,00 USD. Når du tilføjer et nummer, sendes en sms, så saldoen skal være over 1,00 USD.",
       "Dit telefonnummer",
       "Send mig en kode på sms",
       "Mobilapp eller browser",
@@ -246,8 +246,8 @@
       "button: Fortsæt",
       "button: Kontrollér igen"
     ],
-    "width": 768,
-    "height": 590
+    "width": 784,
+    "height": 607
   },
   "paging-who-else": {
     "text": [
@@ -299,8 +299,8 @@
       "button: Fjern Grace Hopper",
       "button: Gem og fortsæt"
     ],
-    "width": 768,
-    "height": 510
+    "width": 784,
+    "height": 547
   },
   "paging-test": {
     "text": [
@@ -315,7 +315,7 @@
       "button: Spring testen over"
     ],
     "width": 784,
-    "height": 207
+    "height": 215
   },
   "paging-summary": {
     "text": [
@@ -376,8 +376,8 @@
       "field checkbox: ",
       "button: Opret statussiden"
     ],
-    "width": 768,
-    "height": 388
+    "width": 784,
+    "height": 425
   },
   "status-page-review": {
     "text": [
@@ -399,8 +399,8 @@
       "link: https://oneuptime.acme-commerce.example/status-page/90000000-0000-4000-8000-0000",
       "button: Ser godt ud"
     ],
-    "width": 768,
-    "height": 466
+    "width": 784,
+    "height": 479
   },
   "status-page-summary": {
     "text": [
@@ -667,6 +667,8 @@
       "Hændelsesfeed",
       "Alt, hvad der er sket med denne hændelse: statusændringer, noter, ejere og hver notifikation, der er sendt.",
       "Handlinger",
+      "Skriv en privat note…",
+      "Tilføj offentlig note",
       "mandag den 14. september 2026",
       "I dag",
       "BST",
@@ -677,7 +679,8 @@
       "19.09",
       "11 min. siden",
       "Maya Chen",
-      "Private note: Rolling checkout-api back to 2026.09.14-1 to restore DB_POOL_MAX=40. Watching p95 on the checkout dashboard.",
+      "posted private note for this Incident #1042:",
+      "Rolling checkout-api back to 2026.09.14-1 to restore DB_POOL_MAX=40. Watching p95 on the checkout dashboard.",
       "19.05",
       "15 min. siden",
       "Maya Chen",
@@ -688,11 +691,11 @@
       "changed Incident #1042 State to Acknowledged",
       "19.01",
       "19 min. siden",
-      "On Call Policy Started Executing: On Call Policy Checkout primary on-call started executing for Incident #1042. Users on call on this policy will now be notified.",
+      "On-call policy Checkout primary on-call started paging.",
       "Incident #1042 Created:",
       "Checkout API p95 latency above 2s:",
       "The API monitor for POST /api/checkout reported p95 latency of 2.4s for 3 consecutive checks from the eu-west-1 probe.",
-      "🔴 Incident State: Created",
+      "🔴 Incident State: Identified",
       "⚠️ Severity: SEV-2",
       "🌎 Resources Affected:",
       "Checkout API p95 latency",
@@ -702,31 +705,38 @@
       "heading: Hændelsesfeed",
       "button: Handlinger",
       "button: Flere indstillinger",
+      "button: Skriv en privat note…",
+      "button: Tilføj offentlig note",
       "heading: mandag den 14. september 2026",
       "link: Incident #1042",
       "link: Incident #1042",
       "link: Incident #1042",
       "link: Incident #1042",
+      "link: Checkout primary on-call",
       "heading: Incident #1042 Created:",
       "link: Checkout API p95 latency",
       "link: Orders DB connection pool"
     ],
     "width": 576,
-    "height": 950
+    "height": 1073
   },
   "incident-resolve": {
     "text": [
-      "#1042",
-      "Bekræftet",
       "SEV-2",
-      "Checkout API p95 latency above 2s",
+      "I gang i",
+      "19 minutter",
       "Løs",
       "Udgiv opdatering",
-      "Created",
+      "Identificeret",
+      "14. sep., 19.01 BST",
+      "eu-west-1 probe",
+      "3 minutter efter at påvirkningen begyndte",
       "Bekræftet",
+      "19.04",
+      "SR",
+      "Sam Rivera",
+      "3 minutter efter at den blev erklæret",
       "Løst",
-      "I GANG I",
-      "19 minutter",
       "HÆNDELSESLEDER",
       "MC",
       "Maya Chen",
@@ -736,23 +746,17 @@
       "SR",
       "Sam Rivera",
       "Tilføj",
-      "Tilføj ejere",
-      "MONITORER",
-      "Checkout API p95 latency",
-      "Orders DB connection pool"
+      "Tilføj ejere"
     ],
     "outline": [
       "button: Skift alvorlighedsgrad: SEV-2",
-      "heading: Checkout API p95 latency above 2s",
       "button: Løs",
       "button: Udgiv opdatering",
       "button: Tildel Hændelsesleder fra Maya Chen på ny",
-      "button: Tilføj Tilføj ejere",
-      "link: Checkout API p95 latency",
-      "link: Orders DB connection pool"
+      "button: Tilføj Tilføj ejere"
     ],
     "width": 876,
-    "height": 279
+    "height": 319
   },
   "vcenter-overview": {
     "text": [

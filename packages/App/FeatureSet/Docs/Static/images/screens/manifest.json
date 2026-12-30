@@ -300,7 +300,7 @@
       },
       "fa": {
         "width": 974,
-        "height": 1025
+        "height": 1003
       },
       "fr": {
         "width": 974,
@@ -354,141 +354,141 @@
     "incident-feed": {
       "da": {
         "width": 576,
-        "height": 950
+        "height": 1073
       },
       "de": {
         "width": 576,
-        "height": 950
+        "height": 1073
       },
       "en": {
         "width": 576,
-        "height": 950
+        "height": 1073
       },
       "es": {
         "width": 576,
-        "height": 973
+        "height": 1073
       },
       "fa": {
         "width": 576,
-        "height": 928
+        "height": 1050
       },
       "fr": {
         "width": 576,
-        "height": 973
+        "height": 1073
       },
       "hi": {
         "width": 576,
-        "height": 928
+        "height": 1050
       },
       "it": {
         "width": 576,
-        "height": 973
+        "height": 1073
       },
       "ja": {
         "width": 576,
-        "height": 950
+        "height": 1073
       },
       "ko": {
         "width": 576,
-        "height": 928
+        "height": 1050
       },
       "nl": {
         "width": 576,
-        "height": 973
+        "height": 1073
       },
       "no": {
         "width": 576,
-        "height": 950
+        "height": 1073
       },
       "pt": {
         "width": 576,
-        "height": 973
+        "height": 1073
       },
       "ru": {
         "width": 576,
-        "height": 973
+        "height": 1073
       },
       "sv": {
         "width": 576,
-        "height": 950
+        "height": 1073
       },
       "zh-CN": {
         "width": 576,
-        "height": 928
+        "height": 1050
       },
       "zh-TW": {
         "width": 576,
-        "height": 928
+        "height": 1050
       }
     },
     "incident-resolve": {
       "da": {
         "width": 876,
-        "height": 279
+        "height": 319
       },
       "de": {
         "width": 876,
-        "height": 295
+        "height": 319
       },
       "en": {
         "width": 876,
-        "height": 279
+        "height": 319
       },
       "es": {
         "width": 876,
-        "height": 295
+        "height": 319
       },
       "fa": {
         "width": 876,
-        "height": 279
+        "height": 319
       },
       "fr": {
         "width": 876,
-        "height": 295
+        "height": 319
       },
       "hi": {
         "width": 876,
-        "height": 279
+        "height": 319
       },
       "it": {
         "width": 876,
-        "height": 295
+        "height": 319
       },
       "ja": {
         "width": 876,
-        "height": 299
+        "height": 319
       },
       "ko": {
         "width": 876,
-        "height": 279
+        "height": 319
       },
       "nl": {
         "width": 876,
-        "height": 279
+        "height": 319
       },
       "no": {
         "width": 876,
-        "height": 299
+        "height": 319
       },
       "pt": {
         "width": 876,
-        "height": 295
+        "height": 319
       },
       "ru": {
         "width": 876,
-        "height": 295
+        "height": 319
       },
       "sv": {
         "width": 876,
-        "height": 299
+        "height": 319
       },
       "zh-CN": {
         "width": 876,
-        "height": 299
+        "height": 319
       },
       "zh-TW": {
         "width": 876,
-        "height": 299
+        "height": 319
       }
     },
     "ingestion-key-browser": {
@@ -786,11 +786,11 @@
       },
       "es": {
         "width": 453,
-        "height": 415
+        "height": 438
       },
       "fa": {
         "width": 453,
-        "height": 365
+        "height": 329
       },
       "fr": {
         "width": 453,
@@ -983,212 +983,212 @@
     },
     "paging-no-answer": {
       "da": {
-        "width": 780,
-        "height": 522
+        "width": 784,
+        "height": 547
       },
       "de": {
-        "width": 780,
-        "height": 522
+        "width": 784,
+        "height": 547
       },
       "en": {
-        "width": 780,
-        "height": 522
+        "width": 784,
+        "height": 547
       },
       "es": {
-        "width": 780,
-        "height": 522
+        "width": 784,
+        "height": 547
       },
       "fa": {
-        "width": 780,
-        "height": 522
+        "width": 784,
+        "height": 547
       },
       "fr": {
-        "width": 780,
-        "height": 522
+        "width": 784,
+        "height": 547
       },
       "hi": {
-        "width": 780,
-        "height": 522
+        "width": 784,
+        "height": 547
       },
       "it": {
-        "width": 780,
-        "height": 522
+        "width": 784,
+        "height": 547
       },
       "ja": {
-        "width": 780,
-        "height": 522
+        "width": 784,
+        "height": 547
       },
       "ko": {
-        "width": 780,
-        "height": 522
+        "width": 784,
+        "height": 547
       },
       "nl": {
-        "width": 780,
-        "height": 522
+        "width": 784,
+        "height": 547
       },
       "no": {
-        "width": 780,
-        "height": 522
+        "width": 784,
+        "height": 547
       },
       "pt": {
-        "width": 780,
-        "height": 522
+        "width": 784,
+        "height": 547
       },
       "ru": {
-        "width": 780,
-        "height": 522
+        "width": 784,
+        "height": 547
       },
       "sv": {
-        "width": 780,
-        "height": 522
+        "width": 784,
+        "height": 547
       },
       "zh-CN": {
-        "width": 780,
-        "height": 522
+        "width": 784,
+        "height": 547
       },
       "zh-TW": {
-        "width": 780,
-        "height": 522
+        "width": 784,
+        "height": 547
       }
     },
     "paging-phone": {
       "da": {
-        "width": 780,
-        "height": 602
+        "width": 784,
+        "height": 607
       },
       "de": {
-        "width": 780,
-        "height": 622
+        "width": 784,
+        "height": 647
       },
       "en": {
-        "width": 780,
-        "height": 602
+        "width": 784,
+        "height": 627
       },
       "es": {
-        "width": 780,
-        "height": 602
+        "width": 784,
+        "height": 627
       },
       "fa": {
-        "width": 780,
-        "height": 582
+        "width": 784,
+        "height": 607
       },
       "fr": {
-        "width": 780,
-        "height": 622
+        "width": 784,
+        "height": 647
       },
       "hi": {
-        "width": 780,
-        "height": 562
+        "width": 784,
+        "height": 587
       },
       "it": {
-        "width": 780,
-        "height": 602
+        "width": 784,
+        "height": 627
       },
       "ja": {
-        "width": 780,
-        "height": 602
+        "width": 784,
+        "height": 627
       },
       "ko": {
-        "width": 780,
-        "height": 602
+        "width": 784,
+        "height": 627
       },
       "nl": {
-        "width": 780,
-        "height": 622
+        "width": 784,
+        "height": 647
       },
       "no": {
-        "width": 780,
-        "height": 602
+        "width": 784,
+        "height": 627
       },
       "pt": {
-        "width": 780,
-        "height": 622
+        "width": 784,
+        "height": 647
       },
       "ru": {
-        "width": 780,
-        "height": 672
+        "width": 784,
+        "height": 697
       },
       "sv": {
-        "width": 780,
-        "height": 602
+        "width": 784,
+        "height": 627
       },
       "zh-CN": {
-        "width": 780,
-        "height": 562
+        "width": 784,
+        "height": 587
       },
       "zh-TW": {
-        "width": 780,
-        "height": 582
+        "width": 784,
+        "height": 607
       }
     },
     "paging-reach-you": {
       "da": {
         "width": 784,
-        "height": 687
+        "height": 693
       },
       "de": {
-        "width": 780,
-        "height": 690
+        "width": 784,
+        "height": 713
       },
       "en": {
         "width": 784,
-        "height": 647
+        "height": 653
       },
       "es": {
         "width": 784,
-        "height": 687
+        "height": 693
       },
       "fa": {
         "width": 784,
-        "height": 647
+        "height": 673
       },
       "fr": {
         "width": 784,
-        "height": 707
+        "height": 713
       },
       "hi": {
         "width": 784,
-        "height": 607
+        "height": 613
       },
       "it": {
         "width": 784,
-        "height": 687
+        "height": 693
       },
       "ja": {
         "width": 784,
-        "height": 687
+        "height": 693
       },
       "ko": {
         "width": 784,
-        "height": 687
+        "height": 693
       },
       "nl": {
         "width": 784,
-        "height": 707
+        "height": 713
       },
       "no": {
         "width": 784,
-        "height": 687
+        "height": 693
       },
       "pt": {
         "width": 784,
-        "height": 707
+        "height": 713
       },
       "ru": {
-        "width": 780,
-        "height": 740
+        "width": 784,
+        "height": 763
       },
       "sv": {
-        "width": 780,
-        "height": 670
+        "width": 784,
+        "height": 693
       },
       "zh-CN": {
-        "width": 780,
-        "height": 590
+        "width": 784,
+        "height": 613
       },
       "zh-TW": {
-        "width": 780,
-        "height": 610
+        "width": 784,
+        "height": 633
       }
     },
     "paging-summary": {
@@ -1222,7 +1222,7 @@
       },
       "it": {
         "width": 784,
-        "height": 639
+        "height": 659
       },
       "ja": {
         "width": 784,
@@ -1264,71 +1264,71 @@
     "paging-test": {
       "da": {
         "width": 784,
-        "height": 207
+        "height": 215
       },
       "de": {
         "width": 784,
-        "height": 207
+        "height": 215
       },
       "en": {
         "width": 784,
-        "height": 207
+        "height": 215
       },
       "es": {
         "width": 784,
-        "height": 207
+        "height": 215
       },
       "fa": {
         "width": 784,
-        "height": 207
+        "height": 215
       },
       "fr": {
         "width": 784,
-        "height": 207
+        "height": 215
       },
       "hi": {
         "width": 784,
-        "height": 207
+        "height": 215
       },
       "it": {
         "width": 784,
-        "height": 207
+        "height": 215
       },
       "ja": {
         "width": 784,
-        "height": 207
+        "height": 215
       },
       "ko": {
         "width": 784,
-        "height": 207
+        "height": 215
       },
       "nl": {
         "width": 784,
-        "height": 207
+        "height": 215
       },
       "no": {
         "width": 784,
-        "height": 207
+        "height": 215
       },
       "pt": {
         "width": 784,
-        "height": 207
+        "height": 215
       },
       "ru": {
         "width": 784,
-        "height": 227
+        "height": 215
       },
       "sv": {
         "width": 784,
-        "height": 207
+        "height": 215
       },
       "zh-CN": {
         "width": 784,
-        "height": 187
+        "height": 195
       },
       "zh-TW": {
         "width": 784,
-        "height": 187
+        "height": 195
       }
     },
     "paging-who-else": {
@@ -1341,16 +1341,16 @@
         "height": 379
       },
       "en": {
-        "width": 780,
-        "height": 354
+        "width": 784,
+        "height": 359
       },
       "es": {
         "width": 784,
         "height": 359
       },
       "fa": {
-        "width": 768,
-        "height": 342
+        "width": 784,
+        "height": 359
       },
       "fr": {
         "width": 784,
@@ -1365,8 +1365,8 @@
         "height": 379
       },
       "ja": {
-        "width": 780,
-        "height": 354
+        "width": 784,
+        "height": 359
       },
       "ko": {
         "width": 784,
@@ -1403,142 +1403,142 @@
     },
     "status-page-pick": {
       "da": {
-        "width": 780,
-        "height": 400
+        "width": 784,
+        "height": 425
       },
       "de": {
-        "width": 780,
-        "height": 420
+        "width": 784,
+        "height": 445
       },
       "en": {
-        "width": 780,
-        "height": 420
+        "width": 784,
+        "height": 425
       },
       "es": {
-        "width": 780,
-        "height": 420
+        "width": 784,
+        "height": 425
       },
       "fa": {
-        "width": 780,
-        "height": 400
+        "width": 784,
+        "height": 425
       },
       "fr": {
-        "width": 780,
-        "height": 420
+        "width": 784,
+        "height": 445
       },
       "hi": {
-        "width": 780,
-        "height": 400
+        "width": 784,
+        "height": 425
       },
       "it": {
-        "width": 780,
-        "height": 400
+        "width": 784,
+        "height": 425
       },
       "ja": {
-        "width": 780,
-        "height": 420
+        "width": 784,
+        "height": 445
       },
       "ko": {
-        "width": 780,
-        "height": 400
+        "width": 784,
+        "height": 425
       },
       "nl": {
-        "width": 780,
-        "height": 420
+        "width": 784,
+        "height": 445
       },
       "no": {
-        "width": 780,
-        "height": 400
+        "width": 784,
+        "height": 425
       },
       "pt": {
-        "width": 780,
-        "height": 420
+        "width": 784,
+        "height": 445
       },
       "ru": {
-        "width": 780,
-        "height": 440
+        "width": 784,
+        "height": 465
       },
       "sv": {
-        "width": 780,
-        "height": 400
+        "width": 784,
+        "height": 425
       },
       "zh-CN": {
-        "width": 780,
-        "height": 400
+        "width": 784,
+        "height": 425
       },
       "zh-TW": {
-        "width": 780,
-        "height": 400
+        "width": 784,
+        "height": 425
       }
     },
     "status-page-review": {
       "da": {
-        "width": 780,
-        "height": 478
+        "width": 784,
+        "height": 479
       },
       "de": {
-        "width": 780,
-        "height": 498
+        "width": 784,
+        "height": 499
       },
       "en": {
-        "width": 780,
-        "height": 478
+        "width": 784,
+        "height": 479
       },
       "es": {
-        "width": 780,
-        "height": 498
+        "width": 784,
+        "height": 499
       },
       "fa": {
-        "width": 780,
-        "height": 478
+        "width": 784,
+        "height": 479
       },
       "fr": {
-        "width": 780,
-        "height": 498
+        "width": 784,
+        "height": 479
       },
       "hi": {
-        "width": 780,
-        "height": 478
+        "width": 784,
+        "height": 479
       },
       "it": {
-        "width": 780,
-        "height": 478
+        "width": 784,
+        "height": 479
       },
       "ja": {
-        "width": 780,
-        "height": 478
+        "width": 784,
+        "height": 479
       },
       "ko": {
-        "width": 780,
-        "height": 478
+        "width": 784,
+        "height": 479
       },
       "nl": {
-        "width": 780,
-        "height": 478
+        "width": 784,
+        "height": 479
       },
       "no": {
-        "width": 780,
-        "height": 478
+        "width": 784,
+        "height": 479
       },
       "pt": {
-        "width": 780,
-        "height": 478
+        "width": 784,
+        "height": 479
       },
       "ru": {
-        "width": 780,
-        "height": 498
+        "width": 784,
+        "height": 499
       },
       "sv": {
-        "width": 780,
-        "height": 478
+        "width": 784,
+        "height": 479
       },
       "zh-CN": {
-        "width": 780,
-        "height": 478
+        "width": 784,
+        "height": 479
       },
       "zh-TW": {
-        "width": 780,
-        "height": 478
+        "width": 784,
+        "height": 479
       }
     },
     "status-page-summary": {
@@ -1824,71 +1824,71 @@
     "website-down-test": {
       "da": {
         "width": 784,
-        "height": 207
+        "height": 215
       },
       "de": {
         "width": 784,
-        "height": 207
+        "height": 215
       },
       "en": {
         "width": 784,
-        "height": 207
+        "height": 215
       },
       "es": {
         "width": 784,
-        "height": 207
+        "height": 215
       },
       "fa": {
         "width": 784,
-        "height": 207
+        "height": 215
       },
       "fr": {
         "width": 784,
-        "height": 207
+        "height": 215
       },
       "hi": {
         "width": 784,
-        "height": 207
+        "height": 215
       },
       "it": {
         "width": 784,
-        "height": 207
+        "height": 215
       },
       "ja": {
         "width": 784,
-        "height": 207
+        "height": 215
       },
       "ko": {
         "width": 784,
-        "height": 207
+        "height": 215
       },
       "nl": {
         "width": 784,
-        "height": 207
+        "height": 215
       },
       "no": {
         "width": 784,
-        "height": 207
+        "height": 215
       },
       "pt": {
         "width": 784,
-        "height": 207
+        "height": 215
       },
       "ru": {
         "width": 784,
-        "height": 207
+        "height": 215
       },
       "sv": {
         "width": 784,
-        "height": 207
+        "height": 215
       },
       "zh-CN": {
         "width": 784,
-        "height": 207
+        "height": 195
       },
       "zh-TW": {
         "width": 784,
-        "height": 207
+        "height": 195
       }
     },
     "website-down-who": {
@@ -1910,7 +1910,7 @@
       },
       "fa": {
         "width": 784,
-        "height": 331
+        "height": 319
       },
       "fr": {
         "width": 784,
@@ -1918,7 +1918,7 @@
       },
       "hi": {
         "width": 784,
-        "height": 311
+        "height": 319
       },
       "it": {
         "width": 784,
@@ -1929,8 +1929,8 @@
         "height": 339
       },
       "ko": {
-        "width": 780,
-        "height": 314
+        "width": 784,
+        "height": 319
       },
       "nl": {
         "width": 784,
@@ -1954,11 +1954,11 @@
       },
       "zh-CN": {
         "width": 784,
-        "height": 291
+        "height": 299
       },
       "zh-TW": {
         "width": 784,
-        "height": 291
+        "height": 299
       }
     }
   }

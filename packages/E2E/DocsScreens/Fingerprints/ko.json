@@ -59,7 +59,7 @@
       "모든 서버, 클러스터, 클라우드 계정의 상태를 한곳에서 확인하세요.",
       "약 5분",
       "다른 도구에서 옮겨 오는 중입니다",
-      "지금 쓰는 도구에서 일정, 에스컬레이션 정책, 모니터를 가져오세요.",
+      "지금 쓰는 도구에서 스케줄, 에스컬레이션 정책, 모니터를 가져오세요.",
       "약 15분",
       "이 목표에 맞게 메뉴 집중하기",
       "다른 모든 제품은 ‘더 많은 제품’과 검색에서 한 번의 클릭으로 계속 이용할 수 있습니다.",
@@ -133,8 +133,8 @@
       "button: 온콜 정책",
       "button: 저장하고 계속"
     ],
-    "width": 768,
-    "height": 302
+    "width": 784,
+    "height": 319
   },
   "website-down-test": {
     "text": [
@@ -149,7 +149,7 @@
       "button: 테스트 건너뛰기"
     ],
     "width": 784,
-    "height": 207
+    "height": 215
   },
   "website-down-summary": {
     "text": [
@@ -215,7 +215,7 @@
       "button: 다시 확인"
     ],
     "width": 784,
-    "height": 687
+    "height": 693
   },
   "paging-phone": {
     "text": [
@@ -246,8 +246,8 @@
       "button: 계속",
       "button: 다시 확인"
     ],
-    "width": 768,
-    "height": 590
+    "width": 784,
+    "height": 627
   },
   "paging-who-else": {
     "text": [
@@ -299,8 +299,8 @@
       "button: Grace Hopper 제거",
       "button: 저장하고 계속"
     ],
-    "width": 768,
-    "height": 510
+    "width": 784,
+    "height": 547
   },
   "paging-test": {
     "text": [
@@ -315,7 +315,7 @@
       "button: 테스트 건너뛰기"
     ],
     "width": 784,
-    "height": 207
+    "height": 215
   },
   "paging-summary": {
     "text": [
@@ -329,7 +329,7 @@
       "테스트 완료",
       "Ada Lovelace 님이 14초 후 이메일로 인지했습니다.",
       "다음 단계",
-      "온콜 일정으로 교대하기",
+      "온콜 스케줄로 교대하기",
       "Slack 또는 Microsoft Teams 연결",
       "덜 긴급한 인시던트는 근무 시간에만 호출",
       "호출할 수 있는 사람 보기",
@@ -341,7 +341,7 @@
       "heading: 호출이 설정되었습니다",
       "button: 숨기기",
       "heading: 다음 단계",
-      "link: 온콜 일정으로 교대하기",
+      "link: 온콜 스케줄로 교대하기",
       "link: Slack 또는 Microsoft Teams 연결",
       "link: 덜 긴급한 인시던트는 근무 시간에만 호출",
       "link: 호출할 수 있는 사람 보기",
@@ -376,8 +376,8 @@
       "field checkbox: ",
       "button: 상태 페이지 만들기"
     ],
-    "width": 768,
-    "height": 388
+    "width": 784,
+    "height": 425
   },
   "status-page-review": {
     "text": [
@@ -399,8 +399,8 @@
       "link: https://oneuptime.acme-commerce.example/status-page/90000000-0000-4000-8000-0000",
       "button: 좋습니다"
     ],
-    "width": 768,
-    "height": 466
+    "width": 784,
+    "height": 479
   },
   "status-page-summary": {
     "text": [
@@ -455,7 +455,7 @@
       "1",
       "온콜 정책 만들기",
       "2",
-      "각 에스컬레이션 규칙에 일정 또는 사람 추가",
+      "각 에스컬레이션 규칙에 스케줄 또는 사람 추가",
       "3",
       "모니터, 인시던트, 경고에 연결",
       "안내형 설정",
@@ -667,6 +667,8 @@
       "인시던트 피드",
       "이 인시던트에 일어난 모든 일: 상태 변경, 노트, 소유자, 보낸 모든 알림.",
       "작업",
+      "비공개 노트 작성…",
+      "공개 노트 추가",
       "2026년 9월 14일 월요일",
       "오늘",
       "BST",
@@ -677,7 +679,8 @@
       "19:09",
       "11분 전",
       "Maya Chen",
-      "Private note: Rolling checkout-api back to 2026.09.14-1 to restore DB_POOL_MAX=40. Watching p95 on the checkout dashboard.",
+      "posted private note for this Incident #1042:",
+      "Rolling checkout-api back to 2026.09.14-1 to restore DB_POOL_MAX=40. Watching p95 on the checkout dashboard.",
       "19:05",
       "15분 전",
       "Maya Chen",
@@ -688,11 +691,11 @@
       "changed Incident #1042 State to Acknowledged",
       "19:01",
       "19분 전",
-      "On Call Policy Started Executing: On Call Policy Checkout primary on-call started executing for Incident #1042. Users on call on this policy will now be notified.",
+      "On-call policy Checkout primary on-call started paging.",
       "Incident #1042 Created:",
       "Checkout API p95 latency above 2s:",
       "The API monitor for POST /api/checkout reported p95 latency of 2.4s for 3 consecutive checks from the eu-west-1 probe.",
-      "🔴 Incident State: Created",
+      "🔴 Incident State: Identified",
       "⚠️ Severity: SEV-2",
       "🌎 Resources Affected:",
       "Checkout API p95 latency",
@@ -702,31 +705,38 @@
       "heading: 인시던트 피드",
       "button: 작업",
       "button: 추가 옵션",
+      "button: 비공개 노트 작성…",
+      "button: 공개 노트 추가",
       "heading: 2026년 9월 14일 월요일",
       "link: Incident #1042",
       "link: Incident #1042",
       "link: Incident #1042",
       "link: Incident #1042",
+      "link: Checkout primary on-call",
       "heading: Incident #1042 Created:",
       "link: Checkout API p95 latency",
       "link: Orders DB connection pool"
     ],
     "width": 576,
-    "height": 927
+    "height": 1050
   },
   "incident-resolve": {
     "text": [
-      "#1042",
-      "인지됨",
       "SEV-2",
-      "Checkout API p95 latency above 2s",
-      "해결",
-      "업데이트 게시",
-      "Created",
-      "인지됨",
-      "해결됨",
       "진행 시간",
       "19분",
+      "해결",
+      "업데이트 게시",
+      "식별됨",
+      "9월 14일, 19:01 BST",
+      "eu-west-1 probe",
+      "영향 시작 후 3분",
+      "인지됨",
+      "19:04",
+      "SR",
+      "Sam Rivera",
+      "선언 후 3분",
+      "해결됨",
       "인시던트 책임자",
       "MC",
       "Maya Chen",
@@ -736,23 +746,17 @@
       "SR",
       "Sam Rivera",
       "추가",
-      "소유자 추가",
-      "모니터",
-      "Checkout API p95 latency",
-      "Orders DB connection pool"
+      "소유자 추가"
     ],
     "outline": [
       "button: 심각도 변경: SEV-2",
-      "heading: Checkout API p95 latency above 2s",
       "button: 해결",
       "button: 업데이트 게시",
       "button: Maya Chen의 인시던트 책임자 재할당",
-      "button: 추가 소유자 추가",
-      "link: Checkout API p95 latency",
-      "link: Orders DB connection pool"
+      "button: 추가 소유자 추가"
     ],
     "width": 876,
-    "height": 279
+    "height": 319
   },
   "vcenter-overview": {
     "text": [

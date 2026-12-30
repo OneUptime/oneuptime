@@ -59,7 +59,7 @@
       "Sehen Sie den Zustand jedes Servers, Clusters und Cloud-Kontos an einem Ort.",
       "Etwa 5 Minuten",
       "Ich wechsle von einem anderen Tool",
-      "Übernehmen Sie Pläne, Eskalationsrichtlinien und Monitore aus dem Tool, das Sie heute nutzen.",
+      "Übernehmen Sie Bereitschaftspläne, Eskalationsrichtlinien und Monitore aus dem Tool, das Sie heute nutzen.",
       "Etwa 15 Minuten",
       "Menü auf diese Ziele ausrichten",
       "Alle anderen Produkte bleiben mit einem Klick unter „Weitere Produkte“ und in der Suche erreichbar.",
@@ -149,7 +149,7 @@
       "button: Test überspringen"
     ],
     "width": 784,
-    "height": 207
+    "height": 215
   },
   "website-down-summary": {
     "text": [
@@ -195,7 +195,7 @@
       "Noch keine Telefonnummer.",
       "SMS ist in diesem Projekt ausgeschaltet, daher werden Alarmierungen darüber nicht gesendet.",
       "Telefonanruf ist in diesem Projekt ausgeschaltet, daher werden Alarmierungen darüber nicht gesendet.",
-      "SMS und Anrufe werden vom Guthaben dieses Projekts bezahlt, das 0.00 USD beträgt. Beim Hinzufügen einer Nummer wird eine SMS gesendet, daher muss das Guthaben über 1.00 USD liegen.",
+      "SMS und Anrufe werden vom Guthaben dieses Projekts bezahlt, das 0,00 USD beträgt. Beim Hinzufügen einer Nummer wird eine SMS gesendet, daher muss das Guthaben über 1,00 USD liegen.",
       "Guthaben aufladen",
       "SMS und Anrufe einschalten",
       "Mobile App oder Browser",
@@ -214,8 +214,8 @@
       "button: Weiter",
       "button: Erneut prüfen"
     ],
-    "width": 768,
-    "height": 678
+    "width": 784,
+    "height": 713
   },
   "paging-phone": {
     "text": [
@@ -226,7 +226,7 @@
       "E-Mail · •••mple",
       "SMS und Anrufe",
       "Noch keine Telefonnummer.",
-      "SMS und Anrufe werden vom Guthaben dieses Projekts bezahlt, das 20.00 USD beträgt. Beim Hinzufügen einer Nummer wird eine SMS gesendet, daher muss das Guthaben über 1.00 USD liegen.",
+      "SMS und Anrufe werden vom Guthaben dieses Projekts bezahlt, das 20,00 USD beträgt. Beim Hinzufügen einer Nummer wird eine SMS gesendet, daher muss das Guthaben über 1,00 USD liegen.",
       "Deine Telefonnummer",
       "Code per SMS senden",
       "Mobile App oder Browser",
@@ -246,8 +246,8 @@
       "button: Weiter",
       "button: Erneut prüfen"
     ],
-    "width": 768,
-    "height": 610
+    "width": 784,
+    "height": 647
   },
   "paging-who-else": {
     "text": [
@@ -299,8 +299,8 @@
       "button: Grace Hopper entfernen",
       "button: Speichern und weiter"
     ],
-    "width": 768,
-    "height": 510
+    "width": 784,
+    "height": 547
   },
   "paging-test": {
     "text": [
@@ -315,7 +315,7 @@
       "button: Test überspringen"
     ],
     "width": 784,
-    "height": 207
+    "height": 215
   },
   "paging-summary": {
     "text": [
@@ -376,8 +376,8 @@
       "field checkbox: ",
       "button: Statusseite erstellen"
     ],
-    "width": 768,
-    "height": 408
+    "width": 784,
+    "height": 445
   },
   "status-page-review": {
     "text": [
@@ -399,8 +399,8 @@
       "link: https://oneuptime.acme-commerce.example/status-page/90000000-0000-4000-8000-0000",
       "button: Sieht gut aus"
     ],
-    "width": 768,
-    "height": 486
+    "width": 784,
+    "height": 499
   },
   "status-page-summary": {
     "text": [
@@ -455,7 +455,7 @@
       "1",
       "Bereitschaftsrichtlinie erstellen",
       "2",
-      "Jeder Eskalationsregel Zeitpläne oder Personen hinzufügen",
+      "Jeder Eskalationsregel Bereitschaftspläne oder Personen hinzufügen",
       "3",
       "Mit Monitoren, Vorfällen und Warnungen verbinden",
       "Geführte Einrichtung",
@@ -667,6 +667,8 @@
       "Vorfalls-Feed",
       "Alles, was mit diesem Vorfall geschehen ist: Statusänderungen, Notizen, Eigentümer und jede gesendete Benachrichtigung.",
       "Aktionen",
+      "Eine private Notiz schreiben…",
+      "Öffentliche Notiz hinzufügen",
       "Montag, 14. September 2026",
       "Heute",
       "BST",
@@ -677,7 +679,8 @@
       "19:09",
       "vor 11 Min.",
       "Maya Chen",
-      "Private note: Rolling checkout-api back to 2026.09.14-1 to restore DB_POOL_MAX=40. Watching p95 on the checkout dashboard.",
+      "posted private note for this Incident #1042:",
+      "Rolling checkout-api back to 2026.09.14-1 to restore DB_POOL_MAX=40. Watching p95 on the checkout dashboard.",
       "19:05",
       "vor 15 Min.",
       "Maya Chen",
@@ -688,11 +691,11 @@
       "changed Incident #1042 State to Acknowledged",
       "19:01",
       "vor 19 Min.",
-      "On Call Policy Started Executing: On Call Policy Checkout primary on-call started executing for Incident #1042. Users on call on this policy will now be notified.",
+      "On-call policy Checkout primary on-call started paging.",
       "Incident #1042 Created:",
       "Checkout API p95 latency above 2s:",
       "The API monitor for POST /api/checkout reported p95 latency of 2.4s for 3 consecutive checks from the eu-west-1 probe.",
-      "🔴 Incident State: Created",
+      "🔴 Incident State: Identified",
       "⚠️ Severity: SEV-2",
       "🌎 Resources Affected:",
       "Checkout API p95 latency",
@@ -702,31 +705,38 @@
       "heading: Vorfalls-Feed",
       "button: Aktionen",
       "button: Weitere Optionen",
+      "button: Eine private Notiz schreiben…",
+      "button: Öffentliche Notiz hinzufügen",
       "heading: Montag, 14. September 2026",
       "link: Incident #1042",
       "link: Incident #1042",
       "link: Incident #1042",
       "link: Incident #1042",
+      "link: Checkout primary on-call",
       "heading: Incident #1042 Created:",
       "link: Checkout API p95 latency",
       "link: Orders DB connection pool"
     ],
     "width": 576,
-    "height": 950
+    "height": 1073
   },
   "incident-resolve": {
     "text": [
-      "#1042",
-      "Bestätigt",
       "SEV-2",
-      "Checkout API p95 latency above 2s",
+      "Läuft seit",
+      "19 Minuten",
       "Beheben",
       "Update veröffentlichen",
-      "Created",
+      "Identifiziert",
+      "14. Sept., 19:01 BST",
+      "eu-west-1 probe",
+      "3 Minuten nach Beginn der Auswirkung",
       "Bestätigt",
+      "19:04",
+      "SR",
+      "Sam Rivera",
+      "3 Minuten nach der Meldung",
       "Behoben",
-      "LÄUFT SEIT",
-      "19 Minuten",
       "VORFALL-KOMMANDANT",
       "MC",
       "Maya Chen",
@@ -736,23 +746,17 @@
       "SR",
       "Sam Rivera",
       "Hinzufügen",
-      "Eigentümer hinzufügen",
-      "MONITORE",
-      "Checkout API p95 latency",
-      "Orders DB connection pool"
+      "Eigentümer hinzufügen"
     ],
     "outline": [
       "button: Schweregrad ändern: SEV-2",
-      "heading: Checkout API p95 latency above 2s",
       "button: Beheben",
       "button: Update veröffentlichen",
       "button: Vorfall-Kommandant von Maya Chen neu zuweisen",
-      "button: Hinzufügen Eigentümer hinzufügen",
-      "link: Checkout API p95 latency",
-      "link: Orders DB connection pool"
+      "button: Hinzufügen Eigentümer hinzufügen"
     ],
     "width": 876,
-    "height": 295
+    "height": 319
   },
   "vcenter-overview": {
     "text": [

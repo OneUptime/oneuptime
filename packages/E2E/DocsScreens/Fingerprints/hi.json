@@ -134,7 +134,7 @@
       "button: सहेजें और आगे बढ़ें"
     ],
     "width": 784,
-    "height": 311
+    "height": 319
   },
   "website-down-test": {
     "text": [
@@ -149,7 +149,7 @@
       "button: टेस्ट छोड़ें"
     ],
     "width": 784,
-    "height": 207
+    "height": 215
   },
   "website-down-summary": {
     "text": [
@@ -215,7 +215,7 @@
       "button: फिर से जाँचें"
     ],
     "width": 784,
-    "height": 607
+    "height": 613
   },
   "paging-phone": {
     "text": [
@@ -246,8 +246,8 @@
       "button: जारी रखें",
       "button: फिर से जाँचें"
     ],
-    "width": 768,
-    "height": 550
+    "width": 784,
+    "height": 587
   },
   "paging-who-else": {
     "text": [
@@ -299,8 +299,8 @@
       "button: Grace Hopper हटाएं",
       "button: सहेजें और आगे बढ़ें"
     ],
-    "width": 768,
-    "height": 510
+    "width": 784,
+    "height": 547
   },
   "paging-test": {
     "text": [
@@ -315,7 +315,7 @@
       "button: टेस्ट छोड़ें"
     ],
     "width": 784,
-    "height": 207
+    "height": 215
   },
   "paging-summary": {
     "text": [
@@ -376,8 +376,8 @@
       "field checkbox: ",
       "button: स्थिति पृष्ठ बनाएँ"
     ],
-    "width": 768,
-    "height": 388
+    "width": 784,
+    "height": 425
   },
   "status-page-review": {
     "text": [
@@ -399,8 +399,8 @@
       "link: https://oneuptime.acme-commerce.example/status-page/90000000-0000-4000-8000-0000",
       "button: ठीक लग रहा है"
     ],
-    "width": 768,
-    "height": 466
+    "width": 784,
+    "height": 479
   },
   "status-page-summary": {
     "text": [
@@ -478,7 +478,7 @@
       "एस्केलेशन नियम जोड़ें",
       "इस नीति का स्तर 2 जोड़ता है: किसे पेज किया जाए, और कब।",
       "सूचित करें",
-      "ऑन-कॉल अनुसूचियाँ उसे सूचित करती हैं जो ड्यूटी पर है; रोटेशन में अगला उसके बाद वाले व्यक्ति को सूचित करता है। टीमें हर सदस्य को सूचित करती हैं।",
+      "ऑन-कॉल शेड्यूल उसे सूचित करते हैं जो ड्यूटी पर है; रोटेशन में अगला उसके बाद वाले व्यक्ति को सूचित करता है। टीमें हर सदस्य को सूचित करती हैं।",
       "प्रतिक्रियाकर्ता जोड़ें",
       "यह नियम बताता है कि किसे पेज किया जाएगा। हर व्यक्ति तक किस तरीके से और कितनी देर बाद पहुँचा जाएगा, यह उसका अपना मुझसे कैसे संपर्क करें तय करता है।",
       "इसके बाद पेज करें (मिनटों में)",
@@ -665,8 +665,10 @@
   "incident-feed": {
     "text": [
       "घटना फ़ीड",
-      "इस घटना के साथ जो कुछ हुआ: स्थिति में बदलाव, नोट, मालिक और भेजी गई हर सूचना।",
+      "इस घटना के साथ जो कुछ हुआ: स्थिति में बदलाव, नोट, स्वामी और भेजी गई हर सूचना।",
       "क्रियाएँ",
+      "एक निजी नोट लिखें…",
+      "सार्वजनिक नोट जोड़ें",
       "सोमवार, 14 सितंबर 2026",
       "आज",
       "BST",
@@ -677,7 +679,8 @@
       "19:09",
       "11 मि॰ पहले",
       "Maya Chen",
-      "Private note: Rolling checkout-api back to 2026.09.14-1 to restore DB_POOL_MAX=40. Watching p95 on the checkout dashboard.",
+      "posted private note for this Incident #1042:",
+      "Rolling checkout-api back to 2026.09.14-1 to restore DB_POOL_MAX=40. Watching p95 on the checkout dashboard.",
       "19:05",
       "15 मि॰ पहले",
       "Maya Chen",
@@ -688,11 +691,11 @@
       "changed Incident #1042 State to Acknowledged",
       "19:01",
       "19 मि॰ पहले",
-      "On Call Policy Started Executing: On Call Policy Checkout primary on-call started executing for Incident #1042. Users on call on this policy will now be notified.",
+      "On-call policy Checkout primary on-call started paging.",
       "Incident #1042 Created:",
       "Checkout API p95 latency above 2s:",
       "The API monitor for POST /api/checkout reported p95 latency of 2.4s for 3 consecutive checks from the eu-west-1 probe.",
-      "🔴 Incident State: Created",
+      "🔴 Incident State: Identified",
       "⚠️ Severity: SEV-2",
       "🌎 Resources Affected:",
       "Checkout API p95 latency",
@@ -702,57 +705,58 @@
       "heading: घटना फ़ीड",
       "button: क्रियाएँ",
       "button: अधिक विकल्प",
+      "button: एक निजी नोट लिखें…",
+      "button: सार्वजनिक नोट जोड़ें",
       "heading: सोमवार, 14 सितंबर 2026",
       "link: Incident #1042",
       "link: Incident #1042",
       "link: Incident #1042",
       "link: Incident #1042",
+      "link: Checkout primary on-call",
       "heading: Incident #1042 Created:",
       "link: Checkout API p95 latency",
       "link: Orders DB connection pool"
     ],
     "width": 576,
-    "height": 927
+    "height": 1050
   },
   "incident-resolve": {
     "text": [
-      "#1042",
-      "स्वीकार किया गया",
       "SEV-2",
-      "Checkout API p95 latency above 2s",
-      "सुलझाएं",
-      "अपडेट पोस्ट करें",
-      "Created",
-      "स्वीकार किया गया",
-      "सुलझाया गया",
       "जारी है",
       "19 मिनट",
+      "सुलझाएं",
+      "अपडेट पोस्ट करें",
+      "पहचाना गया",
+      "14 सित॰, 19:01 BST",
+      "eu-west-1 probe",
+      "प्रभाव शुरू होने के 3 मिनट बाद",
+      "स्वीकार किया गया",
+      "19:04",
+      "SR",
+      "Sam Rivera",
+      "घोषित किए जाने के 3 मिनट बाद",
+      "सुलझाया गया",
       "घटना कमांडर",
       "MC",
       "Maya Chen",
-      "मालिक",
+      "स्वामी",
       "CS",
       "Checkout SRE",
       "SR",
       "Sam Rivera",
       "जोड़ें",
-      "मालिक जोड़ें",
-      "मॉनिटर",
-      "Checkout API p95 latency",
-      "Orders DB connection pool"
+      "स्वामी जोड़ें"
     ],
     "outline": [
       "button: गंभीरता बदलें: SEV-2",
-      "heading: Checkout API p95 latency above 2s",
       "button: सुलझाएं",
       "button: अपडेट पोस्ट करें",
       "button: Maya Chen से घटना कमांडर फिर से असाइन करें",
-      "button: जोड़ें मालिक जोड़ें",
-      "link: Checkout API p95 latency",
-      "link: Orders DB connection pool"
+      "button: जोड़ें स्वामी जोड़ें"
     ],
     "width": 876,
-    "height": 279
+    "height": 319
   },
   "vcenter-overview": {
     "text": [

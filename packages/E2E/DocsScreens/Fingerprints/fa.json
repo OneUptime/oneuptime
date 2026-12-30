@@ -59,7 +59,7 @@
       "سلامت هر سرور، خوشه و حساب ابری را در یک جا ببینید.",
       "حدود ۵ دقیقه",
       "از ابزار دیگری می‌آیم",
-      "برنامه‌ها، سیاست‌های تشدید و مانیتورها را از ابزاری که امروز استفاده می‌کنید بیاورید.",
+      "زمان‌بندی‌ها، سیاست‌های تشدید و مانیتورها را از ابزاری که امروز استفاده می‌کنید بیاورید.",
       "حدود ۱۵ دقیقه",
       "تمرکز منو بر این هدف‌ها",
       "همه محصولات دیگر با یک کلیک در «محصولات بیشتر» و جستجو در دسترس می‌مانند.",
@@ -89,7 +89,7 @@
       "button: ادامه"
     ],
     "width": 950,
-    "height": 1001
+    "height": 979
   },
   "website-down-address": {
     "text": [
@@ -134,7 +134,7 @@
       "button: ذخیره و ادامه"
     ],
     "width": 784,
-    "height": 331
+    "height": 319
   },
   "website-down-test": {
     "text": [
@@ -149,7 +149,7 @@
       "button: رد کردن آزمایش"
     ],
     "width": 784,
-    "height": 207
+    "height": 215
   },
   "website-down-summary": {
     "text": [
@@ -195,7 +195,7 @@
       "هنوز شمارهٔ تلفنی نیست.",
       "پیامک در این پروژه خاموش است، پس فراخوانی‌هایی که از آن استفاده می‌کنند ارسال نمی‌شوند.",
       "تماس تلفنی در این پروژه خاموش است، پس فراخوانی‌هایی که از آن استفاده می‌کنند ارسال نمی‌شوند.",
-      "پیامک‌ها و تماس‌ها از موجودی این پروژه پرداخت می‌شوند که 0.00 USD است. افزودن شماره یک پیامک می‌فرستد، پس موجودی باید بیش از 1.00 USD باشد.",
+      "پیامک‌ها و تماس‌ها از موجودی این پروژه پرداخت می‌شوند که ۰٫۰۰ USD است. افزودن شماره یک پیامک می‌فرستد، پس موجودی باید بیش از ۱٫۰۰ USD باشد.",
       "افزودن به موجودی",
       "روشن کردن پیامک و تماس تلفنی",
       "برنامهٔ موبایل یا مرورگر",
@@ -215,7 +215,7 @@
       "button: بررسی دوباره"
     ],
     "width": 784,
-    "height": 647
+    "height": 673
   },
   "paging-phone": {
     "text": [
@@ -226,7 +226,7 @@
       "ایمیل · •••mple",
       "پیامک و تماس تلفنی",
       "هنوز شمارهٔ تلفنی نیست.",
-      "پیامک‌ها و تماس‌ها از موجودی این پروژه پرداخت می‌شوند که 20.00 USD است. افزودن شماره یک پیامک می‌فرستد، پس موجودی باید بیش از 1.00 USD باشد.",
+      "پیامک‌ها و تماس‌ها از موجودی این پروژه پرداخت می‌شوند که ۲۰٫۰۰ USD است. افزودن شماره یک پیامک می‌فرستد، پس موجودی باید بیش از ۱٫۰۰ USD باشد.",
       "شمارهٔ تلفن شما",
       "کد را برایم پیامک کن",
       "برنامهٔ موبایل یا مرورگر",
@@ -246,8 +246,8 @@
       "button: ادامه",
       "button: بررسی دوباره"
     ],
-    "width": 768,
-    "height": 570
+    "width": 784,
+    "height": 607
   },
   "paging-who-else": {
     "text": [
@@ -268,8 +268,8 @@
       "button: دعوت با ایمیل",
       "button: ذخیره و ادامه"
     ],
-    "width": 768,
-    "height": 342
+    "width": 784,
+    "height": 359
   },
   "paging-no-answer": {
     "text": [
@@ -299,8 +299,8 @@
       "button: حذف Grace Hopper",
       "button: ذخیره و ادامه"
     ],
-    "width": 768,
-    "height": 510
+    "width": 784,
+    "height": 547
   },
   "paging-test": {
     "text": [
@@ -315,7 +315,7 @@
       "button: رد کردن آزمایش"
     ],
     "width": 784,
-    "height": 207
+    "height": 215
   },
   "paging-summary": {
     "text": [
@@ -329,7 +329,7 @@
       "آزمایش شد",
       "Ada Lovelace پس از ۱۴ ثانیه با ایمیل آن را تأیید کرد.",
       "مرحلهٔ بعد",
-      "نوبتی کشیک دادن با برنامهٔ آنکال",
+      "نوبتی کشیک دادن با زمان‌بندی آنکال",
       "اتصال Slack یا Microsoft Teams",
       "برای حادثه‌های کم‌فوریت فقط در ساعات کاری فراخوانده شود",
       "دیدن اینکه چه کسی را می‌توان فراخواند",
@@ -341,7 +341,7 @@
       "heading: فراخوان راه‌اندازی شد",
       "button: پنهان کردن",
       "heading: مرحلهٔ بعد",
-      "link: نوبتی کشیک دادن با برنامهٔ آنکال",
+      "link: نوبتی کشیک دادن با زمان‌بندی آنکال",
       "link: اتصال Slack یا Microsoft Teams",
       "link: برای حادثه‌های کم‌فوریت فقط در ساعات کاری فراخوانده شود",
       "link: دیدن اینکه چه کسی را می‌توان فراخواند",
@@ -376,8 +376,8 @@
       "field checkbox: ",
       "button: ساخت صفحه وضعیت"
     ],
-    "width": 768,
-    "height": 388
+    "width": 784,
+    "height": 425
   },
   "status-page-review": {
     "text": [
@@ -399,8 +399,8 @@
       "link: https://oneuptime.acme-commerce.example/status-page/90000000-0000-4000-8000-0000",
       "button: خوب به نظر می‌رسد"
     ],
-    "width": 768,
-    "height": 466
+    "width": 784,
+    "height": 479
   },
   "status-page-summary": {
     "text": [
@@ -471,7 +471,7 @@
       "link: مستندات"
     ],
     "width": 417,
-    "height": 328
+    "height": 292
   },
   "escalation-rule-paged-after": {
     "text": [
@@ -538,7 +538,7 @@
       "مشاهده",
       "نمایش ۱-۴ از ۴",
       "ردیف در هر صفحه",
-      "10",
+      "۱۰",
       "۱",
       "placeholder: جستجوی کلیدهای دریافت داده بر اساس نام، توضیحات…",
       "checkbox: off",
@@ -667,6 +667,8 @@
       "فید حادثه",
       "هر چه برای این حادثه رخ داده است: تغییرات وضعیت، یادداشت‌ها، مالکان و هر اعلان ارسال‌شده.",
       "اقدام‌ها",
+      "یک یادداشت خصوصی بنویسید…",
+      "افزودن یادداشت عمومی",
       "دوشنبه ۱۴ سپتامبر ۲۰۲۶",
       "امروز",
       "BST",
@@ -677,7 +679,8 @@
       "۱۹:۰۹",
       "۱۱ دقیقه پیش",
       "Maya Chen",
-      "Private note: Rolling checkout-api back to 2026.09.14-1 to restore DB_POOL_MAX=40. Watching p95 on the checkout dashboard.",
+      "posted private note for this Incident #1042:",
+      "Rolling checkout-api back to 2026.09.14-1 to restore DB_POOL_MAX=40. Watching p95 on the checkout dashboard.",
       "۱۹:۰۵",
       "۱۵ دقیقه پیش",
       "Maya Chen",
@@ -688,11 +691,11 @@
       "changed Incident #1042 State to Acknowledged",
       "۱۹:۰۱",
       "۱۹ دقیقه پیش",
-      "On Call Policy Started Executing: On Call Policy Checkout primary on-call started executing for Incident #1042. Users on call on this policy will now be notified.",
+      "On-call policy Checkout primary on-call started paging.",
       "Incident #1042 Created:",
       "Checkout API p95 latency above 2s:",
       "The API monitor for POST /api/checkout reported p95 latency of 2.4s for 3 consecutive checks from the eu-west-1 probe.",
-      "🔴 Incident State: Created",
+      "🔴 Incident State: Identified",
       "⚠️ Severity: SEV-2",
       "🌎 Resources Affected:",
       "Checkout API p95 latency",
@@ -702,31 +705,38 @@
       "heading: فید حادثه",
       "button: اقدام‌ها",
       "button: گزینه‌های بیشتر",
+      "button: یک یادداشت خصوصی بنویسید…",
+      "button: افزودن یادداشت عمومی",
       "heading: دوشنبه ۱۴ سپتامبر ۲۰۲۶",
       "link: Incident #1042",
       "link: Incident #1042",
       "link: Incident #1042",
       "link: Incident #1042",
+      "link: Checkout primary on-call",
       "heading: Incident #1042 Created:",
       "link: Checkout API p95 latency",
       "link: Orders DB connection pool"
     ],
     "width": 576,
-    "height": 927
+    "height": 1050
   },
   "incident-resolve": {
     "text": [
-      "#1042",
-      "تأییدشده",
       "SEV-2",
-      "Checkout API p95 latency above 2s",
-      "رفع",
-      "ارسال به‌روزرسانی",
-      "Created",
-      "تأییدشده",
-      "برطرف‌شده",
       "در جریان به مدت",
       "۱۹ دقیقه",
+      "رفع",
+      "ارسال به‌روزرسانی",
+      "شناسایی‌شده",
+      "۱۴ سپتامبر، ۱۹:۰۱ BST",
+      "eu-west-1 probe",
+      "۳ دقیقه پس از شروع اثر",
+      "تأییدشده",
+      "۱۹:۰۴",
+      "SR",
+      "Sam Rivera",
+      "۳ دقیقه پس از اعلام",
+      "برطرف‌شده",
       "فرمانده حادثه",
       "MC",
       "Maya Chen",
@@ -736,23 +746,17 @@
       "SR",
       "Sam Rivera",
       "افزودن",
-      "افزودن مالکان",
-      "مانیتورها",
-      "Checkout API p95 latency",
-      "Orders DB connection pool"
+      "افزودن مالکان"
     ],
     "outline": [
       "button: تغییر شدت: SEV-2",
-      "heading: Checkout API p95 latency above 2s",
       "button: رفع",
       "button: ارسال به‌روزرسانی",
       "button: تخصیص دوبارهٔ فرمانده حادثه از Maya Chen",
-      "button: افزودن افزودن مالکان",
-      "link: Checkout API p95 latency",
-      "link: Orders DB connection pool"
+      "button: افزودن افزودن مالکان"
     ],
     "width": 876,
-    "height": 279
+    "height": 319
   },
   "vcenter-overview": {
     "text": [

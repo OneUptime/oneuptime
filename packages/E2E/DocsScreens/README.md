@@ -145,8 +145,8 @@ looks no better (#22147). Measured on 2026-11-12, with 19 shots in 17 languages 
 | Added to the repository only | 0.3 MB of fingerprints (`packages/E2E` is not in the App image) |
 | The same crop as PNG at the same ratio | about 2.4 times as much (95 KB against 40 KB on the shot measured first) |
 
-Measured again on 2026-12-30, with 28 shots in 17 languages: 476 pictures, from 11 KB to 165 KB
-(58 KB on average), 27.1 MB of pictures, a 32 KB manifest and 0.6 MB of fingerprints.
+Measured again on 2026-12-30, with 28 shots in 17 languages: 476 pictures, from 11 KB to 143 KB
+(53 KB on average), 24.7 MB of pictures, a 32 KB manifest and 0.6 MB of fingerprints.
 
 That is well under 0.1% of a clone, and a docs page loads only its own pictures, lazily.
 `DocsScreenFiles.test.ts` fails a picture over 200 KB (a crop too loose) and a total over 28 MB

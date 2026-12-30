@@ -59,7 +59,7 @@
       "Zie de gezondheid van elke server, elk cluster en elk cloudaccount op één plek.",
       "Ongeveer 5 minuten",
       "Ik stap over van een andere tool",
-      "Neem je diensten, escalatiebeleid en monitoren over uit de tool die je nu gebruikt.",
+      "Neem je bereikbaarheidsroosters, escalatiebeleid en monitoren over uit de tool die je nu gebruikt.",
       "Ongeveer 15 minuten",
       "Richt het menu op deze doelen",
       "Alle andere producten blijven op één klik afstand onder ‘Meer producten’ en Zoeken.",
@@ -149,7 +149,7 @@
       "button: De test overslaan"
     ],
     "width": 784,
-    "height": 207
+    "height": 215
   },
   "website-down-summary": {
     "text": [
@@ -195,7 +195,7 @@
       "Nog geen telefoonnummer.",
       "SMS staat uit in dit project, dus oproepen die het gebruiken worden niet verstuurd.",
       "Telefoonoproep staat uit in dit project, dus oproepen die het gebruiken worden niet verstuurd.",
-      "Sms'jes en oproepen worden betaald uit het tegoed van dit project, dat 0.00 USD is. Een nummer toevoegen stuurt een sms, dus het tegoed moet hoger zijn dan 1.00 USD.",
+      "Sms'jes en oproepen worden betaald uit het tegoed van dit project, dat 0,00 USD is. Een nummer toevoegen stuurt een sms, dus het tegoed moet hoger zijn dan 1,00 USD.",
       "Aan saldo toevoegen",
       "Sms en oproepen aanzetten",
       "Mobiele app of browser",
@@ -215,7 +215,7 @@
       "button: Opnieuw controleren"
     ],
     "width": 784,
-    "height": 707
+    "height": 713
   },
   "paging-phone": {
     "text": [
@@ -226,7 +226,7 @@
       "E-mail · •••mple",
       "Sms en telefoongesprekken",
       "Nog geen telefoonnummer.",
-      "Sms'jes en oproepen worden betaald uit het tegoed van dit project, dat 20.00 USD is. Een nummer toevoegen stuurt een sms, dus het tegoed moet hoger zijn dan 1.00 USD.",
+      "Sms'jes en oproepen worden betaald uit het tegoed van dit project, dat 20,00 USD is. Een nummer toevoegen stuurt een sms, dus het tegoed moet hoger zijn dan 1,00 USD.",
       "Je telefoonnummer",
       "Stuur me een code per sms",
       "Mobiele app of browser",
@@ -246,8 +246,8 @@
       "button: Doorgaan",
       "button: Opnieuw controleren"
     ],
-    "width": 768,
-    "height": 610
+    "width": 784,
+    "height": 647
   },
   "paging-who-else": {
     "text": [
@@ -299,8 +299,8 @@
       "button: Grace Hopper verwijderen",
       "button: Opslaan en doorgaan"
     ],
-    "width": 768,
-    "height": 510
+    "width": 784,
+    "height": 547
   },
   "paging-test": {
     "text": [
@@ -315,7 +315,7 @@
       "button: De test overslaan"
     ],
     "width": 784,
-    "height": 207
+    "height": 215
   },
   "paging-summary": {
     "text": [
@@ -376,8 +376,8 @@
       "field checkbox: ",
       "button: De statuspagina aanmaken"
     ],
-    "width": 768,
-    "height": 408
+    "width": 784,
+    "height": 445
   },
   "status-page-review": {
     "text": [
@@ -399,8 +399,8 @@
       "link: https://oneuptime.acme-commerce.example/status-page/90000000-0000-4000-8000-0000",
       "button: Ziet er goed uit"
     ],
-    "width": 768,
-    "height": 466
+    "width": 784,
+    "height": 479
   },
   "status-page-summary": {
     "text": [
@@ -478,7 +478,7 @@
       "Escalatieregel toevoegen",
       "Voegt niveau 2 van dit beleid toe: wie wordt opgeroepen, en wanneer.",
       "Op de hoogte stellen",
-      "Bereikbaarheidsschema's roepen op wie er dienst heeft; Volgende in de rotatie roept de persoon daarna op. Teams roepen elk lid op.",
+      "Bereikbaarheidsroosters roepen op wie er dienst heeft; Volgende in de rotatie roept de persoon daarna op. Teams roepen elk lid op.",
       "Ontvanger toevoegen",
       "Deze regel bepaalt wie wordt opgeroepen. Hoe elke persoon wordt bereikt, met welke methode en na hoe lang, staat in diens eigen Hoe ik bereikbaar ben.",
       "Opgeroepen na (in minuten)",
@@ -667,6 +667,8 @@
       "Incidentfeed",
       "Alles wat er met dit incident is gebeurd: statuswijzigingen, notities, eigenaren en elke verzonden melding.",
       "Acties",
+      "Schrijf een privénotitie…",
+      "Openbare notitie toevoegen",
       "Maandag 14 september 2026",
       "Vandaag",
       "BST",
@@ -677,7 +679,8 @@
       "19:09",
       "11 min. geleden",
       "Maya Chen",
-      "Private note: Rolling checkout-api back to 2026.09.14-1 to restore DB_POOL_MAX=40. Watching p95 on the checkout dashboard.",
+      "posted private note for this Incident #1042:",
+      "Rolling checkout-api back to 2026.09.14-1 to restore DB_POOL_MAX=40. Watching p95 on the checkout dashboard.",
       "19:05",
       "15 min. geleden",
       "Maya Chen",
@@ -688,11 +691,11 @@
       "changed Incident #1042 State to Acknowledged",
       "19:01",
       "19 min. geleden",
-      "On Call Policy Started Executing: On Call Policy Checkout primary on-call started executing for Incident #1042. Users on call on this policy will now be notified.",
+      "On-call policy Checkout primary on-call started paging.",
       "Incident #1042 Created:",
       "Checkout API p95 latency above 2s:",
       "The API monitor for POST /api/checkout reported p95 latency of 2.4s for 3 consecutive checks from the eu-west-1 probe.",
-      "🔴 Incident State: Created",
+      "🔴 Incident State: Identified",
       "⚠️ Severity: SEV-2",
       "🌎 Resources Affected:",
       "Checkout API p95 latency",
@@ -702,31 +705,38 @@
       "heading: Incidentfeed",
       "button: Acties",
       "button: Meer opties",
+      "button: Schrijf een privénotitie…",
+      "button: Openbare notitie toevoegen",
       "heading: Maandag 14 september 2026",
       "link: Incident #1042",
       "link: Incident #1042",
       "link: Incident #1042",
       "link: Incident #1042",
+      "link: Checkout primary on-call",
       "heading: Incident #1042 Created:",
       "link: Checkout API p95 latency",
       "link: Orders DB connection pool"
     ],
     "width": 576,
-    "height": 972
+    "height": 1073
   },
   "incident-resolve": {
     "text": [
-      "#1042",
-      "Bevestigd",
       "SEV-2",
-      "Checkout API p95 latency above 2s",
+      "Bezig sinds",
+      "19 minuten",
       "Oplossen",
       "Update plaatsen",
-      "Created",
+      "Geïdentificeerd",
+      "14 sep, 19:01 BST",
+      "eu-west-1 probe",
+      "3 minuten na het begin van de impact",
       "Bevestigd",
+      "19:04",
+      "SR",
+      "Sam Rivera",
+      "3 minuten na het melden",
       "Opgelost",
-      "BEZIG SINDS",
-      "19 minuten",
       "INCIDENTCOMMANDANT",
       "MC",
       "Maya Chen",
@@ -736,23 +746,17 @@
       "SR",
       "Sam Rivera",
       "Toevoegen",
-      "Eigenaren toevoegen",
-      "MONITOREN",
-      "Checkout API p95 latency",
-      "Orders DB connection pool"
+      "Eigenaren toevoegen"
     ],
     "outline": [
       "button: Ernst wijzigen: SEV-2",
-      "heading: Checkout API p95 latency above 2s",
       "button: Oplossen",
       "button: Update plaatsen",
       "button: Incidentcommandant van Maya Chen opnieuw toewijzen",
-      "button: Toevoegen Eigenaren toevoegen",
-      "link: Checkout API p95 latency",
-      "link: Orders DB connection pool"
+      "button: Toevoegen Eigenaren toevoegen"
     ],
     "width": 876,
-    "height": 279
+    "height": 319
   },
   "vcenter-overview": {
     "text": [
