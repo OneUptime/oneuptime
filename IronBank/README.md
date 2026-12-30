@@ -205,7 +205,7 @@ What differs from a stock install:
 | | Stock install | With these values |
 | --- | --- | --- |
 | PostgreSQL | `postgres:latest` | `opensource/postgres/postgresql:17.11`, as user 1001 |
-| ClickHouse | `clickhouse/clickhouse-server:26.7` | `opensource/clickhouse:26.3.20.7`, as user 998 |
+| ClickHouse | `clickhouse/clickhouse-server:26.8.80.15` | `opensource/clickhouse:26.3.20.7`, as user 998 |
 | Valkey | `valkey/valkey:9.1-alpine` | `opensource/valkey-io/valkey:9.1.3`, as user 1001 |
 | kubectl, for the chart's kubectl Jobs: the hook that grows a volume, the cleanup CronJobs (off by default) and others | the Runner image, `oneuptime/runner:<version>` | `opensource/kubernetes/kubectl:v1.36.6` |
 | `helm test` | runs `oneuptime/test` | off: that image is not on Iron Bank |
@@ -213,7 +213,7 @@ What differs from a stock install:
 | TLS key exchange the ingress offers (`nginx.sslEcdhCurve`) | post-quantum hybrid ML-KEM groups first, then X25519, P-256, P-384 and P-521 | X25519, P-256, P-384 and P-521: Iron Bank's nginx links an OpenSSL without ML-KEM |
 
 - **For new installs.** An existing install's data cannot move onto these
-  images: ClickHouse does not support going back from 26.7 to 26.3, and
+  images: ClickHouse does not support going back from 26.8 to 26.3, and
   PostgreSQL's data directory belongs to one major version.
 - **OneUptime's images can be older than the chart.** Iron Bank publishes each
   release after its review, so these values may run an earlier release than
@@ -221,7 +221,7 @@ What differs from a stock install:
   not answer as they started, so the chart gives the pods of an image that old
   an init container, `wait-for-postgres`, that waits for it first.
 - **ClickHouse is older than the chart's.** Iron Bank carries the 26.3 long-term
-  support line, and OneUptime's other tests run on 26.7. The install job above is
+  support line, and OneUptime's other tests run on 26.8. The install job above is
   what shows OneUptime's schema, its background jobs and a metric's way to its
   rollup work on 26.3. It does not send telemetry through OneUptime's ingest or
   run its dashboards there.

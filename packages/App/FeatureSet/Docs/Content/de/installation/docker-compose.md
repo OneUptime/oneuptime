@@ -50,7 +50,7 @@ flowchart TB
 | `browser-runner` | `oneuptime/browser-runner` | Die Browser, in denen `probe-1` synthetische Monitore ausführt: Chromium und Firefox. Nur `probe-1` erreicht ihn. Eine Sonde, die Sie selbst betreiben, braucht einen eigenen: siehe [Synthetische Monitore ausführen](/docs/probe/custom-probe#synthetische-monitore-ausführen). |
 | `global-runner` | `oneuptime/runner` | Der mitgelieferte globale Runner, der die JavaScript-Schritte von Runbooks und die Codekorrekturen von OneUptime AI für jedes Projekt ausführt. |
 | `postgres` | `postgres:17` | Konfiguration und Zustand: Monitore, Vorfälle, Benutzer. Gespeichert im Volume `postgres`. |
-| `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | Telemetrie: Logs, Metriken, Traces und Exceptions. Gespeichert im Volume `clickhouse`. |
+| `clickhouse` | `clickhouse/clickhouse-server:26.8.80.15` | Telemetrie: Logs, Metriken, Traces und Exceptions. Gespeichert im Volume `clickhouse`. |
 | `valkey` | `valkey/valkey:9.1-alpine` | Ein Cache, den sich mehrere OneUptime-Server teilen. Eine einzelne `app` hält ihren Cache im eigenen Prozess, daher startet dieser Dienst nicht von selbst: Das Profil `ha` in `COMPOSE_PROFILES` startet ihn, ebenso jedes Profil des Scale-Overlays. |
 
 Eine neue Installation betreibt `postgres:17`: `npm start` setzt `POSTGRES_VERSION=17` in `config.env`, bevor PostgreSQL zum ersten Mal startet. Eine Installation, deren `config.env` kein `POSTGRES_VERSION` hat, betreibt `postgres:15`, bis `npm run upgrade-postgres` sie auf PostgreSQL 17 und das Volume `postgres-17` umzieht, wie [PostgreSQL auf eine neuere Hauptversion bringen](#postgresql-auf-eine-neuere-hauptversion-bringen) beschreibt. Der eigenständige Schnellstart betreibt `postgres:15`.

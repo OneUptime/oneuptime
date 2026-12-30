@@ -976,19 +976,19 @@ services:
         max-file: "3"
 
   clickhouse:
-    # Pinned to 26.7 to match the Helm/production ClickHouse (which tracks the
-    # newer server). ClickHouse 26.7 validates that every off-key column on an
-    # AggregatingMergeTree is an aggregate measure; staying on 25.7 here
-    # diverged from production and let invalid aggregate schemas slip past the
-    # E2E stack.
+    # 26.8, the line ClickHouse supports for the longest: 26.7 gets no fixes
+    # any more (#22080). The chart runs the same one (values.yaml, clickhouse
+    # and clickhouseOperator). Move both together: while they differed, an
+    # aggregate table that only the newer server refuses got past the
+    # end-to-end tests here.
     #
-    # Pinned to the patch, not the 26.7 line: ClickHouse builds its time zone
-    # data into the server, and it cuts charts' days, weeks and months in the
-    # reader's zone with it. 26.7.1 to 26.7.12 carry tzdata 2025a, in which
-    # British Columbia still falls back to UTC-8 on 2026-11-01 (#9999); an
-    # install that pulled "26.7" before 26.7.13 kept them. 26.7.38.18 carries
-    # 2026e. The Time Zone Data workflow says when a newer patch is needed.
-    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}clickhouse/clickhouse-server:26.7.38.18
+    # Pinned to the patch, not the line: ClickHouse builds its time zone data
+    # into the server, and it cuts charts' days, weeks and months in the
+    # reader's zone with it. An install keeps the image it once pulled for a
+    # line's tag, and that day's data with it (#9999). 26.8.80.15 carries
+    # 2026e. The Time Zone Data workflow says when a newer patch is needed, and
+    # when the line gets no fixes any more.
+    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}clickhouse/clickhouse-server:26.8.80.15
     restart: always
     stop_grace_period: 60s
     environment:
@@ -1046,6 +1046,10 @@ services:
       # disable the 8 GiB uncompressed cache, bound mark caches, and raise
       # max_concurrent_queries to 10000 (matching Helm).
       - ./Clickhouse/config.d/memory-and-concurrency.xml:/etc/clickhouse-server/config.d/memory-and-concurrency.xml
+      # Shutdown drop-in: ClickHouse lets the queries that run end before it
+      # stops, for less than its stop_grace_period above, so that no insert is
+      # cut off and it ends before Docker kills it (#22080).
+      - ./Clickhouse/config.d/shutdown.xml:/etc/clickhouse-server/config.d/shutdown.xml
       # Internal PKI CA drop-in: trusts TRUSTED_CA_CERTIFICATES_FILE when set
       # for S3/Ceph/MinIO backups and cold-tier storage.
       - ./Clickhouse/config.d/trusted-ca.xml:/etc/clickhouse-server/config.d/trusted-ca.xml

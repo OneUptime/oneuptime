@@ -180,6 +180,7 @@ npm run upgrade
 
 | 版本 | 数据存储 | 安装方式 | 原版本 | 新版本 |
 | --- | --- | --- | --- | --- |
+| 19.1.0 | ClickHouse | Docker Compose 和 Helm | `26.7.38.18` | `26.8.80.15` |
 | 18.1.0 | PostgreSQL | Helm | `latest` | `15` |
 | 18.1.0 | PostgreSQL | Helm（使用 CloudNativePG） | `latest` | `17` |
 | 17.1.0 | ClickHouse | Docker Compose 和 Helm | `26.7` | `26.7.38.18` |
@@ -199,7 +200,7 @@ npm run upgrade
 更换版本对升级以及回滚意味着什么：
 
 - PostgreSQL 不会在另一个主要版本（无论更旧还是更新）生成的数据上启动。更换它的主要版本需要转储和恢复，没有任何版本会替你完成，因此跨越这样的更换回滚，需要使用更换之前的备份。Docker Compose 从 7.0.738 起一直运行 15。
-- ClickHouse 能读取较旧的 ClickHouse 写入的内容，但较旧的 ClickHouse 可能无法读取较新的 ClickHouse 写入的内容。跨越一次到较新版本的更换回滚（例如从 11.6.1 回滚到它之前的版本），可能需要使用升级前的 ClickHouse 备份。从 `26.7.38.18` 回滚到 `26.7` 仍在同一个版本之内。
+- ClickHouse 能读取较旧的 ClickHouse 写入的内容，但较旧的 ClickHouse 可能无法读取较新的 ClickHouse 写入的内容。跨越一次到较新版本的更换回滚（例如从 11.6.1 回滚到它之前的版本），可能需要使用升级前的 ClickHouse 备份。从 `26.7.38.18` 回滚到 `26.7` 仍在同一个版本之内；从 `26.8.80.15` 回滚到 `26.7.38.18` 也可行：较旧的版本能读取较新的版本写入的全部内容。
 - Valkey 保存的是缓存的值，在 19.0.0 之前的版本中还有任务队列，而不是记录，它在引擎更换时会以空数据启动，如[从 OneUptime 12 → 13 升级](#从-oneuptime-12-13-升级)所述。回滚到较旧的引擎只会丢失它保存的任务，仅此而已。
 
 `npm run rollback` 和 `helm rollback` 会把数据存储的镜像与其余部分一起回滚，因此跨越表中某一行回滚时，会在较新镜像留下的数据上启动较旧的镜像。
@@ -226,7 +227,7 @@ postgresql:
 
 #### 你自己的数据存储
 
-外部的 PostgreSQL、ClickHouse 或 Valkey，即 OneUptime 连接的、而不是它自己运行的数据存储（在 Helm 上为 `externalPostgres`、`externalClickhouse` 和 `externalValkey`），不会随 OneUptime 一起更换版本。请运行表中最新几行指定的版本：PostgreSQL 15 或更新版本、ClickHouse `26.7.38.18` 或更高的 26.7 版本，以及 Valkey 9.1，或者按[如果你运行自己的缓存](#如果你运行自己的缓存)所述使用 Redis 或托管缓存。当某次升级更换了自带的数据存储时，请在升级之前更换你自己的。
+外部的 PostgreSQL、ClickHouse 或 Valkey，即 OneUptime 连接的、而不是它自己运行的数据存储（在 Helm 上为 `externalPostgres`、`externalClickhouse` 和 `externalValkey`），不会随 OneUptime 一起更换版本。请运行表中最新几行指定的版本：PostgreSQL 15 或更新版本、ClickHouse `26.8.80.15` 或更高的 26.8 版本，以及 Valkey 9.1，或者按[如果你运行自己的缓存](#如果你运行自己的缓存)所述使用 Redis 或托管缓存。当某次升级更换了自带的数据存储时，请在升级之前更换你自己的。
 
 #### 支持的版本
 
@@ -235,11 +236,11 @@ postgresql:
 | 数据存储 | OneUptime 支持的最旧版本 | 经过测试的最新版本 | 新安装运行的版本 |
 | --- | --- | --- | --- |
 | PostgreSQL | 15 | 17 | 17 |
-| ClickHouse | 26.7 | 26.7 | 26.7 |
+| ClickHouse | 26.7 | 26.8 | 26.8 |
 | Valkey | 7.2 | 9.1 | 9.1 |
 
 - 比最旧版本还旧的版本是需要修复的问题：OneUptime 健康状况会指出它，以及 OneUptime 支持的最旧版本。
-- 从某个版本生命周期结束（即其项目停止修复它的那一天）之前六个月起，OneUptime 健康状况会发出警告，并给出那一天以及应更换到的版本；过了那一天也会继续警告。按照 [PostgreSQL 的版本策略](https://www.postgresql.org/support/versioning/)，PostgreSQL 15 的生命周期于 2027 年 11 月 11 日结束，16 于 2028 年 11 月 9 日结束，17 于 2029 年 11 月 8 日结束。
+- 从某个版本生命周期结束（即其项目停止修复它的那一天）之前六个月起，OneUptime 健康状况会发出警告，并给出那一天以及应更换到的版本；过了那一天也会继续警告。按照 [PostgreSQL 的版本策略](https://www.postgresql.org/support/versioning/)，PostgreSQL 15 的生命周期于 2027 年 11 月 11 日结束，16 于 2028 年 11 月 9 日结束，17 于 2029 年 11 月 8 日结束。ClickHouse 已于 2026 年 10 月 24 日停止修复 26.7：[它的安全策略](https://github.com/ClickHouse/ClickHouse/blob/master/SECURITY.md)列出了它仍在修复的版本。
 - 比经过测试的最新版本还新的版本值得了解，但无需修复：就目前所知，OneUptime 可以在它上面运行。
 
 代替 Valkey 的 Redis 或托管缓存不会报告 Valkey 版本，OneUptime 健康状况也不会对此作出任何说明。
@@ -249,6 +250,8 @@ postgresql:
 - 在 Docker Compose 上，`npm run upgrade-postgres` 会把 OneUptime 自己的 PostgreSQL 从 15 升级到 17，并保留旧数据，如[将 PostgreSQL 升级到更新的主要版本](/docs/installation/docker-compose#将-postgresql-升级到更新的主要版本)所述。新安装从一开始就运行 17：`npm start` 会在 PostgreSQL 首次启动之前在 `config.env` 中设置 `POSTGRES_VERSION=17`。
 - 在 Kubernetes 上，对于已有数据的安装，chart 自带的 PostgreSQL 会保持在 15，因为 PostgreSQL 17 无法在这些数据上启动。使用 `postgresOperator.cnpg.migrateFrom: standalone` 把它转到运行 17 的 CloudNativePG 时，会通过转储和恢复来复制数据，因此也可以跨越主要版本，如 [chart 的指南](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigratePostgresStandaloneToOperator.md)所述。新安装可以在首次启动之前设置 `postgresql.image.tag: "17"`。
 - 你自己的 PostgreSQL 按其提供商的说明升级。请先备份。
+
+要把你自己的 ClickHouse 从 26.7 升级到 26.8，请先备份，然后在 26.7 留下的数据上启动 26.8，副本逐个升级。这不需要转储和恢复；如果必须回滚，26.7 可以在这些数据上重新启动。
 
 ### 发布通道
 
@@ -434,6 +437,7 @@ OneUptime 19 用 Rust 而不是 Node.js 运行服务器、探测器、Runner、C
 - **从 19.1.0 起，Helm chart 会拿走其容器不需要的权限。** 容器以自己的用户而不是 root 运行，不会获得更多权限，只保留所使用的能力，在 `RuntimeDefault` seccomp 配置文件下、在只读根文件系统上运行，并且不持有 Kubernetes API 的令牌。PostgreSQL 和 ClickHouse 仍以 root 启动，以便把你现有的数据交给它们自己的用户：升级会将数据库重启一次，不会移动任何数据。你自己设置的内容保持不变。只有在你向这些 Pod 添加过内容时才需要操作：为使用 Kubernetes API 的容器设置 `automountServiceAccountToken: true`，为写入 OneUptime 镜像的内容设置 `<service>.containerSecurityContext.readOnlyRootFilesystem: false`。设置 `platform.preset: none` 可恢复到之前版本的 Pod。[每个容器能做什么](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#what-each-container-may-do)列出了所有容器。
 - **从 19.1.0 起，探测器的镜像只包含探测器会启动的程序。** 它不再有 shell、包管理器、`dig`、`nslookup`、`kinit` 或 `klist`，因此你的漏洞扫描器不再列出它们带来的内容。所有检查都像以前一样工作，包括对使用 Windows 集成身份验证的 SQL Server 的检查。只有当你在探测器的容器中运行命令，或基于它的镜像构建自己的镜像时，才需要操作。[从探测器内部测试](/docs/probe/custom-probe#从探测器内部测试)列出了在那里可用的命令：`oneuptime lookup` 取代了 `nslookup`。你自己镜像的 Dockerfile 仍然可以复制文件，但不能再运行命令：请把你的证书颁发机构的证书复制到 `/etc/ssl/certs/`。
 - **从 19.1.0 起，ingress 不再把地址中包含的密钥写入自己的日志。** 心跳、工作流 Webhook 或密码重置链接的地址，只要拿到就能使用，而 ingress 曾把它完整写入访问日志，并在应用没有响应时写入错误日志。现在访问日志会用 `[REDACTED]` 代替密钥，错误日志则不记录这些地址。升级之前的日志仍然包含这些密钥：如果不应拥有它们的人能够读取那些日志，请更换密钥。你自己放在 OneUptime 前面的代理、WAF 或 CDN 仍会记录完整的地址，除非你将其配置为不记录。
+- **从 19.1.0 起，OneUptime 自己的 ClickHouse 运行 26.8，这是一个长期支持版本。** ClickHouse 对 26.8 的修复持续一年，对 26.7 的修复已在 10 月停止。你无需做任何事：升级会在现有数据上把 ClickHouse 重启一次，也可以回滚到之前的版本。另外，ClickHouse 现在会在停止之前让正在运行的查询执行完，在 Docker Compose 上最多 45 秒，在 Kubernetes 上最多 90 秒，因此重启不会中断正在保存的数据。如果你读取 ClickHouse 自身的指标（在 `system.asynchronous_metrics` 中或通过它的 Prometheus 端点），每个 CPU 核心、磁盘和网络接口的指标有了新名称：在它的配置中把 `asynchronous_metrics_key_values_mode` 设为 `legacy_names`，即可保留旧名称。你自己的 ClickHouse 在你升级它之前保持不变：参见[你自己的数据存储](#你自己的数据存储)。
 - **从 19.0.0 起，如果 syslog 消息的时间没有指明时区，并且与到达时间相差超过 5 分钟，则以到达时间存储。** 这指的是发送到 `/syslog/v1/logs` 的 RFC 3164 消息（`Feb  5 17:32:18`）。在 18.7 及之前，其时间按 UTC 读取，因此设置为本地时间的设备，其日志存储的时间会偏差数小时。设备的时间保留在 `syslog.deviceTime` 中。如果你自己的中继在消息写出 5 分钟之后才发送，请让它发送 RFC 5424，其时间会指明时区并被保留。
 - **如果你运行过 2026 年 12 月的 `enterprise-test` 镜像并开启了审计日志导出，请更换工作流中的密钥和令牌。** 从 2026 年 12 月 14 日起，该镜像会把工作流的步骤按输入的原样写入审计日志，包括标头、正文、地址和脚本，还会写入 Runbook 步骤输出的内容。导出会把这些全部发送出去。没有任何正式版本这样做过。审计日志现在只说明哪些步骤发生了变化，绝不说明其中输入了什么，该镜像写入的条目在发送时也不包含这些内容。请更换输入到步骤中的每个密钥、令牌和密码，把新的保存在机密的[工作流变量](/docs/workflows/variables)中，并删除你的目标端中那段时间的数据。
 - **2026 年 12 月的 `enterprise-test` 镜像为审计日志导出写入的文件使用其他名称。** 该镜像将它们命名为 `audit-<first entry id>-<16 characters>.ndjson`，不进行压缩，并按天存放，没有按小时的文件夹。没有任何正式版本这样做过。文件按照[审计日志导出](/docs/configuration/audit-log-export)所述命名和压缩，导出会从它发送的最后一个条目之后继续。如果某个作业按名称加载文件，请让它按那段时间文件自己的名称再加载一次。

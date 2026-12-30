@@ -207,6 +207,20 @@ reads it and to setting the logger level only, the three paths to one level,
 and that level to still writing the warnings and errors the Admin Health page
 reads from `system.text_log`.
 
+### `ClickhouseShutdown.test.js`
+
+When it stops, ClickHouse cancels the queries that run and then waits for their
+connections, since 26.8 for 120 seconds. So each stop answered the insert of
+telemetry that ran with an error, and OneUptime sent its rows again, which are
+there twice where ClickHouse had stored them together with another server's.
+And after 60 seconds Docker kills the container.
+`Clickhouse/config.d/shutdown.xml` lets the queries end instead, for three
+quarters of the container's `stop_grace_period`. The suite holds it, the
+quickstart's copy and the overlays to that, and the chart's file to a name
+before `custom.xml`, so that a value an operator sets there wins; what the chart
+computes from its grace periods is in
+`HelmChart/Public/oneuptime/tests/clickhouse-shutdown_test.yaml` (#22080).
+
 ### `BackupRestoreScripts.test.js`
 
 `backup.sh` emits one custom-format (`--format=custom`) dump; `restore.sh` feeds

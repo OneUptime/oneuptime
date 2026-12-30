@@ -50,7 +50,7 @@ flowchart TB
 | `browser-runner` | `oneuptime/browser-runner` | `probe-1` 运行合成监视器所用的浏览器：Chromium 和 Firefox。只有 `probe-1` 能访问它。你自己运行的探测器需要自己的 `browser-runner`：请参阅[运行合成监视器](/docs/probe/custom-probe#运行合成监视器)。 |
 | `global-runner` | `oneuptime/runner` | 内置的全局 Runner，为所有项目运行运行手册的 JavaScript 步骤和 OneUptime AI 的代码修复。 |
 | `postgres` | `postgres:17` | 配置和状态：监视器、事件、用户。保存在 `postgres` 卷中。 |
-| `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | 遥测数据：日志、指标、追踪和异常。保存在 `clickhouse` 卷中。 |
+| `clickhouse` | `clickhouse/clickhouse-server:26.8.80.15` | 遥测数据：日志、指标、追踪和异常。保存在 `clickhouse` 卷中。 |
 | `valkey` | `valkey/valkey:9.1-alpine` | 供多台 OneUptime 服务器共用的缓存。只有一个 `app` 时，缓存保存在它自己的进程中，因此该服务不会自动启动：`COMPOSE_PROFILES` 中的 `ha` 配置档会启动它，扩展覆盖配置的任一配置档也会启动它。 |
 
 新安装运行 `postgres:17`：`npm start` 会在 PostgreSQL 首次启动之前，在 `config.env` 中设置 `POSTGRES_VERSION=17`。`config.env` 中没有 `POSTGRES_VERSION` 的安装运行 `postgres:15`，直到 `npm run upgrade-postgres` 把它迁移到 PostgreSQL 17 和 `postgres-17` 卷，如[将 PostgreSQL 升级到更新的主要版本](#将-postgresql-升级到更新的主要版本)所述。独立快速开始运行 `postgres:15`。

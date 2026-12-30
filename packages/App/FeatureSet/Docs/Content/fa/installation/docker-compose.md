@@ -50,7 +50,7 @@ flowchart TB
 | `browser-runner` | `oneuptime/browser-runner` | مرورگرهایی که `probe-1` مانیتورهای سینتتیک را در آن‌ها اجرا می‌کند: Chromium و Firefox. فقط `probe-1` به آن دسترسی دارد. پرابی که خودتان اجرا می‌کنید یکی برای خودش لازم دارد: [اجرای مانیتورهای سینتتیک](/docs/probe/custom-probe#اجرای-مانیتورهای-سینتتیک) را ببینید. |
 | `global-runner` | `oneuptime/runner` | Runner سراسری همراه، که گام‌های JavaScript رانبوک‌ها و اصلاح‌های کد OneUptime AI را برای همه پروژه‌ها اجرا می‌کند. |
 | `postgres` | `postgres:17` | پیکربندی و وضعیت: مانیتورها، رخدادها، کاربران. در ولوم `postgres` ذخیره می‌شود. |
-| `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | تله‌متری: لاگ‌ها، متریک‌ها، تریس‌ها و استثناها. در ولوم `clickhouse` ذخیره می‌شود. |
+| `clickhouse` | `clickhouse/clickhouse-server:26.8.80.15` | تله‌متری: لاگ‌ها، متریک‌ها، تریس‌ها و استثناها. در ولوم `clickhouse` ذخیره می‌شود. |
 | `valkey` | `valkey/valkey:9.1-alpine` | حافظهٔ نهانی که چند سرور OneUptime با هم به کار می‌برند. یک `app` تنها حافظهٔ نهانش را در فرایند خودش نگه می‌دارد، پس این سرویس خودبه‌خود راه نمی‌افتد: پروفایل `ha` در `COMPOSE_PROFILES` آن را راه می‌اندازد، و هر پروفایل هم‌پوشان مقیاس هم همین‌طور. |
 
 یک نصب تازه `postgres:17` را اجرا می‌کند: `npm start` پیش از نخستین راه‌اندازی PostgreSQL، `POSTGRES_VERSION=17` را در `config.env` تنظیم می‌کند. نصبی که `config.env` آن `POSTGRES_VERSION` ندارد، `postgres:15` را اجرا می‌کند تا وقتی `npm run upgrade-postgres` آن را به PostgreSQL 17 و ولوم `postgres-17` ببرد، همان‌طور که [PostgreSQL را به نسخهٔ اصلی جدیدتری منتقل کنید](#postgresql-را-به-نسخهٔ-اصلی-جدیدتری-منتقل-کنید) شرح می‌دهد. شروع سریع مستقل `postgres:15` را اجرا می‌کند.

@@ -1134,6 +1134,17 @@ hold the stock defaults.
 {{- end -}}
 
 {{/*
+For how many seconds ClickHouse lets the queries that run end when it stops:
+three quarters of its pod's grace period, ServiceValue, so that it ends by
+itself before Kubernetes kills it (#22080). ClickHouse's own default is 120
+since 26.8, the whole of the chart's grace period.
+*/}}
+{{- define "oneuptime.clickhouse.shutdownWaitSeconds" -}}
+{{- $grace := include "oneuptime.terminationGracePeriodSeconds" (dict "ServiceValue" .ServiceValue "Default" 120) | int -}}
+{{- div (mul $grace 3) 4 -}}
+{{- end -}}
+
+{{/*
 Merge chart-wide and per-service extraEnv / extraVolumes / extraVolumeMounts.
 Distinct entries from both lists are preserved; when both lists define an entry
 with the same key (`name` for env/volumes, `mountPath` for volumeMounts), the
