@@ -235,11 +235,14 @@ The top bar is on every page, so it says only what a person has to know wherever
   which one it was, and two of them can differ by their last word (#16337). Once a page's own title has
   scrolled away, the bar with Home and the product says whose page it is, in room it has to spare, and
   stops when the title is back. `Page` tells it, so a page does nothing for it but name its record: with
-  `ModelPage`, or in its trail (`nameRecordInTrail`). No page draws a bar of its own for the name. That
-  covers what the person scrolled to, moves everything that sticks under the top bar, and is one more
-  place to look. The heading itself says the whole name, on as many lines as it needs: cut at one line,
+  `ModelPage`, or in its trail (`nameRecordInTrail`). What nobody names goes by what a person would call
+  it, in one line: an exception by its type and message, a trace or a profile by what it is of, whose it
+  is and when it started (`TelemetryRecordName`, #22183). No page draws a bar of its own for the name.
+  That covers what the person scrolled to, moves everything that sticks under the top bar, and is one
+  more place to look. The heading itself says the whole name, on as many lines as it needs: cut at one line,
   an incident's name had to be said a second time in the card under it (#22021). Enforced by
-  [RecordNameStaysInSight](../../packages/Common/Tests/App/Dashboard/RecordNameStaysInSight.test.tsx).
+  [RecordNameStaysInSight](../../packages/Common/Tests/App/Dashboard/RecordNameStaysInSight.test.tsx) and
+  [ExceptionPagesSayWhichOne](../../packages/Common/Tests/App/Dashboard/ExceptionPagesSayWhichOne.test.tsx).
 
 ### Finding a page
 
@@ -1485,7 +1488,11 @@ what was further down.
   change's cause the same way (`StatusChangeCauseWording`, #9752), and so every note OneUptime
   writes there itself - "Changed when its episode changed state.", "Resolved because every
   incident in it is resolved." - each defined once with its older wordings, so last year's rows
-  read worded too (`StatusChangeNotes`, #9959). Enforced by
+  read worded too (`StatusChangeNotes`, #9959). So does the line under a network scan, which the
+  probe or the server writes sentence by sentence (`Common/Utils/NetworkDiscovery/DiscoveryScanMessage`,
+  #22199): one table has each sentence they write and what the page says for it, and
+  [DiscoveryScanLineOfTheProbe](../../packages/App/Tests/Dashboard/DiscoveryScanLineOfTheProbe.test.ts)
+  fails until it has a new one. Enforced by
   [ProbeMessagesInReadersLanguageGuard](../../packages/Common/Tests/UI/Monitor/ProbeMessagesInReadersLanguageGuard.test.ts)
   and
   [DatabaseCollectionIssuesInReadersLanguage](../../packages/Common/Tests/App/Dashboard/DatabaseCollectionIssuesInReadersLanguage.test.tsx).

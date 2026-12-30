@@ -1,5 +1,12 @@
 import "@testing-library/jest-dom";
-import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  test,
+} from "@jest/globals";
 import {
   act,
   cleanup,
@@ -9,6 +16,8 @@ import {
   waitFor,
 } from "@testing-library/react";
 import React from "react";
+import i18next from "i18next";
+import { initReactI18next } from "react-i18next";
 import { MemoryRouter } from "react-router-dom";
 import DiscoveryPage from "../../../../App/FeatureSet/Dashboard/src/Pages/NetworkDevice/Discovery";
 import ProbeUtil from "../../../../App/FeatureSet/Dashboard/src/Utils/Probe";
@@ -18,6 +27,7 @@ import NetworkDeviceDiscoveryScan, {
 import Probe from "../../../Models/DatabaseModels/Probe";
 import Project from "../../../Models/DatabaseModels/Project";
 import ObjectID from "../../../Types/ObjectID";
+import { createTranslator, DEFAULT_LANGUAGE } from "../../../Types/Translator";
 import Route from "../../../Types/API/Route";
 import Permission from "../../../Types/Permission";
 import { VoidFunction } from "../../../Types/FunctionTypes";
@@ -47,6 +57,8 @@ import {
   explainUnnamedDiscoveredHost,
 } from "../../../Utils/NetworkDiscovery/DiscoveredHostNamingDiagnosis";
 import { DiscoveryScanStatus } from "../../../Utils/NetworkDiscovery/DiscoveryScanStatus";
+import { readDashboardLocale } from "../../Helpers/DashboardLocales";
+import { withoutIsolateMarks } from "../../Helpers/IsolateMarks";
 import DiscoveryImportFakeServer from "./DiscoveryImportFakeServer";
 
 /*
@@ -230,6 +242,7 @@ function expectedExplanation(data: {
       host: data.host,
       scan: namingFactsOf(data.scan),
       isGlobalProbe: data.isGlobalProbe,
+      translator: createTranslator(undefined, DEFAULT_LANGUAGE),
     });
 
   // A test that expects an explanation for a named host is a broken test.
@@ -1084,4 +1097,95 @@ describe("nothing the scanned network chose reaches the tooltip", () => {
     expect(text).not.toContain("555-0100");
     expect(text).not.toContain("<b>");
   });
+});
+
+/*
+ * The hint was English in every language (#22199): its label and its
+ * sentences were no keys of the dashboard's language files.
+ */
+describe("the hint is in the reader's language (#22199)", () => {
+  const NO_RECORD: DiscoveredNetworkDevice = {
+    ipAddress: "10.18.166.51",
+    snmpReachable: false,
+    dnsHostnameStatus: DiscoveredHostReverseDnsStatus.NoRecord,
+  };
+
+  beforeAll(async () => {
+    await i18next.use(initReactI18next).init({
+      lng: "en",
+      fallbackLng: "en",
+      resources: Object.fromEntries(
+        ["de", "fa"].map((language: string) => {
+          return [language, { translation: readDashboardLocale(language) }];
+        }),
+      ),
+      interpolation: { escapeValue: false },
+      keySeparator: false,
+      nsSeparator: false,
+    });
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      await i18next.changeLanguage("en");
+    });
+  });
+
+  test.each([
+    [
+      "de",
+      "Kein Name gefunden",
+      [
+        "SNMP: von diesem Scan nicht geprüft.",
+        "NetBIOS: für diesen Scan ausgeschaltet.",
+        "Der DNS-Server der Sonde hat keinen PTR-Eintrag für diese Adresse.",
+      ],
+    ],
+    [
+      "fa",
+      "نامی پیدا نشد",
+      [
+        "این اسکن آن را بررسی نکرد",
+        "سرور DNS پراب برای این نشانی رکورد PTR ندارد",
+        "برای این اسکن خاموش است",
+      ],
+    ],
+  ])(
+    "in %s: the label and every sentence of the reason",
+    async (
+      language: string,
+      label: string,
+      parts: ReadonlyArray<string>,
+    ) => {
+      await i18next.changeLanguage(language);
+      await renderPage();
+
+      await openReviewOf(
+        reviewScan({
+          hosts: [NO_RECORD],
+          isSnmpEnabled: false,
+          isNetbiosLookupEnabled: false,
+        }),
+      );
+
+      expect(rowOf(NO_RECORD.ipAddress!)).toHaveTextContent(label);
+
+      const text: string = withoutIsolateMarks(
+        await explanationShownFor(NO_RECORD.ipAddress!),
+      );
+
+      for (const part of parts) {
+        expect(text).toContain(part);
+      }
+
+      for (const sentence of [
+        UNNAMED_HOST_LABEL,
+        SNMP_NOT_CHECKED_SENTENCE,
+        NETBIOS_OFF_SENTENCE,
+        NO_RECORD_TIP,
+      ]) {
+        expect(text).not.toContain(sentence);
+      }
+    },
+  );
 });

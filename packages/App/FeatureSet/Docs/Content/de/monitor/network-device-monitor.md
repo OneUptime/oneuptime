@@ -729,7 +729,7 @@ Windows- und Samba-Hosts haben oft keinen SNMP-Agenten, ohne dies würden sie al
 :::
 
 :::details Wenn ein Host keinen Namen hat
-Ein Host, der in **Ergebnisse prüfen** unter seiner Adresse aufgeführt ist, zeigt **No name found** und ein (i) daneben. Fahren Sie mit der Maus über das (i) oder fokussieren Sie es, um zu sehen, was jeder Weg der Benennung ergeben hat:
+Ein Host, der in **Ergebnisse prüfen** unter seiner Adresse aufgeführt ist, zeigt **Kein Name gefunden** und ein (i) daneben. Fahren Sie mit der Maus über das (i) oder fokussieren Sie es, um zu sehen, was jeder Weg der Benennung ergeben hat:
 
 - SNMP: Der Scan hat SNMP nicht geprüft, der Host hat nicht geantwortet, oder er hat ohne Systemnamen oder mit einem geantwortet, der kein Name sein kann, etwa `localhost` oder eine IP-Adresse.
 - NetBIOS: Die Option ist für den Scan aus, der Scan lief auf einer globalen Sonde, die Adresse wurde nicht gefragt (eine öffentliche Adresse, oder die Host- bzw. Zeitgrenze war erreicht), oder der Host hat auf UDP 137 nicht geantwortet.

@@ -4,9 +4,10 @@
 use crate::{client, reach, serving, taking_any, told_reason, trusting};
 use crate::{Extensions, TestResult, ALTNAMES, PRINCIPAL};
 use ou_tls::testing::{
-    cases, Certificate, Digest, Key, Speaks, TestError, UsedBy, Valid, Wanted, HOST,
+    cases, tagged, Certificate, Digest, Key, Speaks, TestError, UsedBy, Valid, Wanted, HOST,
 };
 use ou_tls::{Check, Options, TlsError};
+use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 
 const TAKEN: &str = "TLS_AES_256_GCM_SHA384";
@@ -25,8 +26,11 @@ const NO_CERTIFICATE: &str = "TLS failed: the server showed no certificate";
 const PURPOSE: &str = "INVALID_PURPOSE: unsuitable certificate purpose";
 const NOT_PERMITTED: &str = "UNSPECIFIED: permitted subtree violation";
 const EXCLUDED: &str = "UNSPECIFIED: excluded subtree violation";
+const INVALID_EXTENSION: &str = "UNSPECIFIED: invalid or inconsistent certificate extension";
 /// The extension `nameConstraints`.
 const MAY_SIGN_FOR: &str = "2.5.29.30";
+/// The extension `IPAddrBlocks` of RFC 3779: the addresses a certificate is about.
+const ADDRESSES: &str = "1.3.6.1.5.5.7.1.7";
 
 /// A server's certificate, the authority a client is given for it, and what Node said of it (its
 /// advice on running Node.js left out): to a client that trusts that authority, and to one that
@@ -380,6 +384,66 @@ async fn without_a_check_every_certificate_is_taken() -> TestResult {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// `root` and a server's certificate 98 authorities below it, sent with all of theirs, which
+/// OpenSSL compares for a long time (CVE-2026-120664). The server's own lists the addresses of
+/// IPv4 2,000 times, where once is allowed, and each time counts against each authority.
+fn long_to_compare(root: &Certificate) -> Result<Certificate, TestError> {
+    // 0.0.0.0/1 and 128.0.0.0/1.
+    let (lower, upper) = (tagged(0x03, &[7, 0x00])?, tagged(0x03, &[7, 0x80])?);
+    let listing = |addresses: &[u8], times: usize| -> Result<Extensions, TestError> {
+        let ipv4 = [tagged(0x04, &[0, 1])?, tagged(0x30, addresses)?].concat();
+        let all = tagged(0x30, &tagged(0x30, &ipv4)?.repeat(times))?;
+        Ok(vec![(ADDRESSES, &*all.leak())].leak())
+    };
+    // The lowest authority has all addresses, those above it have half, and that shows at the end
+    // of its list of 7,000.
+    let all = listing(&[lower.repeat(7_000), upper].concat(), 1)?;
+    let half = listing(&lower, 1)?;
+    let mut issuers = vec![root.clone()];
+    for above in (0..98).rev() {
+        let authority = Wanted {
+            key: Key::Ec,
+            extensions: if above == 0 { all } else { half },
+            ..Wanted::authority(["Lab Even", "Lab Odd"][above % 2])
+        };
+        let issuer = issuers.last().ok_or("no root")?.sign(authority)?;
+        issuers.push(issuer);
+    }
+    let own = issuers.last().ok_or("no root")?.sign(Wanted {
+        key: Key::Ec,
+        extensions: listing(&lower, 2_000)?,
+        ..Wanted::default()
+    })?;
+    Ok((issuers.iter().skip(1).rev()).fold(own, Certificate::sent_with))
+}
+
+/// A connection that skips the check reads a certificate that OpenSSL would compare with those
+/// above it for a minute, and does not wait for that: its check ends where any other does.
+#[tokio::test]
+async fn a_check_nobody_wants_does_not_last() -> TestResult {
+    let root = Certificate::self_signed(Wanted::authority("Lab Root"))?;
+    let other = Certificate::self_signed(Wanted::authority("Other Root"))?;
+    let certificate = long_to_compare(&root)?;
+    let server = serving(Speaks::Tls13, &certificate).await?;
+    for (authority, problem) in [(&root, INVALID_EXTENSION), (&other, ISSUER_UNKNOWN)] {
+        let came = reach(&server, &trusting(authority)?, HOST).await?;
+        assert_eq!(came, problem);
+
+        let stream = TcpStream::connect(server.address).await?;
+        let began = Instant::now();
+        let stream = taking_any(authority)?.connect(HOST, stream).await?;
+        let took = began.elapsed();
+        let shown = stream.session().certificates();
+        assert_eq!(shown.first(), Some(&certificate.der()?));
+        assert_eq!(shown.len(), 99);
+        let found = stream.problem().map(told_reason).unwrap_or_default();
+        assert_eq!(found, problem, "after {took:?}");
+        // It takes milliseconds.
+        assert!(took < Duration::from_secs(10), "{took:?}");
+    }
     Ok(())
 }
 

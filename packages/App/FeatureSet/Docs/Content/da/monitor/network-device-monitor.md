@@ -729,7 +729,7 @@ Windows- og Samba-værter har ofte ingen SNMP-agent, så uden dette vises de med
 :::
 
 :::details Når en vært ikke har noget navn
-En vært, der vises med sin adresse i **Gennemgå resultater**, viser **No name found** og et (i) ved siden af. Hold musen over (i), eller giv det fokus, for at se, hvad hver måde at navngive den på gav:
+En vært, der vises med sin adresse i **Gennemgå resultater**, viser **Intet navn fundet** og et (i) ved siden af. Hold musen over (i), eller giv det fokus, for at se, hvad hver måde at navngive den på gav:
 
 - SNMP: scanningen tjekkede ikke SNMP, værten svarede ikke, eller den svarede uden systemnavn eller med et, der ikke kan være et navn, såsom `localhost` eller en IP-adresse.
 - NetBIOS: indstillingen er slået fra for scanningen, scanningen kørte på en global sonde, adressen blev ikke spurgt (en offentlig adresse, eller værts- eller tidsgrænsen blev nået), eller værten svarede ikke på UDP 137.

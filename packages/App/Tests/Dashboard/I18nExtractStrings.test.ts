@@ -1857,6 +1857,10 @@ describe("the real source roots", () => {
       "keys packages/Common/Utils/NetworkDevice/Naming/NamingLookup.ts",
       // Why a discovery scan's Run Again was refused: running already, its probe away (#10334).
       "keys packages/Common/Utils/NetworkDiscovery/DiscoveryScanRun.ts",
+      // Why a discovered host has no name, and the line under a scan (#22199).
+      "keys packages/Common/Utils/NetworkDiscovery/DiscoveredHostNamingDiagnosis.ts",
+      "keys packages/Common/Utils/NetworkDiscovery/DiscoveryScanMessage.ts",
+      "keys packages/Common/Utils/NetworkDiscovery/DiscoveryScanStatus.ts",
       // Why Add or Delete is locked on the Global User Overrides page.
       "keys packages/Common/Types/OnCallDutyPolicy/GlobalUserOverrideAccess.ts",
       // What a user override overlaps, and why an edit of one is refused.
