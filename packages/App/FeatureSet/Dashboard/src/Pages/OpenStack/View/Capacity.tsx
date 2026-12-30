@@ -858,7 +858,7 @@ const AggregatesTable: FunctionComponent<{
                     />
                   </td>
                   <td className={WIDE_CELL_CLASS_NAME}>
-                    {vcpu ? formatOpenStackRatioRange(vcpu) : ""}
+                    {vcpu ? formatOpenStackRatioRange(vcpu, translator) : ""}
                   </td>
                 </tr>
               );

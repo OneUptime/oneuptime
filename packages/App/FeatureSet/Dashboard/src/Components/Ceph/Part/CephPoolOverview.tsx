@@ -1,5 +1,4 @@
 import React, { FunctionComponent, ReactElement } from "react";
-import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import CephResource from "Common/Models/DatabaseModels/CephResource";
 import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -36,6 +35,7 @@ import {
 import {
   GrowthProjection,
   formatBytes,
+  formatPercent,
 } from "../../../Pages/Ceph/Utils/CephResourceUtils";
 import { CephPartRoutes } from "./CephPartRoutes";
 
@@ -66,10 +66,6 @@ export interface ComponentProps {
   routes: CephPartRoutes;
   now: Date;
   refreshToken?: number | undefined;
-}
-
-function formatShare(percent: number | null): string {
-  return percent === null ? EMPTY_VALUE_MARK : `${percent.toFixed(1)}%`;
 }
 
 /*
@@ -229,7 +225,7 @@ const CephPoolOverview: FunctionComponent<ComponentProps> = (
             title="Used"
             icon={IconProp.Database}
             iconColor="blue"
-            value={formatShare(readings.usedPercent)}
+            value={formatPercent(readings.usedPercent)}
             sublabel={
               readings.storedBytes !== null && readings.maxAvailBytes !== null
                 ? translator.translateTemplate(

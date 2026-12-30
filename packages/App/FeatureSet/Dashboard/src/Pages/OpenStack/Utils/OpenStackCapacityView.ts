@@ -19,10 +19,17 @@ import {
   OpenStackCapacityZone,
 } from "Common/Types/OpenStack/OpenStackCapacitySnapshot";
 import { OpenStackForecast } from "Common/Types/OpenStack/OpenStackForecast";
-import { translationKey } from "Common/UI/Utils/TranslateTemplate";
+import {
+  getGlobalTranslator,
+  translationKey,
+  Translator,
+} from "Common/UI/Utils/TranslateTemplate";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import TableColumnsToCsv from "Common/UI/Utils/TableColumnsToCsv";
-import { getReaderNumberLocale } from "Common/Types/DateLanguage";
+import {
+  formatReaderFigure,
+  getReaderNumberLocale,
+} from "Common/Types/DateLanguage";
 import { formatOpenStackBytes } from "./OpenStackFigures";
 
 /*
@@ -99,19 +106,25 @@ export function formatOpenStackRatio(ratio: number | null): string {
   if (ratio === null) {
     return "";
   }
-  return `${Number.isInteger(ratio) ? ratio : ratio.toFixed(1)}:1`;
+  return `${formatReaderFigure(ratio, {
+    decimals: Number.isInteger(ratio) ? 0 : 1,
+  })}:${formatReaderFigure(1, { decimals: 0 })}`;
 }
 
 // The ratio a set of hosts run at: one number when they agree, and the range when they don't.
 export function formatOpenStackRatioRange(
   resource: Pick<OpenStackCapacityResource, "lowestRatio" | "highestRatio">,
+  translator: Translator = getGlobalTranslator(),
 ): string {
   if (resource.lowestRatio === null || resource.highestRatio === null) {
     return "";
   }
   return resource.lowestRatio === resource.highestRatio
     ? formatOpenStackRatio(resource.lowestRatio)
-    : `${formatOpenStackRatio(resource.lowestRatio)} to ${formatOpenStackRatio(resource.highestRatio)}`;
+    : translator.translateTemplate("{{low}} to {{high}}", {
+        low: formatOpenStackRatio(resource.lowestRatio),
+        high: formatOpenStackRatio(resource.highestRatio),
+      });
 }
 
 /*
