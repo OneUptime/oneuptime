@@ -215,7 +215,14 @@ pub fn scan_postgres_sql(sql: &str, handling: PgSqlLiteralHandling) -> Result<St
                 PgSqlLiteralHandling::BlankStrings => current == '\'',
                 PgSqlLiteralHandling::BlankAll => true,
             };
+            let quote_start = index;
             index = scan_quoted(&chars, &mut out, index, current, is_escape, blank)?;
+            if current == '`' && chars[quote_start + 1..index.saturating_sub(1)].contains(&'\\') {
+                return Err(
+                    "Backslash escapes inside backtick identifiers are not allowed in read-only SQL queries."
+                        .to_string(),
+                );
+            }
             escape_cont = if is_escape {
                 EscapeContinuation::AfterEscapeString
             } else {

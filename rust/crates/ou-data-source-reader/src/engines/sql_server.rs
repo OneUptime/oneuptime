@@ -349,7 +349,20 @@ impl CatalogSession for SqlServerCatalog {
             .iter()
             .map(|s| SqlServerParam::Text(s.as_str()))
             .collect();
-        self.run(sql, &bound).await
+        // Defense in depth: wrap aggregate/custom-SQL execution in an explicit transaction
+        // that is always rolled back (ApplicationIntent=ReadOnly alone is ignored on
+        // standalone/primary SQL Server instances).
+        self.run("BEGIN TRANSACTION", &[]).await?;
+        let outcome = self.run(sql, &bound).await;
+        if self.client.is_some()
+            && self
+                .run("IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION", &[])
+                .await
+                .is_err()
+        {
+            self.client = None;
+        }
+        outcome
     }
 
     async fn close(mut self: Box<Self>) {

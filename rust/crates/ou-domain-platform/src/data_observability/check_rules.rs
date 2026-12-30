@@ -432,6 +432,11 @@ pub fn check_custom_sql_for_dialect(
     if beyond_one_select(without_strings, dialect).is_some() {
         return Err(CUSTOM_SQL_NOT_SINGLE_QUERY.to_string());
     }
+    // Delegate to the shared dialect SQL guard in `ou-database-agent` so Data Observability
+    // inherits every ClickHouse inline-SETTINGS, external table-function, and dangerous
+    // read-only server function guard without drift.
+    ou_database_agent::statements::check_custom_sql_for_dialect(sql, dialect)
+        .map_err(|err| err.0)?;
     Ok(sql)
 }
 

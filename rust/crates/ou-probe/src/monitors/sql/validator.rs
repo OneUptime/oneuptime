@@ -6,7 +6,9 @@
 
 use crate::monitors::sql::{is_js_space, SqlDatabaseType};
 use ou_database_agent::statements::{
-    ascii_words, beyond_one_select, strip_sql_comments_and_literals_for_dialect, SqlReadOnlyDialect,
+    ascii_words, beyond_one_select, find_forbidden_sql_function,
+    strip_sql_comments_and_literals_for_dialect,
+    strip_sql_comments_and_string_literals_for_dialect, SqlReadOnlyDialect,
 };
 
 /// The words a read-only query may start with: what PostgreSQL can run inside a cursor.
@@ -73,6 +75,10 @@ pub(crate) fn rejection_reason(query: &str, engine: SqlDatabaseType) -> Option<S
         Ok(stripped) => stripped,
         Err(reason) => return Some(reason),
     };
+    let with_idents = match strip_sql_comments_and_string_literals_for_dialect(query, dialect) {
+        Ok(with_idents) => with_idents,
+        Err(reason) => return Some(reason),
+    };
     // A single trailing terminator is fine.
     let query = js_trim(without_trailing_statement_terminators(js_trim(&stripped)));
     if query.is_empty() {
@@ -92,7 +98,9 @@ pub(crate) fn rejection_reason(query: &str, engine: SqlDatabaseType) -> Option<S
                 .to_string(),
         );
     }
-    let word = forbidden_word(query).or_else(|| beyond_one_select(query, dialect))?;
+    let word = forbidden_word(query)
+        .or_else(|| beyond_one_select(query, dialect))
+        .or_else(|| find_forbidden_sql_function(&with_idents))?;
     if word.eq_ignore_ascii_case("select") {
         return Some(MULTIPLE_STATEMENTS.to_string());
     }
