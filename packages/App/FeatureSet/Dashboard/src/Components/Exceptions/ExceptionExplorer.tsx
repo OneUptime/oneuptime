@@ -22,6 +22,8 @@ import AnalyticsModelAPI, {
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import Select from "Common/Types/BaseDatabase/Select";
 import API from "Common/UI/Utils/API/API";
+import { useNameRecordInLayout } from "../../Utils/RecordNamedByItsPage";
+import { nameException } from "../../Utils/TelemetryRecordName";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import PageMap from "../../Utils/PageMap";
 import Route from "Common/Types/API/Route";
@@ -139,6 +141,13 @@ const ExceptionExplorer: FunctionComponent<ComponentProps> = (
   const [telemetryException, setTelemetryException] = useState<
     TelemetryException | undefined
   >(undefined);
+
+  // Its trail, the browser's tab and the top bar say which exception this is.
+  useNameRecordInLayout({
+    recordId: telemetryException?._id?.toString(),
+    recordName: nameException(telemetryException),
+  });
+
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | undefined>(undefined);
   const [services, setServices] = useState<Array<Service>>([]);

@@ -131,14 +131,17 @@ const Breadcrumbs: FunctionComponent<ComponentProps> = ({
                 </span>
               );
             } else if (link.recordName) {
+              /*
+               * Set apart, like a numbered record's: an English name on a
+               * right-to-left page was cut short at its start.
+               */
               shownTitle = (
-                <span
+                <IsolatedText
                   className={BREADCRUMB_RECORD_NAME_CLASS_NAME}
+                  text={link.recordName}
                   title={link.recordName}
-                  data-testid="breadcrumb-record-name"
-                >
-                  {link.recordName}
-                </span>
+                  dataTestId="breadcrumb-record-name"
+                />
               );
             }
             return (
