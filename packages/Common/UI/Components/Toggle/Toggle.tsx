@@ -167,9 +167,9 @@ export const TOGGLE_KNOB_ON_RIGHT_TO_LEFT_CLASS: string =
  * Admin."), sometimes what the switch does.
  *
  * It was an icon in a tooltip that opened on hover alone: on a phone a tap
- * showed the words for a moment and took them away again as the finger
- * lifted (Chrome sends mouseleave then), so a locked switch never said why,
- * and the keyboard could not reach it at all. It is a real button now:
+ * showed the words for a moment and took them away again, so a locked switch
+ * never said why, and the keyboard could not reach it at all. It is a real
+ * button now:
  *
  *   - a tap (or a click) shows the words and keeps them until the next one
  *     (Tooltip's isShownOnPress), as a locked menu item's reason does;

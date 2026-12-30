@@ -23,7 +23,7 @@ Elke controle draait elke 15 minuten, elk uur, elke 6 uur of elke dag, als één
 
 ## Voorgestelde controles
 
-**Voorgestelde controles** op hetzelfde tabblad biedt de controles aan waar de kolommen van een tabel om vragen, alleen op basis van hun namen en typen: een id is uniek, een `customer_id` heeft een bijbehorende rij in `customers`, een e-mailadres ziet eruit als een e-mailadres, een bedrag is niet negatief, een status houdt zijn gebruikelijke waarden, en een tabel die per tenant is opgesplitst, wordt per tenant geteld. Een kolom waarvan Gegevensbeveiliging weet dat ze een e-mailadres, telefoonnummer of IP-adres bevat, moet in dat formaat staan, hoe ze ook heet. Voeg er een toe, voeg ze allemaal toe, of wijs er een voorgoed af.
+**Voorgestelde controles** op hetzelfde tabblad biedt de controles aan waar de kolommen van een tabel om vragen, alleen op basis van hun namen en typen: een id is uniek, een `customer_id` heeft een bijbehorende rij in `customers`, een e-mailadres ziet eruit als een e-mailadres, een bedrag is niet negatief, een status houdt zijn gebruikelijke waarden, en een tabel die per tenant is opgesplitst, wordt per tenant geteld. Een kolom waarvan Gegevensbeveiliging weet dat ze een e-mailadres, telefoonnummer of IP-adres bevat, moet in dat formaat staan, hoe ze ook heet. Voeg er een toe, voeg ze allemaal toe, of negeer er een voorgoed.
 
 ## Een controle vanuit een zin
 

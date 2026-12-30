@@ -1364,7 +1364,7 @@ OneUptime controleert zichzelf van binnenuit, dus het kan niet zien dat een eige
 
 ### Gezien vanaf de host of vanuit het cluster
 
-Elke bevinding geeft wat de doctor vond, en de oplossing. Kon de doctor niets controleren, dan is dat de bevinding, met de reden en wat hij nodig heeft. Voer de doctor uit om elk ervan volledig te zien:
+Elke bevinding geeft wat de doctor vond, en de oplossing. Een controle die niet kon worden uitgevoerd, staat eronder, met de reden en wat eraan te doen is. Kon de doctor niets controleren, dan is dat de bevinding, met de reden en wat hij nodig heeft. Voer de doctor uit om elk ervan volledig te zien:
 
 :::tabs
 @tab Docker Compose

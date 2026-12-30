@@ -9,6 +9,7 @@ import {
 import WorkerController from "../../src/SyntheticRuntime/WorkerController";
 import { SYNTHETIC_RUNTIME_CONTROLLER_ORIGIN } from "../../src/SyntheticRuntime/ControllerOrigin";
 import { SandboxExecutionResult } from "../../src/SyntheticRuntime/RpcProtocol";
+import launchRunnerBrowser from "./Fixtures/RunnerBrowser";
 
 jest.setTimeout(120_000);
 
@@ -107,7 +108,7 @@ describe("SyntheticRuntime WorkerController with a controller page whose JavaScr
   ] as const)(
     "recovers on a fresh controller page in %s instead of waiting out the sandbox start-up",
     async (browserName: "Chromium" | "Firefox", browserType: BrowserType) => {
-      const browser: Browser = await browserType.launch({ headless: true });
+      const browser: Browser = await launchRunnerBrowser(browserType);
       /*
        * Everything after the launch sits inside the try, the injection
        * included: its setup asserts on Playwright internals, and a Playwright

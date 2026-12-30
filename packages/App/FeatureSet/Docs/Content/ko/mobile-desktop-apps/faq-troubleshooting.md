@@ -50,7 +50,7 @@ iOS 또는 iPadOS 16.4 이상의 iPhone과 iPad, 그리고 Android 7.0 이상의
 :::
 
 :::details 앱이 오프라인에서도 작동하나요?
-아니요. 연결이 없는 동안 화면 위쪽에 **No internet connection**이 표시되고, 연결이 돌아오면 다시 이어집니다.
+일부만 작동합니다. 연결이 없는 동안 화면 위쪽에 **No internet connection**이 표시되고 새로운 내용을 불러올 수 없습니다. 그동안 **Acknowledge**, **Resolve**, **Add Note**로 한 작업은 휴대폰에 보관되었다가 연결이 돌아오면 바로 전송됩니다.
 :::
 
 ## 데스크톱 앱 질문

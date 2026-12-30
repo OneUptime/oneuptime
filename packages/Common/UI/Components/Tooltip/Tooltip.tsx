@@ -1,5 +1,5 @@
 import Tippy from "@tippyjs/react";
-import { Placement, Plugin } from "tippy.js";
+import { Instance, Placement, Plugin } from "tippy.js";
 import React, {
   cloneElement,
   FunctionComponent,
@@ -15,6 +15,7 @@ import useTranslateValue from "../../Utils/Translation";
 import { wasLastInputFromKeyboard } from "../../Utils/InputModality";
 import { TOOLTIP_PLUGINS } from "./TooltipEscape";
 import { getTooltipLayer, keepTabOrder } from "./TooltipLayer";
+import { hideOnPress, isPutAwayByPress } from "./TooltipPress";
 import { showOnFirstTap } from "./TooltipTap";
 
 export interface ComponentProps {
@@ -82,13 +83,11 @@ export interface ComponentProps {
   placement?: Placement | undefined;
   fallbackPlacements?: Array<Placement> | undefined;
   /*
-   * A press - a click, or a tap - shows it and keeps it shown until the
-   * trigger is pressed again, whatever the pointer does in between. For a
-   * trigger whose press does nothing else, such as a locked menu item: on a
-   * phone nothing hovers, and the tap is how a person asks why it is locked.
-   * Hover alone was not enough there - a tap ends with the pointer leaving
-   * (Chrome sends mouseleave the moment the finger lifts), which hid the
-   * reason again before it could be read.
+   * A press - a click, or a tap - shows it and keeps it shown until the next
+   * one, on the trigger or anywhere else, whatever the pointer does in
+   * between. For a button that only explains, an (i), and for a locked
+   * control: on a phone nothing hovers, and the tap is how a person asks. Any
+   * other button's tooltip goes as it is pressed (TooltipPress).
    */
   isShownOnPress?: boolean | undefined;
   /*
@@ -102,11 +101,18 @@ export interface ComponentProps {
    */
   isShownOnFirstTap?: boolean | undefined;
   /*
-   * Put away, and not shown again while true: for a trigger whose own
-   * press opens something right beside it - the header's commander, whose
-   * "Click to reassign" would otherwise hang over the list it just opened
-   * for as long as the pointer stayed on the name. Shown again on the next
-   * hover or focus once false.
+   * What it says now is what the press on its trigger did - "Copied!" over
+   * the button that copies. A press puts a control's tooltip away; this one
+   * shows for as long as it is true, to a person who is still there, and goes
+   * by itself (TooltipPress).
+   */
+  isAnswerToPress?: boolean | undefined;
+  /*
+   * Put away, and not shown again while true: for a trigger that has opened
+   * something right beside it - the header's commander, whose "Click to
+   * reassign" would otherwise hang over the list it opened whenever the
+   * pointer crossed the name. Shown again on the next hover or focus once
+   * false.
    */
   isHidden?: boolean | undefined;
 }
@@ -119,11 +125,13 @@ interface PopupProps extends ComponentProps {
 const FOCUS_TRIGGERS: Array<string> = ["focus", "focusin"];
 
 /*
- * Escape puts it away (TooltipEscape), and drawn on the body it keeps its
- * place in the Tab order (TooltipLayer).
+ * Escape puts it away (TooltipEscape), and so does a press on the link or
+ * button it names (TooltipPress). Drawn on the body, it keeps its place in
+ * the Tab order (TooltipLayer).
  */
 const SHARED_TOOLTIP_PLUGINS: Array<Plugin> = [
   ...TOOLTIP_PLUGINS,
+  hideOnPress,
   keepTabOrder,
 ];
 
@@ -162,28 +170,35 @@ const TooltipPopup: FunctionComponent<PopupProps> = (
     ? { theme: "light-border" }
     : {};
 
-  const keyboardFocusOnlyProps:
-    | {
-        onTrigger: (instance: unknown, event: Event) => void;
-        onShow: () => false | undefined;
-      }
-    | Record<string, never> = props.isShownOnKeyboardFocusOnly
-    ? {
-        onTrigger: (_instance: unknown, event: Event): void => {
-          lastTriggerRef.current = event.type;
-        },
-        onShow: (): false | undefined => {
-          if (
-            FOCUS_TRIGGERS.includes(lastTriggerRef.current) &&
-            !wasLastInputFromKeyboard()
-          ) {
-            return false;
-          }
+  // False when it was not asked for: Tippy then leaves it hidden.
+  const onShow: (tooltip: Instance) => false | undefined = (
+    tooltip: Instance,
+  ): false | undefined => {
+    /*
+     * A tooltip made on first use shows as it is made, without an event of
+     * its own: the focus on its trigger says it was a focus.
+     */
+    const isFocus: boolean = lastTriggerRef.current
+      ? FOCUS_TRIGGERS.includes(lastTriggerRef.current)
+      : tooltip.reference.ownerDocument.activeElement === tooltip.reference;
 
-          return undefined;
-        },
-      }
-    : {};
+    if (
+      isFocus &&
+      props.isShownOnKeyboardFocusOnly &&
+      // Its own press focused the trigger, and this is what the press did.
+      !props.isAnswerToPress &&
+      !wasLastInputFromKeyboard()
+    ) {
+      return false;
+    }
+
+    return isPutAwayByPress(tooltip, isFocus) ? false : undefined;
+  };
+
+  // Read by the plugin of the same name (TooltipPress's hideOnPress).
+  const pressProps: { isAnswerToPress: boolean } = {
+    isAnswerToPress: Boolean(props.isAnswerToPress),
+  };
 
   return (
     <Tippy
@@ -226,9 +241,10 @@ const TooltipPopup: FunctionComponent<PopupProps> = (
       {...(props.isHidden ? { disabled: true } : {})}
       interactive={props.interactive ?? isRich}
       /*
-       * A press shows it and keeps it until the next press (see
-       * isShownOnPress), or until a press on it or anywhere else (see
-       * isShownOnFirstTap); everything else shows on hover and focus.
+       * A press shows it, and the next one, on the trigger or anywhere else,
+       * puts it away (see isShownOnPress and isShownOnFirstTap); everything
+       * else shows on hover and focus, and goes as its control is pressed
+       * (TooltipPress).
        */
       trigger={
         props.isShownOnPress || props.isShownOnFirstTap
@@ -238,6 +254,18 @@ const TooltipPopup: FunctionComponent<PopupProps> = (
       hideOnClick={
         props.isShownOnPress ? "toggle" : Boolean(props.isShownOnFirstTap)
       }
+      /*
+       * The press anywhere else, for isShownOnPress. Tippy's own way
+       * (hideOnClick true) also calls off, as the mouse goes down, words that
+       * have yet to come: a press on an (i) the pointer had only just reached
+       * showed nothing.
+       */
+      onClickOutside={(tooltip: Instance): void => {
+        if (props.isShownOnPress) {
+          tooltip.clearDelayTimeouts();
+          tooltip.hide();
+        }
+      }}
       maxWidth={isRich ? 380 : 350}
       delay={isRich ? [120, 80] : [0, 0]}
       duration={[150, 110]}
@@ -258,7 +286,11 @@ const TooltipPopup: FunctionComponent<PopupProps> = (
           }
         : {})}
       {...themeProps}
-      {...keyboardFocusOnlyProps}
+      {...pressProps}
+      onTrigger={(_tooltip: Instance, event: Event): void => {
+        lastTriggerRef.current = event.type;
+      }}
+      onShow={onShow}
       aria={{
         content: props.isTriggerAlreadyDescribed ? null : "describedby",
         /*

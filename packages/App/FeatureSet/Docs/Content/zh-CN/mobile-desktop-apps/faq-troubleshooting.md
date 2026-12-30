@@ -50,7 +50,7 @@
 :::
 
 :::details 应用可以离线使用吗？
-不可以。没有网络连接时，它会在屏幕顶部显示 **No internet connection**，连接恢复后会继续工作。
+只能部分使用。没有网络连接时，它会在屏幕顶部显示 **No internet connection**，并且无法加载新内容。在此期间你用 **Acknowledge**、**Resolve** 或 **Add Note** 所做的操作会保存在手机上，连接恢复后立即发送。
 :::
 
 ## 桌面应用常见问题
