@@ -14,10 +14,7 @@ import {
   SLO_CURRENT_BURN_RATE_WINDOW_MINUTES,
   SLO_EVALUATION_CADENCE_MINUTES,
 } from "Common/Utils/Slo/SloEvaluation";
-import {
-  DEFAULT_AT_RISK_THRESHOLD_PERCENTAGE,
-  DEFAULT_ROLLING_WINDOW_DAYS,
-} from "Common/Utils/Slo/SloHealth";
+import { DEFAULT_ROLLING_WINDOW_DAYS } from "Common/Utils/Slo/SloHealth";
 import {
   getSloHeadline,
   SloHeadlineData,
@@ -190,22 +187,6 @@ export const SLO_OVERVIEW_FIXED_TEXTS: ReadonlyArray<string> = [
   translationKey("Error budget running low"),
   translationKey("Error budget exhausted"),
   translationKey("Status unknown"),
-  // getSloMultiMonitorModeText
-  translationKey("Averaged across monitors"),
-  translationKey(
-    "Each monitor's downtime counts on its own, so one monitor down out of four spends a quarter of the budget an outage of all four would.",
-  ),
-  translationKey("Down when any monitor is down"),
-  translationKey(
-    "A moment counts against the budget whenever at least one monitor is in a downtime status.",
-  ),
-  // getSliTypeText
-  translationKey("Metric"),
-  translationKey("Monitor uptime"),
-  translationKey("Request success"),
-  translationKey("Request latency"),
-  // getSloDowntimeStatusesText([])
-  translationKey("Every non-operational status"),
   // getSloBudgetRemainingText
   translationKey("Budget exceeded"),
   translationKey("No budget left"),
@@ -225,65 +206,6 @@ export const getSloHeadlineInLanguage: (
   const headline: string = getSloHeadline(data);
 
   return translator.translateText(headline) || headline;
-};
-
-/** "When 20% or less of the error budget is left". */
-export const getSloAtRiskTextInLanguage: (
-  atRiskThresholdPercentage: number | undefined | null,
-  translator?: Translator,
-) => string = (
-  atRiskThresholdPercentage: number | undefined | null,
-  translator: Translator = ENGLISH,
-): string => {
-  const threshold: number =
-    typeof atRiskThresholdPercentage === "number" &&
-    isFinite(atRiskThresholdPercentage)
-      ? atRiskThresholdPercentage
-      : DEFAULT_AT_RISK_THRESHOLD_PERCENTAGE;
-
-  return translator.translateTemplate(
-    "When {{percent}} or less of the error budget is left",
-    { percent: formatSloPercent(threshold, undefined, translator) || "" },
-  );
-};
-
-/*
- * "43m 12s of downtime allowed per rolling 30 days" / "... this calendar
- * month": the target restated as the downtime it allows, the duration
- * written in the sentence's language.
- */
-export const getSloAllowedDowntimeTextInLanguage: (
-  data: {
-    seconds: number;
-    windowType?: SloWindowType | undefined | null;
-    windowDays?: number | undefined | null;
-  },
-  translator?: Translator,
-) => string = (
-  data: {
-    seconds: number;
-    windowType?: SloWindowType | undefined | null;
-    windowDays?: number | undefined | null;
-  },
-  translator: Translator = ENGLISH,
-): string => {
-  const duration: TemplateValue = sloDurationValue(data.seconds);
-
-  if (data.windowType === SloWindowType.CalendarMonth) {
-    return translator.translateTemplate(
-      "{{duration}} of downtime allowed this calendar month",
-      { duration: duration },
-    );
-  }
-
-  return translator.translatePlural(
-    {
-      one: "{{duration}} of downtime allowed per rolling {{count}} day",
-      other: "{{duration}} of downtime allowed per rolling {{count}} days",
-    },
-    getWindowDays(data.windowDays),
-    { duration: duration },
-  );
 };
 
 /*

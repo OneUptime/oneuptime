@@ -142,20 +142,11 @@ describe("SLO overview page composition", () => {
     }
   });
 
-  test("omits configuration and monitors cards while retaining the monitor count and setup flow", () => {
-    for (const component of [
-      "SloConfigurationSummaryCard",
-      "SloMonitorsSummaryCard",
-    ]) {
-      expect(INDEX_CODE).not.toContain(component);
-      expect(OVERVIEW_MODULES.has(component)).toBe(false);
-    }
-
-    // The concise monitor count and the new-SLO setup flow still belong here.
+  test("says how many monitors it has, and leaves the list of them to its own page", () => {
     expect(INDEX_CODE).toMatch(
       /<SloOverviewHero[^>]*monitorCount=\{monitorIds\.length\}/,
     );
-    expect(INDEX_CODE).toContain("<SloOverviewGettingStartedCard");
+    expect(INDEX_CODE).not.toContain("ModelTable");
   });
 
   test("keeps the notice banner's pinned props", () => {

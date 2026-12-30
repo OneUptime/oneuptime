@@ -26,15 +26,12 @@ import CertificateReissueUtil from "../../Utils/CertificateReissue";
 import { describeCronSchedule } from "../../Utils/CronScheduleText";
 import CronTab from "../../Utils/CronTab";
 import {
-  getSloAllowedDowntime,
-  SloAllowedDowntime,
-} from "../../Utils/Slo/SloProjection";
-import {
   dashboardTranslator,
   readDashboardLocale,
 } from "../Helpers/DashboardLocales";
 import { getPollingIntervalLabel } from "../../../App/FeatureSet/Dashboard/src/Components/NetworkDevice/DiscoveryImport/PollingIntervalLabels";
 import { validateCustomLeadMinutes } from "../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/CalendarFeed/CalendarFeedUtil";
+import { getSloWindowTextInLanguage } from "../../../App/FeatureSet/Dashboard/src/Components/Slo/SloOverviewTextInLanguage";
 import { validateRescanInterval } from "../../../App/FeatureSet/Dashboard/src/Pages/NetworkDevice/DiscoveryScanFormValidation";
 
 /*
@@ -175,13 +172,9 @@ describe("a page's sentence holds its figure to its duration's word", () => {
     // A choice is a translation key, looked up by its English.
     expect(getPollingIntervalLabel(5)).toBe("Every 5 minutes");
 
-    const downtime: SloAllowedDowntime | null = getSloAllowedDowntime({
-      targetPercentage: 99.9,
-      windowDays: 30,
-      now: new Date("2026-01-15T00:00:00.000Z"),
-    });
-
-    expect(downtime?.periodText).toBe(`per rolling 30${NB}days`);
+    expect(getSloWindowTextInLanguage({ windowDays: 30 })).toBe(
+      `Rolling 30${NB}days`,
+    );
   });
 
   test("a reminder's refusal keeps its key's English, and the card holds what it draws", () => {

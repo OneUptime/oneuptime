@@ -1,15 +1,9 @@
-import SliType from "../../../Types/ServiceLevelObjective/SliType";
-import SloMultiMonitorMode from "../../../Types/ServiceLevelObjective/SloMultiMonitorMode";
 import SloStatus from "../../../Types/ServiceLevelObjective/SloStatus";
 import SloWindowType from "../../../Types/ServiceLevelObjective/SloWindowType";
 import {
-  getSliTypeText,
-  getSloAtRiskText,
   getSloBudgetRemainingText,
-  getSloDowntimeStatusesText,
   getSloHeadline,
   getSloMonitorCountText,
-  getSloMultiMonitorModeText,
   getSloTargetText,
   getSloWindowPhrase,
   getSloWindowText,
@@ -152,68 +146,6 @@ describe("getSloMonitorCountText", () => {
     [12, "12 monitors"],
   ])("%p reads %p", (count: number, text: string) => {
     expect(getSloMonitorCountText(count)).toBe(text);
-  });
-});
-
-describe("getSloAtRiskText", () => {
-  test("uses the SLO's own threshold", () => {
-    expect(getSloAtRiskText(25)).toBe(
-      "When 25% or less of the error budget is left",
-    );
-  });
-
-  test("falls back to the 20% column default", () => {
-    expect(getSloAtRiskText(null)).toBe(
-      "When 20% or less of the error budget is left",
-    );
-  });
-});
-
-describe("getSloDowntimeStatusesText", () => {
-  test("names the rule the worker falls back to when the list is empty", () => {
-    expect(getSloDowntimeStatusesText([])).toBe("Every non-operational status");
-    expect(getSloDowntimeStatusesText([null, "  ", undefined])).toBe(
-      "Every non-operational status",
-    );
-  });
-
-  test("lists trimmed names, skipping blanks", () => {
-    expect(
-      getSloDowntimeStatusesText(["Offline", " Degraded ", null, ""]),
-    ).toBe("Offline, Degraded");
-  });
-});
-
-describe("getSloMultiMonitorModeText", () => {
-  test("says what Any Monitor Down does", () => {
-    expect(getSloMultiMonitorModeText(SloMultiMonitorMode.AnyDown).title).toBe(
-      "Down when any monitor is down",
-    );
-  });
-
-  test("says what Monitor Seconds Average does", () => {
-    expect(
-      getSloMultiMonitorModeText(SloMultiMonitorMode.MonitorSecondsAverage)
-        .title,
-    ).toBe("Averaged across monitors");
-  });
-
-  test("a missing mode reads as the Any Monitor Down default, never as raw enum text", () => {
-    expect(getSloMultiMonitorModeText(null)).toEqual(
-      getSloMultiMonitorModeText(SloMultiMonitorMode.AnyDown),
-    );
-
-    for (const mode of Object.values(SloMultiMonitorMode)) {
-      expect(getSloMultiMonitorModeText(mode).title).not.toBe(mode);
-    }
-  });
-});
-
-describe("getSliTypeText", () => {
-  test("names the indicator", () => {
-    expect(getSliTypeText(SliType.MonitorUptime)).toBe("Monitor uptime");
-    expect(getSliTypeText(SliType.Metric)).toBe("Metric");
-    expect(getSliTypeText(null)).toBe("Monitor uptime");
   });
 });
 

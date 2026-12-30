@@ -1,12 +1,7 @@
-import SliType from "../../Types/ServiceLevelObjective/SliType";
-import SloMultiMonitorMode from "../../Types/ServiceLevelObjective/SloMultiMonitorMode";
 import SloStatus from "../../Types/ServiceLevelObjective/SloStatus";
 import SloWindowType from "../../Types/ServiceLevelObjective/SloWindowType";
 import { Translator } from "../../Types/Translator";
-import {
-  DEFAULT_AT_RISK_THRESHOLD_PERCENTAGE,
-  DEFAULT_ROLLING_WINDOW_DAYS,
-} from "./SloHealth";
+import { DEFAULT_ROLLING_WINDOW_DAYS } from "./SloHealth";
 import { formatSloPercent } from "./SloWidgetFormat";
 import { withDurationWordsHeld } from "../../Types/NoBreakSpaces";
 
@@ -159,105 +154,6 @@ export const getSloMonitorCountText: GetSloMonitorCountTextFunction = (
   }
 
   return pluralize(count, "monitor");
-};
-
-/** "When 20% or less of the error budget is left". */
-export type GetSloAtRiskTextFunction = (
-  atRiskThresholdPercentage: number | undefined | null,
-) => string;
-
-export const getSloAtRiskText: GetSloAtRiskTextFunction = (
-  atRiskThresholdPercentage: number | undefined | null,
-): string => {
-  const threshold: number =
-    toFiniteNumber(atRiskThresholdPercentage) ??
-    DEFAULT_AT_RISK_THRESHOLD_PERCENTAGE;
-
-  return `When ${formatSloPercent(threshold)} or less of the error budget is left`;
-};
-
-/**
- * The statuses that count as downtime, or what an empty list means. The
- * service fills in every non-operational status on create, but an SLO saved
- * before that, or with the list cleared, falls back to the same rule in the
- * worker — so the empty case names the rule instead of rendering blank.
- */
-export type GetSloDowntimeStatusesTextFunction = (
-  statusNames: Array<string | undefined | null>,
-) => string;
-
-export const getSloDowntimeStatusesText: GetSloDowntimeStatusesTextFunction = (
-  statusNames: Array<string | undefined | null>,
-): string => {
-  const names: Array<string> = statusNames
-    .map((name: string | undefined | null) => {
-      return (name || "").trim();
-    })
-    .filter((name: string) => {
-      return name.length > 0;
-    });
-
-  if (names.length === 0) {
-    return "Every non-operational status";
-  }
-
-  return names.join(", ");
-};
-
-export interface SloMultiMonitorModeText {
-  title: string;
-  description: string;
-}
-
-/**
- * What the multi-monitor mode does, in words. A null mode reads as Any
- * Monitor Down because that is the column's default and what the worker
- * applies.
- */
-export type GetSloMultiMonitorModeTextFunction = (
-  mode: SloMultiMonitorMode | undefined | null,
-) => SloMultiMonitorModeText;
-
-export const getSloMultiMonitorModeText: GetSloMultiMonitorModeTextFunction = (
-  mode: SloMultiMonitorMode | undefined | null,
-): SloMultiMonitorModeText => {
-  if (mode === SloMultiMonitorMode.MonitorSecondsAverage) {
-    return {
-      title: "Averaged across monitors",
-      description:
-        "Each monitor's downtime counts on its own, so one monitor down out of four spends a quarter of the budget an outage of all four would.",
-    };
-  }
-
-  return {
-    title: "Down when any monitor is down",
-    description:
-      "A moment counts against the budget whenever at least one monitor is in a downtime status.",
-  };
-};
-
-/** "Monitor uptime" / "Request success" / "Request latency" / "Metric". */
-export type GetSliTypeTextFunction = (
-  sliType: SliType | undefined | null,
-) => string;
-
-export const getSliTypeText: GetSliTypeTextFunction = (
-  sliType: SliType | undefined | null,
-): string => {
-  if (sliType === SliType.Metric) {
-    return "Metric";
-  }
-
-  if (sliType === SliType.RequestSuccess) {
-    return "Request success";
-  }
-
-  if (sliType === SliType.RequestLatency) {
-    return "Request latency";
-  }
-
-  // MonitorUptime is the column default.
-  return "Monitor uptime";
 };
 
 export interface SloHeadlineData {

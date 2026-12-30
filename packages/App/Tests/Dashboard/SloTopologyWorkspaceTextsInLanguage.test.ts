@@ -1,11 +1,9 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
-import SliType from "Common/Types/ServiceLevelObjective/SliType";
 import SloMultiMonitorMode from "Common/Types/ServiceLevelObjective/SloMultiMonitorMode";
 import SloStatus from "Common/Types/ServiceLevelObjective/SloStatus";
 import SloWindowType from "Common/Types/ServiceLevelObjective/SloWindowType";
-import { getNumberLocale } from "Common/Types/DateLanguage";
 import { createTranslator, Translator } from "Common/Types/Translator";
 import WorkspaceNotificationSummaryType from "Common/Types/Workspace/NotificationSummary/WorkspaceNotificationSummaryType";
 import {
@@ -15,20 +13,15 @@ import {
   WEBAUTHN_REGISTRATION_CANCELED,
   WEBAUTHN_REGISTRATION_FAILED,
 } from "Common/UI/Utils/WebAuthn";
-import { formatDurationCompact } from "Common/Utils/Slo/SloDuration";
 import { SLO_EVALUATION_CADENCE_MINUTES } from "Common/Utils/Slo/SloEvaluation";
 import {
   getSloBudgetRunway,
   SloBudgetRunwayKind,
 } from "Common/Utils/Slo/SloProjection";
 import {
-  getSliTypeText,
-  getSloAtRiskText,
   getSloBudgetRemainingText,
-  getSloDowntimeStatusesText,
   getSloHeadline,
   getSloMonitorCountText,
-  getSloMultiMonitorModeText,
   getSloWindowPhrase,
   getSloWindowText,
   SloHeadlineData,
@@ -39,8 +32,6 @@ import {
   SloMetricCategory,
 } from "../../FeatureSet/Dashboard/src/Components/Slo/SloMetricsQueryConfig";
 import {
-  getSloAllowedDowntimeTextInLanguage,
-  getSloAtRiskTextInLanguage,
   getSloEvaluationCadenceText,
   getSloHeadlineInLanguage,
   getSloMonitorCountInLanguage,
@@ -203,47 +194,6 @@ describe("the SLO overview's words without a translator read as SloOverviewText'
     }
   });
 
-  test("the at-risk threshold, with its default", () => {
-    for (const threshold of [20, 12.5, 0, 100, null, undefined, Number.NaN]) {
-      expect(getSloAtRiskTextInLanguage(threshold)).toBe(
-        getSloAtRiskText(threshold),
-      );
-    }
-  });
-
-  test("the downtime the target allows, in the compact English duration", () => {
-    expect(
-      getSloAllowedDowntimeTextInLanguage({
-        seconds: 2592,
-        windowType: SloWindowType.Rolling,
-        windowDays: 30,
-      }),
-    ).toBe(
-      `${formatDurationCompact(2592)} of downtime allowed per rolling 30\u00A0days`,
-    );
-    expect(
-      getSloAllowedDowntimeTextInLanguage({
-        seconds: 86,
-        windowType: SloWindowType.Rolling,
-        windowDays: 1,
-      }),
-    ).toBe(
-      `${formatDurationCompact(86)} of downtime allowed per rolling 1\u00A0day`,
-    );
-    expect(
-      getSloAllowedDowntimeTextInLanguage({
-        seconds: 2678,
-        windowType: SloWindowType.CalendarMonth,
-      }),
-    ).toBe(
-      `${formatDurationCompact(2678)} of downtime allowed this calendar month`,
-    );
-    // No window days: the column's default, 30.
-    expect(getSloAllowedDowntimeTextInLanguage({ seconds: 60 })).toBe(
-      `${formatDurationCompact(60)} of downtime allowed per rolling 30\u00A0days`,
-    );
-  });
-
   test("the evaluation cadence: the worker's, counted", () => {
     expect(getSloEvaluationCadenceText()).toBe(
       SLO_EVALUATION_CADENCE_MINUTES === 1
@@ -273,17 +223,6 @@ describe("every fixed answer of SloOverviewText is a key the overview looks up",
     for (const input of everyHeadlineInput()) {
       answers.add(getSloHeadline(input));
     }
-
-    for (const mode of [...Object.values(SloMultiMonitorMode), undefined]) {
-      answers.add(getSloMultiMonitorModeText(mode).title);
-      answers.add(getSloMultiMonitorModeText(mode).description);
-    }
-
-    for (const sliType of [...Object.values(SliType), undefined]) {
-      answers.add(getSliTypeText(sliType));
-    }
-
-    answers.add(getSloDowntimeStatusesText([]));
 
     // The KPI strip's budget headline, past the percentages.
     for (const percentage of [-5, 0]) {
@@ -413,45 +352,6 @@ describe("the SLO overview's words in the reader's language", () => {
         AR,
       ),
     ).toBe("ضمن ميزانية الأخطاء");
-  });
-
-  test("the at-risk threshold and the downtime the target allows", () => {
-    // The threshold is written the language's way (#6695): "20 %" in German.
-    expect(getSloAtRiskTextInLanguage(20, DE)).toBe(
-      `Wenn 20${String.fromCharCode(0xa0)}% oder weniger des Fehlerbudgets übrig sind`,
-    );
-    expect(getSloAtRiskTextInLanguage(12.5, DE)).toContain("12,5");
-
-    const arabic: string = getSloAtRiskTextInLanguage(20, AR);
-
-    expect(arabic).toBe(
-      `عندما يتبقى ${new Intl.NumberFormat(getNumberLocale("ar"), {
-        style: "percent",
-        maximumFractionDigits: 3,
-      }).format(0.2)} أو أقل من ميزانية الأخطاء`,
-    );
-    // On screen, past Intl's direction marks: Latin digits, the sign after.
-    expect(arabic.split(String.fromCharCode(0x200e)).join("")).toBe(
-      "عندما يتبقى 20% أو أقل من ميزانية الأخطاء",
-    );
-
-    const german: string = getSloAllowedDowntimeTextInLanguage(
-      { seconds: 2592, windowType: SloWindowType.Rolling, windowDays: 30 },
-      DE,
-    );
-
-    expect(german).toMatch(
-      /^.+ Ausfallzeit erlaubt pro rollierenden 30\u00A0Tagen$/,
-    );
-    // The duration is German too: never the English "43m 12s".
-    expect(german).not.toContain(formatDurationCompact(2592));
-
-    expect(
-      getSloAllowedDowntimeTextInLanguage(
-        { seconds: 2678, windowType: SloWindowType.CalendarMonth },
-        AR,
-      ),
-    ).toMatch(/^وقت التوقف المسموح به هذا الشهر التقويمي: .+$/);
   });
 
   test("the evaluation cadence and the metrics page's burn category", () => {
