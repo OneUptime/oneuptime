@@ -102,6 +102,21 @@ async function open(page: Page, options: OpenOptions): Promise<Locator> {
   });
 }
 
+/*
+ * The page at another width. Loading it is most of what a case takes, so a
+ * case loads one page and goes through the widths on it (#22185).
+ */
+async function resize(page: Page, width: number): Promise<void> {
+  await page.setViewportSize({ width: width, height: HEIGHT });
+  await expect
+    .poll(async () => {
+      return page.evaluate(() => {
+        return window.innerWidth;
+      });
+    })
+    .toBe(width);
+}
+
 async function screenshot(
   page: Page,
   name: string,
@@ -269,6 +284,8 @@ test.describe("the bell, by whose work waits", () => {
   }: {
     page: Page;
   }) => {
+    const bell: Locator = await open(page, { bell: "yours", width: 1280 });
+
     for (const [id, address, view] of [
       ["incidents", "/dashboard/active-incidents", "waiting-for-you"],
       [
@@ -283,8 +300,6 @@ test.describe("the bell, by whose work waits", () => {
         "waiting-for-others",
       ],
     ] as Array<[string, string, string]>) {
-      const bell: Locator = await open(page, { bell: "yours", width: 1280 });
-
       await bell.click();
       await item(page, id).click();
 
@@ -293,6 +308,12 @@ test.describe("the bell, by whose work waits", () => {
         `?view=${view}`,
       );
       await expect(panel(page)).toHaveCount(0);
+
+      // The next line is opened from Home too.
+      await page.goBack();
+      await expect(page.getByTestId("current-route")).toHaveText(
+        `${PROJECT_PATH}/home`,
+      );
     }
   });
 
@@ -348,16 +369,23 @@ test.describe("the bell, by whose work waits", () => {
     }: {
       page: Page;
     }) => {
+      await open(page, {
+        bell: "yours",
+        width: 1280,
+        lang: look.lang,
+        path: "/dashboard/active-incidents",
+        view: "waiting-for-you",
+        ...(look.theme ? { theme: look.theme } : {}),
+      });
+
       for (const width of [1280, 768, 390, 320]) {
-        await open(page, {
-          bell: "yours",
-          width: width,
-          lang: look.lang,
-          path: "/dashboard/active-incidents",
-          view: "waiting-for-you",
-          ...(look.theme ? { theme: look.theme } : {}),
-        });
+        await resize(page, width);
         await expect(rowTitles(page).first()).toBeVisible();
+        // First, as it waits for the page to settle at its width.
+        await expectNoSidewaysScroll(page, {
+          message: `the list at ${width}px`,
+          soft: true,
+        });
 
         for (const each of [
           "all",
@@ -388,11 +416,6 @@ test.describe("the bell, by whose work waits", () => {
             )
             .toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST);
         }
-
-        await expectNoSidewaysScroll(page, {
-          message: `the list at ${width}px`,
-          soft: true,
-        });
 
         if (width !== 768) {
           await expectNoAxeViolations(page, {
@@ -483,15 +506,15 @@ test.describe("the bell, by whose work waits", () => {
       page: Page;
     }) => {
       const say: (key: string) => string = wordsIn(look.lang);
+      const bell: Locator = await open(page, {
+        bell: "yours",
+        width: 1280,
+        lang: look.lang,
+        ...(look.theme ? { theme: look.theme } : {}),
+      });
 
       for (const width of [1280, 768, 390]) {
-        const bell: Locator = await open(page, {
-          bell: "yours",
-          width: width,
-          lang: look.lang,
-          ...(look.theme ? { theme: look.theme } : {}),
-        });
-
+        await resize(page, width);
         await expect(count(page)).toHaveText(look.four || "4");
         expect(
           contrastOf(
@@ -554,9 +577,18 @@ test.describe("the bell, by whose work waits", () => {
             `yours-${look.lang}${look.theme ? `-${look.theme}` : ""}-${width}`,
           );
         }
-      }
 
-      // The dot, on the header behind it.
+        // The next width opens it anew.
+        await bell.click();
+        await expect(panel(page)).toHaveCount(0);
+      }
+    });
+
+    test(`${look.label}: the dot stands out from the header behind it`, async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
       await open(page, {
         bell: "others",
         width: 390,
