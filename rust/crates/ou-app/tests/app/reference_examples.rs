@@ -503,6 +503,13 @@ fn id_of(record: &Value) -> Option<&str> {
     id["value"].as_str().or(id.as_str())
 }
 
+/// Whether there are more records than the page of a list that `answer` is.
+fn has_more(answer: &Answer) -> bool {
+    let list = answer.json().unwrap_or_default();
+    let listed = list["data"].as_array().map_or(0, Vec::len);
+    list["count"].as_u64() > u64::try_from(listed).ok()
+}
+
 /// The create of a second record like the first, under another name and of `another_monitor`: a
 /// status page shows each monitor once.
 fn another(body: &Value, another_monitor: Option<&String>) -> Value {
@@ -779,10 +786,18 @@ impl<'a> Asking<'a> {
         let body = body.map(|body| self.known.fill_in(body, &mut Vec::new()));
         let path = self.known.path(&example.path);
         let headers = self.asked.headers_for(page.resource);
-        let asked = self
-            .asked
-            .ask(example.method, &path, body.as_ref(), &headers);
-        let answer = asked.await?;
+        let ask = async |path: &str| {
+            let asked = self
+                .asked
+                .ask(example.method, path, body.as_ref(), &headers);
+            asked.await
+        };
+        let mut answer = ask(&path).await?;
+        // The server writes some of its own meanwhile, such as the metrics of an SLO: they come
+        // first, and can leave the example's no room on the page.
+        if example.operation == "list" && has_more(&answer) {
+            answer = ask(&path.replace("limit=10", "limit=1000")).await?;
+        }
         let made = page.id(0).filter(|_| self.is_made(page));
         let made = made.and_then(|shown| self.known.said.get(shown));
         let why = answered_wrong(example, &example.answer, &answer, made.map(String::as_str));
