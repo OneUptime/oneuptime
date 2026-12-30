@@ -698,7 +698,9 @@ test.describe("a list on the dashboard inside OneUptime", () => {
    * the last column (Declared), was out of sight. A title gives way now,
    * ending in "...", down to 6rem (DashboardResourceListBase). Units 70px
    * wide (atLaptopWidth): beside the side menu at 1280 they are 60px, and
-   * the list scrolls its last column inside its widget there.
+   * the list scrolls its last column inside its widget there. The severities
+   * are a new project's own, two words each: on one line their chips took 12
+   * pixels more than the widget has, so they take two (DashboardSeverityPill).
    */
   test("at 6 units, an incident list with a long title fits its widget: the title ends in ... and the sort's arrow is in sight", async ({
     page,
