@@ -183,6 +183,70 @@ describe("CheckRustTestPassed", () => {
     expect(result.reason).toContain("differs from release commit tree");
   });
 
+  /**
+   * The gate's answer for a merged pull request with the release's tree, of whose
+   * head GitHub names `answers` one after another, the last one from then on.
+   */
+  async function askedOfPullRequest(answers) {
+    const waits = [];
+    let asked = 0;
+    const result = await checkRustTestPassed({
+      repository: REPO,
+      commitSha: SHA,
+      retryDelaysMs: [5, 15],
+      sleep: async (ms) => {
+        waits.push(ms);
+      },
+      log: () => {},
+      ghApi: (endpoint) => {
+        if (endpoint.includes(`/runs?head_sha=${SHA}`)) {
+          return { workflow_runs: [] };
+        }
+        if (endpoint.includes(`/runs?head_sha=${PR_HEAD}`)) {
+          const runs = answers[Math.min(asked, answers.length - 1)];
+          asked++;
+          return { workflow_runs: runs };
+        }
+        if (endpoint.endsWith("/pulls")) {
+          return [
+            { number: 22313, merge_commit_sha: SHA, head: { sha: PR_HEAD } },
+          ];
+        }
+        return { commit: { tree: { sha: TREE_A } } };
+      },
+    });
+    return { result, waits, asked };
+  }
+
+  const GREEN = { id: 5, status: "completed", conclusion: "success" };
+  const RED = { id: 6, status: "completed", conclusion: "failure" };
+
+  test("asks again when GitHub names no run of the pull request (19.0.0)", async () => {
+    const { result, waits, asked } = await askedOfPullRequest([
+      [],
+      [],
+      [GREEN],
+    ]);
+
+    expect(result.ok).toBe(true);
+    expect(result.run).toBe(GREEN);
+    expect(asked).toBe(3);
+    expect(waits).toEqual([5, 15]);
+  });
+
+  test("refuses when GitHub goes on naming no run, and asks once when it names one that failed", async () => {
+    const none = await askedOfPullRequest([[]]);
+    expect(none.result.ok).toBe(false);
+    expect(none.result.reason).toContain("no Rust Test workflow runs found");
+    expect(none.asked).toBe(3);
+
+    const red = await askedOfPullRequest([[RED]]);
+    expect(red.result.ok).toBe(false);
+    expect(red.result.reason).toContain("latest run is failure");
+    expect(red.asked).toBe(1);
+    expect(red.waits).toEqual([]);
+  });
+
   test("retries transient API failures and fails closed if retries are exhausted", async () => {
     let attempts = 0;
     const recovered = await checkRustTestPassed({

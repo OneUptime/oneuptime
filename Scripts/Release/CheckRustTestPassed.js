@@ -17,8 +17,9 @@
  *      `COMMIT_SHA` and has a completed `rust.yml` run with `conclusion:
  *      "success"`.
  *
- * Transient GitHub API errors are retried with backoff; persistent errors
- * always fail closed (exit 1) so an API outage can never bypass the gate.
+ * Transient GitHub API errors, and a pull request GitHub names no run for, are
+ * retried with backoff; persistent errors always fail closed (exit 1) so an API
+ * outage can never bypass the gate.
  */
 
 const { spawnSync } = require("child_process");
@@ -117,6 +118,26 @@ async function fetchRunsForSha(repository, sha, api) {
   return Array.isArray(data && data.workflow_runs) ? data.workflow_runs : [];
 }
 
+/**
+ * The runs of a release's pull request. Opening it starts one, so none at all
+ * is what GitHub answers for a moment, as it did to 19.0.0 a minute after its
+ * run had ended: it is asked again.
+ */
+async function fetchRunsForPullRequest(repository, sha, api, options) {
+  for (let attempt = 0; ; attempt++) {
+    const runs = await fetchRunsForSha(repository, sha, api);
+    if (runs.length > 0 || attempt >= options.retryDelaysMs.length) {
+      return runs;
+    }
+
+    const delayMs = options.retryDelaysMs[attempt];
+    options.log(
+      `GitHub names no Rust Test run for ${sha}; asking again in ${Math.round(delayMs / 1000)}s`,
+    );
+    await options.sleep(delayMs);
+  }
+}
+
 async function fetchCommitTreeSha(repository, sha, api) {
   const endpoint = `repos/${repository}/commits/${encodeURIComponent(sha)}`;
   const data = await api(endpoint);
@@ -191,7 +212,11 @@ async function checkRustTestPassed(options) {
       continue;
     }
 
-    const prRuns = await fetchRunsForSha(repository, headSha, api);
+    const prRuns = await fetchRunsForPullRequest(repository, headSha, api, {
+      retryDelaysMs,
+      sleep,
+      log,
+    });
     const prSuccess = findSuccessfulRun(prRuns);
     if (prSuccess) {
       return {
