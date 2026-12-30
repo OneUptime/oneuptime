@@ -7,7 +7,7 @@ use super::executor_tests::{agent, container, Engine, DOCKER, OWN_ID, PODMAN, SW
 use super::look::{EngineInfo, EngineLook, EngineVersion};
 use super::{ONEUPTIME_DOCKER_AGENT_CONTAINER_NAMES, ONEUPTIME_OTHER_AGENT_CONTAINER_NAMES};
 use crate::posture::RawProbe;
-use crate::test_support::LogCapture;
+use crate::test_support::{environment_given, LogCapture};
 use ou_config::EnvSource;
 use ou_resource_policy::AiResourceType;
 use serde_json::{json, Map, Value};
@@ -146,13 +146,8 @@ async fn a_docker_engine_is_reached_and_says_what_it_is() -> TestResult {
     calls.sort();
     assert_eq!(calls, ["info --format json", "version --format json"]);
     let environment = std::fs::read_to_string(engine.binary().with_file_name("env"))?;
-    let names = environment.lines().filter_map(|line| line.split_once('='));
-    let mut names: Vec<&str> = names.map(|(name, _)| name).collect();
-    // The shell's own.
-    names.retain(|name| !["PWD", "OLDPWD", "SHLVL", "_"].contains(name));
-    names.sort_unstable();
     assert_eq!(
-        names,
+        environment_given(&environment).keys().collect::<Vec<_>>(),
         [
             "DOCKER_API_VERSION",
             "DOCKER_CLI_HINTS",
