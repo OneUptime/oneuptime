@@ -88,6 +88,9 @@ describe("FilterButtons' options", () => {
       translateText: (text: string | undefined): string | undefined => {
         return text && `«${text}»`;
       },
+      formatNumber: (value: number): string => {
+        return `‹${value}›`;
+      },
     } as ReturnType<typeof TranslatorModule.default>);
 
     render(
@@ -107,7 +110,8 @@ describe("FilterButtons' options", () => {
     ];
 
     expect(all).toHaveTextContent("«All»");
-    expect(policy).toHaveTextContent(/^Active2$/);
+    // Its count is written as the reader's language writes numbers.
+    expect(policy).toHaveTextContent(/^Active‹2›$/);
     expect(policy).toHaveAttribute("aria-checked", "true");
   });
 });

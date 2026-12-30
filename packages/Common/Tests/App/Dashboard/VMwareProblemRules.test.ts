@@ -168,11 +168,9 @@ function problem(
 }
 
 const POWER: RowFields = problem("Host hardware power status", "critical");
-const SSH: RowFields = problem(
-  "SSH for the host has been enabled",
-  "warning",
-  { type: "configuration-issue" },
-);
+const SSH: RowFields = problem("SSH for the host has been enabled", "warning", {
+  type: "configuration-issue",
+});
 
 // A row as a probe's report leaves it: every problem by name, and the counts.
 function named(...problems: Array<RowFields>): RowFields {
@@ -202,9 +200,12 @@ function say(reason: ResourceAttentionText): string {
     reason.plural && reason.plural.count === 1
       ? reason.plural.one
       : reason.text;
-  return template.replace(/\{\{(\w+)\}\}/g, (_: string, key: string): string => {
-    return reason.values?.[key] ?? "";
-  });
+  return template.replace(
+    /\{\{(\w+)\}\}/g,
+    (_: string, key: string): string => {
+      return reason.values?.[key] ?? "";
+    },
+  );
 }
 
 function sayAll(assessment: VMwareAssessment): Array<string> {
@@ -258,8 +259,8 @@ describe("a host, as far as its row says", () => {
       values: { name: "Host hardware power status" },
     });
     expect(assessment.reasons[1]).toEqual({
-      text: "{{message}}",
-      values: { message: "SSH for the host has been enabled" },
+      text: "{{issue}}",
+      values: { issue: "SSH for the host has been enabled" },
     });
   });
 
@@ -556,9 +557,9 @@ describe("a virtual machine", () => {
   });
 
   test("said of a VM that is off too: that may be why it is", () => {
-    expect(
-      sayAll(assess({ isPoweredOn: false, ...named(failover) })),
-    ).toEqual(["Alarm: vSphere HA virtual machine failover failed"]);
+    expect(sayAll(assess({ isPoweredOn: false, ...named(failover) }))).toEqual([
+      "Alarm: vSphere HA virtual machine failover failed",
+    ]);
     const status: ReturnType<typeof getVMwareVirtualMachineStatus> =
       getVMwareVirtualMachineStatus({
         vm: vm("web-01", { isPoweredOn: false, ...named(failover) }),
@@ -591,11 +592,9 @@ describe("a cluster", () => {
     const row_: VMwareResource = cluster(
       "prod-cluster",
       named(
-        problem(
-          "Insufficient vSphere HA failover resources",
-          "critical",
-          { type: "configuration-issue" },
-        ),
+        problem("Insufficient vSphere HA failover resources", "critical", {
+          type: "configuration-issue",
+        }),
         failover,
       ),
     );
@@ -662,7 +661,10 @@ describe("Needs attention", () => {
       host("esx03", named()),
       vm("web-01", named(problem("VM fault tolerance", "critical"))),
       cluster("prod-cluster", named(problem("vSphere HA failed", "critical"))),
-      datastore("ds-01", named(problem("Datastore not accessible", "critical"))),
+      datastore(
+        "ds-01",
+        named(problem("Datastore not accessible", "critical")),
+      ),
     ];
     expect(lines(rows)).toEqual([
       "critical prod-cluster: Alarm: vSphere HA failed",
@@ -789,7 +791,9 @@ describe("Needs attention", () => {
     expect(lines(rows)).toContain(
       "warning esx99: CPU at 97%, SSH for the host has been enabled",
     );
-    expect(lines(rows)).toContain("warning dc-east: 3 more hosts with a warning");
+    expect(lines(rows)).toContain(
+      "warning dc-east: 3 more hosts with a warning",
+    );
   });
 
   test("a page without the lists names them all: there is nothing to open for a count", () => {
@@ -956,6 +960,9 @@ describe("a list opened from Needs attention", () => {
         }),
         now: NOW,
       });
-    expect([status.values, status.tone]).toEqual([{ percent: "40%" }, "danger"]);
+    expect([status.values, status.tone]).toEqual([
+      { percent: "40%" },
+      "danger",
+    ]);
   });
 });
