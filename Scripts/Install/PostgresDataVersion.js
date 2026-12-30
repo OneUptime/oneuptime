@@ -176,6 +176,58 @@ const newInstallFindings = (options, volume, imageMajor) => {
 };
 
 /*
+ * The major version the data in `volume` was made by, read with `image`, or
+ * null when it cannot be read.
+ *
+ * On a busy server the time limit can end `docker run` while Docker still
+ * makes the container. That one never runs, so --rm does not remove it, and
+ * it keeps the volume in use: `docker compose down -v` could not remove it
+ * then. So the container has a name, the volume's, and one that is left is
+ * removed: right away, or by the next npm start, whose own the name would
+ * otherwise be refused to.
+ */
+const readDataMajor = (runCommand, volume, image) => {
+  const name = `${volume}-version-check`;
+  const read = () => {
+    return runCommand(
+      "docker",
+      [
+        "run",
+        "--rm",
+        "--name",
+        name,
+        "--pull",
+        "never",
+        "--network",
+        "none",
+        "--entrypoint",
+        "cat",
+        "--volume",
+        `${volume}:/data:ro`,
+        image,
+        "/data/PG_VERSION",
+      ],
+      {},
+    );
+  };
+  let result = read();
+
+  if (!succeeded(result)) {
+    const isNameTaken = /is already in use by container/.test(
+      String((result && result.stderr) || ""),
+    );
+
+    runCommand("docker", ["rm", "--force", name], {});
+
+    if (isNameTaken) {
+      result = read();
+    }
+  }
+
+  return succeeded(result) ? majorOf(result.stdout) : null;
+};
+
+/*
  * The findings to say, after setting POSTGRES_VERSION in config.env for a
  * new install, or when the data is another major version's:
  * [{ id, level, message }], each id kebab-case and the same from run to
@@ -248,27 +300,9 @@ const postgresDataFindings = (options) => {
   let dataMajor = null;
 
   for (const candidate of candidates) {
-    const read = runCommand(
-      "docker",
-      [
-        "run",
-        "--rm",
-        "--pull",
-        "never",
-        "--network",
-        "none",
-        "--entrypoint",
-        "cat",
-        "--volume",
-        `${volume}:/data:ro`,
-        candidate,
-        "/data/PG_VERSION",
-      ],
-      {},
-    );
+    dataMajor = readDataMajor(runCommand, volume, candidate);
 
-    if (succeeded(read)) {
-      dataMajor = majorOf(read.stdout);
+    if (dataMajor !== null) {
       break;
     }
   }
