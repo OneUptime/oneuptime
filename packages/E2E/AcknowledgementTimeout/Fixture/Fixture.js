@@ -15,10 +15,19 @@
  *   - lang=de       the Dashboard's German words
  *   - theme=dark    dark mode (set before the bundle by server.js)
  *
+ * It also draws On-Call Duty -> Settings -> SMS & Call Limits (issue
+ * #14381, Pages/OnCallDuty/Settings/MessageLimits) in on-call's own side
+ * menu, at that page's address:
+ *   - limit=on      the project limits SMS messages and calls already
+ *   - channels=off  both are off in the project, so nothing is limited yet
+ *   - role=member   signed in as someone who may read it and not change it
+ *   - lang=fa       the Dashboard's Persian words, read from the right
+ *
  * What the page saves is recorded on window.__fixture.saves (the policy as
- * the Dashboard serialises it for the API), so the spec checks what was
- * sent, not only what was drawn. A save changes the policy the page reads
- * next, as the server would.
+ * the Dashboard serialises it for the API) and window.__fixture.updates (the
+ * project's columns a setting that saves on its own sends), so the specs
+ * check what was sent, not only what was drawn. A save changes the record
+ * the page reads next, as the server would.
  */
 import "Common/UI/Styles/Theme.css";
 import React from "react";
@@ -36,13 +45,19 @@ import { followLanguageForDates } from "Common/UI/Utils/DateDisplayLanguage";
 import { initReactI18next } from "react-i18next";
 import Escalation from "../../../App/FeatureSet/Dashboard/src/Pages/OnCallDuty/OnCallDutyPolicy/Escalation";
 import PolicySideMenu from "../../../App/FeatureSet/Dashboard/src/Pages/OnCallDuty/OnCallDutyPolicy/SideMenu";
+import MessageLimits from "../../../App/FeatureSet/Dashboard/src/Pages/OnCallDuty/Settings/MessageLimits";
+import OnCallSideMenu from "../../../App/FeatureSet/Dashboard/src/Pages/OnCallDuty/SideMenu";
+import AlertSeverity from "Common/Models/DatabaseModels/AlertSeverity";
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import IncidentSeverity from "Common/Models/DatabaseModels/IncidentSeverity";
 import OnCallDutyPolicy from "Common/Models/DatabaseModels/OnCallDutyPolicy";
 import OnCallDutyEscalationRule from "Common/Models/DatabaseModels/OnCallDutyPolicyEscalationRule";
 import OnCallDutyPolicyEscalationRuleUser from "Common/Models/DatabaseModels/OnCallDutyPolicyEscalationRuleUser";
+import Project from "Common/Models/DatabaseModels/Project";
 import User from "Common/Models/DatabaseModels/User";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
+import Color from "Common/Types/Color";
 import Email from "Common/Types/Email";
 import Name from "Common/Types/Name";
 import ObjectID from "Common/Types/ObjectID";
@@ -64,16 +79,23 @@ const USER_ID = "40000000-0000-4000-8000-0000000000d1";
 
 const params = new URLSearchParams(window.location.search);
 const timeout = params.get("timeout");
-const language = params.get("lang") === "de" ? "de" : "en";
+const language = ["de", "fa"].includes(params.get("lang"))
+  ? params.get("lang")
+  : "en";
 let failNextSave = params.get("fail") === "save";
 
 window.__fixture = {
   saves: [],
+  updates: [],
 };
 
 // ---- who is signed in -------------------------------------------------------
 
-const HELD = [Permission.ProjectOwner];
+const HELD = [
+  params.get("role") === "member"
+    ? Permission.ProjectMember
+    : Permission.ProjectOwner,
+];
 
 UserUtil.isMasterAdmin = () => false;
 UserUtil.getUserId = () => new ObjectID(USER_ID);
@@ -132,7 +154,48 @@ const dana = record(User, {
   email: new Email("dana@example.com"),
 });
 
+const areChannelsOn = params.get("channels") !== "off";
+
+const project = record(Project, {
+  _id: PROJECT_ID,
+  name: "Contoso",
+  enableSmsNotifications: areChannelsOn,
+  enableCallNotifications: areChannelsOn,
+  limitOnCallSmsAndCalls: params.get("limit") === "on",
+  onCallSmsLimit: 10,
+  onCallPhoneCallLimit: 5,
+  onCallLimitMinutes: 5,
+});
+
+// A severity of either kind, the most severe first by its order.
+function severity(ModelType, number, name, color) {
+  return record(ModelType, {
+    _id: `6000000${number}-0000-4000-8000-0000000000d1`,
+    projectId: new ObjectID(PROJECT_ID),
+    name,
+    color: new Color(color),
+    order: number,
+    isArchived: false,
+  });
+}
+
 const TABLES = {
+  [tableName(Project)]: [project],
+  [tableName(IncidentSeverity)]: [
+    severity(IncidentSeverity, 1, "Critical Incident", "#b91c1c"),
+    severity(IncidentSeverity, 2, "Major Incident", "#b45309"),
+    severity(IncidentSeverity, 3, "Minor Incident", "#0369a1"),
+  ],
+  [tableName(AlertSeverity)]: [
+    severity(AlertSeverity, 4, "High", "#b91c1c"),
+    severity(
+      AlertSeverity,
+      5,
+      "Payments platform degraded for customers in the EU",
+      "#b45309",
+    ),
+    severity(AlertSeverity, 6, "Low", "#0369a1"),
+  ],
   [tableName(OnCallDutyPolicy)]: [policy],
   [tableName(OnCallDutyEscalationRule)]: [
     record(OnCallDutyEscalationRule, {
@@ -234,7 +297,27 @@ ModelAPI.createOrUpdate = async (options) => {
   return new HTTPResponse(200, json, {});
 };
 
-ModelAPI.updateById = async () => {
+// A setting that saves on its own: its columns, as they are sent, and kept.
+ModelAPI.updateById = async (options) => {
+  const name = tableName(options.modelType);
+
+  window.__fixture.updates.push({ model: name, data: options.data });
+
+  if (failNextSave) {
+    failNextSave = false;
+    throw new HTTPErrorResponse(
+      400,
+      { message: "Say how many SMS messages: a whole number from 1 to 100." },
+      {},
+    );
+  }
+
+  const item = (TABLES[name] || []).find((candidate) => {
+    return idOf(candidate._id) === idOf(options.id);
+  });
+
+  Object.assign(item || {}, options.data);
+
   return new HTTPResponse(200, {}, {});
 };
 
@@ -257,6 +340,9 @@ const LOCALE_LOADERS = {
   de: () => {
     return import("../../../App/FeatureSet/Dashboard/src/Locales/de.json");
   },
+  fa: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/fa.json");
+  },
 };
 
 await i18next.use(initReactI18next).init({
@@ -274,11 +360,16 @@ await i18next.use(initReactI18next).init({
 // Dates in the reader's language ("vor 2 Stunden"), as Utils/i18n.ts sets them.
 followLanguageForDates(i18next);
 document.documentElement.lang = language;
+document.documentElement.dir = language === "fa" ? "rtl" : "ltr";
 
-function Shell() {
+function useDashboardNavigation() {
   Navigation.setNavigateHook(useNavigate());
   Navigation.setLocation(useLocation());
   Navigation.setParams(useParams());
+}
+
+function Shell() {
+  useDashboardNavigation();
 
   // The policy's pages as the Dashboard frames them: beside its side menu.
   return (
@@ -296,9 +387,25 @@ function Shell() {
   );
 }
 
-const target = `/dashboard/${PROJECT_ID}/on-call-duty/policies/${POLICY_ID}/escalation`;
+// On-call's own pages, beside on-call's side menu.
+function OnCallShell() {
+  useDashboardNavigation();
 
-if (window.location.pathname !== target) {
+  return (
+    <Page breadcrumbLinks={[]} sideMenu={<OnCallSideMenu />}>
+      <MessageLimits
+        pageRoute={Navigation.getCurrentRoute()}
+        currentProject={null}
+        hasPaymentMethod={true}
+      />
+    </Page>
+  );
+}
+
+const target = `/dashboard/${PROJECT_ID}/on-call-duty/policies/${POLICY_ID}/escalation`;
+const messageLimits = `/dashboard/${PROJECT_ID}/on-call-duty/settings/sms-and-call-limits`;
+
+if (![target, messageLimits].includes(window.location.pathname)) {
   window.history.replaceState(null, "", target + window.location.search);
 }
 
@@ -312,6 +419,10 @@ createRoot(document.getElementById("root")).render(
       <PageRoute
         path="/dashboard/:projectId/on-call-duty/policies/:modelId/escalation"
         element={<Shell />}
+      />
+      <PageRoute
+        path="/dashboard/:projectId/on-call-duty/settings/sms-and-call-limits"
+        element={<OnCallShell />}
       />
     </Routes>
   </BrowserRouter>,
