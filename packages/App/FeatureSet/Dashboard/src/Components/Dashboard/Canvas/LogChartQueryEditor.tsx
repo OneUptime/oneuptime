@@ -3,6 +3,7 @@ import React, {
   ReactElement,
   useCallback,
   useEffect,
+  useId,
   useRef,
   useState,
 } from "react";
@@ -93,6 +94,7 @@ const LogChartQueryEditor: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const filterExpressionId: string = useId();
   const args: LogChartArguments =
     (props.component.arguments as unknown as LogChartArguments) || {};
   const [filterExpression, setFilterExpression] = useState<string>("");
@@ -308,7 +310,10 @@ const LogChartQueryEditor: FunctionComponent<ComponentProps> = (
           className="rounded-md border border-gray-200 bg-gray-50/60 p-3"
           data-testid="log-chart-filter-expression"
         >
-          <label className="block text-xs font-medium text-gray-700">
+          <label
+            htmlFor={filterExpressionId}
+            className="block text-xs font-medium text-gray-700"
+          >
             {translator.translateText("Logs Explorer filter expression")}
           </label>
           <p className="mt-0.5 text-xs text-gray-500">
@@ -319,6 +324,7 @@ const LogChartQueryEditor: FunctionComponent<ComponentProps> = (
           <div className="mt-2 flex items-center gap-2">
             <div className="flex-1">
               <Input
+                id={filterExpressionId}
                 value={filterExpression}
                 placeholder={translator.translateTemplate("e.g. {{example}}", {
                   example: 'severity:error @service.name:api* "failed"',
