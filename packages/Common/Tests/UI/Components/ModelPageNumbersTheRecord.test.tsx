@@ -494,6 +494,9 @@ describe("a record with no number reads as it always did", () => {
   });
 });
 
+// A line, or a few, of a longer text, ended with "...".
+const CUT_SHORT: RegExp = /truncate|line-clamp/;
+
 describe("how the number and the title sit together", () => {
   const LONG_TITLE: string =
     "Checkout API p95 latency above 2s for EU customers after release 2026.09.14-2 started with a smaller database connection pool than production needs";
@@ -531,16 +534,22 @@ describe("how the number and the title sit together", () => {
     expect(heading().className.split(" ")).not.toContain("gap-x-[0.25em]");
   });
 
-  test("the number is never cut or wrapped; the title gives way, two lines on a phone and one from 640px", async () => {
+  /*
+   * It is the one place on the page that names the record: an event's
+   * header card said its title again, whole, until #22021. A phone has no
+   * pointer to find the rest of a title cut short with.
+   */
+  test("the number is never wrapped, and the title never cut: it takes the lines it needs", async () => {
     getItemMock.mockResolvedValue(
       recordOf(INCIDENT_KIND, { title: LONG_TITLE }),
     );
     await renderPage(INCIDENT_KIND);
 
     expect(heading().className).toBe(PAGE_RECORD_HEADING_CLASS_NAME);
-    expect(heading()).toHaveClass("line-clamp-2", "sm:flex", "sm:min-w-0");
     expect(heading()).toHaveClass(
-      "sm:line-clamp-none",
+      "sm:flex",
+      "sm:min-w-0",
+      "break-words",
       "[overflow-wrap:anywhere]",
     );
 
@@ -555,17 +564,22 @@ describe("how the number and the title sit together", () => {
       PAGE_RECORD_HEADING_TEST_IDS.name,
     );
     expect(name.className).toBe(PAGE_RECORD_NAME_CLASS_NAME);
-    expect(name).toHaveClass("sm:min-w-0", "sm:truncate");
+    // From 640px a column of its own beside the number, no wider than the page.
+    expect(name).toHaveClass("sm:min-w-0");
     expect(name).toHaveTextContent(LONG_TITLE);
+
+    for (const element of [heading(), name]) {
+      expect(element.className).not.toMatch(CUT_SHORT);
+    }
   });
 
-  test("the whole heading under the pointer", async () => {
+  test("says nothing again under the pointer: it is drawn whole", async () => {
     getItemMock.mockResolvedValue(
       recordOf(INCIDENT_KIND, { title: LONG_TITLE }),
     );
     await renderPage(INCIDENT_KIND);
 
-    expect(heading()).toHaveAttribute("title", `INC-18 ${LONG_TITLE}`);
+    expect(heading()).not.toHaveAttribute("title");
   });
 
   test("the number is quieter than the title", async () => {
