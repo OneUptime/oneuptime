@@ -294,6 +294,14 @@ export default function GetReadyScreen(): React.JSX.Element {
         };
       }
 
+      if (notifications.state === NotificationPermissionState.NoPushApp) {
+        return {
+          view,
+          detail: GET_READY_TEXT.noPushApp,
+          detailTone: "warning",
+        };
+      }
+
       if (view.state === GetReadyStepState.ToDo) {
         return {
           view,
@@ -338,6 +346,7 @@ export default function GetReadyScreen(): React.JSX.Element {
       if (view.state === GetReadyStepState.ToDo) {
         const needsNotifications: boolean =
           notifications.state !== NotificationPermissionState.Granted &&
+          notifications.state !== NotificationPermissionState.NoPushApp &&
           notifications.state !== NotificationPermissionState.Unavailable;
 
         return {

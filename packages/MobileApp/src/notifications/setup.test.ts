@@ -6,6 +6,7 @@ import {
   setupNotificationChannels,
 } from "./setup";
 import * as PageAlarm from "./pageAlarm";
+import * as UnifiedPush from "./unifiedPush";
 import {
   ACKNOWLEDGE_PAGE_ACTION,
   ACKNOWLEDGE_TEST_PAGE_ACTION,
@@ -393,5 +394,53 @@ describe("requestPermissionsAndGetToken asks for permission only when told to", 
       requestPermissionsAndGetToken({ askForPermission: false }),
     ).resolves.toBe("ExponentPushToken[asked]");
     expect(requestPermissions).not.toHaveBeenCalled();
+  });
+});
+
+describe("requestPermissionsAndGetToken on a phone without Google", () => {
+  let register: jest.SpyInstance;
+
+  beforeEach(() => {
+    setPlatform("android");
+    jest.spyOn(UnifiedPush, "usesUnifiedPush").mockResolvedValue(true);
+    register = jest
+      .spyOn(UnifiedPush, "registerUnifiedPush")
+      .mockResolvedValue("push-app-token");
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("asks for the permission, and takes the token from the push app, which it may ask the person for as well", async () => {
+    jest
+      .spyOn(Notifications, "getPermissionsAsync")
+      .mockResolvedValue({ status: "undetermined" } as never);
+    const ask: jest.SpyInstance = jest
+      .spyOn(Notifications, "requestPermissionsAsync")
+      .mockResolvedValue({ status: "granted" } as never);
+    const expo: jest.SpyInstance = jest.spyOn(
+      Notifications,
+      "getExpoPushTokenAsync",
+    );
+    expo.mockClear();
+
+    expect(await requestPermissionsAndGetToken()).toBe("push-app-token");
+
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(register).toHaveBeenCalledWith(true);
+    expect(expo).not.toHaveBeenCalled();
+  });
+
+  test("without the permission it registers nothing: the phone could show no page", async () => {
+    jest
+      .spyOn(Notifications, "getPermissionsAsync")
+      .mockResolvedValue({ status: "denied" } as never);
+
+    expect(
+      await requestPermissionsAndGetToken({ askForPermission: false }),
+    ).toBeNull();
+
+    expect(register).not.toHaveBeenCalled();
   });
 });
