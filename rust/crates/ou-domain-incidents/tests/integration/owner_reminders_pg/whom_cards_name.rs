@@ -346,7 +346,7 @@ async fn a_reminder_that_nobody_gets_has_no_card_until_somebody_does() -> TestRe
     assert_eq!(run(&deps, INCIDENT_JOB).await?, 1);
     make_due(&pool, "Incident", incident).await?;
     assert_eq!(run(&deps, INCIDENT_JOB).await?, 1);
-    assert_eq!(cards().await?, [of_nobody.clone()]);
+    assert_eq!(cards().await?, std::slice::from_ref(&of_nobody));
     assert_eq!(
         deliveries(&pool, incident).await?,
         [row(1, "Sent", "NotWritten"), row(2, "Sent", "NotWritten")]
