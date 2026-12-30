@@ -1,4 +1,5 @@
 import AppLink from "../AppLink/AppLink";
+import { percentInSentence } from "../ResourcePart/SentenceDigits";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import {
@@ -313,7 +314,7 @@ export const AnalysisFactRow: FunctionComponent<FactRowProps> = (
           {typeof fact.overlapPercent === "number" ? (
             <span className="text-gray-600">
               {translator.translateTemplate(FACT_VALUES_IN_COMMON, {
-                percent: `${translator.formatNumber(fact.overlapPercent)}%`,
+                percent: percentInSentence(fact.overlapPercent),
               })}
             </span>
           ) : (

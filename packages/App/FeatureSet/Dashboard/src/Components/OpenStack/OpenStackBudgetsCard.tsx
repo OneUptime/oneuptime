@@ -26,6 +26,7 @@ import {
   CLOUD_BUDGET_TONE_COLORS,
   getAlertAtProblem,
 } from "../../Pages/Cloud/Budgets";
+import { percentInSentence } from "../ResourcePart/SentenceDigits";
 import { formatOpenStackSpendMoney } from "../../Pages/OpenStack/Utils/OpenStackSpendView";
 import { drawsItsOwnLines } from "Common/UI/Components/Table/ColumnLineText";
 
@@ -214,7 +215,7 @@ const OpenStackBudgetsCard: FunctionComponent<ComponentProps> = (
                     text={
                       status.threshold !== undefined
                         ? translator.translateTemplate(status.label, {
-                            percent: `${translator.formatNumber(status.threshold)}%`,
+                            percent: percentInSentence(status.threshold),
                           })
                         : translator.translateText(status.label) || status.label
                     }

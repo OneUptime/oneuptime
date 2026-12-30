@@ -22,6 +22,7 @@ import ResourcePartRow, {
   ResourcePartRowControls,
   ResourcePartRowName,
 } from "../ResourcePart/ResourcePartRow";
+import { percentInSentence } from "../ResourcePart/SentenceDigits";
 import { getOpenStackPercent } from "../../Pages/OpenStack/Utils/OpenStackResourceUtils";
 import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 
@@ -128,7 +129,7 @@ const RegionRow: FunctionComponent<{
   if (vcpuPercent !== null) {
     facts.push(
       translator.translateTemplate("{{percent}} of vCPUs allocated", {
-        percent: `${translator.formatNumber(Math.round(vcpuPercent))}%`,
+        percent: percentInSentence(Math.round(vcpuPercent)),
       }),
     );
   }

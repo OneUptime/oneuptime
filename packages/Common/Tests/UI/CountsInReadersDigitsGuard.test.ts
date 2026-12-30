@@ -24,7 +24,8 @@ import {
  *     whose name ends in "count" or "total" is a count;
  *   - the other half of such a count: {formatNumber(done)} / {MAX_STEPS};
  *   - a percentage put together by hand, {share}%, whose sign is not the
- *     language's either: German writes "45 %", Persian "۴۵٪";
+ *     language's either: German writes "45 %", Persian "۴۵٪". A sentence is
+ *     handed one with percentInSentence, never `${share}%` (#22160);
  *   - a choice whose name is a number made text: { value: limit, label:
  *     String(limit) }.
  *
@@ -177,6 +178,36 @@ const listDrawnParts: (
   });
 };
 
+// The functions that put values into a translated sentence.
+const SENTENCE_FUNCTION: RegExp = /^translate(Template|Plural)$/;
+
+/*
+ * `${share}%` as a value of a sentence: a property of the object that
+ * translateTemplate, translatePlural or a translated element's `values` takes.
+ */
+const isPercentHandedToSentence: (node: ts.PropertyAssignment) => boolean = (
+  node: ts.PropertyAssignment,
+): boolean => {
+  const value: ts.Expression = unwrap(node.initializer);
+
+  if (
+    !ts.isTemplateExpression(value) ||
+    value.templateSpans[value.templateSpans.length - 1]?.literal.text !== "%"
+  ) {
+    return false;
+  }
+
+  const taker: ts.Node = node.parent.parent;
+
+  return (
+    (ts.isCallExpression(taker) &&
+      SENTENCE_FUNCTION.test(nameOf(taker.expression))) ||
+    (ts.isJsxExpression(taker) &&
+      ts.isJsxAttribute(taker.parent) &&
+      taker.parent.name.getText() === "values")
+  );
+};
+
 // The figures beside a "%" or a "/" that are not written for the reader.
 const listHalfWrittenFigures: (
   children: ReadonlyArray<ts.JsxChild>,
@@ -287,6 +318,10 @@ const findCountSites: (fileName: string, text: string) => CountSites = (
       add(node.initializer);
     }
 
+    if (ts.isPropertyAssignment(node) && isPercentHandedToSentence(node)) {
+      add(node.initializer);
+    }
+
     if (
       ts.isCallExpression(node) &&
       CHOICE_FUNCTION.test(nameOf(node.expression))
@@ -339,7 +374,7 @@ describe("a count or a percentage on its own", () => {
       BARE_COUNTS.filter((site: CountSite): boolean => {
         return WRITTEN_ALREADY[keyOf(site)] === undefined;
       }).map((site: CountSite): string => {
-        return `${site.file}:${site.line} ${site.written}: write it with formatReaderNumber (Types/DateLanguage) or translator.formatNumber, a percentage with formatReaderFigure`;
+        return `${site.file}:${site.line} ${site.written}: write it with formatReaderNumber (Types/DateLanguage) or translator.formatNumber, a percentage with formatReaderFigure, one in a sentence with percentInSentence (SentenceDigits)`;
       }),
     ).toEqual([]);
   });
@@ -404,6 +439,24 @@ describe("the scan", () => {
       "1: share",
       "2: translator.formatNumber(used)",
       "3: share.toFixed(1)",
+    ]);
+  });
+
+  test("finds a percentage put together by hand for a sentence", () => {
+    expect(
+      bareIn(
+        [
+          "const a = translator.translateTemplate(LEFT, { share: `${share}%` });",
+          "const b = translator.translatePlural(DISKS, 2, { used: `${formatNumber(used)}%` });",
+          "const c = <Sentence values={{ share: `${share}%` }} />;",
+          "const d = <i style={{ width: `${share}%` }} />;",
+          "const e = translator.translateTemplate(LEFT, { share: percentInSentence(share) });",
+        ].join("\n"),
+      ),
+    ).toEqual([
+      "1: `${share}%`",
+      "2: `${formatNumber(used)}%`",
+      "3: `${share}%`",
     ]);
   });
 

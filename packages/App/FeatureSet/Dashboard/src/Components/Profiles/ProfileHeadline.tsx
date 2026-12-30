@@ -258,7 +258,7 @@ const ProfileHeadline: FunctionComponent<ComponentProps> = (
             {facts.topThreeCount >= 2 ? (
               <span className="text-gray-600">
                 {translator.translateTemplate(HEADLINE_TOP_THREE, {
-                  count: String(facts.topThreeCount),
+                  count: translator.formatNumber(facts.topThreeCount),
                   share: formatProfileShare(facts.topThreeShare),
                 })}
               </span>

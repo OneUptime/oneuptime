@@ -81,6 +81,7 @@ import {
   VIEW_YOUR_CODE,
 } from "./ProfileCopy";
 import ProfileFixStrip from "./ProfileFixStrip";
+import { percentInSentence } from "../ResourcePart/SentenceDigits";
 import { findSourceLink } from "./ProfileFunctionTable";
 import {
   ProfileFunctionFocus,
@@ -585,7 +586,9 @@ const ProfileFunctionPanel: FunctionComponent<ComponentProps> = (
             <>
               <Icon icon={IconProp.Bell} className="h-4 w-4" />
               {translator.translateTemplate(PANEL_WATCH, {
-                threshold: `${suggestFunctionShareThreshold(totalShare)}%`,
+                threshold: percentInSentence(
+                  suggestFunctionShareThreshold(totalShare),
+                ),
               })}
             </>
           </Link>

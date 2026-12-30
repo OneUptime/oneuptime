@@ -245,6 +245,14 @@ describe("the headline, as whole sentences", () => {
     );
   });
 
+  test("Persian: the top three are counted in Persian digits, as every count is", () => {
+    renderHeadline({ language: "fa" });
+
+    expect(screen.getByTestId("profiles-headline-text").textContent).toContain(
+      "۳ تابع برتر",
+    );
+  });
+
   test("Russian and Danish: the kind in the middle of the sentence, lowercase, never opening it", () => {
     renderHeadline({ language: "ru" });
 

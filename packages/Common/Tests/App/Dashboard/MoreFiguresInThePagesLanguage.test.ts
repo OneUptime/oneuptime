@@ -5,7 +5,10 @@ import {
   setDateDisplayLanguage,
 } from "../../../Types/DateLanguage";
 import { formatFacetCount } from "../../../UI/Components/TelemetryViewer/FacetCount";
-import { createTranslator } from "../../../UI/Utils/TranslateTemplate";
+import {
+  Translator,
+  createTranslator,
+} from "../../../UI/Utils/TranslateTemplate";
 import {
   formatInvoiceAmount,
   formatInvoiceAmountsTotal,
@@ -17,6 +20,7 @@ import {
 } from "../../../Utils/Profiles/ProfileTypes";
 import MarketplacePurchaseUtil from "../../../../App/FeatureSet/Accounts/src/Utils/MarketplacePurchase";
 import { formatUSD } from "../../../../App/FeatureSet/Dashboard/src/Components/Billing/MarketplaceUsage";
+import { getCloudSpendChangeLine } from "../../../../App/FeatureSet/Dashboard/src/Components/Cloud/CloudCostWords";
 import { formatReviewPercent } from "../../../../App/FeatureSet/Dashboard/src/Components/Code/CodeProductionReviewCopy";
 import { formatSize } from "../../../../App/FeatureSet/Dashboard/src/Components/DataObservability/DataObservabilityFormat";
 import { formatUsdCents } from "../../../../App/FeatureSet/Dashboard/src/Components/GuidedSetup/OnCall/OnCallSetup";
@@ -26,6 +30,7 @@ import {
   formatLlmShare,
   formatLlmTokens,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/LlmConversations/LlmConversationFormat";
+import { percentInSentence } from "../../../../App/FeatureSet/Dashboard/src/Components/ResourcePart/SentenceDigits";
 import { formatEvidenceSize } from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityCase/Evidence/SecurityCaseEvidenceCopy";
 import {
   formatSignalBytes,
@@ -38,6 +43,8 @@ import {
 import { formatTraceMetricValue } from "../../../../App/FeatureSet/Dashboard/src/Components/Traces/TraceDetail/TraceSignals";
 import ProfileUtil from "../../../../App/FeatureSet/Dashboard/src/Utils/ProfileUtil";
 import { formatPercent as formatTraceShare } from "../../../../App/FeatureSet/Dashboard/src/Utils/TraceDetailPresentation";
+import { dashboardTranslator } from "../../Helpers/DashboardLocales";
+import { withoutIsolateMarks } from "../../Helpers/IsolateMarks";
 
 /*
  * THE FIGURES OF AI, PROFILES, BILLING, TRACES AND EVIDENCE, IN THE PAGE'S
@@ -407,6 +414,90 @@ describe("what is kept for others is English", () => {
         )}`;
       }),
     ).toBe("3.2% 2.41 s");
+  });
+});
+
+/*
+ * A budget's threshold, a month's growth and a region's share of its CPUs
+ * were the language's digits with an English "%" after them: "80%" on a
+ * German page, "۸۰%" on a Persian one.
+ */
+describe("a percentage in a sentence takes the sentence's own percent sign", () => {
+  const say: (
+    language: string,
+    value: number,
+    options?: { showsSign: boolean },
+  ) => string = (
+    language: string,
+    value: number,
+    options?: { showsSign: boolean },
+  ): string => {
+    return createTranslator((text: string): string => {
+      return text;
+    }, language)
+      .translateTemplate("{{percent}}", {
+        percent: percentInSentence(value, options),
+      })
+      .replace(DIRECTION_MARKS, "");
+  };
+
+  test.each([
+    ["en", "80%", "12.5%", "1,600%", "+20%", "\u221220%"],
+    [
+      "de",
+      "80\u00A0%",
+      "12,5\u00A0%",
+      "1.600\u00A0%",
+      "+20\u00A0%",
+      "-20\u00A0%",
+    ],
+    ["fa", "۸۰٪", "۱۲٫۵٪", "۱٬۶۰۰٪", "+۲۰٪", "\u2212۲۰٪"],
+  ])(
+    "in %s",
+    (
+      language: string,
+      whole: string,
+      withDecimals: string,
+      thousands: string,
+      growth: string,
+      fall: string,
+    ) => {
+      expect([
+        say(language, 80),
+        say(language, 12.5),
+        say(language, 1600),
+        say(language, 20, { showsSign: true }),
+        say(language, -20, { showsSign: true }),
+      ]).toEqual([whole, withDecimals, thousands, growth, fall]);
+    },
+  );
+
+  test("an English sentence on a page of another language keeps English figures", () => {
+    const german: Translator = createTranslator((): undefined => {
+      return undefined;
+    }, "de");
+
+    expect(
+      german.translateTemplate("{{percent}} of vCPUs allocated", {
+        percent: percentInSentence(80),
+      }),
+    ).toBe("80% of vCPUs allocated");
+  });
+
+  test.each([
+    ["en", "20% more than last month by now"],
+    ["de", "20\u00A0% mehr als im Vormonat bis heute"],
+    ["fa", "۲۰٪ بیشتر از ماه گذشته تا همین زمان"],
+  ])("a cloud's spend this month, in %s", (language: string, line: string) => {
+    expect(
+      withoutIsolateMarks(
+        getCloudSpendChangeLine({
+          current: 1200,
+          previous: 1000,
+          translator: dashboardTranslator(language),
+        })?.text || "",
+      ).replace(DIRECTION_MARKS, ""),
+    ).toBe(line);
   });
 });
 
