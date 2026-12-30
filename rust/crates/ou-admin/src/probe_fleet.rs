@@ -119,7 +119,8 @@ pub enum Autoscaler {
 }
 
 /// How the Helm chart runs a probe, as the probe says itself (`ProbeHelmDeployment`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HelmDeployment {
     /// Where its values are: `probes.<name>`.
     pub values_path: String,
@@ -1127,14 +1128,7 @@ fn replica_to_json(replica: &ReplicaDiagnostics) -> Value {
         obj.insert("configEnvPrefix".to_string(), json!(prefix));
     }
     if let Some(ref helm) = replica.helm_deployment {
-        obj.insert(
-            "helmDeployment".to_string(),
-            json!({
-                "valuesPath": helm.values_path,
-                "autoscaler": helm.autoscaler,
-                "maxReplicas": helm.max_replicas,
-            }),
-        );
+        obj.insert("helmDeployment".to_string(), json!(helm));
     }
     obj.insert(
         "monitorSlotsUsed".to_string(),

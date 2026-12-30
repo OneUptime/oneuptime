@@ -78,6 +78,7 @@ import useDashboardWidgetColumns, {
   WIDGET_TABLE_NAME_LINE_CLASS_NAME,
 } from "./DashboardWidgetColumns";
 import { ColumnWidthKind } from "Common/UI/Components/Table/ColumnResize/ColumnWidths";
+import { getValueOrQuietDash } from "Common/UI/Components/Table/TableEmptyValue";
 import { getUnsetText } from "./DashboardWidgetFallbackWords";
 import DashboardWidgetError from "./DashboardWidgetError";
 import DashboardWidgetEmpty from "./DashboardWidgetEmpty";
@@ -1093,7 +1094,9 @@ const DashboardTableComponentElement: FunctionComponent<ComponentProps> = (
                           className="px-3 py-2 text-gray-500 text-xs whitespace-nowrap"
                           title={timestamp.title}
                         >
-                          {timestamp.label}
+                          {getValueOrQuietDash(timestamp.label, {
+                            isSmall: true,
+                          })}
                         </td>
                         {visibleValueColumns.map(
                           (column: ValueColumn): ReactElement => {
