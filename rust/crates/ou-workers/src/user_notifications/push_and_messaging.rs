@@ -48,7 +48,7 @@ struct WhatsAppLogEntry<'a> {
     attempts: i32,
 }
 
-/// Browser Web Push / UnifiedPush presentation fields carried alongside [`ExpoPushTarget`]
+/// Browser Web Push presentation fields carried alongside [`ExpoPushTarget`]
 /// (`PushNotificationMessage.tag`, `icon`, `badge`, `requireInteraction`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PushPresentation {
@@ -108,7 +108,7 @@ impl ChannelDispatcher {
         .await
     }
 
-    /// Sends a push notification with browser Web Push / UnifiedPush presentation fields
+    /// Sends a push notification with browser Web Push presentation fields
     /// (`tag`, `icon`, `badge`, `requireInteraction`).
     pub async fn send_push_with_presentation(
         &self,
