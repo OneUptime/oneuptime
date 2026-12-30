@@ -1,5 +1,7 @@
-import { getEventHeaderStates } from "../../FeatureSet/Dashboard/src/Components/EventView/EventHeaderStates";
-import type { EventStateItem } from "../../FeatureSet/Dashboard/src/Components/EventView/EventStatusPanel";
+import {
+  EventStateItem,
+  getEventHeaderStates,
+} from "../../FeatureSet/Dashboard/src/Components/EventView/EventHeaderStates";
 import { EventStateTimelineDate } from "../../FeatureSet/Dashboard/src/Utils/EventDuration";
 import AlertState from "Common/Models/DatabaseModels/AlertState";
 import Label from "Common/Models/DatabaseModels/Label";

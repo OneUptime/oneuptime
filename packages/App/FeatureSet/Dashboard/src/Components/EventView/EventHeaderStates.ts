@@ -3,7 +3,6 @@ import Color from "Common/Types/Color";
 import StateLabelsUtil, { RecordLabels } from "Common/Utils/StateLabels";
 import { EventStateTimelineDate } from "../../Utils/EventDuration";
 import { EventStateLike, getStateId } from "./EventStateMoves";
-import type { EventStateItem } from "./EventStatusPanel";
 
 /*
  * THE STATES AN EVENT'S HEADER DRAWS, in the project's order.
@@ -15,6 +14,24 @@ import type { EventStateItem } from "./EventStatusPanel";
  * into each of its states, and one that was archived last week was still
  * where somebody took it on. Those are no states to move to.
  */
+
+export interface EventStateItem {
+  id: string;
+  name: string;
+  color: Color;
+  /*
+   * Its place in the project's list of states (1 is the top): what the
+   * server compares a move by, so the menu offers only the states the
+   * record may move into next.
+   */
+  order?: number | undefined;
+  /*
+   * False for a state that is drawn because the record is or was in it, and
+   * is no state to move to: one the project archived, or one that is only
+   * for other labels (getEventHeaderStates, below).
+   */
+  isOffered?: boolean | undefined;
+}
 
 interface EventHeaderState extends EventStateLike {
   color?: Color | undefined;
