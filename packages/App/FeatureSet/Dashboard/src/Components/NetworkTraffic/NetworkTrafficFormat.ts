@@ -1,3 +1,4 @@
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 import NetworkFlowApplicationUtil, {
   NetworkFlowApplicationName,
 } from "Common/Types/NetFlow/NetworkFlowApplication";
@@ -10,7 +11,9 @@ import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 /*
  * How the Traffic pages write their numbers: bytes and bit rates in decimal
  * units (what links are sold in: 1 Mbps is a million bits a second), shares
- * of the total, and the names of applications and interfaces.
+ * of the total, and the names of applications and interfaces. Every figure
+ * is in the reader's digits and decimal sign, its unit kept: "12,3 Mbps",
+ * "۱۲٫۳ Mbps" (#22160).
  *
  * Plain logic, free of React, so App/Tests can read it.
  */
@@ -18,22 +21,22 @@ import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 const BYTE_UNITS: Array<string> = ["B", "kB", "MB", "GB", "TB", "PB"];
 const RATE_UNITS: Array<string> = ["bps", "kbps", "Mbps", "Gbps", "Tbps"];
 
-// Three significant digits: 1.23, 12.3, 123.
-function significant(value: number): string {
+// The decimals of a figure of three significant digits: 1.23, 12.3, 123.
+function getSignificantDecimals(value: number): number {
   if (value >= 100) {
-    return value.toFixed(0);
+    return 0;
   }
 
-  if (value >= 10) {
-    return value.toFixed(1);
-  }
-
-  return value.toFixed(2);
+  return value >= 10 ? 1 : 2;
 }
 
-function scaled(value: number, units: Array<string>): string {
+function scaled(
+  value: number,
+  units: Array<string>,
+  dropTrailingZeros: boolean = false,
+): string {
   if (!Number.isFinite(value) || value <= 0) {
-    return `0 ${units[0]}`;
+    return `${formatReaderFigure(0, { decimals: 0 })}\u00A0${units[0]}`;
   }
 
   let unitIndex: number = 0;
@@ -45,10 +48,15 @@ function scaled(value: number, units: Array<string>): string {
   }
 
   if (unitIndex === 0) {
-    return `${Math.round(scaledValue)}\u00A0${units[0]}`;
+    return `${formatReaderFigure(Math.round(scaledValue), {
+      decimals: 0,
+    })}\u00A0${units[0]}`;
   }
 
-  return `${significant(scaledValue)}\u00A0${units[unitIndex]}`;
+  return `${formatReaderFigure(scaledValue, {
+    decimals: getSignificantDecimals(scaledValue),
+    dropTrailingZeros: dropTrailingZeros,
+  })}\u00A0${units[unitIndex]}`;
 }
 
 // 1234567 -> "1.23 MB".
@@ -59,6 +67,14 @@ export function formatTrafficBytes(octets: number): string {
 // 12345678 bits a second -> "12.3 Mbps".
 export function formatBitsPerSecond(bitsPerSecond: number): string {
   return scaled(bitsPerSecond, RATE_UNITS);
+}
+
+/*
+ * The same on a chart's value axis, where a round tick keeps no zeros:
+ * "75 Mbps", not "75.0 Mbps".
+ */
+export function formatAxisBitsPerSecond(bitsPerSecond: number): string {
+  return scaled(bitsPerSecond, RATE_UNITS, true);
 }
 
 // Average bits a second over a span: bytes * 8 / seconds.
@@ -97,15 +113,14 @@ export function getSharePercent(octets: number, total: number): number {
 export function formatSharePercent(octets: number, total: number): string {
   const share: number = getSharePercent(octets, total);
 
-  if (share === 0) {
-    return "0%";
+  if (share > 0 && share < 1) {
+    return `<${formatReaderFigure(1, { decimals: 0, isPercent: true })}`;
   }
 
-  if (share < 1) {
-    return "<1%";
-  }
-
-  return `${Math.round(share)}%`;
+  return formatReaderFigure(Math.round(share), {
+    decimals: 0,
+    isPercent: true,
+  });
 }
 
 export const PROTOCOL_NUMBER_LABEL: string = translationKey(

@@ -1,6 +1,9 @@
 import { parseBucketTime } from "../NetworkDevice/FlowSeriesUtil";
 import { getCoarsestChartGridStepWithin } from "../NetworkDevice/ChartGridStep";
-import { formatBitsPerSecond, getBitsPerSecond } from "./NetworkTrafficFormat";
+import {
+  formatAxisBitsPerSecond,
+  getBitsPerSecond,
+} from "./NetworkTrafficFormat";
 import { NetworkTrafficSeriesPoint } from "Common/Types/NetFlow/NetworkTraffic";
 import AreaChartElement from "Common/UI/Components/Charts/Area/AreaChart";
 import ChartCurve from "Common/UI/Components/Charts/Types/ChartCurve";
@@ -34,9 +37,6 @@ import React, { FunctionComponent, ReactElement } from "react";
 
 export const TRAFFIC_SERIES_NAME: string = "Traffic";
 
-// The zeros after a decimal point that say nothing: "75.0" is "75".
-const TRAILING_ZEROS: RegExp = /\.?0+$/;
-
 /*
  * A rate as the axis and the tooltip write it: "12.3 Mbps", "75 Mbps",
  * with a no-break space. The chart lays its tick labels out by splitting
@@ -45,19 +45,7 @@ const TRAILING_ZEROS: RegExp = /\.?0+$/;
  * never splits at a no-break space.
  */
 export function formatAxisRate(megabitsPerSecond: number): string {
-  /*
-   * formatBitsPerSecond holds its figure to its unit with a no-break space
-   * (#8303), so the two are split apart at any space: at " " alone the
-   * figure kept its unit, then gained a second one ("12.3 Mbps ").
-   */
-  const [amount, unit] = formatBitsPerSecond(
-    megabitsPerSecond * 1_000_000,
-  ).split(/\s/);
-  const shortAmount: string = (amount || "").includes(".")
-    ? (amount || "").replace(TRAILING_ZEROS, "")
-    : amount || "";
-
-  return `${shortAmount}\u00a0${unit || ""}`;
+  return formatAxisBitsPerSecond(megabitsPerSecond * 1_000_000);
 }
 export const IN_SERIES_NAME: string = "In";
 export const OUT_SERIES_NAME: string = "Out";

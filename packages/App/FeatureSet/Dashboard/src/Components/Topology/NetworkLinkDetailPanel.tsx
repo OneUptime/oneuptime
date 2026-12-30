@@ -1,6 +1,7 @@
 import React, { FunctionComponent, ReactElement } from "react";
 import { getValueOrQuietDash } from "Common/UI/Components/Table/TableEmptyValue";
 import SideOver, { SideOverSize } from "Common/UI/Components/SideOver/SideOver";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 import {
   NetworkTopologyEdge,
   NetworkTopologyEdgeEndpoint,
@@ -129,7 +130,11 @@ const EndpointSection: FunctionComponent<EndpointSectionProps> = (
   if (endpoint?.errorsPerSecond !== undefined) {
     rows.push({
       label: translateString("Errors") || "",
-      value: `${endpoint.errorsPerSecond}/s`,
+      // The server rounds it to four decimals.
+      value: `${formatReaderFigure(endpoint.errorsPerSecond, {
+        decimals: 4,
+        dropTrailingZeros: true,
+      })}/s`,
     });
   }
 
