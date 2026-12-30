@@ -158,9 +158,15 @@ export function getRelationReaders(
  * reads) by readers the column's own read does not let in, on `modelTypes`.
  * The ids and times every select may name are read by the related record's
  * own read, and are never wider.
+ *
+ * `reaching` keeps it to the relations that reach those models. What a
+ * relation reads wider is worked out from its own model and the one it
+ * reaches, so a column changed on one model changes no other relation's
+ * answer: a test that plants one reads again only what it changed (#22185).
  */
 export function findWiderRelationReads(
   modelTypes: ReadonlyArray<ModelType>,
+  reaching?: ReadonlyArray<ModelType>,
 ): Array<WiderRelationRead> {
   const wider: Array<WiderRelationRead> = [];
 
@@ -174,7 +180,8 @@ export function findWiderRelationReads(
       if (
         (metadata.type !== TableColumnType.Entity &&
           metadata.type !== TableColumnType.EntityArray) ||
-        !metadata.modelType
+        !metadata.modelType ||
+        (reaching && !reaching.includes(metadata.modelType as ModelType))
       ) {
         continue;
       }

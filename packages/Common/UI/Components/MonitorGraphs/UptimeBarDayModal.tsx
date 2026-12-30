@@ -407,7 +407,7 @@ const DaySectionHeading: FunctionComponent<{
           padding: "1px 8px",
         })}
       >
-        {props.count}
+        {formatReaderNumber(props.count)}
       </span>
     </div>
   );

@@ -16,6 +16,7 @@ import {
 } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement } from "react";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 
 /*
  * A run at work: reading the tool, or bringing what was ticked over. The
@@ -134,7 +135,9 @@ const ToolImportProgressPanel: FunctionComponent<ComponentProps> = (
                 total: translator.formatNumber(total),
               })}
             </span>
-            <span className="font-medium text-indigo-600">{percent}%</span>
+            <span className="font-medium text-indigo-600">
+              {formatReaderFigure(percent, { decimals: 0, isPercent: true })}
+            </span>
           </div>
           <div
             className="mt-2 h-2.5 w-full overflow-hidden rounded-full bg-gray-200"

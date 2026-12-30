@@ -183,10 +183,12 @@ import {
   MATCH_CRITERIA_STEP_ID,
 } from "../../../UI/Components/RuleCriteria/RuleCriteriaModelForm";
 import getRuleCriteriaTableConfiguration, {
-  RULE_CRITERIA_HELP_SECTION_BODY,
   RuleCriteriaTableConfiguration,
-  replaceRuleCriteriaHelpMarkdown,
 } from "../../../UI/Components/RuleCriteria/RuleCriteriaModelTable";
+import {
+  RULE_CRITERIA_HELP_SECTION_BODY,
+  replaceRuleCriteriaHelpMarkdown,
+} from "../../../UI/Components/RuleCriteria/RuleCriteriaTableHelp";
 import { getRuleCriteriaSummaryText } from "../../../UI/Components/RuleCriteria/RuleCriteriaSummary";
 
 const MONITOR_ID: string = "80000000-0000-4000-8000-000000000001";
@@ -867,11 +869,6 @@ describe("the runbook rule table", () => {
       columns: props["columns"] as Columns<RunbookRule>,
       filters: props["filters"] as Array<Filter<RunbookRule>>,
       selectMoreFields: props["selectMoreFields"] as Record<string, true>,
-      helpContent: props["helpContent"] as {
-        title: string;
-        description?: string;
-        markdown: string;
-      },
     });
   }
 

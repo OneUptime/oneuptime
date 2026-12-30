@@ -67,6 +67,7 @@ import React, {
 import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import "./ScheduleTimeline.css";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 /*
  * Every on-call schedule, side by side, over a week or a month: who is on
@@ -798,15 +799,15 @@ const ScheduleTimeline: FunctionComponent<ComponentProps> = (
                   ? translator.translateTemplate(
                       "Showing the first {{shown}} of {{total}} schedules this team owns, by name.",
                       {
-                        shown: data.schedules.length,
-                        total: data.totalScheduleCount,
+                        shown: formatReaderNumber(data.schedules.length),
+                        total: formatReaderNumber(data.totalScheduleCount),
                       },
                     )
                   : translator.translateTemplate(
                       "Showing the first {{shown}} of {{total}} schedules, by name. Open a team's On-Call Schedules page to see just the schedules that team owns.",
                       {
-                        shown: data.schedules.length,
-                        total: data.totalScheduleCount,
+                        shown: formatReaderNumber(data.schedules.length),
+                        total: formatReaderNumber(data.totalScheduleCount),
                       },
                     )}
               </span>

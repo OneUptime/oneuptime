@@ -333,7 +333,7 @@ function itemsOnLinesOfTheirOwn(rows: Array<FactRowLayout>): Array<string> {
 }
 
 function sideMenu(page: Page): Locator {
-  return page.locator('aside[role="navigation"]');
+  return page.locator('[data-testid="side-menu"]');
 }
 
 function menuEntry(page: Page, title: string): Locator {

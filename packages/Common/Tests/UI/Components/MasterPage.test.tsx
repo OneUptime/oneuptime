@@ -67,6 +67,57 @@ describe("MasterPage", () => {
     expect(topSection).not.toHaveClass("sticky");
   });
 
+  /*
+   * What sticks as the page scrolls starts under the top section, however
+   * tall that is (UI/Utils/PageTop).
+   */
+  it("should say how much of the window's top it covers, for as long as it does", () => {
+    const covered: () => string = (): string => {
+      return document.documentElement.style.getPropertyValue(
+        "--app-header-height",
+      );
+    };
+    // jsdom lays nothing out: every box is as tall as the header is drawn.
+    const height: PropertyDescriptor = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      "offsetHeight",
+    )!;
+    Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+      configurable: true,
+      get: (): number => {
+        return 118;
+      },
+    });
+
+    try {
+      const { rerender, unmount } = render(
+        <MasterPage {...defaultProps} header={<div>Header</div>} />,
+      );
+      expect(covered()).toBe("118px");
+
+      // One that scrolls away with the page covers nothing of it.
+      rerender(
+        <MasterPage
+          {...defaultProps}
+          header={<div>Header</div>}
+          makeTopSectionUnstick
+        />,
+      );
+      expect(covered()).toBe("0px");
+
+      rerender(<MasterPage {...defaultProps} header={<div>Header</div>} />);
+      expect(covered()).toBe("118px");
+
+      rerender(<MasterPage {...defaultProps} hideHeader />);
+      expect(covered()).toBe("0px");
+
+      unmount();
+      expect(covered()).toBe("");
+    } finally {
+      Object.defineProperty(HTMLElement.prototype, "offsetHeight", height);
+    }
+  });
+
   it("should render the top section when it has a header or a navbar", () => {
     const { rerender } = render(
       <MasterPage {...defaultProps} header={<div>Header</div>} />,

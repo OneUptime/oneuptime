@@ -58,6 +58,7 @@ import {
   DEFAULT_LANGUAGE,
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 
 /*
  * THE settings page for one application's session replay.
@@ -671,7 +672,11 @@ const RumApplicationSessionReplaySettings: FunctionComponent<
 
                   return (
                     <span className="font-mono text-sm tabular-nums text-gray-900">
-                      {item.sessionReplaySamplePercentage}%
+                      {formatReaderFigure(item.sessionReplaySamplePercentage, {
+                        decimals: 2,
+                        dropTrailingZeros: true,
+                        isPercent: true,
+                      })}
                     </span>
                   );
                 },

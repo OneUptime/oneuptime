@@ -187,7 +187,7 @@ async function openAccount(page: Page, query: string = ""): Promise<Locator> {
 }
 
 function desktopMenu(page: Page): Locator {
-  return page.locator("aside[role='navigation']");
+  return page.locator("[data-testid='side-menu']");
 }
 
 // The side menu's Recommendations entry, with the count it shows.

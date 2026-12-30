@@ -5,9 +5,9 @@ import {
   FindingDismiss,
   FindingFix,
   FindingIcon,
-  FindingSentence,
   SetupHealthDismissModal,
 } from "./SetupHealthFindingParts";
+import FindingSentence from "./SetupHealthFindingSentence";
 import {
   LEVEL_LOOK,
   RECORD_LINE_LOOK,

@@ -6,11 +6,21 @@ import { getHandDrawnButtonStateClassName } from "Common/UI/Components/Button/Bu
 import Icon from "Common/UI/Components/Icon/Icon";
 import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
 import Tooltip from "Common/UI/Components/Tooltip/Tooltip";
+import {
+  measurePageTop,
+  PageTopPart,
+  TOP_BAR_HEIGHT_VARIABLE,
+} from "Common/UI/Utils/PageTop";
 import useTranslateValue from "Common/UI/Utils/Translation";
 import { isRecordNameAsWritten } from "Common/Utils/DefaultRecordNames";
 import { StateMoveList } from "Common/Utils/StateMove";
 import { StateListType } from "Common/Utils/StateOrder";
-import React, { FunctionComponent, ReactElement } from "react";
+import React, {
+  FunctionComponent,
+  ReactElement,
+  useLayoutEffect,
+  useRef,
+} from "react";
 import {
   EVENT_HEADER_NEUTRAL_BUTTON_CLASS_NAME,
   EVENT_HEADER_NEUTRAL_BUTTON_HOVER_CLASS_NAME,
@@ -150,6 +160,18 @@ const EventStickyCommandBar: FunctionComponent<EventStickyCommandBarProps> = (
   props: EventStickyCommandBarProps,
 ): ReactElement | null => {
   const { translateString } = useTranslateValue();
+  const barRef: React.RefObject<HTMLDivElement> = useRef<HTMLDivElement>(null);
+
+  /*
+   * While it is there, the top of the window is covered as far down as it
+   * reaches: the side menu, a long table's header and the place a link lands
+   * on sit under it, not behind it (PageTop).
+   */
+  useLayoutEffect(() => {
+    return props.isVisible
+      ? measurePageTop(PageTopPart.SlimBar, barRef.current)
+      : undefined;
+  }, [props.isVisible]);
 
   if (!props.isVisible) {
     return null;
@@ -200,6 +222,7 @@ const EventStickyCommandBar: FunctionComponent<EventStickyCommandBarProps> = (
 
   return (
     <div
+      ref={barRef}
       role="region"
       aria-label={translateLabel("Quick triage bar")}
       data-testid={EVENT_STICKY_COMMAND_BAR_TEST_IDS.bar}
@@ -207,7 +230,7 @@ const EventStickyCommandBar: FunctionComponent<EventStickyCommandBarProps> = (
        * Right under the top bar, whatever it is drawn among: a page's blocks
        * are kept apart by margins, and one of those moved it down from there.
        */
-      style={{ top: "var(--app-header-height, 0px)", margin: 0 }}
+      style={{ top: `var(${TOP_BAR_HEIGHT_VARIABLE}, 0px)`, margin: 0 }}
       className="fixed inset-x-0 z-20 border-b border-gray-200 bg-white shadow-sm"
     >
       <div className="mx-auto flex max-w-screen-2xl items-center justify-between gap-2 px-4 py-2 sm:px-6 lg:px-8">

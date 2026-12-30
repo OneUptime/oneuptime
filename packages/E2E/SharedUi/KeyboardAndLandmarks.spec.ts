@@ -7,11 +7,7 @@ import {
 } from "@playwright/test";
 import fs from "fs";
 import path from "path";
-import {
-  AxeViolation,
-  axeViolations,
-  expectNoAxeViolations,
-} from "../SuiteHelpers/Axe";
+import { expectNoAxeViolations } from "../SuiteHelpers/Axe";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
@@ -516,24 +512,9 @@ test("a secret's reveal is a button found by its words, and the revealed secret 
   await expectNoSidewaysScroll(page);
 });
 
-/*
- * What axe found broken on main when its rules were added here (#10297),
- * kept by name rather than left out, so it is fixed rather than forgotten:
- * a new break fails, and so does this one's fix until it is taken off.
- *
- * SideMenu (Common/UI/Components/SideMenu/SideMenu.tsx) draws its panel on
- * a laptop as <aside role="navigation">, a role an aside may not take
- * (aria-allowed-role). A <nav> for the panel, or a <nav> inside the aside,
- * keeps the landmark and its name. On a phone the panel is drawn apart and
- * breaks no rule.
- */
-const FOUND_ON_MAIN_AT_A_LAPTOPS_WIDTH: Array<
-  Pick<AxeViolation, "rule" | "targets">
-> = [{ rule: "aria-allowed-role", targets: ["aside"] }];
-
 for (const width of WIDTHS) {
   for (const theme of ["light", "dark"] as Array<Theme>) {
-    test(`at ${width}px (${theme}) axe finds no broken rule in the chrome, the saved views' menu or a confirmation, but the side menu's known one`, async ({
+    test(`at ${width}px (${theme}) axe finds no broken rule in the chrome, the saved views' menu or a confirmation`, async ({
       page,
     }: {
       page: Page;
@@ -548,18 +529,10 @@ for (const width of WIDTHS) {
         ).toBeVisible();
       }
 
-      const found: Array<AxeViolation> = await axeViolations(page, {
+      await expectNoAxeViolations(page, {
         include: ['[data-testid="section-a11y"]'],
+        message: `the top bar, the trail and the side menu at ${width}px (${theme})`,
       });
-
-      expect(
-        found.map(
-          (violation: AxeViolation): Pick<AxeViolation, "rule" | "targets"> => {
-            return { rule: violation.rule, targets: violation.targets };
-          },
-        ),
-        `the top bar, the trail and the side menu at ${width}px (${theme})`,
-      ).toEqual(width < 768 ? [] : FOUND_ON_MAIN_AT_A_LAPTOPS_WIDTH);
 
       if (width < 768) {
         // The open panel covers the page: start again with it closed.

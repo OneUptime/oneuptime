@@ -9,7 +9,7 @@
  * "any-of (M2M)". These write the two texts once, for the resource's
  * nouns, in the help dialog's shape (Common HelpContent): what a rule does
  * in short, how it works, its Match Criteria - a section the table
- * rewrites for the conditions its form offers (RuleCriteriaModelTable) -
+ * rewrites for the conditions its form offers (RuleCriteriaTableHelp) -
  * and what a page has to add about its own resource.
  *
  * What they say is what the rule engines do (Common/Server/Services/

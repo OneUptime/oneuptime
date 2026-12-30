@@ -18,6 +18,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { formatReaderNumber } from "../../../../Types/DateLanguage";
 
 export const PERMISSION_NOT_GRANTABLE_REASON: string = translationKey(
   "Only someone who holds this permission, or a Project Owner, can grant it.",
@@ -442,7 +443,7 @@ const PermissionPicker: FunctionComponent<ComponentProps> = (
                       isActive ? "text-indigo-500" : "text-gray-500"
                     }`}
                   >
-                    {count}
+                    {formatReaderNumber(count)}
                   </span>
                 </button>
               );

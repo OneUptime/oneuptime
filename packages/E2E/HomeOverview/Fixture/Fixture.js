@@ -630,6 +630,8 @@ function state(modelType, id, data) {
   const record = {
     _id: id,
     projectId: projectObjectId,
+    // In use, as each is made: what offers them asks for those.
+    isArchived: false,
     ...data,
     color: new Color(data.color),
   };
@@ -1519,6 +1521,39 @@ function memberShifts() {
   };
 }
 
+// What a test page to themselves will send them (OnCallTestPagePreview).
+function memberTestPagePreview() {
+  return {
+    kind: "Self",
+    people: [
+      {
+        userId: ID.user(1),
+        userName: "Maya Chen",
+        methods: [
+          {
+            channel: "Email",
+            address: "maya@acme-commerce.example",
+            notifyAfterMinutes: 0,
+            isVerified: true,
+            canAcknowledge: true,
+          },
+        ],
+        hasNoRule: false,
+        isOptedOut: false,
+        warnings: [],
+      },
+    ],
+    notPaged: [],
+    cost: {
+      isPaid: false,
+      smsCount: 0,
+      callCount: 0,
+      whatsAppCount: 0,
+      telegramCount: 0,
+    },
+  };
+}
+
 /*
  * Setup health (#6812): the project's findings, built with the real
  * makeSetupHealthFinding, for the page (GET /setup-health) and the count
@@ -1695,6 +1730,10 @@ function handleSetupHealth(method, url) {
 
 function handleMember(method, url) {
   const path = new URL(url).pathname;
+
+  if (method === "POST" && path.endsWith("/on-call-test-page/preview")) {
+    return ok(memberTestPagePreview());
+  }
 
   if (method !== "GET") {
     return null;

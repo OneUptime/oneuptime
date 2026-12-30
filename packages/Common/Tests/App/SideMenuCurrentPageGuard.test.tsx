@@ -8,7 +8,7 @@ import {
   test,
 } from "@jest/globals";
 import "@testing-library/jest-dom";
-import { cleanup, screen } from "@testing-library/react";
+import { act, cleanup, RenderResult, screen } from "@testing-library/react";
 import fs from "fs";
 import path from "path";
 import * as React from "react";
@@ -63,8 +63,8 @@ import {
  * its section so the reader is never dropped into a menu with nothing lit.
  *
  * This guard extracts every routed page under a SideMenu across AdminDashboard
- * and Dashboard and renders its actual SideMenu at that route to assert that
- * exactly one entry is highlighted (and that its section is open).
+ * and Dashboard, renders each actual SideMenu and walks it through its pages,
+ * as a reader does, to assert that exactly one entry is highlighted on each.
  */
 
 jest.mock("../../UI/Config", () => {
@@ -384,7 +384,7 @@ function findSideMenuRenderedByFile(
   return null;
 }
 
-interface ExtractedRoute {
+interface RoutedPage {
   sourceFile: string;
   fullPathTemplate: string;
   concretePath: string;
@@ -468,7 +468,7 @@ function extractRoutesFromFile(
   initialSideMenu: string | null,
   isAdmin: boolean,
   fileSideMenuCache: Map<string, string | null>,
-): Array<ExtractedRoute> {
+): Array<RoutedPage> {
   const src: string = fs.readFileSync(filePath, "utf8");
   const sf: ts.SourceFile = ts.createSourceFile(
     filePath,
@@ -477,7 +477,7 @@ function extractRoutesFromFile(
     true,
   );
   const imports: Record<string, string> = parseImports(filePath);
-  const routes: Array<ExtractedRoute> = [];
+  const routes: Array<RoutedPage> = [];
 
   const getSideMenu: (f: string | null) => string | null = (
     f: string | null,
@@ -683,6 +683,48 @@ function extractRoutesFromFile(
   return routes;
 }
 
+const APPS: string = path.join(REPO_ROOT, "packages/App/FeatureSet");
+const SIDE_MENU_CACHE: Map<string, string | null> = new Map();
+
+const ROUTED_PAGES: Array<RoutedPage> = [
+  ...extractRoutesFromFile(
+    path.join(APPS, "AdminDashboard/src/App.tsx"),
+    "",
+    null,
+    true,
+    SIDE_MENU_CACHE,
+  ),
+  ...extractRoutesFromFile(
+    path.join(APPS, "Dashboard/src/App.tsx"),
+    "",
+    null,
+    false,
+    SIDE_MENU_CACHE,
+  ),
+];
+
+// Each menu, by the path of its file under FeatureSet, with the pages it is on.
+const MENUS_WITH_PAGES: Array<[string, string, Array<RoutedPage>]> = Array.from(
+  new Set(
+    ROUTED_PAGES.map((page: RoutedPage): string => {
+      return page.sideMenuFile;
+    }),
+  ),
+)
+  .sort()
+  .map((file: string): [string, string, Array<RoutedPage>] => {
+    return [
+      path.relative(APPS, file),
+      file,
+      ROUTED_PAGES.filter((page: RoutedPage): boolean => {
+        return (
+          page.sideMenuFile === file &&
+          !ALLOWED_UNLIT_ROUTES[normalizeTemplate(page.fullPathTemplate)]
+        );
+      }),
+    ];
+  });
+
 describe("every page with a side menu highlights where the person is", () => {
   beforeEach(() => {
     setViewportWidth(DESKTOP_WIDTH);
@@ -707,58 +749,53 @@ describe("every page with a side menu highlights where the person is", () => {
     jest.restoreAllMocks();
   });
 
-  test("every routed AdminDashboard and Dashboard page with a SideMenu lights exactly one entry", async () => {
-    const cache: Map<string, string | null> = new Map();
-    const adminApp: string = path.join(
-      REPO_ROOT,
-      "packages/App/FeatureSet/AdminDashboard/src/App.tsx",
-    );
-    const dashApp: string = path.join(
-      REPO_ROOT,
-      "packages/App/FeatureSet/Dashboard/src/App.tsx",
-    );
+  test("the guard reads the routed pages of both apps", () => {
+    expect(ROUTED_PAGES.length).toBeGreaterThan(1000);
+    expect(MENUS_WITH_PAGES.length).toBeGreaterThan(80);
+  });
 
-    const allRoutes: Array<ExtractedRoute> = [
-      ...extractRoutesFromFile(adminApp, "", null, true, cache),
-      ...extractRoutesFromFile(dashApp, "", null, false, cache),
-    ];
-
-    expect(allRoutes.length).toBeGreaterThan(1000);
-
-    const unlit: Array<string> = [];
-    const multiLit: Array<string> = [];
-
-    for (const route of allRoutes) {
-      const normalized: string = normalizeTemplate(route.fullPathTemplate);
-      if (ALLOWED_UNLIT_ROUTES[normalized]) {
-        continue;
-      }
-
+  /*
+   * The menu is mounted once and stays, as it does in the app while the
+   * reader goes from page to page of a section. Mounted anew for each of
+   * more than a thousand pages, the menus took most of a test's time limit
+   * on a busy machine (#22185).
+   */
+  test.each(MENUS_WITH_PAGES)(
+    "%s lights exactly one entry on each of its pages",
+    async (_menu: string, sideMenuFile: string, pages: Array<RoutedPage>) => {
       const MenuComponent: FunctionComponent<Record<string, unknown>> = (
-        jest.requireActual(route.sideMenuFile) as {
+        jest.requireActual(sideMenuFile) as {
           default: FunctionComponent<Record<string, unknown>>;
         }
       ).default;
+      let menu: RenderResult | undefined;
+      const notLitOnce: Array<string> = [];
 
-      goTo(route.concretePath);
-      await renderMenu(<MenuComponent {...MENU_PROPS} />);
-      const lit: Array<string> = activeLinkTitles();
-      cleanup();
+      for (const page of pages) {
+        goTo(page.concretePath);
 
-      if (lit.length === 0) {
-        unlit.push(
-          `${route.sourceFile}: ${normalized} (<${route.elemTag} />, ${path.relative(REPO_ROOT, route.sideMenuFile)})`,
-        );
-      } else if (lit.length > 1) {
-        multiLit.push(
-          `${route.sourceFile}: ${normalized} lit [${lit.join(", ")}]`,
-        );
+        if (menu) {
+          const { rerender }: RenderResult = menu;
+
+          await act(async () => {
+            rerender(<MenuComponent {...MENU_PROPS} />);
+          });
+        } else {
+          menu = await renderMenu(<MenuComponent {...MENU_PROPS} />);
+        }
+
+        const lit: Array<string> = activeLinkTitles();
+
+        if (lit.length !== 1) {
+          notLitOnce.push(
+            `${page.sourceFile}: ${normalizeTemplate(page.fullPathTemplate)} (<${page.elemTag} />) lights ${lit.length === 0 ? "nothing" : `[${lit.join(", ")}]`}`,
+          );
+        }
       }
-    }
 
-    expect(unlit).toEqual([]);
-    expect(multiLit).toEqual([]);
-  }, 120000);
+      expect(notLitOnce).toEqual([]);
+    },
+  );
 
   test.each([
     [

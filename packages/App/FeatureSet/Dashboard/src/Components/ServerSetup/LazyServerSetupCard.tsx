@@ -27,9 +27,9 @@ import React, {
  * a master admin's on OneUptime Cloud any more, which asked for a
  * checklist the card never drew there. Until it arrives, nothing stands in
  * its place, as nothing does while the card asks the server for the
- * checklist. Its words come with every language's core: the build loads
- * the words of a lazily loaded file that is not an area of src/App.tsx
- * with the core (Common/UI/esbuild-locale-areas.js).
+ * checklist. Its words come with Home's, which is an area of src/App.tsx:
+ * an area's words are those of every file it loads, now or later
+ * (Common/UI/esbuild-locale-areas.js).
  */
 const ServerSetupCard: React.LazyExoticComponent<
   ComponentType<ComponentProps>

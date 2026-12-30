@@ -575,11 +575,12 @@
 
 /* In a week and a day they run on under the block's time for as many lines
    as the block has room for, and are cut only where it is full; a word no
-   line can hold is broken there. The block measures itself (a container
-   query): its time takes 0.875rem of its height, each line of its words
-   1rem, less a pixel an overlay's dashed edge may need. */
+   line can hold is broken there. They measure what the time leaves them of
+   their block (a container query): each line takes 1rem, less a pixel an
+   overlay's dashed edge may need. */
 .oneuptime-calendar .rbc-day-slot .rbc-event {
-  display: block; /* the library's is a flex box */
+  flex-flow: column nowrap; /* the library's wraps, into a second column */
+  align-items: stretch;
   container: oneuptime-calendar-block / size;
 }
 
@@ -589,10 +590,43 @@
 }
 
 .oneuptime-calendar .rbc-day-slot .rbc-event-content {
+  min-block-size: 0;
   line-height: 1rem;
+  container: oneuptime-calendar-words / size;
 }
 
-@container oneuptime-calendar-block (height >= 2.8125rem) and (width >= 2.5rem) {
+/* A block's time goes on to a second line where its day is too narrow for
+   "9:00 AM – 5:00 PM", which was cut to "9:00 AM – 5...": from when, and
+   under it until when. It breaks after its dash and nowhere else
+   (formatEventHours in Calendar.tsx; "午前9:00" is one word here too). In a
+   day a few pixels too narrow for a time and its dash the dash is cut, and
+   not the "AM" for a "..." in its place. */
+@container oneuptime-calendar-block (height >= 5.6875rem) and (width >= 2.5rem) {
+  .oneuptime-calendar .rbc-day-slot .rbc-event-label {
+    max-block-size: 1.75rem;
+    text-overflow: clip;
+    white-space: normal;
+    word-break: keep-all;
+  }
+}
+
+/* Whose it is comes first. A block that would have fewer than four lines
+   left for its words says from when, whole, and the grid's hours beside its
+   foot say until when. One that began the day before says only until when,
+   and keeps to its one line as it is. */
+@container oneuptime-calendar-block (height >= 1.875rem) and (height < 5.6875rem) and (width >= 2.5rem) {
+  .oneuptime-calendar
+    .rbc-day-slot
+    .rbc-event:not(.rbc-event-continues-earlier)
+    .rbc-event-label {
+    max-block-size: 0.875rem;
+    text-overflow: clip;
+    white-space: normal;
+    word-break: keep-all;
+  }
+}
+
+@container oneuptime-calendar-words (height >= 1.9375rem) and (width >= 2.5rem) {
   .rbc-day-slot .oneuptime-calendar-event-title {
     display: -webkit-box;
     -webkit-box-orient: vertical;
@@ -616,85 +650,85 @@
   }
 }
 
-@container oneuptime-calendar-block (height >= 3.8125rem) {
+@container oneuptime-calendar-words (height >= 2.9375rem) {
   .rbc-day-slot .oneuptime-calendar-event-title {
     -webkit-line-clamp: 3;
   }
 }
 
-@container oneuptime-calendar-block (height >= 4.8125rem) {
+@container oneuptime-calendar-words (height >= 3.9375rem) {
   .rbc-day-slot .oneuptime-calendar-event-title {
     -webkit-line-clamp: 4;
   }
 }
 
-@container oneuptime-calendar-block (height >= 5.8125rem) {
+@container oneuptime-calendar-words (height >= 4.9375rem) {
   .rbc-day-slot .oneuptime-calendar-event-title {
     -webkit-line-clamp: 5;
   }
 }
 
-@container oneuptime-calendar-block (height >= 6.8125rem) {
+@container oneuptime-calendar-words (height >= 5.9375rem) {
   .rbc-day-slot .oneuptime-calendar-event-title {
     -webkit-line-clamp: 6;
   }
 }
 
-@container oneuptime-calendar-block (height >= 7.8125rem) {
+@container oneuptime-calendar-words (height >= 6.9375rem) {
   .rbc-day-slot .oneuptime-calendar-event-title {
     -webkit-line-clamp: 7;
   }
 }
 
-@container oneuptime-calendar-block (height >= 8.8125rem) {
+@container oneuptime-calendar-words (height >= 7.9375rem) {
   .rbc-day-slot .oneuptime-calendar-event-title {
     -webkit-line-clamp: 8;
   }
 }
 
-@container oneuptime-calendar-block (height >= 9.8125rem) {
+@container oneuptime-calendar-words (height >= 8.9375rem) {
   .rbc-day-slot .oneuptime-calendar-event-title {
     -webkit-line-clamp: 9;
   }
 }
 
-@container oneuptime-calendar-block (height >= 10.8125rem) {
+@container oneuptime-calendar-words (height >= 9.9375rem) {
   .rbc-day-slot .oneuptime-calendar-event-title {
     -webkit-line-clamp: 10;
   }
 }
 
-@container oneuptime-calendar-block (height >= 11.8125rem) {
+@container oneuptime-calendar-words (height >= 10.9375rem) {
   .rbc-day-slot .oneuptime-calendar-event-title {
     -webkit-line-clamp: 11;
   }
 }
 
-@container oneuptime-calendar-block (height >= 12.8125rem) {
+@container oneuptime-calendar-words (height >= 11.9375rem) {
   .rbc-day-slot .oneuptime-calendar-event-title {
     -webkit-line-clamp: 12;
   }
 }
 
-@container oneuptime-calendar-block (height >= 13.8125rem) {
+@container oneuptime-calendar-words (height >= 12.9375rem) {
   .rbc-day-slot .oneuptime-calendar-event-title {
     -webkit-line-clamp: 13;
   }
 }
 
-@container oneuptime-calendar-block (height >= 14.8125rem) {
+@container oneuptime-calendar-words (height >= 13.9375rem) {
   .rbc-day-slot .oneuptime-calendar-event-title {
     -webkit-line-clamp: 14;
   }
 }
 
-@container oneuptime-calendar-block (height >= 15.8125rem) {
+@container oneuptime-calendar-words (height >= 14.9375rem) {
   .rbc-day-slot .oneuptime-calendar-event-title {
     -webkit-line-clamp: 15;
   }
 }
 
-@container oneuptime-calendar-block (height >= 16.8125rem) {
+@container oneuptime-calendar-words (height >= 15.9375rem) {
   .rbc-day-slot .oneuptime-calendar-event-title {
     -webkit-line-clamp: 16;
   }

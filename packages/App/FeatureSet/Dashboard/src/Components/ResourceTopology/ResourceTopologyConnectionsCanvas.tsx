@@ -61,6 +61,7 @@ import {
   topologyNodeName,
   tx,
 } from "./ResourceTopologyNodes";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 /*
  * The Connections view drawn: one thing in the middle, what it is connected
@@ -359,7 +360,7 @@ const ConnectionsNodeCard: FunctionComponent<NodeProps<ConnectionsNodeData>> = (
                       : RESOURCE_TOPOLOGY_HEALTH_COLORS.warning,
                   }}
                 >
-                  {data.issueCount}
+                  {formatReaderNumber(data.issueCount)}
                 </span>
               ) : null}
             </span>

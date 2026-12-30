@@ -56,6 +56,7 @@ import ValueFormatter, {
   ValueFormatterOptions,
 } from "Common/Utils/ValueFormatter";
 import {
+  formatReaderNumber,
   inEnglishDates,
   writeFigureInLanguage,
 } from "Common/Types/DateLanguage";
@@ -1794,12 +1795,12 @@ function renderSeriesControls(input: {
               slots={{
                 shown: (
                   <span className="font-medium text-gray-700">
-                    {totalSeries}
+                    {formatReaderNumber(totalSeries)}
                   </span>
                 ),
                 total: (
                   <span className="font-medium text-gray-700">
-                    {serverTotalGroups}
+                    {formatReaderNumber(serverTotalGroups!)}
                   </span>
                 ),
               }}
@@ -1985,11 +1986,13 @@ function renderSeriesControls(input: {
             slots={{
               visible: (
                 <span className="font-medium text-gray-700">
-                  {visibleCount}
+                  {formatReaderNumber(visibleCount)}
                 </span>
               ),
               total: (
-                <span className="font-medium text-gray-700">{totalSeries}</span>
+                <span className="font-medium text-gray-700">
+                  {formatReaderNumber(totalSeries)}
+                </span>
               ),
             }}
           />

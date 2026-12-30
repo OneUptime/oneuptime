@@ -312,7 +312,7 @@ const SideMenuSection: FunctionComponent<ComponentProps> = (
             ? undefined
             : `overflow-hidden duration-200 ease-in-out ${
                 effectiveCollapsed
-                  ? "max-h-0 opacity-0 invisible transition-all"
+                  ? "relative max-h-0 opacity-0 invisible transition-all"
                   : isOpenedForPage || props.forceExpanded
                     ? "opacity-100 transition-none"
                     : "opacity-100 transition-opacity"

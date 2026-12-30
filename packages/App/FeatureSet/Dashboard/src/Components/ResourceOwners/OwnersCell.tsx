@@ -12,6 +12,7 @@ import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 import { TABLE_VALUE_LOADING_ATTRIBUTE } from "Common/UI/Components/Table/TableFoldedValues";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 export interface ComponentProps {
   owners: Array<ResourceOwnerEntry> | undefined;
@@ -162,7 +163,7 @@ const OwnersCell: FunctionComponent<ComponentProps> = (
                 })
                 .join(", ")}
             >
-              +{hiddenOwners.length}
+              +{formatReaderNumber(hiddenOwners.length)}
             </div>
           </Tooltip>
         </div>

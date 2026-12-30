@@ -330,7 +330,10 @@ impl Server {
         let mut runs = Vec::new();
         for cipher in kept {
             runs.push(match cipher {
-                Some(cipher) => serde_json::from_str(&ou_crypto::decrypt(&cipher, SECRET)?)?,
+                Some(cipher) => serde_json::from_str(
+                    &ou_crypto::decrypt_strict(&cipher, SECRET)
+                        .ok_or("not encrypted with this secret")?,
+                )?,
                 None => Value::Null,
             });
         }

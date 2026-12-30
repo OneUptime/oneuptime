@@ -1152,11 +1152,7 @@ describe("the hint is in the reader's language (#22199)", () => {
     ],
   ])(
     "in %s: the label and every sentence of the reason",
-    async (
-      language: string,
-      label: string,
-      parts: ReadonlyArray<string>,
-    ) => {
+    async (language: string, label: string, parts: ReadonlyArray<string>) => {
       await i18next.changeLanguage(language);
       await renderPage();
 

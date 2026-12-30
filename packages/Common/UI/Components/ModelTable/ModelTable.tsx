@@ -146,6 +146,10 @@ import {
 import { RuleCriteriaSubject } from "../../../Types/Rules/RuleCriteriaSubject";
 import { shouldUseRuleCriteriaBuilder } from "../RuleCriteria/RuleCriteriaLegacyFields";
 import { loadRuleCriteriaModelForm } from "../RuleCriteria/LazyRuleCriteriaModelForm";
+import ruleCriteriaTableLibrary, {
+  RuleCriteriaTableLibrary,
+} from "../RuleCriteria/LazyRuleCriteriaTable";
+import { useLazyLibrary } from "../../Utils/LazyLibrary";
 import {
   RULE_EMPTIED_LIMITS_COLUMN,
   withRuleEmptiedLimitsMarker,
@@ -466,6 +470,16 @@ const ModelTable: <TBaseModel extends BaseModel>(
     }
   }, [isRuleTable]);
 
+  /*
+   * What such a table says of its rules is another file, asked for beside
+   * its rows: each rule's conditions, and its help on them
+   * (LazyRuleCriteriaTable). Until it is there, the help is the page's own.
+   */
+  const ruleCriteriaWords: RuleCriteriaTableLibrary | null = useLazyLibrary(
+    ruleCriteriaTableLibrary,
+    isRuleTable,
+  );
+
   type GetExportBulkActionFunction = () => BulkActionButtonSchema<TBaseModel>;
 
   const getExportBulkAction: GetExportBulkActionFunction =
@@ -581,9 +595,17 @@ const ModelTable: <TBaseModel extends BaseModel>(
       columns: props.columns,
       filters: props.filters,
       selectMoreFields: props.selectMoreFields,
-      helpContent: props.helpContent,
       subject: props.ruleCriteriaSubject,
     });
+  const helpContent: ComponentProps<TBaseModel>["helpContent"] =
+    ruleCriteriaWords
+      ? ruleCriteriaWords.getRuleCriteriaTableHelpContent({
+          model: model,
+          formFields: props.formFields,
+          helpContent: props.helpContent,
+          subject: props.ruleCriteriaSubject,
+        })
+      : props.helpContent;
 
   /*
    * A rule OneUptime switched off because every record a list of it was
@@ -809,7 +831,7 @@ const ModelTable: <TBaseModel extends BaseModel>(
         getDeleteDisabledReason={getDeleteDisabledReason}
         rowLocksKey={rowLocksKey}
         onFetchSuccess={onFetchSuccess}
-        helpContent={ruleCriteriaTable.helpContent}
+        helpContent={helpContent}
         bulkActions={bulkActions}
         cardProps={cardProps}
         refreshToggle={refreshToggle}

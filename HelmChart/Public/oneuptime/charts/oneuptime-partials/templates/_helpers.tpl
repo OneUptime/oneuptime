@@ -6161,7 +6161,7 @@ spec:
 {{/*
 Fan-in telemetry writer knobs for pods that insert telemetry into ClickHouse
 (app, worker, critical-worker and telemetry-writer). Defaults match
-Common/Server/Utils/Telemetry/TelemetryFanInWriter.ts. Passed the tier's own
+the server's own. Passed the tier's own
 values map ($.Values.app, $.Values.worker or $.Values.telemetryWriter); read
 through `dig` so a values file written before a knob existed still renders, and
 `int64` so large counts and byte caps are never written in exponent form.

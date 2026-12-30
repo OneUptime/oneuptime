@@ -87,6 +87,7 @@ import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import Skeleton from "Common/UI/Components/Skeleton/Skeleton";
 import { STATUS_PAGE_URL } from "Common/UI/Config";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
+import { PANEL_BESIDE_PAGE_FROM_XL_CLASS_NAME } from "Common/UI/Utils/PageTop";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import ProjectUtil from "Common/UI/Utils/Project";
 import { loadTailwindRuntimeFor } from "Common/UI/Utils/TailwindRuntime";
@@ -1959,7 +1960,7 @@ const StatusPageLivePreview: FunctionComponent<ComponentProps> = (
     <>
       <div
         data-testid={STATUS_PAGE_LIVE_PREVIEW_TEST_ID}
-        className="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm xl:sticky xl:top-6"
+        className={`overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm ${PANEL_BESIDE_PAGE_FROM_XL_CLASS_NAME}`}
       >
         {/* Top title & utility actions row */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 bg-gray-50 px-4 py-3">

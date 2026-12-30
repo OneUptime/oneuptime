@@ -25,6 +25,12 @@ const COMMON_ROOT: string = path.resolve(__dirname, "..", "..");
  * any field held code or not. CodeBlock loads it the first time it shows
  * code now, and shows the code plain until then (#12635).
  *
+ * And so was what reads a rule's conditions: a list of rules says them in
+ * a column (Match Criteria) and in its help, and any other list has
+ * neither. The engine that reads and matches them came with every one,
+ * 12 KB as a browser is sent it. A list of rules asks for it as it draws
+ * now, beside its rows (#22229, LazyRuleCriteriaTable).
+ *
  * Built as the Dashboard builds (the shared esbuild config, for
  * production), with a table and what it draws its rows with as the entry
  * (Helpers/FirstLoadBuild). packages/Common/Scripts/first-load-budgets.js
@@ -68,6 +74,33 @@ const LOADED_WHEN_CODE_IS_SHOWN: ReadonlyArray<LeftOut> = [
   {
     name: "highlight.js's core and grammars",
     path: "node_modules/highlight.js/lib/",
+  },
+];
+
+const LOADED_WITH_A_LIST_OF_RULES: ReadonlyArray<LeftOut> = [
+  {
+    name: "a rule's conditions in a sentence",
+    path: "UI/Components/RuleCriteria/RuleCriteriaSummary.tsx",
+  },
+  {
+    name: "the help on what a condition can say",
+    path: "UI/Components/RuleCriteria/RuleCriteriaTableHelp.ts",
+  },
+  {
+    name: "the fields a condition compares",
+    path: "UI/Components/RuleCriteria/RuleCriteriaFields.ts",
+  },
+  {
+    name: "the names of the records each kind of rule is for",
+    path: "UI/Components/RuleCriteria/RuleCriteriaSubjectCopy.ts",
+  },
+  {
+    name: "the fields every kind of rule can compare",
+    path: "Types/Rules/RuleCriteriaFieldRegistry.ts",
+  },
+  {
+    name: "the engine that matches a record to a rule",
+    path: "Utils/Rules/RuleCriteriaMatcher.ts",
   },
 ];
 
@@ -124,6 +157,31 @@ describe("what a table puts in the first load", () => {
     }),
   )(
     "leaves out %s, which loads in a file of its own when a code block first shows code",
+    (_name: string, leftOut: LeftOut) => {
+      expect(inputsUnder(built!.firstLoad, leftOut.path)).toEqual([]);
+      expect(
+        inputsUnder(built!.loadedLater, leftOut.path).length,
+      ).toBeGreaterThan(0);
+    },
+  );
+
+  // Whether a list is one of rules is asked by every list, and stays.
+  test("keeps the question whether a list is one of rules, and the column such a list has", () => {
+    for (const module of [
+      "UI/Components/RuleCriteria/RuleCriteriaLegacyFields.ts",
+      "UI/Components/RuleCriteria/RuleCriteriaModelTable.tsx",
+      "UI/Components/RuleCriteria/LazyRuleCriteriaTable.tsx",
+    ]) {
+      expect(inputsUnder(built!.firstLoad, module)).toHaveLength(1);
+    }
+  });
+
+  test.each(
+    LOADED_WITH_A_LIST_OF_RULES.map((leftOut: LeftOut): [string, LeftOut] => {
+      return [leftOut.name, leftOut];
+    }),
+  )(
+    "leaves out %s, which loads in a file of its own when a list of rules is drawn (#22229)",
     (_name: string, leftOut: LeftOut) => {
       expect(inputsUnder(built!.firstLoad, leftOut.path)).toEqual([]);
       expect(

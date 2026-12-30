@@ -224,9 +224,9 @@ spec:
             - name: NETWORK_DEVICE_POLL_FETCH_LIMIT
               value: {{ $.Values.app.networkDevicePollFetchLimit | squote }}
             {{- end }}
-            # Fan-in telemetry writer knobs (defaults match the code —
-            # Common/Server/Utils/Telemetry/TelemetryFanInWriter.ts). Fleet-wide
-            # ClickHouse insert concurrency is replicas x maxConcurrentInserts.
+            # Fan-in telemetry writer knobs (defaults match the server's own).
+            # Fleet-wide ClickHouse insert concurrency is replicas x
+            # maxConcurrentInserts.
             {{- include "oneuptime.env.telemetryFanIn" $.Values.app | nindent 12 }}
             # Per-pod ClickHouse pool ceilings; the ingest pool inherits the
             # query pool size when unset (same fallback the code applies).

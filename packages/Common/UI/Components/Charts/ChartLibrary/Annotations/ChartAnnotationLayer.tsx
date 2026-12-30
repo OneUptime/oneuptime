@@ -28,6 +28,7 @@ import {
   positionRegions,
   truncateLabelToWidth,
 } from "./AnnotationLayout";
+import { formatReaderNumber } from "../../../../../Types/DateLanguage";
 
 /*
  * What the chart needs to know to place the HTML hover card that goes with
@@ -576,7 +577,7 @@ const ChartAnnotationLayer: React.FunctionComponent<
                       fill="#ffffff"
                       style={{ pointerEvents: "none" }}
                     >
-                      {count}
+                      {formatReaderNumber(count)}
                     </text>
                   ) : (
                     /*

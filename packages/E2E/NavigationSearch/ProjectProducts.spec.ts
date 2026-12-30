@@ -287,6 +287,42 @@ const openProductsMenu: (page: Page, button?: string) => Promise<void> = async (
   await menuAtRest(page);
 };
 
+/*
+ * A pin's name shows under it: the one tooltip on the page, whole and
+ * centred on the pin.
+ */
+const expectNamedUnder: (
+  page: Page,
+  pin: Locator,
+  name: string,
+) => Promise<void> = async (
+  page: Page,
+  pin: Locator,
+  name: string,
+): Promise<void> => {
+  const tooltip: Locator = page.getByRole("tooltip");
+
+  await expect(tooltip).toHaveText([name]);
+  await expect
+    .poll(
+      async (): Promise<{ isUnder: boolean; isCentred: boolean }> => {
+        const [told, icon] = (await boxesInOneFrame([tooltip, pin])) as [
+          FrameBox,
+          FrameBox,
+        ];
+
+        return {
+          isUnder: told.y >= icon.y + icon.height - 1,
+          isCentred:
+            Math.abs(told.x + told.width / 2 - icon.x - icon.width / 2) <= 2,
+        };
+      },
+      { message: `${name}: told under its pin` },
+    )
+    .toEqual({ isUnder: true, isCentred: true });
+  await expect(tooltip).toBeInViewport({ ratio: 1 });
+};
+
 const screenshot: (page: Page, name: string) => Promise<void> = async (
   page: Page,
   name: string,
@@ -488,8 +524,7 @@ test.describe("pins beside Home and Products", () => {
     // Below 1280px a pin is its icon; its name is still its link's name.
     for (let index: number = 0; index < FIVE_PIN_TITLES.length; index++) {
       await expect(pins.nth(index)).toBeInViewport();
-      await expect(pins.nth(index)).toHaveAttribute(
-        "title",
+      await expect(pins.nth(index)).toHaveAccessibleName(
         FIVE_PIN_TITLES[index]!,
       );
       expect((await boxOf(pins.nth(index))).width).toBeLessThan(48);
@@ -497,6 +532,45 @@ test.describe("pins beside Home and Products", () => {
     await expect(pins).toHaveText(FIVE_PIN_TITLES);
     await expectNoSidewaysScroll(page);
     await screenshot(page, "bar-with-five-pins-1024");
+  });
+
+  // Only the pointer was told what an icon stands for (#22182).
+  test("as icons, the pins tell their names to the keyboard as to the pointer", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await serveProducts(page, { ...UPTIME_PROJECT, pinned: FIVE_PINS });
+    await page.setViewportSize({ width: 1024, height: 800 });
+    await page.goto(`${projectPath}/home?navbar=true`);
+
+    const pins: Locator = pinsOf(page).getByRole("link");
+    await expect(pins).toHaveCount(5);
+    await navbarOf(page)
+      .getByRole("button", { name: "Products", exact: true })
+      .focus();
+
+    for (let index: number = 0; index < FIVE_PIN_TITLES.length; index++) {
+      await page.keyboard.press("Tab");
+      await expect(pins.nth(index)).toBeFocused();
+      await expectNamedUnder(page, pins.nth(index), FIVE_PIN_TITLES[index]!);
+    }
+    await screenshot(page, "pin-named-to-the-keyboard-1024");
+
+    // Escape puts the name away, and the focus stays.
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    await expect(pins.nth(4)).toBeFocused();
+
+    for (let index: number = 0; index < FIVE_PIN_TITLES.length; index++) {
+      await pins.nth(index).hover();
+      await expectNamedUnder(page, pins.nth(index), FIVE_PIN_TITLES[index]!);
+      // The browser would show a title on top of it.
+      await expect(pins.nth(index)).not.toHaveAttribute("title");
+    }
+
+    await page.mouse.move(500, 600);
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
   });
 });
 
@@ -648,7 +722,7 @@ test.describe("in German, in Arabic and in the dark", () => {
     test.skip(isMobile, "The bar's pins are a desktop row.");
   });
 
-  test("in German, five pins still fit the bar at 1280px, a long name cut short and kept whole in its title", async ({
+  test("in German, five pins still fit the bar at 1280px", async ({
     page,
   }: {
     page: Page;
@@ -665,7 +739,6 @@ test.describe("in German, in Arabic and in the dark", () => {
       expect((await boxOf(pins.nth(index))).width).toBeLessThanOrEqual(
         16 * 10 + 16 + 6 + 2 * 12 + 1,
       );
-      expect(await pins.nth(index).getAttribute("title")).toBeTruthy();
     }
     await expectNoSidewaysScroll(page);
     await screenshot(page, "bar-with-five-pins-1280-de");
@@ -683,6 +756,34 @@ test.describe("in German, in Arabic and in the dark", () => {
       .getByTestId("navbar-menu-hidden-footer")
       .scrollIntoViewIfNeeded();
     await screenshot(page, "menu-more-products-1280-de");
+  });
+
+  test("in French a name too long for its pin is cut short, and told whole under it", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await serveProducts(page, { ...UPTIME_PROJECT, pinned: ["rum"] });
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto(`${projectPath}/home?navbar=true&lang=fr`);
+
+    const pin: Locator = page.getByTestId("navbar-pinned").getByRole("link");
+    await expect(pin).toHaveAccessibleName(
+      "Surveillance des utilisateurs réels",
+    );
+    expect(
+      await pin
+        .locator("span")
+        .first()
+        .evaluate((label: Element): boolean => {
+          return label.scrollWidth > label.clientWidth;
+        }),
+    ).toBe(true);
+
+    await pin.hover();
+    await expectNamedUnder(page, pin, "Surveillance des utilisateurs réels");
+    await expectNoSidewaysScroll(page);
+    await screenshot(page, "pin-cut-short-1280-fr");
   });
 
   test("in Arabic the bar reads from the right: the pins sit after Products, to its left", async ({

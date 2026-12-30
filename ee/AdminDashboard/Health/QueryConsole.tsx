@@ -2,6 +2,7 @@ import URL from "Common/Types/API/URL";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import CodeType from "Common/Types/Code/CodeType";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 import IconProp from "Common/Types/Icon/IconProp";
 import { JSONArray, JSONObject, JSONValue } from "Common/Types/JSON";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
@@ -342,7 +343,7 @@ const QueryConsoleContent: FunctionComponent = (): ReactElement => {
   const rowLimitPickerId: string = useId();
   const rowLimitOptions: Array<DropdownOption> = ROW_LIMIT_OPTIONS.map(
     (option: number): DropdownOption => {
-      return getNamedDropdownOption(option, String(option));
+      return getNamedDropdownOption(option, formatReaderNumber(option));
     },
   );
   const examplePickerId: string = useId();

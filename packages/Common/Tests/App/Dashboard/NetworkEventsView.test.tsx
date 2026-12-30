@@ -21,6 +21,7 @@ import type { SpyInstance } from "jest-mock";
 import * as React from "react";
 import { MemoryRouter } from "react-router-dom";
 import getJestMockFunction, { MockFunction } from "../../MockType";
+import { getPickersRowRoom } from "../../Helpers/PickersRowRoom";
 import {
   advance,
   resetTabVisibility,
@@ -2675,6 +2676,29 @@ describe("the page's own frame", () => {
     expect(picker).not.toBeNull();
     expect(picker).toHaveClass("sm:w-56", "xl:w-auto", "xl:flex-1");
   });
+
+  test.each([
+    { of: "the network", scope: NETWORK, pickers: 2, room: 22.5 },
+    { of: "a device", scope: DEVICE, pickers: 1, room: 11 },
+  ])(
+    "on the page of $of the drop-downs go under the kind buttons where they have too little room beside them, never over one",
+    async ({
+      scope,
+      pickers,
+      room,
+    }: {
+      scope: NetworkEventsScope;
+      pickers: number;
+      room: number;
+    }) => {
+      aDayOfEvents();
+      await renderView(scope);
+
+      expect(
+        getPickersRowRoom(screen.getByTestId("network-events-filters")),
+      ).toEqual({ pickers, asksForInRem: room, needsInRem: room });
+    },
+  );
 });
 
 describe("an empty page is drawn the way an empty table is", () => {

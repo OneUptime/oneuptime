@@ -100,15 +100,34 @@ describe("Collapsible desktop SideMenu (#13493)", () => {
     forgetSideMenuCollapsed();
   });
 
+  /*
+   * It was an <aside role="navigation">, a role that tag may not take
+   * (#22182): some screen readers go by the tag and some by the role.
+   */
+  test("is one navigation by its own tag, named, open and collapsed", () => {
+    render(<SideMenu sections={SAMPLE_SECTIONS} />);
+
+    for (const collapsed of ["false", "true"]) {
+      const menu: HTMLElement = screen.getByRole("navigation");
+
+      expect(menu.tagName).toBe("NAV");
+      expect(menu).not.toHaveAttribute("role");
+      expect(menu).toHaveAccessibleName("Pages in this section");
+      expect(menu).toHaveAttribute("data-collapsed", collapsed);
+
+      fireEvent.click(screen.getByTestId("side-menu-collapse-toggle"));
+    }
+  });
+
   test("renders expanded by default on desktop and toggles cleanly between expanded and collapsed states", () => {
     render(<SideMenu sections={SAMPLE_SECTIONS} />);
 
-    const aside: HTMLElement = screen.getByRole("navigation");
+    const menu: HTMLElement = screen.getByRole("navigation");
     const toggle: HTMLElement = screen.getByTestId("side-menu-collapse-toggle");
     const controlsId: string | null = toggle.getAttribute("aria-controls");
 
-    expect(aside).toHaveAttribute("data-collapsed", "false");
-    expect(aside.className).toContain(
+    expect(menu).toHaveAttribute("data-collapsed", "false");
+    expect(menu.className).toContain(
       "max-md:hidden md:block w-56 lg:w-64 flex-shrink-0 mb-10",
     );
     expect(toggle).toHaveAttribute("aria-expanded", "true");
@@ -130,8 +149,8 @@ describe("Collapsible desktop SideMenu (#13493)", () => {
       "side-menu-collapse-toggle",
     );
 
-    expect(aside).toHaveAttribute("data-collapsed", "true");
-    expect(aside.className).toContain(
+    expect(menu).toHaveAttribute("data-collapsed", "true");
+    expect(menu.className).toContain(
       "max-md:hidden md:block w-14 flex-shrink-0 mb-10",
     );
     expect(expandToggle).toHaveAttribute("aria-expanded", "false");
@@ -148,8 +167,8 @@ describe("Collapsible desktop SideMenu (#13493)", () => {
       "side-menu-collapse-toggle",
     );
 
-    expect(aside).toHaveAttribute("data-collapsed", "false");
-    expect(aside.className).toContain(
+    expect(menu).toHaveAttribute("data-collapsed", "false");
+    expect(menu.className).toContain(
       "max-md:hidden md:block w-56 lg:w-64 flex-shrink-0 mb-10",
     );
     expect(collapseToggleAgain).toHaveAttribute("aria-expanded", "true");
@@ -404,22 +423,22 @@ describe("Collapsible desktop SideMenu (#13493)", () => {
     ).not.toBeInTheDocument();
   });
 
-  test("keeps the sidebar aside as a direct sibling of the page content column when collapsed inside Page", () => {
+  test("keeps the sidebar menu as a direct sibling of the page content column when collapsed inside Page", () => {
     render(
       <Page sideMenu={<SideMenu sections={SAMPLE_SECTIONS} />}>
         <div data-testid="page-main-content">Content</div>
       </Page>,
     );
 
-    const aside: HTMLElement = screen.getByRole("navigation");
+    const menu: HTMLElement = screen.getByRole("navigation");
     const content: HTMLElement = screen.getByTestId("page-main-content");
 
-    expect(aside.parentElement).toBe(content.parentElement?.parentElement);
+    expect(menu.parentElement).toBe(content.parentElement?.parentElement);
 
     fireEvent.click(screen.getByTestId("side-menu-collapse-toggle"));
 
-    expect(aside).toHaveAttribute("data-collapsed", "true");
-    expect(aside.parentElement).toBe(content.parentElement?.parentElement);
+    expect(menu).toHaveAttribute("data-collapsed", "true");
+    expect(menu.parentElement).toBe(content.parentElement?.parentElement);
   });
 
   /*
@@ -435,14 +454,14 @@ describe("Collapsible desktop SideMenu (#13493)", () => {
       </Page>,
     );
 
-    const aside: HTMLElement = screen.getByRole("navigation");
+    const menu: HTMLElement = screen.getByRole("navigation");
 
-    expect(aside).toHaveClass("[overflow-anchor:none]");
+    expect(menu).toHaveClass("[overflow-anchor:none]");
 
     fireEvent.click(screen.getByTestId("side-menu-collapse-toggle"));
 
-    expect(aside).toHaveAttribute("data-collapsed", "true");
-    expect(aside).toHaveClass("[overflow-anchor:none]");
+    expect(menu).toHaveAttribute("data-collapsed", "true");
+    expect(menu).toHaveClass("[overflow-anchor:none]");
     // What is beside it can be held by.
     expect(
       screen

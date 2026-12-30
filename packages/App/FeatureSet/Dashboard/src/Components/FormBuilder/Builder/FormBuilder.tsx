@@ -70,6 +70,7 @@ import { announceModelHeaderChanged } from "Common/UI/Components/Page/ModelHeade
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import { useUnsavedChanges } from "Common/UI/Utils/NewVersion/UnsavedChanges";
+import { PANEL_BESIDE_PAGE_FROM_LG_CLASS_NAME } from "Common/UI/Utils/PageTop";
 import useLeaveGuard, { LeavePrompt } from "Common/UI/Utils/UseLeaveGuard";
 import PermissionGate, {
   ModelAction,
@@ -925,7 +926,9 @@ const FormBuilder: FunctionComponent<ComponentProps> = (
             <></>
           ) : (
             <aside className="min-w-0" data-testid="form-builder-palette">
-              <div className="rounded-lg border border-gray-200 bg-gray-50 p-3 lg:sticky lg:top-4">
+              <div
+                className={`rounded-lg border border-gray-200 bg-gray-50 p-3 ${PANEL_BESIDE_PAGE_FROM_LG_CLASS_NAME}`}
+              >
                 <h3 className="px-2 text-sm font-semibold text-gray-900">
                   {tx(FormsCopy.addQuestionTitle)}
                 </h3>

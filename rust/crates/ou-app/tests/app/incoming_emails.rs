@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
-use ou_crypto::{decrypt, ENCRYPTED_VALUE_PREFIX};
+use ou_crypto::{decrypt_strict, ENCRYPTED_VALUE_PREFIX};
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -417,7 +417,7 @@ async fn a_run_keeps_its_email_encrypted_on_its_stack() -> TestResult {
     let runs = runs_once(&pool, workflow, 1).await?;
     let (first, kept) = &runs[0];
     assert!(kept.starts_with(ENCRYPTED_VALUE_PREFIX), "{kept}");
-    let values = decrypt(kept, ENCRYPTION_SECRET)?;
+    let values = decrypt_strict(kept, ENCRYPTION_SECRET).ok_or("not encrypted with this secret")?;
     let read: Value = serde_json::from_str(&values)?;
     assert_eq!(read["from"], "cron@shop.example");
     let body = read["body"].as_str().unwrap_or_default();
@@ -432,7 +432,9 @@ async fn a_run_keeps_its_email_encrypted_on_its_stack() -> TestResult {
         let runs = runs_once(&pool, workflow, expected).await?;
         let (_, kept) = &runs[expected - 1];
         assert!(kept.starts_with(ENCRYPTED_VALUE_PREFIX), "{kept}");
-        let started_with: Value = serde_json::from_str(&decrypt(kept, ENCRYPTION_SECRET)?)?;
+        let started_with: Value = serde_json::from_str(
+            &decrypt_strict(kept, ENCRYPTION_SECRET).ok_or("not encrypted with this secret")?,
+        )?;
         assert_eq!(started_with, read);
         sqlx::query(r#"UPDATE "WorkflowLog" SET "triggerValues" = $1 WHERE "_id" = $2::uuid"#)
             .bind(&values)

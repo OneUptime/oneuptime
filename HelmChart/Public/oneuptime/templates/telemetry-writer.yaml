@@ -203,8 +203,7 @@ spec:
             # when the worker fleet is much larger than this tier.
             - name: TELEMETRY_WRITER_MAX_INFLIGHT_REQUESTS
               value: {{ $.Values.telemetryWriter.maxInflightRequests | default 100 | squote }}
-            # Fan-in telemetry writer knobs (defaults match the code —
-            # Common/Server/Utils/Telemetry/TelemetryFanInWriter.ts).
+            # Fan-in telemetry writer knobs (defaults match the server's own).
             # ClickHouse telemetry-insert concurrency for the WHOLE cluster is
             # replicaCount x maxConcurrentInserts — keep that product under
             # ~60% of ClickHouse max_concurrent_queries.

@@ -73,6 +73,7 @@ import useActiveOptionInSight, {
   ActiveOptionInSight,
 } from "../Dropdown/UseActiveOptionInSight";
 import { holdsSearchWords } from "../../Utils/SearchWords";
+import { formatReaderNumber } from "../../../Types/DateLanguage";
 
 /*
  * EntityDropdown is the generalized successor to react-select-based Dropdown.
@@ -2530,7 +2531,7 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
                 {translator.translateText("Labels")}
                 {selectedLabelIds.length > 0 && (
                   <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-indigo-100 px-1 text-xs font-semibold text-indigo-700">
-                    {selectedLabelIds.length}
+                    {formatReaderNumber(selectedLabelIds.length)}
                   </span>
                 )}
               </button>
@@ -2950,7 +2951,7 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
                           </button>
                           {preview !== undefined && (
                             <span className="flex-shrink-0 rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-600">
-                              {preview.length}
+                              {formatReaderNumber(preview.length)}
                               {preview.length >= LABEL_PREVIEW_LIMIT ? "+" : ""}
                             </span>
                           )}

@@ -1,6 +1,7 @@
 import React, {
   useState,
   useEffect,
+  useLayoutEffect,
   useCallback,
   useMemo,
   useRef,
@@ -92,7 +93,12 @@ const linking: React.ComponentProps<typeof NavigationContainer>["linking"] = {
   },
 };
 
-export default function RootNavigator(): React.JSX.Element {
+export default function RootNavigator({
+  onOpenChange,
+}: {
+  /** Hears whether somebody is signed in and has the app unlocked. */
+  onOpenChange?: (isOpen: boolean) => void;
+}): React.JSX.Element {
   const { theme } = useTheme();
   const {
     isAuthenticated,
@@ -113,6 +119,12 @@ export default function RootNavigator(): React.JSX.Element {
     isAuthenticated &&
     (!biometricHydrated || (biometric.isEnabled && !biometricPassed));
   const wasBackgroundedRef: React.MutableRefObject<boolean> = useRef(false);
+
+  // Before anything is painted, so that nothing shows for a moment on the lock screen.
+  const isOpen: boolean = isAuthenticated && !isLockedByBiometric;
+  useLayoutEffect((): void => {
+    onOpenChange?.(isOpen);
+  }, [onOpenChange, isOpen]);
 
   usePushNotifications(navigationRef);
 

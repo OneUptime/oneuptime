@@ -115,7 +115,9 @@ import SetupPage, {
   SERVER_SETUP_PAGE_TITLE,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Setup/Index";
 import PageMap from "../../../../App/FeatureSet/AdminDashboard/src/Utils/PageMap";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
 import Email from "../../../Types/Email";
+import { JSONObject } from "../../../Types/JSON";
 import {
   ServerHealthFindingCounts,
   ServerSendingChannel,
@@ -137,6 +139,7 @@ import ServerSetUpProblem, {
   ServerSetUpProblemWords,
 } from "../../../Types/ServerSending/ServerSetUpProblem";
 import { createTranslator, fillTemplate } from "../../../Types/Translator";
+import API from "../../../UI/Utils/API/API";
 import Navigation from "../../../UI/Utils/Navigation";
 import ServerSetupChecklistLoader, {
   UseServerSetupChecklistResult,
@@ -181,10 +184,26 @@ async function flush(): Promise<void> {
   });
 }
 
-function answerWithOpen(
-  openRequired: Array<ServerSetupCheckId>,
-): ServerSetupChecklistAnswer {
-  return { checks: [], openRequired: openRequired, isHiddenForReader: false };
+/*
+ * The server's answer to /admin's one question of its setup, whose required
+ * checks still open are these: null for a request that fails.
+ */
+function mockSetupAnswer(
+  openRequired: Array<ServerSetupCheckId> | null,
+): ReturnType<typeof jest.spyOn> {
+  const fetchSpy: ReturnType<typeof jest.spyOn> = jest.spyOn(API, "fetch");
+
+  if (openRequired === null) {
+    return fetchSpy.mockRejectedValue(new Error("offline") as never);
+  }
+
+  return fetchSpy.mockResolvedValue(
+    new HTTPResponse<JSONObject>(
+      200,
+      { checks: [], openRequired: openRequired, isHiddenForReader: false },
+      {},
+    ) as never,
+  );
 }
 
 // A checklist whose email is set up and not tested yet.
@@ -244,28 +263,23 @@ describe("where /admin lands", () => {
   });
 
   test("Server setup while a required check is open", () => {
-    expect(getInitialPage(answerWithOpen([ServerSetupCheckId.Email]))).toBe(
-      PageMap.SERVER_SETUP,
-    );
+    expect(getInitialPage(true)).toBe(PageMap.SERVER_SETUP);
   });
 
-  test("Users once nothing required is open, or when the checklist cannot be read", () => {
-    expect(getInitialPage(answerWithOpen([]))).toBe(PageMap.USERS);
-    expect(getInitialPage(null)).toBe(PageMap.USERS);
+  test("Users once nothing required is open", () => {
+    expect(getInitialPage(false)).toBe(PageMap.USERS);
   });
 
   test("Users on OneUptime Cloud, whatever is open", () => {
     mockBillingEnabled = true;
 
-    expect(getInitialPage(answerWithOpen([ServerSetupCheckId.Email]))).toBe(
-      PageMap.USERS,
-    );
+    expect(getInitialPage(true)).toBe(PageMap.USERS);
   });
 
-  test("Init reads the checklist and goes there", async () => {
-    jest
-      .spyOn(ServerSetupChecklistLoader, "load")
-      .mockResolvedValue(answerWithOpen([ServerSetupCheckId.Https]));
+  test("Init asks whether one is, and goes there", async () => {
+    const asked: ReturnType<typeof jest.spyOn> = mockSetupAnswer([
+      ServerSetupCheckId.Https,
+    ]);
     const navigate: ReturnType<typeof jest.spyOn> = jest
       .spyOn(Navigation, "navigate")
       .mockImplementation(() => {});
@@ -273,15 +287,15 @@ describe("where /admin lands", () => {
     render(<Init />);
     await flush();
 
+    expect(asked).toHaveBeenCalledTimes(1);
     expect(String(navigate.mock.calls[0]![0])).toBe("/admin/setup");
   });
 
-  test("Init on OneUptime Cloud reads nothing and opens Users", async () => {
+  test("Init on OneUptime Cloud asks nothing and opens Users", async () => {
     mockBillingEnabled = true;
-    const load: ReturnType<typeof jest.spyOn> = jest.spyOn(
-      ServerSetupChecklistLoader,
-      "load",
-    );
+    const asked: ReturnType<typeof jest.spyOn> = mockSetupAnswer([
+      ServerSetupCheckId.Https,
+    ]);
     const navigate: ReturnType<typeof jest.spyOn> = jest
       .spyOn(Navigation, "navigate")
       .mockImplementation(() => {});
@@ -289,7 +303,7 @@ describe("where /admin lands", () => {
     render(<Init />);
     await flush();
 
-    expect(load).not.toHaveBeenCalled();
+    expect(asked).not.toHaveBeenCalled();
     expect(String(navigate.mock.calls[0]![0])).toBe("/admin/users");
   });
 
@@ -306,25 +320,16 @@ describe("where /admin lands", () => {
   };
 
   test("OneUptime Health once set up, while something is to fix", () => {
-    expect(getInitialPage(answerWithOpen([]), TO_FIX)).toBe(PageMap.HEALTH);
-    expect(getInitialPage(null, TO_FIX)).toBe(PageMap.HEALTH);
+    expect(getInitialPage(false, TO_FIX)).toBe(PageMap.HEALTH);
+    expect(getInitialPage(true, TO_FIX)).toBe(PageMap.SERVER_SETUP);
     expect(
-      getInitialPage(answerWithOpen([ServerSetupCheckId.Email]), TO_FIX),
-    ).toBe(PageMap.SERVER_SETUP);
-    expect(
-      getInitialPage(answerWithOpen([]), {
-        ...TO_FIX,
-        fixCount: 0,
-        warnCount: 3,
-      }),
+      getInitialPage(false, { ...TO_FIX, fixCount: 0, warnCount: 3 }),
     ).toBe(PageMap.USERS);
-    expect(getInitialPage(answerWithOpen([]), null)).toBe(PageMap.USERS);
+    expect(getInitialPage(false, null)).toBe(PageMap.USERS);
   });
 
   test("Init reads OneUptime Health's counts with the sending status, and goes there", async () => {
-    jest
-      .spyOn(ServerSetupChecklistLoader, "load")
-      .mockResolvedValue(answerWithOpen([]));
+    mockSetupAnswer([]);
     jest.spyOn(ServerSendingStatusLoader, "load").mockResolvedValue({
       channels: [],
       globalProbes: null,
@@ -341,7 +346,7 @@ describe("where /admin lands", () => {
   });
 
   test("Init opens Users when the checklist cannot be read", async () => {
-    jest.spyOn(ServerSetupChecklistLoader, "load").mockResolvedValue(null);
+    mockSetupAnswer(null);
     const navigate: ReturnType<typeof jest.spyOn> = jest
       .spyOn(Navigation, "navigate")
       .mockImplementation(() => {});

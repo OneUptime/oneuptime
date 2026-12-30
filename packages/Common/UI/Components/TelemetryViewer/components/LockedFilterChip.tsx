@@ -34,6 +34,7 @@ import { LABEL_WITH_COLON } from "../../../Utils/LabelWithColon";
 import DictionaryFilterSentence, {
   formatDictionaryFilterSentence,
 } from "../../Dictionary/DictionaryFilterSentence";
+import { formatReaderNumber } from "../../../../Types/DateLanguage";
 
 /*
  * The grey lock chip every telemetry explorer shows for a filter its host
@@ -466,7 +467,7 @@ const ScopeMatchesSection: FunctionComponent<ScopeMatchesSectionProps> = (
                   className="text-xs tabular-nums text-gray-500"
                   data-testid="locked-filter-scope-match-count"
                 >
-                  {match.values.length}
+                  {formatReaderNumber(match.values.length)}
                 </span>
               </div>
               {match.description ? (

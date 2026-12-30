@@ -10,7 +10,7 @@ use ou_base_api::{
 };
 use ou_cache::{AtomicCacheBackend, CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
-use ou_crypto::{decrypt, ENCRYPTED_VALUE_PREFIX};
+use ou_crypto::{decrypt_strict, ENCRYPTED_VALUE_PREFIX};
 use ou_db_ch::testing::{fresh_clickhouse, TestingError};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig, ClickHouseError};
 use ou_db_pg::testing::fresh_pool;
@@ -2975,10 +2975,10 @@ pub(crate) fn workflow_runs(pool: &PgPool, standing: Arc<dyn AuthResolver>) -> P
 /// encrypted.
 fn values_kept_as(stored: &str) -> Result<String, Box<dyn Error + Send + Sync>> {
     assert!(stored.starts_with(ENCRYPTED_VALUE_PREFIX), "{stored}");
-    Ok(decrypt(
-        stored,
-        &PgServiceConfig::default().encryption_secret,
-    )?)
+    Ok(
+        decrypt_strict(stored, &PgServiceConfig::default().encryption_secret)
+            .ok_or("not encrypted with this secret")?,
+    )
 }
 
 async fn insert_monitor(

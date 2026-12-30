@@ -1,4 +1,7 @@
-import { formatReaderFigure } from "Common/Types/DateLanguage";
+import {
+  formatReaderFigure,
+  formatReaderNumber,
+} from "Common/Types/DateLanguage";
 import IconProp from "Common/Types/Icon/IconProp";
 import Icon from "Common/UI/Components/Icon/Icon";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
@@ -777,7 +780,7 @@ const TraceWaterfall: FunctionComponent<ComponentProps> = (
                               row.node.descendantCount,
                             )}
                           >
-                            +{row.node.descendantCount}
+                            +{formatReaderNumber(row.node.descendantCount)}
                           </span>
                         )}
                       </div>
