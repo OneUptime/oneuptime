@@ -346,6 +346,13 @@ Keep `PrioritizeReleaseRuns.sh` running through it. The release is out when
 
 - A job that failed for a transient reason (a registry timeout, a runner lost):
   `gh run rerun <run id> --failed`.
+- `read-version` refused it because Rust Test has not passed for the commit: the
+  pull request was merged before its checks were done, and nothing is built
+  yet. Let a Rust Test run of the pull request's last commit pass, repeating the
+  jobs that failed by chance (`gh run rerun <its run id> --failed`). Then cancel
+  what is left of the release run, as the Terraform jobs do not wait for
+  `read-version` (`gh run cancel <run id>`), and once it has ended,
+  `gh run rerun <run id> --failed`.
 - A failure in the code, before anything was published: fix it in a release
   branch of the same name, cut from `release` as a hotfix's is
   (`git checkout -b release-14.0.106 origin/release`), and go through steps 3

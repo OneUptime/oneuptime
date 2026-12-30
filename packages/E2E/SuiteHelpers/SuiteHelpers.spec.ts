@@ -285,6 +285,87 @@ test.describe("boxesInOneFrame", () => {
 
     expect(await boxesInOneFrame([])).toEqual([]);
   });
+
+  /*
+   * A list the page draws anew between the moment its first element is found
+   * and the moment it is read, so many times: what a list does once, when
+   * the library that drags its rows arrives.
+   */
+  type DrawnAnewFunction = (
+    page: Page,
+    times: number,
+  ) => Promise<[Locator, Locator]>;
+
+  const openListDrawnAnew: DrawnAnewFunction = async (
+    page: Page,
+    times: number,
+  ): Promise<[Locator, Locator]> => {
+    await page.setContent(`<!doctype html>
+<html><body style="margin:0">
+  <div id="list"></div>
+  <script>
+    // Not a constant: a second page set in the same window declares it again.
+    function draw() {
+      document.getElementById("list").innerHTML =
+        '<div id="first" style="width:40px;height:20px"></div>' +
+        '<div id="second" style="width:60px;height:20px">words</div>';
+    }
+    draw();
+  </script>
+</body></html>`);
+
+    const first: Locator = page.locator("#first");
+    const find: Locator["elementHandle"] = first.elementHandle.bind(first);
+    let left: number = times;
+
+    first.elementHandle = async (): ReturnType<Locator["elementHandle"]> => {
+      const found: Awaited<ReturnType<Locator["elementHandle"]>> = await find();
+
+      if (left > 0) {
+        left--;
+        await page.evaluate("draw()");
+      }
+
+      return found;
+    };
+
+    return [first, page.locator("#second")];
+  };
+
+  test("finds an element again that the page drew anew before it was read", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    const boxes: Array<FrameBox> = await boxesInOneFrame(
+      await openListDrawnAnew(page, 2),
+    );
+
+    expect(boxes[0]).toEqual({ x: 0, y: 0, width: 40, height: 20 });
+    expect(boxes[1]).toEqual({ x: 0, y: 20, width: 60, height: 20 });
+
+    const [first, second]: [Locator, Locator] = await openListDrawnAnew(
+      page,
+      2,
+    );
+    const words: Array<FrameBox> = await wordBoxesInOneFrame([
+      first,
+      wordsOf(second),
+    ]);
+
+    expect(words[0]).toEqual({ x: 0, y: 0, width: 40, height: 20 });
+    expect(words[1]!.width).toBeGreaterThan(0);
+  });
+
+  test("gives up on an element the page never stops drawing anew, and names it", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await expect(
+      boxesInOneFrame(await openListDrawnAnew(page, Number.POSITIVE_INFINITY)),
+    ).rejects.toThrow("not displayed, so there is no box to compare");
+  });
 });
 
 test.describe("wordBoxesInOneFrame", () => {
