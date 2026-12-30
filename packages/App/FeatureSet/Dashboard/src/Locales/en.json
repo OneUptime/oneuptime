@@ -70912,6 +70912,8 @@
   "You do not have permission to restore findings.": "You do not have permission to restore findings.",
   "You do not have permission to restore suggestions.": "You do not have permission to restore suggestions.",
   "Your permissions do not reach this record.": "Your permissions do not reach this record.",
+  "Daily Uptime — Last {{count}} Days": "Daily Uptime — Last {{count}} Days",
+  "Daily Uptime — Last {{count}} Days_one": "Daily Uptime — Last {{count}} Day",
   "Past 1 Minute": "Past 1 Minute",
   "Past 10 Minutes": "Past 10 Minutes",
   "Past 12 Hours": "Past 12 Hours",
