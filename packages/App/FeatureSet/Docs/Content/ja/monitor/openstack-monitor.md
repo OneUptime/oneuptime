@@ -216,11 +216,7 @@ OneUptime には、OpenStack でよくある問題向けに 120 個のテンプ�
 
 `nova-compute` が停止すると、クラウドの **サービス** ページのその行が数分以内に down になります。
 
-![nova-compute がそのホストで 10 分間 down になっており、ほかのすべてのサービスと API が up の「サービス」ページ](/docs/static/images/OpenStackServicesComputeDown.png)
-
 それがテンプレートのウィンドウ全体にわたって続くと、**Compute Service Down** が 1 件のインシデントを作成します。インシデントにはホストが示され、サービスが復旧すると自動的に解決されます。
-
-![Compute Service Down テンプレートによるインシデント。ホスト、サービス、リージョンが示され、何が起きたかが説明され、影響を受けるリソースの下にモニターとクラウドが表示されている](/docs/static/images/OpenStackIncidentComputeDown.png)
 
 ### サービスのログが伝えること
 

@@ -21,8 +21,8 @@
  *               db-primary) | many
  *   ?fail=      inventory | metrics | events: that read fails, as a server
  *               that answers 500 does
- *   ?lang=      de or fa reads the German or Persian locale file (Persian
- *               lays the page out right to left)
+ *   ?lang=      any language of the Dashboard, by its locale file's name
+ *               (de, zh-CN); Persian lays the page out right to left
  *   ?theme=     dark adds html.dark (server.js)
  *
  * Every read is recorded on window.__vmwarePagesFixture: listRequests,
@@ -41,7 +41,7 @@ import {
 } from "react-router-dom";
 import i18next from "i18next";
 import { initReactI18next } from "react-i18next";
-import { localeResources } from "../../SuiteHelpers/FixtureLocales";
+import { languageOf, localeResources } from "../../SuiteHelpers/FixtureLocales";
 import { answerRecommendationCoverage } from "../../SuiteHelpers/RecommendationCoverageAnswers";
 import en from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
 import VCenterLayout from "../../../App/FeatureSet/Dashboard/src/Pages/VMware/View/Layout";
@@ -120,9 +120,7 @@ const OPEN = ["0", "many"].includes(params.get("open"))
 const FAIL = ["inventory", "metrics", "events"].includes(params.get("fail"))
   ? params.get("fail")
   : "";
-const LANGUAGE = ["de", "fa"].includes(params.get("lang"))
-  ? params.get("lang")
-  : "en";
+const LANGUAGE = languageOf(params.get("lang"));
 
 const GLOBAL_PERMISSIONS = [
   Permission.Public,
@@ -1619,6 +1617,8 @@ Realtime.listenToModelEvent = subscribe;
  * Dashboard loads a locale (src/Utils/I18nLocaleLoader.ts), and built as the
  * Dashboard ships them (server.js, SuiteHelpers/FixtureLocalesBuild.js).
  * Imported whole, they were parsed on every page load of every test (#8366).
+ * Any other language, which only the docs' screenshots draw, is fetched from
+ * server.js.
  */
 const LOCALE_LOADERS = {
   de: () => {
@@ -1636,6 +1636,7 @@ await i18next.use(initReactI18next).init({
     language: LANGUAGE,
     english: en,
     loaders: LOCALE_LOADERS,
+    fetchFrom: "/locales/",
   }),
   interpolation: { escapeValue: false },
 });

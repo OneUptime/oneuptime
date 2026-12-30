@@ -214,13 +214,9 @@ Every template reads at least three collections of what it watches, and fires on
 
 ### When one fires
 
-With `nova-compute` stopped, its row on the cloud's **Services** page goes down within minutes:
+With `nova-compute` stopped, its row on the cloud's **Services** page goes down within minutes.
 
-![The Services page with nova-compute down on its host for 10 minutes, and every other service and API up](/docs/static/images/OpenStackServicesComputeDown.png)
-
-Once that has lasted the template's whole window, **Compute Service Down** opens one incident, which names the host and resolves on its own once the service is back:
-
-![An incident from the Compute Service Down template, naming the host, service and region, saying what happened, with the monitor and the cloud under Affected Resources](/docs/static/images/OpenStackIncidentComputeDown.png)
+Once that has lasted the template's whole window, **Compute Service Down** opens one incident, which names the host and resolves on its own once the service is back.
 
 ### What the services say
 

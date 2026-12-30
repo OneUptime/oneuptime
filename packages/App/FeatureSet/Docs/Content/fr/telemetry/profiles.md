@@ -45,7 +45,7 @@ Cliquez sur **Créer une clé d'ingestion**. La boîte de dialogue a déjà le n
 
 La nouvelle clé s'ouvre sur sa propre page. Copiez sa **Clé secrète** : c'est le jeton d'ingestion que les exemples ci-dessous appellent `YOUR_ONEUPTIME_INGESTION_TOKEN`.
 
-![La page d'une clé d'ingestion de télémétrie, avec sa clé secrète](/docs/static/images/TelemetryIngestionKeyView.png)
+![La page de la nouvelle clé, avec « Cliquez pour afficher » entouré sous « Clé secrète »](screen:ingestion-key-server)
 :::
 
 ## Point de terminaison d'ingestion

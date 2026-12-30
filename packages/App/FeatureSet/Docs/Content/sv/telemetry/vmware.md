@@ -249,7 +249,7 @@ Mottagaren skickar inget mätvärde för en VM:s strömtillstånd. Den skickar `
 
 ## vCenter i OneUptime
 
-![vCenter-översikten med antalet datacenter, kluster, ESXi-värdar, virtuella maskiner och datalager bredvid värdarnas CPU och minne, datalageranvändning och VM:arnas CPU ready](/docs/static/images/VMwareVCenterOverview.png)
+![Överst i översikten för ett vCenter: det är anslutet men ej felfritt, med sina antal och det som kräver uppmärksamhet, det mest brådskande först](screen:vcenter-overview)
 
 Sidan **Översikt** besvarar först "är det här vCenter friskt". Dess sidhuvud visar om data kommer fram och hur det står till med vCenter: **Felfri**, **Försämrad** medan något behöver en titt, **Ej felfri** medan något behöver någon nu, eller **Hälsa okänd** medan vCenter är frånkopplat, eftersom dess senaste rapport då inte längre är sanningen. Dess chips räknar datacentren, klustren, de ESXi-värdar som vCenter når av alla, de påslagna VM:arna av alla, mallarna och datalagren, och alla utom datacentren öppnar sin lista.
 
@@ -328,8 +328,6 @@ Regel för regel har den mest specifika åsidosättningen företräde: en VM:s f
 
 ### ESXi-värdar
 
-![Sidan med värdar som listar varje ESXi-värd med dess kluster, datacenter samt CPU- och minnesutnyttjande](/docs/static/images/VMwareHosts.png)
-
 Listan **Värdar** ger varje värds status, med orsaken till att den behöver en titt under, och dess CPU och minne, gula över 90 %. Välj en värd för att öppna dess sida. Den svarar på det som sidan för en värd utanför VMware svarar på, med det som vCenter vet om en hypervisor:
 
 - **Översikt**: **Kräver uppmärksamhet** för värden och de VM:ar den kör; CPU, minne, den långsammaste diskens latens och nätverksgenomströmning under det tidsintervall du väljer, som rutor och diagram (dra över ett diagram för att zooma in); de incidenter och larm som är öppna på värden; dess mest belastade virtuella maskiner, där de som väntar på en fysisk CPU är markerade; dess fysiska nätverkskort och lagringsenheter, där paketfel och långsamma diskar är markerade; vilka värdlarm som är påslagna; och värdens detaljer.
@@ -343,17 +341,13 @@ De sex värdlarmen (en värd som inte svarar, CPU- och minnesmättnad, hög disk
 
 ### Virtuella maskiner
 
-![Sidan med virtuella maskiner som listar varje VM med dess värd, strömtillstånd, kluster, resurspool, CPU ready, CPU och minne](/docs/static/images/VMwareVirtualMachines.png)
-
-Avstängda virtuella maskiner och mallar listas också. vCenter rapporterar CPU-räknare bara för påslagna VM:ar, så deras CPU-kolumner visar N/A i stället för en missvisande nolla.
+Listan **Virtuella maskiner** ger varje VM:s status, dess värd, kluster och resurspool, och dess CPU ready, CPU, minne och lagringsutrymme. Avstängda virtuella maskiner och mallar listas också. vCenter rapporterar CPU-räknare bara för påslagna VM:ar, så deras CPU-kolumner visar N/A i stället för en missvisande nolla.
 
 En VM:s sida säger vad den gör (**Körs**, **Avstängd**, **Mall**, eller **Frånkopplad** medan vCenter inte når dess värd) och var den körs, med dess värd och kluster ett steg bort. Dess **Översikt** har **Kräver uppmärksamhet** för VM:en, dess CPU, CPU ready, minne och disk, de incidenter och larm som är öppna på den, vilka av de åtta VM-larmen som är påslagna, och dess detaljer, med hur mycket av dess minne som är swappat och om värden flyttar det just nu (**Swappning nu**). **Mätvärden** har dess diagram.
 
 ### Datalager
 
-![Sidan med datalager som listar varje datalager med använd och total kapacitet och en utnyttjandestapel](/docs/static/images/VMwareDatastores.png)
-
-Ett datalagers sida säger hur fullt det är, rött över 90 % och gult över 80 %, hur mycket som är ledigt och, medan det växer, hur många dagar som är kvar tills det är fullt. Den listar de incidenter och larm som är öppna på det, och vilka av dess två kapacitetslarm som är påslagna.
+Listan **Datalager** ger varje datalagers datacenter, dess kapacitet och hur mycket av den som är använd. Ett datalagers sida säger hur fullt det är, rött över 90 % och gult över 80 %, hur mycket som är ledigt och, medan det växer, hur många dagar som är kvar tills det är fullt. Den listar de incidenter och larm som är öppna på det, och vilka av dess två kapacitetslarm som är påslagna.
 
 ### Kluster
 

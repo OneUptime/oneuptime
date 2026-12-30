@@ -43,7 +43,7 @@ Haz clic en **Crear clave de ingesta**. El diálogo ya tiene rellenado el nombre
 
 La nueva clave se abre en su propia página. Copia su **Clave secreta**: es el `YOUR_TELEMETRY_INGESTION_TOKEN` de la configuración de abajo.
 
-![La página de una clave de ingesta de telemetría, con su clave secreta](/docs/static/images/TelemetryIngestionKeyView.png)
+![La página de la nueva clave, con «Haz clic para mostrar» resaltado bajo «Clave secreta»](screen:ingestion-key-server)
 :::
 
 ## Configurar Fluent Bit

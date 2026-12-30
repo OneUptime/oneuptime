@@ -27,7 +27,7 @@ Your server must be able to send email, text messages and calls. Its master admi
 :::steps
 ### Open the guided setup
 
-![Home asks "What do you want to do first?", with "Page the right person when something breaks" ticked](screen:home-goal-paging)
+![The goal "Page the right person when something breaks" on Home, ticked](screen:home-goal-paging)
 
 On your project's **Home**, click **Set up an on-call policy** in the **Welcome to OneUptime 👋** checklist. A new project's Home first asks **What do you want to do first?**: tick **Page the right person when something breaks** and click **Continue**. If the step is missing or already done, press `Ctrl+K` (`Cmd+K` on a Mac), type `get paged` and choose **Page the right person when something breaks**. In **On-Call**, **Guided setup** opens it too.
 
@@ -57,7 +57,7 @@ Under **Who is paged first?**, you are already in **Paged first**. Click **Add t
 
 ![The step "What if nobody answers?", with "Save and continue" ringed](screen:paging-no-answer)
 
-Under **What if nobody answers?**, keep **Page someone else**, pick who under **Paged next**, and leave **Minutes to wait** at `30` or change it. Click **Save and continue**. On the Free plan, the step offers **Page the same people again** instead, with **Times to page again** at `2`.
+Under **What if nobody answers?**, keep **Page someone else**, leave **Minutes to wait** at `30` or change it, and pick who under **Paged next**. Click **Save and continue**. On the Free plan, the step offers **Page the same people again** instead, with **Times to page again** at `2`.
 
 ### Send a test page
 

@@ -249,7 +249,7 @@ Receiveren sender ingen metrik for en VM's strømtilstand. Den sender `vcenter.v
 
 ## vCenter i OneUptime
 
-![vCenter-oversigten med antallet af datacentre, klynger, ESXi-værter, virtuelle maskiner og datastores sammen med værternes CPU og hukommelse, datastore-forbrug og VM-CPU-ready](/docs/static/images/VMwareVCenterOverview.png)
+![Toppen af et vCenters oversigt: det er forbundet, men usundt, med dets antal og det, der kræver opmærksomhed, det mest presserende først](screen:vcenter-overview)
 
 Siden **Oversigt** besvarer først "er dette vCenter sundt". Dens sidehoved viser, om der kommer data, og hvordan vCenter har det: **Sund**, **Forringet** mens noget trænger til et kig, **Usund** mens noget kræver nogen nu, eller **Tilstand ukendt** mens vCenter er afbrudt, fordi dets seneste rapport så ikke længere er sandheden. Dens chips tæller datacentrene, klyngerne, de ESXi-værter, vCenter når, ud af alle, de tændte VM'er ud af alle, skabelonerne og datastorene, og alle undtagen datacentrene åbner deres liste.
 
@@ -328,8 +328,6 @@ Regel for regel har den mest specifikke tilsidesættelse forrang: en VM's frem f
 
 ### ESXi-værter
 
-![Siden med værter, der viser hver ESXi-vært med dens klynge, datacenter og CPU- og hukommelsesudnyttelse](/docs/static/images/VMwareHosts.png)
-
 Listen **Værter** giver hver værts status, med årsagen til at den trænger til et kig nedenunder, og dens CPU og hukommelse, gule over 90 %. Vælg en vært for at åbne dens side. Den svarer på det, siden for en vært uden for VMware svarer på, med det, vCenter ved om en hypervisor:
 
 - **Oversigt**: **Kræver opmærksomhed** for værten og de VM'er, den kører; CPU, hukommelse, den langsomste disks latens og netværksgennemløb i det tidsinterval, du vælger, som felter og diagrammer (træk hen over et diagram for at zoome ind); de hændelser og advarsler, der er åbne på værten; dens mest belastede virtuelle maskiner, hvor dem, der venter på en fysisk CPU, er markeret; dens fysiske netværksadaptere og lagerenheder, hvor pakkefejl og langsomme diske er markeret; hvilke værtsadvarsler der er slået til; og værtens detaljer.
@@ -343,17 +341,13 @@ De seks værtsadvarsler (en vært, der ikke svarer, CPU- og hukommelsesmætning,
 
 ### Virtuelle maskiner
 
-![Siden med virtuelle maskiner, der viser hver VM med dens vært, strømtilstand, klynge, ressourcepulje, CPU-ready, CPU og hukommelse](/docs/static/images/VMwareVirtualMachines.png)
-
-Slukkede virtuelle maskiner og skabeloner vises også. vCenter rapporterer kun CPU-tællere for tændte VM'er, så deres CPU-kolonner viser N/A i stedet for et misvisende nul.
+Listen **Virtuelle maskiner** giver hver VM's status, dens vært, klynge og ressourcepulje, og dens CPU ready, CPU, hukommelse og lagerplads. Slukkede virtuelle maskiner og skabeloner vises også. vCenter rapporterer kun CPU-tællere for tændte VM'er, så deres CPU-kolonner viser N/A i stedet for et misvisende nul.
 
 En VM's side siger, hvad den laver (**Kører**, **Slukket**, **Skabelon**, eller **Afbrudt** mens vCenter ikke når dens vært), og hvor den kører, med dens vært og klynge et skridt væk. Dens **Oversigt** har **Kræver opmærksomhed** for VM'en, dens CPU, CPU ready, hukommelse og disk, de hændelser og advarsler, der er åbne på den, hvilke af de otte VM-advarsler der er slået til, og dens detaljer, med hvor meget af dens hukommelse der er swappet, og om værten flytter den lige nu (**Swapping nu**). **Metrikker** har dens diagrammer.
 
 ### Datastores
 
-![Siden med datastores, der viser hver datastore med brugt og samlet kapacitet og en udnyttelsesbjælke](/docs/static/images/VMwareDatastores.png)
-
-En datastores side siger, hvor fuld den er, rød over 90 % og gul over 80 %, hvor meget der er ledigt, og, mens den vokser, hvor mange dage der er tilbage, før den er fuld. Den viser de hændelser og advarsler, der er åbne på den, og hvilke af dens to kapacitetsadvarsler der er slået til.
+Listen **Datastores** giver hver datastores datacenter, dens kapacitet, og hvor meget af den der er brugt. En datastores side siger, hvor fuld den er, rød over 90 % og gul over 80 %, hvor meget der er ledigt, og, mens den vokser, hvor mange dage der er tilbage, før den er fuld. Den viser de hændelser og advarsler, der er åbne på den, og hvilke af dens to kapacitetsadvarsler der er slået til.
 
 ### Klynger
 
