@@ -430,10 +430,14 @@ const TableColumnsEditor: FunctionComponent<ComponentProps> = (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {showAsColumn && (
                 <div>
-                  <label className="block text-xs font-medium text-gray-600 mb-1">
+                  <label
+                    className="block text-xs font-medium text-gray-600 mb-1"
+                    htmlFor={`table-column-header-${column.id}`}
+                  >
                     {translator.translateText("Column header")}
                   </label>
                   <Input
+                    id={`table-column-header-${column.id}`}
                     type={InputType.TEXT}
                     value={column.header}
                     placeholder="Column header"
@@ -473,10 +477,14 @@ const TableColumnsEditor: FunctionComponent<ComponentProps> = (
 
               {isMetric && (
                 <div>
-                  <label className="block text-xs font-medium text-gray-600 mb-1">
+                  <label
+                    className="block text-xs font-medium text-gray-600 mb-1"
+                    htmlFor={`table-column-aggregation-${column.id}`}
+                  >
                     {translator.translateText("Aggregation")}
                   </label>
                   <Dropdown
+                    inputId={`table-column-aggregation-${column.id}`}
                     options={aggregationOptions}
                     value={selectedAggregation}
                     placeholder="Avg"
@@ -495,10 +503,14 @@ const TableColumnsEditor: FunctionComponent<ComponentProps> = (
 
               {isFormula && (
                 <div className="md:col-span-1">
-                  <label className="block text-xs font-medium text-gray-600 mb-1">
+                  <label
+                    className="block text-xs font-medium text-gray-600 mb-1"
+                    htmlFor={`table-column-formula-${column.id}`}
+                  >
                     {translator.translateText("Formula")}
                   </label>
                   <Input
+                    id={`table-column-formula-${column.id}`}
                     type={InputType.TEXT}
                     value={column.formula || ""}
                     placeholder="(a / b) * 100"
@@ -521,10 +533,14 @@ const TableColumnsEditor: FunctionComponent<ComponentProps> = (
 
               {showAsColumn && (
                 <div>
-                  <label className="block text-xs font-medium text-gray-600 mb-1">
+                  <label
+                    className="block text-xs font-medium text-gray-600 mb-1"
+                    htmlFor={`table-column-decimals-${column.id}`}
+                  >
                     {translator.translateText("Decimals")}
                   </label>
                   <Input
+                    id={`table-column-decimals-${column.id}`}
                     type={InputType.NUMBER}
                     value={
                       typeof column.decimals === "number"
@@ -544,10 +560,14 @@ const TableColumnsEditor: FunctionComponent<ComponentProps> = (
 
               {showAsColumn && (
                 <div>
-                  <label className="block text-xs font-medium text-gray-600 mb-1">
+                  <label
+                    className="block text-xs font-medium text-gray-600 mb-1"
+                    htmlFor={`table-column-unit-${column.id}`}
+                  >
                     {translator.translateText("Unit")}
                   </label>
                   <Input
+                    id={`table-column-unit-${column.id}`}
                     type={InputType.TEXT}
                     value={column.unit || ""}
                     placeholder={

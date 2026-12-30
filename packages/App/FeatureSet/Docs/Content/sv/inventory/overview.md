@@ -108,7 +108,7 @@ Ett objekts sida **Anslutningar** listar dess grannar i båda riktningarna, grup
 
 ## Se alla agenter i en lista
 
-**Flotta** visar allt du har installerat eller anslutit för att data ska nå OneUptime: agenter och insamlare, det en sond läser utan agent, anpassade sonder, Runners samt moln-, säkerhets- och dataanslutningar. Det som kräver åtgärd står först: det som har slutat skicka data och det som rapporterar ett fel. En server med två agenter, till exempel värdens insamlare och Docker-agenten, har en rad för var och en, eftersom var och en kan stanna för sig.
+**Flotta** visar allt du har installerat eller anslutit för att data ska nå OneUptime: agenter och insamlare, det en sond läser utan agent, anpassade sonder, Runners, AI-agenter samt moln-, säkerhets- och dataanslutningar. Det som kräver åtgärd står först: det som har slutat skicka data och det som rapporterar ett fel. En server med två agenter, till exempel värdens insamlare och Docker-agenten, har en rad för var och en, eftersom var och en kan stanna för sig.
 
 - **Hitta en bland tusentals.** Begränsa listan efter status och typ, eller sök på namn, typ eller version. Sidans adress behåller det du valde, så du kan spara den som bokmärke eller skicka den till någon.
 - **Håll versionerna aktuella.** **Uppdatering tillgänglig** visar det som kör en äldre version än den nyaste som OneUptime känner till. **Uppgradera** visar stegen, och du utför dem där agenten körs.

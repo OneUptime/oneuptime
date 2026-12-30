@@ -18,6 +18,7 @@ import StatusChipGroup, {
 import { buildSiteHealthFilterOptions } from "../../../../App/FeatureSet/Dashboard/src/Components/NetworkSite/SiteHealthFilter";
 import {
   SiteChildView,
+  SiteMapMode,
   SiteStatusInfo,
   SiteUnitStats,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/NetworkSite/SiteHierarchyTypes";
@@ -29,6 +30,8 @@ import {
   DeviceHealthCounts,
   emptyDeviceHealthCounts,
 } from "../../../Utils/NetworkDevice/DeviceHealthStateUtil";
+import { setDateDisplayLanguage } from "../../../Types/DateLanguage";
+import { followLanguageForDates } from "../../../UI/Utils/DateDisplayLanguage";
 import { readDashboardLocale } from "../../Helpers/DashboardLocales";
 
 /*
@@ -60,6 +63,7 @@ const OFFLINE: SiteStatusInfo = {
 };
 
 interface CardInput {
+  dailyUptimePercent?: number;
   isUnitLevel?: boolean;
   status?: SiteStatusInfo | undefined;
   units?: SiteUnitStats;
@@ -93,7 +97,7 @@ function site(input: CardInput): SiteChildView {
     monitorStats: emptyDeviceHealthCounts(),
     unitStats: input.units || units(0, 0, 0, 0),
     uptimePercent: 99.5,
-    dailyUptimePercent: null,
+    dailyUptimePercent: input.dailyUptimePercent ?? null,
     isUnderMaintenance: false,
   };
 }
@@ -131,6 +135,7 @@ beforeAll(async () => {
     keySeparator: false,
     nsSeparator: false,
   });
+  followLanguageForDates(i18next);
 });
 
 afterEach(async () => {
@@ -140,6 +145,7 @@ afterEach(async () => {
 
 afterAll(async () => {
   await i18next.changeLanguage("en");
+  setDateDisplayLanguage("en");
 });
 
 describe("a region's card", () => {
@@ -267,6 +273,31 @@ describe("in the reader's language", () => {
     );
   });
 
+  // The uptime was the one figure of a card in English (#22106).
+  test.each([
+    ["en", "99.5%", "98.8%"],
+    ["de", "99,5\u00A0%", "98,8\u00A0%"],
+    ["fa", "۹۹٫۵٪", "۹۸٫۸٪"],
+  ])(
+    "%s writes a card's uptime as its readers do: %s, and today %s",
+    async (language: string, month: string, day: string) => {
+      await inLanguage(language);
+      const cardElement: HTMLElement = card({
+        units: units(12, 8, 1, 1),
+        devices: { total: 36, down: 3, degraded: 1 },
+        dailyUptimePercent: 98.76,
+      });
+
+      expect(cardElement.textContent).toContain(month);
+      expect(cardElement.textContent).toContain(day);
+
+      if (language === "fa") {
+        // And every other figure of the card.
+        expect(cardElement.textContent).not.toMatch(/[0-9]/);
+      }
+    },
+  );
+
   /*
    * "site" is OneUptime's own word where a level mixes site types. Put into
    * the sentence as a type is, it read "6 sites auf der Karte".
@@ -294,6 +325,35 @@ describe("in the reader's language", () => {
           childTypeLabel: GENERIC_SITE_TYPE_LABEL,
         }),
       ).toBe(expected);
+    },
+  );
+
+  // "1 region" and "2 of 3 regions" were in Latin digits under a Persian map (#22106).
+  test.each<[SiteMapMode, string, number, number, string]>([
+    ["grouped", "Region", 1, 1, "۱"],
+    ["grouped", "Region", 2, 3, "۳"],
+    ["grouped", GENERIC_SITE_TYPE_LABEL, 2, 6, "۶"],
+    ["all", GENERIC_SITE_TYPE_LABEL, 5, 12, "۱۲"],
+  ])(
+    "Persian counts what is on the map in its own digits: %s, %s, %i of %i",
+    async (
+      mode: SiteMapMode,
+      childTypeLabel: string,
+      inViewCount: number,
+      count: number,
+      expected: string,
+    ) => {
+      await inLanguage("fa");
+      const line: string = describeMapCoverage({
+        mode: mode,
+        markerCount: count,
+        inViewCount: inViewCount,
+        siteCount: count,
+        childTypeLabel: childTypeLabel,
+      });
+
+      expect(line).toContain(expected);
+      expect(line).not.toMatch(/[0-9]/);
     },
   );
 

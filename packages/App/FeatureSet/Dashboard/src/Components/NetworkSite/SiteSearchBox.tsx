@@ -442,8 +442,8 @@ const SiteSearchBox: FunctionComponent<ComponentProps> = (
             {translator.translateTemplate(
               "Showing {{matchCount}} of {{totalCount}} {{siteType}} at this level",
               {
-                matchCount: props.localMatchCount,
-                totalCount: props.localTotalCount,
+                matchCount: translator.formatNumber(props.localMatchCount),
+                totalCount: translator.formatNumber(props.localTotalCount),
                 siteType: (props.localTotalCount === 1
                   ? props.childTypeLabel
                   : pluralizeSiteType(props.childTypeLabel)

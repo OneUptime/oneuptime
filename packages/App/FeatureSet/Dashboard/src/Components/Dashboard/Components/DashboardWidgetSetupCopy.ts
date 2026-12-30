@@ -48,6 +48,10 @@ export enum DashboardWidgetSetupNeed {
    * (issue #7329).
    */
   GroupByDimension = "group-by-dimension",
+  // Cloud Cost over one account, a cost group or a cost view: which one.
+  CloudAccount = "cloud-account",
+  CloudCostGroup = "cloud-cost-group",
+  CloudCostView = "cloud-cost-view",
 }
 
 // Where a widget is drawn, which decides what its setup line may ask.
@@ -179,6 +183,39 @@ export const DASHBOARD_WIDGET_SETUP_LINES: Readonly<
     [DashboardWidgetPlace.Board]: translationKey(
       "No dimension to group rows by yet.",
     ),
+  },
+  /*
+   * The Cloud Cost widget said "Pick the account, cost group or cost view
+   * this widget covers in its settings." wherever it was drawn, to readers
+   * who cannot open them (issue #22194), and left it to its editor to
+   * remember which of the three it was set to.
+   */
+  [DashboardWidgetSetupNeed.CloudAccount]: {
+    [DashboardWidgetPlace.EditedBoard]: translationKey(
+      "Click to select an account",
+    ),
+    [DashboardWidgetPlace.SettingsPreview]: translationKey(
+      "Pick an account in the settings below.",
+    ),
+    [DashboardWidgetPlace.Board]: translationKey("No account picked yet."),
+  },
+  [DashboardWidgetSetupNeed.CloudCostGroup]: {
+    [DashboardWidgetPlace.EditedBoard]: translationKey(
+      "Click to select a cost group",
+    ),
+    [DashboardWidgetPlace.SettingsPreview]: translationKey(
+      "Pick a cost group in the settings below.",
+    ),
+    [DashboardWidgetPlace.Board]: translationKey("No cost group picked yet."),
+  },
+  [DashboardWidgetSetupNeed.CloudCostView]: {
+    [DashboardWidgetPlace.EditedBoard]: translationKey(
+      "Click to select a cost view",
+    ),
+    [DashboardWidgetPlace.SettingsPreview]: translationKey(
+      "Pick a cost view in the settings below.",
+    ),
+    [DashboardWidgetPlace.Board]: translationKey("No cost view picked yet."),
   },
 };
 

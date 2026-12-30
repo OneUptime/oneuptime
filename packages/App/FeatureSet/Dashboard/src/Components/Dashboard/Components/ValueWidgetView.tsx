@@ -43,6 +43,7 @@ import { formatReaderFigure } from "Common/Types/DateLanguage";
 import {
   getValueContentBox,
   getValueWidgetLayout,
+  hasRoomForNumber,
   ValueContentBox,
   ValueWidgetLayout,
   ValueWidgetStackMode,
@@ -1025,8 +1026,15 @@ const STATE_WITH_REASON_ROOM_IN_PX: number =
   STATE_MESSAGE_ROOM_IN_PX +
   3 * STATE_MESSAGE_LINE_HEIGHT_IN_PX;
 
-// "No data" on a line of its own.
-const NARROWEST_STATE_MESSAGE_IN_PX: number = 56;
+/*
+ * The first words of a state's sentence on one line, "There is no" or "Click
+ * to". With less, on a tile under 82px, a sign says it (isStateSaidInWords):
+ * "There is no metric called ..." got as far as "There is no metri...".
+ */
+const NARROWEST_STATE_MESSAGE_IN_PX: number = 65;
+
+// The figures a number keeps on a tile too narrow for all of it: the most that fit.
+const FEWER_FIGURES: ReadonlyArray<number> = [3, 2, 1];
 
 // Written out whole, so the stylesheet keeps each one.
 const STATE_MESSAGE_CLAMP_CLASS_NAMES: ReadonlyArray<string> = [
@@ -1527,6 +1535,52 @@ const ValueWidgetView: FunctionComponent<ValueWidgetViewProps> = (
   };
 
   /*
+   * The same with as many figures as the tile has room for. One column wide
+   * on a laptop, "12.35K" was cut to "12.3…", which reads as twelve, and
+   * "100.00" to "100.…": they say "12.3K" and "100" there, and the whole
+   * number is under the pointer (issue #22194).
+   */
+  const getPartsThatFit: (value: number) => FormattedValue = (
+    value: number,
+  ): FormattedValue => {
+    const whole: FormattedValue = getParts(value);
+    const fits: (parts: FormattedValue) => boolean = (
+      parts: FormattedValue,
+    ): boolean => {
+      return hasRoomForNumber({
+        widthInPx: props.widthInPx,
+        valueText: parts.value,
+      });
+    };
+
+    if (fits(whole)) {
+      return whole;
+    }
+
+    const magnitude: number = Math.floor(Math.log10(Math.abs(value)));
+    let shortest: FormattedValue = whole;
+
+    for (const figures of FEWER_FIGURES) {
+      const parts: FormattedValue = ValueFormatter.formatValueCompact(
+        value,
+        rawUnit,
+        { ...formatterOptions, step: 10 ** (magnitude + 1 - figures) },
+      );
+
+      if (fits(parts)) {
+        return parts;
+      }
+
+      // German writes 12.345 in as many characters with fewer figures.
+      if (parts.value.length < shortest.value.length) {
+        shortest = parts;
+      }
+    }
+
+    return shortest;
+  };
+
+  /*
    * The number as the widget writes it, for the halves the trend's tooltip
    * lists and beside the words in its place: the same formatter, unit and
    * scale as the big number.
@@ -1546,7 +1600,7 @@ const ValueWidgetView: FunctionComponent<ValueWidgetViewProps> = (
     ? hoveredPoint.value
     : aggregatedValue;
   const displayParts: FormattedValue | null =
-    displayValue === null ? null : getParts(displayValue);
+    displayValue === null ? null : getPartsThatFit(displayValue);
   const shownWords: ValueWidgetWords | null = hoveredPoint ? null : words;
 
   /*
@@ -1558,7 +1612,7 @@ const ValueWidgetView: FunctionComponent<ValueWidgetViewProps> = (
    * by the value row's truncate.
    */
   const sizingParts: FormattedValue | null =
-    aggregatedValue === null ? null : getParts(aggregatedValue);
+    aggregatedValue === null ? null : getPartsThatFit(aggregatedValue);
 
   /*
    * As a line chart's tooltip names the bucket under the pointer: day first,
@@ -1756,6 +1810,12 @@ const ValueWidgetView: FunctionComponent<ValueWidgetViewProps> = (
     lineHeight: VALUE_LINE_HEIGHT_RATIO,
     // Digits read well this close together; bold capitals ran into another.
     letterSpacing: shownWords ? "-0.01em" : "-0.03em",
+    /*
+     * As wide as its size says, which is what the layout counts on. Rounded
+     * to whole pixels, as a browser may draw small text, each digit of a
+     * 13px "12.3K" was a pixel wider, and the K was cut off.
+     */
+    textRendering: "geometricPrecision",
   };
 
   return (
@@ -1828,7 +1888,9 @@ const ValueWidgetView: FunctionComponent<ValueWidgetViewProps> = (
           title={
             shownWords
               ? [shownWords.text, writtenValue].filter(Boolean).join("\n")
-              : displayParts?.formatted
+              : displayValue === null
+                ? undefined
+                : getParts(displayValue).formatted
           }
           {...(pickedColor
             ? getTextOnStatusWashProps(pickedColor, valueLineStyle)

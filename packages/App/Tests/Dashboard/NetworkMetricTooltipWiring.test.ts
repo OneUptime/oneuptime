@@ -230,9 +230,13 @@ describe("the site Overview hero", () => {
       '<SiteHeroTileTitle title={translator.translateTemplate("Uptime ({{days}}d)"',
     );
 
-    // Each title fills in its own window.
-    expect(daily).toContain("hours: DAILY_UPTIME_WINDOW_DAYS * 24");
-    expect(monthly).toContain("days: UPTIME_WINDOW_DAYS");
+    // Each title fills in its own window, in the reader's digits.
+    expect(daily).toContain(
+      "hours: translator.formatNumber(DAILY_UPTIME_WINDOW_DAYS * 24)",
+    );
+    expect(monthly).toContain(
+      "days: translator.formatNumber(UPTIME_WINDOW_DAYS)",
+    );
     expect(daily).not.toContain(siteRef("uptime30d"));
     expect(monthly).not.toContain(siteRef("uptime24h"));
   });

@@ -440,6 +440,8 @@ export interface EntityFilterDropdownProps {
   isMultiSelect: boolean;
   value: string | Array<string> | undefined;
   placeholder?: string | undefined;
+  // The id of the label over it, which names the picker.
+  ariaLabelledby?: string | undefined;
   onChange: (value: string | Array<string> | null) => void;
 }
 
@@ -672,6 +674,7 @@ const ListedEntityFilterDropdown: FunctionComponent<
       options={options}
       isMultiSelect={props.isMultiSelect}
       placeholder={props.placeholder || "Select..."}
+      ariaLabelledby={props.ariaLabelledby}
       value={initialValue}
       onChange={(value: DropdownValue | Array<DropdownValue> | null) => {
         props.onChange(toPickedValue(value, props.isMultiSelect));
@@ -845,6 +848,7 @@ const SearchedEntityFilterDropdown: FunctionComponent<
         (props.isMultiSelect ? held : held[0] || null) as EntityDropdownValue
       }
       placeholder={props.placeholder || "Select..."}
+      ariaLabelledby={props.ariaLabelledby}
       notFoundLabel={ENTITY_FILTER_NOT_FOUND_LABEL}
       onChange={(value: DropdownValue | Array<DropdownValue> | null) => {
         props.onChange(toPickedValue(value, props.isMultiSelect));

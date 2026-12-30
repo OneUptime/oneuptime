@@ -14,6 +14,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import fs from "fs";
@@ -153,10 +154,16 @@ import {
   DASHBOARD_WIDGET_EMPTY_ROW_CLASS_NAME,
   DASHBOARD_WIDGET_ERROR_LINE_CLASS_NAME,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardWidgetSetupCopy";
+import {
+  PublicDashboardContext,
+  setPublicDashboardContext,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Utils/PublicDashboardContext";
+import URL from "../../../Types/API/URL";
 import InBetween from "../../../Types/BaseDatabase/InBetween";
 import DashboardBaseComponent from "../../../Types/Dashboard/DashboardComponents/DashboardBaseComponent";
 import DashboardDataSourceTableComponent from "../../../Types/Dashboard/DashboardComponents/DashboardDataSourceTableComponent";
 import DashboardLogChartComponent from "../../../Types/Dashboard/DashboardComponents/DashboardLogChartComponent";
+import DashboardNetworkMapComponent from "../../../Types/Dashboard/DashboardComponents/DashboardNetworkMapComponent";
 import DashboardViewConfig from "../../../Types/Dashboard/DashboardViewConfig";
 import { DataSourceTableColumnType } from "../../../Types/DataSource/DataSourceTableResult";
 import IconProp from "../../../Types/Icon/IconProp";
@@ -206,6 +213,10 @@ const PALE: RegExp = /\btext-gray-400\b/;
 
 const NETWORK_MAP_EMPTY: string =
   "No network sites with coordinates. Add latitude and longitude to a site to pin it on the map.";
+
+// A visitor of a public dashboard has no site to add them to (issue #22194).
+const NETWORK_MAP_EMPTY_FOR_VISITORS: string =
+  "No network sites with coordinates.";
 
 const onReset: MockFunction = getJestMockFunction();
 
@@ -481,6 +492,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   cleanup();
+  setPublicDashboardContext(null);
   jest.restoreAllMocks();
   window.localStorage.clear();
 });
@@ -521,6 +533,43 @@ describe("a widget whose read found nothing: its icon over the shared line, in t
       }
     },
   );
+});
+
+describe("the Network Map on a public dashboard says what is missing, and asks its visitor for nothing", () => {
+  test.each(
+    ["map", "list"].flatMap((viewMode: string): Array<[string, string]> => {
+      return LANGUAGES.map((language: string): [string, string] => {
+        return [viewMode, language];
+      });
+    }),
+  )("as a %s, in %s", async (viewMode: string, language: string) => {
+    await speak(language);
+    setPublicDashboardContext({
+      dashboardId: new ObjectID("d0000000-0000-4000-8000-000000022194"),
+      apiUrl: URL.fromString("http://localhost/public-dashboard-api"),
+    } as unknown as PublicDashboardContext);
+
+    const { container } = render(
+      <DashboardNetworkMapComponentElement
+        {...baseProps()}
+        component={
+          withArguments(
+            DashboardNetworkMapComponentUtil.getDefaultComponent(),
+            { viewMode },
+          ) as DashboardNetworkMapComponent
+        }
+      />,
+    );
+
+    await waitFor(() => {
+      expect(container.textContent || "").toContain(
+        inLanguage(NETWORK_MAP_EMPTY_FOR_VISITORS, language),
+      );
+    });
+    expect(container.textContent || "").not.toContain(
+      inLanguage(NETWORK_MAP_EMPTY, language),
+    );
+  });
 });
 
 describe("the Log Chart's empty state still takes the double-click that undoes a zoom", () => {

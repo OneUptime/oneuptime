@@ -5,6 +5,7 @@ import React, {
   FunctionComponent,
   ReactElement,
   useEffect,
+  useId,
   useRef,
   useState,
 } from "react";
@@ -127,6 +128,7 @@ const ArgumentsForm: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const fieldsId: string = useId();
   const variables: Array<DashboardVariable> | undefined = props.variables;
   const formRefs: React.MutableRefObject<
     Record<string, FormProps<FormValues<JSONObject>> | null>
@@ -543,6 +545,7 @@ const ArgumentsForm: FunctionComponent<ComponentProps> = (
           isMultiSelect={isMultiSelect}
           value={currentValue}
           placeholder={arg.placeholder}
+          ariaLabelledby={componentProps.ariaLabelledby}
           onChange={(newValue: string | Array<string> | null) => {
             if (componentProps.onChange) {
               componentProps.onChange(newValue);
@@ -1421,7 +1424,10 @@ const ArgumentsForm: FunctionComponent<ComponentProps> = (
             <div>
               {hasTableGroupByArg && (
                 <div className="mb-4">
-                  <label className="block text-sm font-medium text-gray-700">
+                  <label
+                    htmlFor={`${fieldsId}-group-by`}
+                    className="block text-sm font-medium text-gray-700"
+                  >
                     {translator.translateText(
                       tableGroupByArg?.name || "Group By Attributes",
                     )}
@@ -1433,6 +1439,7 @@ const ArgumentsForm: FunctionComponent<ComponentProps> = (
                   )}
                   <div className="mt-2">
                     <Dropdown
+                      inputId={`${fieldsId}-group-by`}
                       options={attributeOptions}
                       isMultiSelect={true}
                       value={selectedAttributeOptions}
@@ -1470,7 +1477,10 @@ const ArgumentsForm: FunctionComponent<ComponentProps> = (
 
                   {groupByAttributes.length > 0 && (
                     <div className="mt-3 space-y-2">
-                      <p className="text-xs font-medium text-gray-600">
+                      <p
+                        id={`${fieldsId}-headers`}
+                        className="text-xs font-medium text-gray-600"
+                      >
                         {translator.translateText("Column headers")}
                       </p>
                       {groupByAttributes.map(
@@ -1483,11 +1493,16 @@ const ArgumentsForm: FunctionComponent<ComponentProps> = (
                               key={attr.key}
                               className="flex items-center gap-2"
                             >
-                              <span className="text-xs text-gray-500 font-mono whitespace-nowrap min-w-[10rem]">
+                              <span
+                                id={`${fieldsId}-header-${index}`}
+                                className="text-xs text-gray-500 font-mono whitespace-nowrap min-w-[10rem]"
+                              >
                                 {attr.key}
                               </span>
                               <div className="flex-1">
                                 <Input
+                                  // "Column headers service.name"
+                                  ariaLabelledby={`${fieldsId}-headers ${fieldsId}-header-${index}`}
                                   type={InputType.TEXT}
                                   value={attr.header || ""}
                                   placeholder={attr.key}

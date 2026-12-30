@@ -1,4 +1,8 @@
 import { ProjectedPoint, projectRobinson } from "./Geo/GeoProjection";
+import {
+  formatReaderFigure,
+  formatReaderNumber,
+} from "Common/Types/DateLanguage";
 import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import {
   MapBox,
@@ -197,8 +201,9 @@ export const mapPinFingerprint: (
 };
 
 /**
- * "99.9%" with exactly one decimal, or an em-dash when there is no uptime
- * number to show (null/undefined/non-finite).
+ * "99.9%" with exactly one decimal, as the reader's language writes it
+ * ("99,9 %" in German, "۹۹٫۹٪" in Persian), or an em-dash when there is no
+ * uptime number to show (null/undefined/non-finite).
  */
 export const formatUptimePercent: (
   uptimePercent: number | null | undefined,
@@ -210,7 +215,7 @@ export const formatUptimePercent: (
   ) {
     return EMPTY_VALUE_MARK;
   }
-  return `${uptimePercent.toFixed(1)}%`;
+  return formatReaderFigure(uptimePercent, { decimals: 1, isPercent: true });
 };
 
 /*
@@ -450,7 +455,7 @@ export const describeMapCoverage: (input: {
             other: "{{inView}} of {{count}} sites in view",
           },
           input.siteCount,
-          { inView: input.inViewCount },
+          { inView: formatReaderNumber(input.inViewCount) },
         )
       : translatePlural(
           { one: "{{count}} site mapped", other: "{{count}} sites mapped" },
@@ -466,7 +471,7 @@ export const describeMapCoverage: (input: {
             other: "{{inView}} of {{count}} sites in view",
           },
           input.markerCount,
-          { inView: input.inViewCount },
+          { inView: formatReaderNumber(input.inViewCount) },
         )
       : translatePlural(
           {
@@ -483,13 +488,13 @@ export const describeMapCoverage: (input: {
       : pluralizeSiteType(noun).toLowerCase();
   if (input.inViewCount < input.markerCount) {
     return translateTemplate("{{inView}} of {{count}} {{siteType}} in view", {
-      inView: input.inViewCount,
-      count: input.markerCount,
+      inView: formatReaderNumber(input.inViewCount),
+      count: formatReaderNumber(input.markerCount),
       siteType: counted,
     });
   }
   return translateTemplate("{{count}} {{siteType}} on the map", {
-    count: input.markerCount,
+    count: formatReaderNumber(input.markerCount),
     siteType: counted,
   });
 };

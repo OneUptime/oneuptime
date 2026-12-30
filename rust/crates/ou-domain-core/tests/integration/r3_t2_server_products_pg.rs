@@ -40,7 +40,7 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const JWT_SECRET: &str = "r3-t2-server-products-jwt-secret";
 const ENC_SECRET: &str = "r3-t2-server-products-enc-secret";
 
-async fn set_server_products_off(pool: &PgPool, off: &[ProductKey]) -> TestResult {
+pub(super) async fn set_server_products_off(pool: &PgPool, off: &[ProductKey]) -> TestResult {
     let payload = json!({
         "off": off.iter().map(|p| p.as_str()).collect::<Vec<_>>(),
     });

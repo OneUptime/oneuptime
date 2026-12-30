@@ -858,8 +858,9 @@ const MetricExplorer: FunctionComponent = (): ReactElement => {
                   />
                 }
               />
+              {/* On a phone the five take two lines, inside the toolbar. */}
               <div
-                className="inline-flex items-center gap-0.5 rounded-lg border border-gray-200 bg-white p-0.5 shadow-sm"
+                className="inline-flex max-w-full flex-wrap items-center gap-0.5 rounded-lg border border-gray-200 bg-white p-0.5 shadow-sm"
                 aria-label={translator.translateText(
                   "Related telemetry signals",
                 )}

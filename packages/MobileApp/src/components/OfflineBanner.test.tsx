@@ -1,6 +1,7 @@
 import React from "react";
 import { StyleSheet, type TextStyle, type ViewStyle } from "react-native";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -309,6 +310,135 @@ describe("Retrying stalled offline sync", () => {
       expect(executor).toHaveBeenCalledTimes(2);
     });
     setOfflineMutationExecutor(null);
+  });
+});
+
+/*
+ * What somebody did without a network must leave the phone once there is one:
+ * an acknowledgement that stays behind lets the escalation go on.
+ */
+describe("What waits goes out with the next network", () => {
+  const acknowledge: OfflineMutationPayload = {
+    type: "incident-state-change",
+    projectId: "proj-1",
+    incidentId: "inc-1",
+    incidentStateId: "acknowledged",
+    stateName: "Acknowledged",
+  };
+
+  const notReached: Error = Object.assign(new Error("Network Error"), {
+    isAxiosError: true,
+  });
+
+  const send: jest.Mock<() => Promise<void>> = jest.fn<() => Promise<void>>();
+
+  type Banner = Awaited<ReturnType<typeof render>>;
+
+  async function theNetwork(
+    banner: Banner,
+    is: "gone" | "back",
+  ): Promise<void> {
+    mockNetworkStatus.current = {
+      isConnected: is === "back",
+      isInternetReachable: is === "back",
+    };
+    await banner.rerender(<OfflineBanner />);
+  }
+
+  beforeEach(() => {
+    mockNetworkStatus.current = {
+      isConnected: true,
+      isInternetReachable: true,
+    };
+    send.mockReset().mockResolvedValue(undefined);
+    setOfflineMutationExecutor(send);
+  });
+
+  afterEach(() => {
+    clearOfflineMutationQueue();
+    setNetworkOnline(true);
+    setOfflineMutationExecutor(null);
+  });
+
+  test("though nothing waited when the last one came, time after time", async () => {
+    const banner: Banner = await render(<OfflineBanner />);
+
+    for (const times of [1, 2]) {
+      // A tunnel with nothing to send.
+      await theNetwork(banner, "gone");
+      await theNetwork(banner, "back");
+
+      // The next one, with an acknowledgement.
+      await theNetwork(banner, "gone");
+      await executeOrQueueMutation(acknowledge, send);
+      expect(
+        screen.getByText(
+          "No internet connection · 1 queued — will sync when online",
+        ),
+      ).toBeTruthy();
+      await theNetwork(banner, "back");
+
+      await waitFor(() => {
+        expect(send).toHaveBeenCalledTimes(times);
+      });
+      await waitFor(() => {
+        expect(screen.queryByText(/queued|Syncing/)).toBeNull();
+      });
+    }
+  });
+
+  test("though it was on its way when the last one went", async () => {
+    let gives: (reason: Error) => void = (): void => {
+      return undefined;
+    };
+    send.mockReturnValueOnce(
+      new Promise<void>(
+        (_resolve: () => void, reject: (reason: Error) => void): void => {
+          gives = reject;
+        },
+      ),
+    );
+    const banner: Banner = await render(<OfflineBanner />);
+    await theNetwork(banner, "gone");
+    await executeOrQueueMutation(acknowledge, send);
+    await theNetwork(banner, "back");
+    await waitFor(() => {
+      expect(send).toHaveBeenCalledTimes(1);
+    });
+
+    await theNetwork(banner, "gone");
+    await theNetwork(banner, "back");
+    await act(async () => {
+      gives(notReached);
+    });
+
+    await waitFor(() => {
+      expect(send).toHaveBeenCalledTimes(2);
+    });
+    await waitFor(() => {
+      expect(screen.queryByText(/queued|Syncing/)).toBeNull();
+    });
+  });
+
+  test("one tap sends once, and waits for the next where nothing answers", async () => {
+    send.mockRejectedValue(notReached);
+    await render(<OfflineBanner />);
+    await executeOrQueueMutation(acknowledge, async (): Promise<void> => {
+      throw notReached;
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("offline-retry-banner")).toBeTruthy();
+    });
+    send.mockClear();
+
+    await act(async () => {
+      fireEvent.press(screen.getByRole("button", { name: /Tap to retry/i }));
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("offline-retry-banner")).toBeTruthy();
+    });
+    expect(send).toHaveBeenCalledTimes(1);
   });
 });
 

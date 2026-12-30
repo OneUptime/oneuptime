@@ -108,7 +108,7 @@ La página **Conexiones** de un elemento enumera sus vecinos en ambas direccione
 
 ## Ver todos los agentes en una sola lista
 
-**Flota** muestra todo lo que has instalado o conectado para que lleguen datos a OneUptime: agentes y colectores, lo que una sonda lee sin agente, sondas personalizadas, Runners y conexiones en la nube, de seguridad y de datos. Lo que necesita atención va primero: lo que ha dejado de enviar datos y lo que informa de un error. Un servidor con dos agentes, como el colector de host y el agente Docker, tiene una fila para cada uno, porque cada uno puede pararse por su cuenta.
+**Flota** muestra todo lo que has instalado o conectado para que lleguen datos a OneUptime: agentes y colectores, lo que una sonda lee sin agente, sondas personalizadas, Runners, agentes de IA y conexiones en la nube, de seguridad y de datos. Lo que necesita atención va primero: lo que ha dejado de enviar datos y lo que informa de un error. Un servidor con dos agentes, como el colector de host y el agente Docker, tiene una fila para cada uno, porque cada uno puede pararse por su cuenta.
 
 - **Encontrar uno entre miles.** Reduce la lista por estado y por tipo, o busca por nombre, tipo o versión. La dirección de la página conserva lo que elegiste, así que puedes guardarla como marcador o enviársela a alguien.
 - **Mantener las versiones al día.** **Actualización disponible** muestra lo que funciona con una versión anterior a la más reciente que OneUptime conoce. **Actualizar** muestra los pasos, que ejecutas donde está el agente.
