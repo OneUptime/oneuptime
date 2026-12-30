@@ -873,8 +873,8 @@ describe("The state-change controls", () => {
 
     await waitFor(() => {
       expect(Alert.alert).toHaveBeenCalledWith(
-        "Error",
-        "Failed to change state to Resolved.",
+        "Could not change the state to Resolved",
+        "Request failed",
       );
     });
 
@@ -967,7 +967,10 @@ describe("Adding a note", () => {
     await fireEvent.press(screen.getByRole("button", { name: "Submit" }));
 
     await waitFor(() => {
-      expect(Alert.alert).toHaveBeenCalledWith("Error", "Failed to add note.");
+      expect(Alert.alert).toHaveBeenCalledWith(
+        "Could not add the note",
+        "Request failed",
+      );
     });
 
     expect(screen.getByDisplayValue("Rebooted the node.")).toBeTruthy();
