@@ -138,6 +138,7 @@ replay:rate:chunks
 subnotifpreview:rl
 subnotiftest:rl
 telemetry:budget:rate
+test-sends-of-person
 workflow-ai
 
 == May be lost: what PostgreSQL, ClickHouse, another service or an AI model said, which is asked again

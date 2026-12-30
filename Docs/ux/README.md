@@ -1886,7 +1886,10 @@ then `npm run i18n:validate` from the root.
 - **Never ask for a click that does nothing where it is drawn.** A dashboard widget is drawn on the
   board being edited, in its settings' Live Preview, on a board out of edit mode and on a public
   dashboard: "Click to configure metric" is true only on the first, so a widget that is not set up
-  takes its line for each place from `DashboardWidgetSetupCopy`. Enforced by
+  takes its line for each place from `DashboardWidgetSetupCopy`. The same goes for every sentence
+  about what to do next: say what is wrong to everyone, and what to do about it only where the
+  reader can do it. The SLO widget told a visitor of a public dashboard to edit it (#22194).
+  Enforced by
   [WidgetSetupLineGuard](../../packages/Common/Tests/App/Dashboard/WidgetSetupLineGuard.test.ts).
 - **No jargon, no made-up words, no vendor names in examples.** "Not Operational", not
   "Inoperational"; neutral model names (chat-large), not a vendor's model ids. Not enforced: use

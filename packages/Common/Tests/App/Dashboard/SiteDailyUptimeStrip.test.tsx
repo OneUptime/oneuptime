@@ -1,12 +1,24 @@
 /** @timezone UTC */
 
 import "@testing-library/jest-dom";
-import { afterEach, describe, expect, test } from "@jest/globals";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  test,
+} from "@jest/globals";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
+import i18next from "i18next";
 import React from "react";
+import { initReactI18next } from "react-i18next";
 import SiteDailyUptimeStrip from "../../../../App/FeatureSet/Dashboard/src/Components/NetworkSite/SiteDailyUptimeStrip";
 import OneUptimeDate from "../../../Types/Date";
+import { setDateDisplayLanguage } from "../../../Types/DateLanguage";
+import { followLanguageForDates } from "../../../UI/Utils/DateDisplayLanguage";
 import { DailyUptimeEntry } from "../../../Utils/NetworkSite/SiteUptimeUtil";
+import { readDashboardLocale } from "../../Helpers/DashboardLocales";
 
 /*
  * A network site's thirty days, one bar each. Every bar is as wide as the next
@@ -124,5 +136,60 @@ describe("SiteDailyUptimeStrip", () => {
     const { container } = render(<SiteDailyUptimeStrip entries={[]} />);
 
     expect(container).toBeEmptyDOMElement();
+  });
+});
+
+/*
+ * What a day's bar says under the pointer is a sentence of the reader's
+ * language, and so is the figure in it: a Persian page read "99.95" in Latin
+ * digits before its own percent sign (#22106).
+ */
+describe("a day's uptime on a Persian page", () => {
+  beforeAll(async () => {
+    await i18next.use(initReactI18next).init({
+      lng: "en",
+      fallbackLng: "en",
+      resources: { fa: { translation: readDashboardLocale("fa") } },
+      interpolation: { escapeValue: false },
+      keySeparator: false,
+      nsSeparator: false,
+    });
+    followLanguageForDates(i18next);
+
+    await act(async () => {
+      await i18next.changeLanguage("fa");
+    });
+  });
+
+  afterAll(async () => {
+    await act(async () => {
+      await i18next.changeLanguage("en");
+    });
+    setDateDisplayLanguage("en");
+  });
+
+  test("is in Persian digits, with the minutes of maintenance and the day", () => {
+    render(
+      <SiteDailyUptimeStrip
+        entries={[
+          entry(0, { uptimePercent: 99.95 }),
+          entry(1, { uptimePercent: 98.5, maintenanceInMs: 30 * 60 * 1000 }),
+        ]}
+      />,
+    );
+
+    const titles: Array<string> = barsOf(
+      screen.getByTestId("site-daily-uptime-strip"),
+    ).map((bar: HTMLElement): string => {
+      return bar.title;
+    });
+
+    expect(titles[0]).toContain("۹۹٫۹۵٪");
+    expect(titles[1]).toContain("۹۸٫۵۰٪");
+    expect(titles[1]).toContain("۳۰");
+
+    for (const title of titles) {
+      expect(title).not.toMatch(/[0-9]/);
+    }
   });
 });

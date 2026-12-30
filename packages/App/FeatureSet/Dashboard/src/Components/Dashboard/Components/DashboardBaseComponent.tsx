@@ -7,6 +7,7 @@ import React, {
 import DashboardBaseComponent from "Common/Types/Dashboard/DashboardComponents/DashboardBaseComponent";
 import DashboardClockComponentType from "Common/Types/Dashboard/DashboardComponents/DashboardClockComponent";
 import { getClockLabel } from "Common/Utils/Dashboard/ClockWidgetFormat";
+import { getValueTileSidePaddingInPx } from "Common/Utils/Dashboard/ValueWidgetLayout";
 import { DashboardWidgetIdContext } from "./DashboardWidgetColumns";
 import { DashboardWidgetPreviewProvider } from "./DashboardWidgetPreview";
 import {
@@ -795,6 +796,20 @@ const DRAG_BAR_CHROME_WIDTH_IN_PX: number = 26;
 const DRAG_BAR_BUTTON_WIDTH_IN_PX: number = 32;
 const DRAG_BAR_BUTTONS_WIDTH_IN_PX: number = 96;
 
+// The room every widget leaves inside its card, and at the top for the drag bar while it is edited.
+const WIDGET_PADDING_IN_PX: number = 12;
+const EDITED_WIDGET_TOP_PADDING_IN_PX: number = 28;
+
+// A tile that shows one number: the only widget that can be a single column wide.
+const isValueTile: (component: DashboardBaseComponent) => boolean = (
+  component: DashboardBaseComponent,
+): boolean => {
+  return (
+    component.componentType === DashboardComponentType.Value ||
+    component.componentType === DashboardComponentType.DataSourceValue
+  );
+};
+
 /*
  * Label for a widget's edit-mode drag bar. Compact 1-row value tiles drop
  * their inner title when edit-mode padding compacts their body, so their drag
@@ -829,10 +844,7 @@ const getWidgetBarLabel: (
     );
   }
 
-  if (
-    component.componentType !== DashboardComponentType.Value &&
-    component.componentType !== DashboardComponentType.DataSourceValue
-  ) {
+  if (!isValueTile(component)) {
     return fallbackTypeName;
   }
 
@@ -954,6 +966,9 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
     component.componentType === DashboardComponentType.Text &&
     !(component.arguments as { isMarkdown?: boolean } | undefined)?.isMarkdown;
   const isBorderlessHeading: boolean = isPlainTextWidget && !props.isEditMode;
+  const sidePaddingInPx: number = isValueTile(component)
+    ? getValueTileSidePaddingInPx(props.dashboardComponentWidthInPx)
+    : WIDGET_PADDING_IN_PX;
 
   // ── card styling ──────────────────────────────────────────────────────
 
@@ -1450,10 +1465,10 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
         className="w-full h-full"
         style={{
           padding: props.isEditMode
-            ? "28px 12px 12px 12px"
+            ? `${EDITED_WIDGET_TOP_PADDING_IN_PX}px ${sidePaddingInPx}px ${WIDGET_PADDING_IN_PX}px`
             : isBorderlessHeading
               ? "2px 4px"
-              : "12px",
+              : `${WIDGET_PADDING_IN_PX}px ${sidePaddingInPx}px`,
         }}
       >
         {getWidgetContent()}

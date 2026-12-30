@@ -29,6 +29,7 @@ import React, {
 import EventSeverityPicker, {
   EventSeverityPickerConfig,
 } from "./EventSeverityPicker";
+import { EventStateItem } from "./EventHeaderStates";
 import EventStickyCommandBar from "./EventStickyCommandBar";
 import LiveDuration from "./LiveDuration";
 import { getEventStateMenuStates } from "./EventStateMenu";
@@ -69,23 +70,7 @@ import {
   getEventHeaderTopRowClassNames,
 } from "./EventHeaderLayout";
 
-export interface EventStateItem {
-  id: string;
-  name: string;
-  color: Color;
-  /*
-   * Its place in the project's list of states (1 is the top): what the
-   * server compares a move by, so the menu offers only the states the
-   * record may move into next.
-   */
-  order?: number | undefined;
-  /*
-   * False for a state that is drawn because the record is or was in it, and
-   * is no state to move to: one the project archived, or one that is only
-   * for other labels (getEventHeaderStates).
-   */
-  isOffered?: boolean | undefined;
-}
+export type { EventStateItem };
 
 export interface EventStateAction {
   stateId: string;

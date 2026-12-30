@@ -635,6 +635,14 @@ four queries (`?metricQueries=`, each query on a chart of its own) and measures 
 card at 1280px, 1024px and 390px: as tall as a chart drawn alone, its plot 320px, two to
 a row from 1024px and one to a row on a phone.
 
+## Metric explorer: its toolbar on a phone
+
+`MetricExplorerToolbar.spec.ts` (same fixture and command) pins #22100. Logs, Traces,
+Investigate, Events and Compare share one box of the toolbar, 448px wide, which never
+broke its line: at 390px it ran past its card and past the screen, and the whole page
+scrolled sideways by 101px. At 390px and 320px the five wrap inside the card now, each of
+them in sight, and the page does not scroll sideways; at 1440px they stay on one line.
+
 ## Metric explorer: a second value axis for another kind of unit
 
 `MetricExplorerSecondAxis.spec.ts` (same fixture and command) pins #10042: the nodes'

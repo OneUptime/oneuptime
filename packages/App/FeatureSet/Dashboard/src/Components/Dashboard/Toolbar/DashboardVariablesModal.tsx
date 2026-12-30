@@ -2,6 +2,7 @@ import React, {
   FunctionComponent,
   ReactElement,
   useEffect,
+  useId,
   useMemo,
   useState,
 } from "react";
@@ -354,16 +355,21 @@ const VariableRow: FunctionComponent<VariableRowProps> = (
   props: VariableRowProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const fieldId: string = useId();
   const { variable } = props;
 
   return (
     <div className="rounded-lg border border-gray-200 bg-white p-3 mb-3">
       <div className="grid grid-cols-12 gap-3 items-start">
         <div className="col-span-4">
-          <label className="text-[11px] font-medium text-gray-500 uppercase tracking-wide block mb-1">
+          <label
+            htmlFor={`${fieldId}-name`}
+            className="text-[11px] font-medium text-gray-500 uppercase tracking-wide block mb-1"
+          >
             {translator.translateText("Name")}
           </label>
           <input
+            id={`${fieldId}-name`}
             type="text"
             className={`w-full text-sm border rounded-md px-2 py-1.5 bg-white text-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-100 ${
               props.nameError ? "border-red-300" : "border-gray-200"
@@ -383,10 +389,14 @@ const VariableRow: FunctionComponent<VariableRowProps> = (
         </div>
 
         <div className="col-span-4">
-          <label className="text-[11px] font-medium text-gray-500 uppercase tracking-wide block mb-1">
+          <label
+            htmlFor={`${fieldId}-label`}
+            className="text-[11px] font-medium text-gray-500 uppercase tracking-wide block mb-1"
+          >
             {translator.translateText("Label")}
           </label>
           <input
+            id={`${fieldId}-label`}
             type="text"
             className="w-full text-sm border border-gray-200 rounded-md px-2 py-1.5 bg-white text-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-100"
             placeholder={translator.translateText("Cluster")}
@@ -398,7 +408,10 @@ const VariableRow: FunctionComponent<VariableRowProps> = (
         </div>
 
         <div className="col-span-3">
-          <label className="text-[11px] font-medium text-gray-500 uppercase tracking-wide block mb-1">
+          <label
+            htmlFor={`${fieldId}-default`}
+            className="text-[11px] font-medium text-gray-500 uppercase tracking-wide block mb-1"
+          >
             {translator.translateText("Default")}
           </label>
           {/*
@@ -411,6 +424,7 @@ const VariableRow: FunctionComponent<VariableRowProps> = (
            */}
           {variable.type === DashboardVariableType.ProjectLabel ? (
             <Dropdown
+              inputId={`${fieldId}-default`}
               className="relative w-full overflow-visible"
               options={getDefaultLabelOptions(variable, translator)}
               value={findDropdownOption(
@@ -434,6 +448,7 @@ const VariableRow: FunctionComponent<VariableRowProps> = (
             />
           ) : (
             <input
+              id={`${fieldId}-default`}
               type="text"
               className="w-full text-sm border border-gray-200 rounded-md px-2 py-1.5 bg-white text-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-100 disabled:bg-gray-50 disabled:text-gray-400"
               placeholder={translator.translateText(
@@ -553,10 +568,14 @@ const VariableRow: FunctionComponent<VariableRowProps> = (
         <div className="col-span-12">
           {variable.type === DashboardVariableType.TelemetryAttribute ? (
             <>
-              <label className="text-[11px] font-medium text-gray-500 uppercase tracking-wide block mb-1">
+              <label
+                id={`${fieldId}-attribute-key`}
+                className="text-[11px] font-medium text-gray-500 uppercase tracking-wide block mb-1"
+              >
                 {translator.translateText("Attribute Key")}
               </label>
               <AutocompleteTextInput
+                ariaLabelledby={`${fieldId}-attribute-key`}
                 value={variable.attributeKey || ""}
                 placeholder="e.g. k8s.cluster.name"
                 suggestions={props.telemetryAttributeOptions}

@@ -1267,10 +1267,18 @@ mod tests {
         let _default_resolver = LiveDnsResolver::default();
         let _default_verifier = LiveDomainVerifier::new();
 
-        // Bind both UDP and TCP on the same loopback port to test TC -> TCP fallback.
-        let udp = UdpSocket::bind("127.0.0.1:0").await?;
+        // UDP and TCP on the same loopback port, to test TC -> TCP fallback. A port that is free
+        // over UDP can be taken over TCP: then the next one.
+        let mut on_one_port = None;
+        for _ in 0..64 {
+            let udp = UdpSocket::bind("127.0.0.1:0").await?;
+            if let Ok(tcp) = tokio::net::TcpListener::bind(udp.local_addr()?).await {
+                on_one_port = Some((udp, tcp));
+                break;
+            }
+        }
+        let (udp, tcp) = on_one_port.ok_or("no loopback port is free for both UDP and TCP")?;
         let addr = udp.local_addr()?;
-        let tcp = tokio::net::TcpListener::bind(addr).await?;
 
         let udp_task = tokio::spawn(async move {
             let mut buf = [0u8; 512];

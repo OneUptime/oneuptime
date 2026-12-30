@@ -167,6 +167,9 @@ import DashboardComponentType from "../../../Types/Dashboard/DashboardComponentT
 import DashboardBaseComponent from "../../../Types/Dashboard/DashboardComponents/DashboardBaseComponent";
 import ObjectID from "../../../Types/ObjectID";
 import DashboardChartComponentUtil from "../../../Utils/Dashboard/Components/DashboardChartComponent";
+import DashboardCloudCostComponentUtil, {
+  CloudCostWidgetScope,
+} from "../../../Utils/Dashboard/Components/DashboardCloudCostComponent";
 import DashboardDataSourceChartComponentUtil from "../../../Utils/Dashboard/Components/DashboardDataSourceChartComponent";
 import DashboardDataSourceGaugeComponentUtil from "../../../Utils/Dashboard/Components/DashboardDataSourceGaugeComponent";
 import DashboardDataSourceTableComponentUtil from "../../../Utils/Dashboard/Components/DashboardDataSourceTableComponent";
@@ -207,6 +210,8 @@ const PROJECT_ID: ObjectID = new ObjectID(
 interface WidgetKind {
   // The widget, as the toolbar adds it: nothing picked yet.
   type: DashboardComponentType;
+  // Which of the widget's kinds, where it needs a different thing for each.
+  over?: string | undefined;
   build: () => DashboardBaseComponent;
   need: DashboardWidgetSetupNeed;
   // What a public dashboard draws in its place, when it draws none.
@@ -215,6 +220,33 @@ interface WidgetKind {
 
 const EXTERNAL_DATA_SOURCES: string =
   "External data sources are not available on public dashboards.";
+
+/*
+ * Cloud Cost over one account, a cost group or a cost view, with none picked
+ * (issue #22194). It said "Pick the account, cost group or cost view this
+ * widget covers in its settings." in every place.
+ */
+function cloudCostOver(
+  scope: CloudCostWidgetScope,
+  need: DashboardWidgetSetupNeed,
+): WidgetKind {
+  return {
+    type: DashboardComponentType.CloudCost,
+    over: scope,
+    build: () => {
+      const widget: DashboardBaseComponent =
+        DashboardCloudCostComponentUtil.getDefaultComponent();
+
+      return {
+        ...widget,
+        arguments: { ...widget.arguments, scope },
+      } as DashboardBaseComponent;
+    },
+    need,
+    notOnPublicDashboards:
+      "Cloud costs are not available on public dashboards.",
+  };
+}
 
 /*
  * Every widget that draws a setup state, as the widget picker adds it -
@@ -329,7 +361,24 @@ const WIDGET_KINDS: ReadonlyArray<WidgetKind> = [
     notOnPublicDashboards:
       "Retention tables are not available on public dashboards.",
   },
+  cloudCostOver(
+    CloudCostWidgetScope.Account,
+    DashboardWidgetSetupNeed.CloudAccount,
+  ),
+  cloudCostOver(
+    CloudCostWidgetScope.CostGroup,
+    DashboardWidgetSetupNeed.CloudCostGroup,
+  ),
+  cloudCostOver(
+    CloudCostWidgetScope.CostView,
+    DashboardWidgetSetupNeed.CloudCostView,
+  ),
 ];
+
+// The widget's name in a test's title.
+function nameOf(kind: WidgetKind): string {
+  return kind.over ? `${kind.type} over ${kind.over}` : kind.type;
+}
 
 // The widget as the board holds it: the harness's id, so its dialog finds it.
 function widgetOf(kind: WidgetKind): DashboardBaseComponent {
@@ -453,7 +502,7 @@ const CASES: Array<[string, string, WidgetKind]> = LANGUAGES.flatMap(
   (language: string): Array<[string, string, WidgetKind]> => {
     return WIDGET_KINDS.map(
       (kind: WidgetKind): [string, string, WidgetKind] => {
-        return [kind.type, language, kind];
+        return [nameOf(kind), language, kind];
       },
     );
   },
@@ -583,7 +632,7 @@ describe("every widget's setup line is dark enough to read, under a centred name
 
   test.each(
     WIDGET_KINDS.map((kind: WidgetKind): [string, WidgetKind] => {
-      return [kind.type, kind];
+      return [nameOf(kind), kind];
     }),
   )("%s", async (_type: string, kind: WidgetKind) => {
     for (const isEditMode of [false, true]) {
@@ -627,7 +676,7 @@ describe("every widget's setup line is dark enough to read, under a centred name
 describe("one widget, as its board goes in and out of edit mode, says each place's line", () => {
   test.each(
     WIDGET_KINDS.map((kind: WidgetKind): [string, WidgetKind] => {
-      return [kind.type, kind];
+      return [nameOf(kind), kind];
     }),
   )(
     "%s: out of edit mode, edited, then out of edit mode again",

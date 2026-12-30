@@ -819,10 +819,11 @@ fn a_label_variable_pick_must_be_one_of_its_choices() -> TestResult {
         )),
         "Choose up to 100 labels offered by this dashboard variable, or select All."
     );
-    // A widget that follows a variable the dashboard does not draw is refused.
+    // A widget that follows a variable the dashboard does not draw is refused, in words for the
+    // visitor who reads them: what is wrong, never to edit the widget (issue #22194).
     assert_eq!(
         message(build_policy(&monitor, &[], None, None, None)),
-        "The monitor widget's label variable is missing or is not a project label variable. Edit the widget to select a label variable."
+        "This widget's variable was removed."
     );
     Ok(())
 }
