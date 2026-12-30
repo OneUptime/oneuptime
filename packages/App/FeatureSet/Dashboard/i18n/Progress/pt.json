@@ -1,7 +1,7 @@
 {
   "baseline": {
-    "keys": 70537,
-    "untranslated": 7286
+    "keys": 70893,
+    "untranslated": 7054
   },
   "sameAsEnglish": [
     "\"Error\"",
@@ -17,6 +17,7 @@
     "412 GB",
     "4xx",
     "5xx",
+    "742 Evergreen Terrace, Springfield, IL",
     "A-Z",
     "AM",
     "ANR, Hang",
@@ -202,6 +203,7 @@
     "LUN",
     "LUNs",
     "LXC 201 · pve3",
+    "Latitude",
     "Layout",
     "Link",
     "Link-local",
@@ -211,6 +213,7 @@
     "Local",
     "Log4Shell",
     "Logger {{name}}",
+    "Longitude",
     "Loopback",
     "MCP",
     "MITRE ATT&CK",
@@ -557,6 +560,7 @@
     "timeout|connection refused",
     "total",
     "tracing",
+    "unit-1042-*",
     "up",
     "vApp {{name}}",
     "vCPUs",

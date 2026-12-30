@@ -70933,5 +70933,7 @@
   "You do not have permission to dismiss suggestions.": "ليس لديك إذن بإخفاء الاقتراحات.",
   "You do not have permission to restore findings.": "ليس لديك إذن باستعادة الملاحظات.",
   "You do not have permission to restore suggestions.": "ليس لديك إذن باستعادة الاقتراحات.",
-  "Your permissions do not reach this record.": "أذوناتك لا تشمل هذا العنصر."
+  "Your permissions do not reach this record.": "أذوناتك لا تشمل هذا العنصر.",
+  "Daily Uptime — Last {{count}} Days": "وقت التشغيل اليومي — الأيام الـ{{count}} الماضية",
+  "Daily Uptime — Last {{count}} Days_one": "وقت التشغيل اليومي — آخر {{count}} يوم"
 }

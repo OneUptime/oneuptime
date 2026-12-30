@@ -70933,5 +70933,7 @@
   "You do not have permission to dismiss suggestions.": "مجوز پنهان کردن پیشنهادها را ندارید.",
   "You do not have permission to restore findings.": "مجوز بازیابی یافته‌ها را ندارید.",
   "You do not have permission to restore suggestions.": "مجوز بازیابی پیشنهادها را ندارید.",
-  "Your permissions do not reach this record.": "مجوزهای شما به این رکورد نمی‌رسد."
+  "Your permissions do not reach this record.": "مجوزهای شما به این رکورد نمی‌رسد.",
+  "Daily Uptime — Last {{count}} Days": "زمان کارکرد روزانه — {{count}} روز گذشته",
+  "Daily Uptime — Last {{count}} Days_one": "زمان کارکرد روزانه — {{count}} روز گذشته"
 }

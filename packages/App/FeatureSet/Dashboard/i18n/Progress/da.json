@@ -1,7 +1,7 @@
 {
   "baseline": {
-    "keys": 70537,
-    "untranslated": 7255
+    "keys": 70893,
+    "untranslated": 7023
   },
   "sameAsEnglish": [
     "\"Error\"",
@@ -14,6 +14,7 @@
     "412 GB",
     "4xx",
     "5xx",
+    "742 Evergreen Terrace, Springfield, IL",
     "A-Z",
     "AI / LLM",
     "AI: {{prompt}}",
@@ -660,6 +661,7 @@
     "timeout|connection refused",
     "total",
     "type",
+    "unit-1042-*",
     "vApp {{name}}",
     "vCenter",
     "vCenter {{name}}",
