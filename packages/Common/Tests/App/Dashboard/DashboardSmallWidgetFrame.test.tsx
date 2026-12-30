@@ -59,6 +59,10 @@ import DashboardComponentType from "../../../Types/Dashboard/DashboardComponentT
 import { ObjectType } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import TimeRange from "../../../Types/Time/TimeRange";
+import {
+  getValueContentBox,
+  ValueContentBox,
+} from "../../../Utils/Dashboard/ValueWidgetLayout";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 
 const noop: () => void = (): void => {
@@ -221,6 +225,91 @@ describe("the bar a widget is dragged by", () => {
       isSelected: false,
     });
     expect(bar()).toHaveTextContent("Clock");
+  });
+});
+
+/*
+ * The room inside the card. A number on a tile one column wide had 12 pixels
+ * of padding at each side of it, more than half of a 38px tile, and was cut:
+ * "54.9" said "5..." (issue #22194). The sides get less there, for the card
+ * and for the layout that sizes the number (ValueWidgetLayout) alike.
+ */
+describe("the padding between the card and what it holds", () => {
+  const NARROWEST_COLUMN: Size = { widthInPx: 38.33, heightInPx: 70 };
+
+  // [top, right, bottom, left], as the box around the widget has them.
+  function paddingOf(
+    size: Size,
+    options: { type?: DashboardComponentType; isEditMode: boolean },
+  ): Array<number> {
+    draw(size, {
+      ...options,
+      args:
+        options.type === DashboardComponentType.Text
+          ? { text: "Checkout", isMarkdown: true }
+          : { title: "Request rate" },
+      isSelected: false,
+    });
+
+    const box: HTMLElement = Array.from(
+      document.querySelectorAll<HTMLElement>("div.w-full.h-full"),
+    ).find((element: HTMLElement): boolean => {
+      return element.style.padding !== "";
+    })!;
+    const sides: Array<number> = [
+      box.style.paddingTop,
+      box.style.paddingRight,
+      box.style.paddingBottom,
+      box.style.paddingLeft,
+    ].map(parseFloat);
+
+    cleanup();
+
+    return sides;
+  }
+
+  test("a number one column wide keeps two pixels at its sides, and the rest above and below", () => {
+    expect(paddingOf(NARROWEST_COLUMN, { isEditMode: false })).toEqual([
+      12, 2, 12, 2,
+    ]);
+    expect(paddingOf(NARROWEST_COLUMN, { isEditMode: true })).toEqual([
+      28, 2, 12, 2,
+    ]);
+  });
+
+  test("the layout sizes the number to the very box the card leaves it", () => {
+    for (const isEditMode of [false, true]) {
+      for (const size of [NARROWEST_COLUMN, ONE_CELL, TWO_BY_ONE]) {
+        const [top, right, bottom, left]: Array<number> = paddingOf(size, {
+          isEditMode,
+        });
+        const box: ValueContentBox = getValueContentBox({
+          ...size,
+          isEditMode,
+        });
+
+        // A border of one pixel on each side of the card.
+        expect(box.widthInPx).toBeCloseTo(
+          size.widthInPx - 2 - left! - right!,
+          6,
+        );
+        expect(box.heightInPx).toBeCloseTo(
+          size.heightInPx - 2 - top! - bottom!,
+          6,
+        );
+      }
+    }
+  });
+
+  test("a wider number, and any other widget, keeps all of it", () => {
+    for (const isEditMode of [false, true]) {
+      const whole: Array<number> = [isEditMode ? 28 : 12, 12, 12, 12];
+
+      expect(paddingOf(THREE_BY_TWO, { isEditMode })).toEqual(whole);
+      expect(
+        paddingOf(ONE_CELL, { type: DashboardComponentType.Text, isEditMode }),
+      ).toEqual(whole);
+    }
   });
 });
 
