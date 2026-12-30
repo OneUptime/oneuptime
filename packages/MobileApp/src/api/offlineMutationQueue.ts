@@ -15,10 +15,11 @@ import { getFriendlyErrorMessage } from "../utils/error";
  *
  * Server rejections (HTTP 4xx/5xx responses) are NEVER queued: they fail
  * immediately when online. A queued item waits for as long as sending it again
- * may help: while nobody answers, and while the server's answer is one that
- * passes by itself (`passesByItself`). It is then sent again by itself, with
- * growing pauses. Any other rejection drops it (so it cannot block subsequent
- * actions) and is surfaced via `lastRejection` using `getFriendlyErrorMessage`.
+ * may help: while nobody answers, and for a day while the server's answer is
+ * one that passes by itself (`passesByItself`). It is then sent again by
+ * itself, with growing pauses. Any other rejection drops it (so it cannot block
+ * subsequent actions) and is surfaced via `lastRejection` using
+ * `getFriendlyErrorMessage`.
  */
 
 export const OFFLINE_MUTATION_QUEUE_KEY: string =
@@ -27,6 +28,8 @@ export const OFFLINE_MUTATION_QUEUE_KEY: string =
 // The pause before what waits is sent again: twice as long after every try, up to the longest.
 const FIRST_RETRY_PAUSE_MS: number = 10 * 1000;
 const LONGEST_RETRY_PAUSE_MS: number = 60 * 1000;
+
+const ONE_DAY_MS: number = 24 * 60 * 60 * 1000;
 
 export type OfflineMutationPayload =
   | {
@@ -271,18 +274,26 @@ export function isOfflineOrNetworkError(err: unknown): boolean {
 }
 
 /*
- * Whether the server's answer passes by itself: it restarts or has a fault
- * (5xx), it took too long (408), or it has too much to do (429). So does a
- * 401: the app renews its session at one (api/client), and where the session
- * is over it signs out, which empties the queue. A 401 that comes this far is
- * one whose renewal nobody answered.
+ * Whether the server's answer to a change passes by itself: it restarts or has
+ * a fault (5xx), it took too long (408), or it has too much to do (429). A
+ * change it could not take for a day it never will. A 401 passes however old
+ * the change is: the app renews its session at one (api/client), and where the
+ * session is over it signs out, which empties the queue. A 401 that comes this
+ * far is one whose renewal nobody answered.
  */
-function passesByItself(err: unknown): boolean {
+function passesByItself(err: unknown, change: QueuedOfflineMutation): boolean {
   const status: number | undefined = axios.isAxiosError(err)
     ? err.response?.status
     : undefined;
+  if (status === 401) {
+    return true;
+  }
+  const isRecent: boolean =
+    Date.now() - Date.parse(change.createdAt) <= ONE_DAY_MS;
   return (
-    status !== undefined && (status >= 500 || [401, 408, 429].includes(status))
+    isRecent &&
+    status !== undefined &&
+    (status >= 500 || status === 408 || status === 429)
   );
 }
 
@@ -622,13 +633,13 @@ export async function flushOfflineMutationQueue(options?: {
             break;
           }
 
-          if (passesByItself(err)) {
+          if (passesByItself(err, next)) {
             heldRecordIds.add(recordIdOf(next.payload));
             continue;
           }
 
           /*
-           * Server rejected the mutation (4xx): drop it so it won't wedge the queue,
+           * Server rejected the mutation for good: drop it so it won't wedge the queue,
            * and surface the server's friendly message to the responder.
            */
           queueItems = queueItems.filter((entry: QueuedOfflineMutation) => {

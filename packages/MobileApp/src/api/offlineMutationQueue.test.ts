@@ -681,6 +681,54 @@ describe("nothing that waits is left behind", () => {
     },
   );
 
+  describe("a day after it was done", () => {
+    let clock: jest.SpyInstance;
+
+    beforeEach(async () => {
+      await acknowledgeWithoutNetwork("inc-1");
+      const oneDayOn: number = Date.now() + 24 * 60 * 60 * 1000 + 1;
+      clock = jest.spyOn(Date, "now").mockReturnValue(oneDayOn);
+      setNetworkOnline(true);
+    });
+
+    afterEach(() => {
+      clock.mockRestore();
+    });
+
+    test.each([500, 503, 408, 429])(
+      "a server that still answers with a %s ends it, and that is told",
+      async (status: number) => {
+        send.mockRejectedValue(makeAxiosServerRejection(status, "Not now."));
+
+        await flushOfflineMutationQueue();
+
+        expect(waiting()).toEqual([]);
+        expect(getOfflineMutationQueueSnapshot()).toMatchObject({
+          waitingToRetry: false,
+          lastRejection: { label: "Incident state change to Acknowledged" },
+        });
+      },
+    );
+
+    test.each([
+      ["nobody answers", makeAxiosNetworkError()],
+      [
+        "nobody answers when the session is renewed",
+        makeAxiosServerRejection(401, "Your session is over."),
+      ],
+    ])("it goes on waiting while %s", async (_why: string, err: AxiosError) => {
+      send.mockRejectedValue(err);
+
+      await flushOfflineMutationQueue();
+
+      expect(waiting()).toEqual(["inc-1"]);
+      expect(getOfflineMutationQueueSnapshot()).toMatchObject({
+        waitingToRetry: true,
+        lastRejection: null,
+      });
+    });
+  });
+
   test("what the server chokes on holds back only what was done to the same incident", async () => {
     await acknowledgeWithoutNetwork("inc-1");
     await executeOrQueueMutation(
@@ -783,7 +831,7 @@ describe("nothing that waits is left behind", () => {
       expect(send).toHaveBeenCalledTimes(2);
     });
 
-    test("it is not sent any more once its person signed out", async () => {
+    test("it is not sent any more once it is discarded, or its person signed out", async () => {
       await acknowledgeWithoutNetwork("inc-1");
       setNetworkOnline(true);
       send.mockRejectedValue(makeAxiosNetworkError());
