@@ -249,7 +249,7 @@ Il receiver non invia alcuna metrica sullo stato di alimentazione di una VM. Inv
 
 ## Il vCenter in OneUptime
 
-![La panoramica del vCenter con i conteggi di datacenter, cluster, host ESXi, macchine virtuali e datastore, accanto a CPU e memoria degli host, uso dei datastore e CPU ready delle VM](/docs/static/images/VMwareVCenterOverview.png)
+![La parte alta della panoramica di un vCenter: è connesso ma non integro, con i suoi conteggi e ciò che richiede attenzione, il più urgente per primo](screen:vcenter-overview)
 
 La pagina **Panoramica** risponde prima di tutto alla domanda "questo vCenter è in salute?". La sua intestazione dice se i dati arrivano e come sta il vCenter: **Integro**, **Degradato** finché qualcosa richiede un controllo, **Non integro** finché qualcosa richiede qualcuno subito, oppure **Integrità sconosciuta** finché il vCenter è disconnesso, perché il suo ultimo rapporto non è più la verità. I suoi chip contano i datacenter, i cluster, gli host ESXi che vCenter raggiunge sul totale, le VM accese sul totale, i template e i datastore, e tutti tranne i datacenter aprono il proprio elenco.
 
@@ -328,8 +328,6 @@ Regola per regola, prevale la sostituzione più specifica: quella di una VM su q
 
 ### Host ESXi
 
-![La pagina degli host con ogni host ESXi, il suo cluster, datacenter e l'utilizzo di CPU e memoria](/docs/static/images/VMwareHosts.png)
-
 L'elenco **Host** mostra lo stato di ogni host, con sotto il motivo per cui richiede un controllo, e la sua CPU e la sua memoria, in ambra oltre il 90 %. Seleziona un host per aprire la sua pagina. Risponde a ciò a cui risponde la pagina di un host fuori da VMware, con ciò che vCenter sa di un hypervisor:
 
 - **Panoramica**: **Richiede attenzione** per l'host e le VM che esegue; CPU, memoria, latenza del disco più lento e throughput di rete nell'intervallo di tempo che scegli, come riquadri e grafici (trascina su un grafico per ingrandire); gli incidenti e gli avvisi aperti sull'host; le sue macchine virtuali più cariche, con segnalate quelle in attesa di una CPU fisica; le sue schede di rete fisiche e i dispositivi di archiviazione, con segnalati gli errori dei pacchetti e i dischi lenti; quali avvisi dell'host sono attivi; e i dettagli dell'host.
@@ -343,17 +341,13 @@ I sei avvisi dell'host (un host che non risponde, saturazione di CPU e memoria, 
 
 ### Macchine virtuali
 
-![La pagina delle macchine virtuali con ogni VM, il suo host, stato di alimentazione, cluster, resource pool, CPU ready, CPU e memoria](/docs/static/images/VMwareVirtualMachines.png)
-
-Anche le macchine virtuali spente e i template sono elencati. vCenter riporta i contatori della CPU solo per le VM accese, quindi le loro colonne CPU mostrano N/A invece di uno zero fuorviante.
+L'elenco **Macchine virtuali** mostra lo stato di ogni VM, il suo host, il cluster e il pool di risorse, e il suo CPU ready, CPU, memoria e spazio di archiviazione. Anche le macchine virtuali spente e i template sono elencati. vCenter riporta i contatori della CPU solo per le VM accese, quindi le loro colonne CPU mostrano N/A invece di uno zero fuorviante.
 
 La pagina di una VM dice cosa sta facendo (**In esecuzione**, **Alimentazione spenta**, **Modello**, oppure **Disconnesso** finché vCenter non raggiunge il suo host) e dove gira, con il suo host e il suo cluster a un passo. La sua **Panoramica** contiene **Richiede attenzione** per la VM, la sua CPU, il suo CPU ready, la sua memoria e il suo disco, gli incidenti e gli avvisi aperti su di essa, quali degli otto avvisi delle VM sono attivi, e i suoi dettagli, con quanta della sua memoria è in swap e se l'host la sta spostando adesso (**Swapping in corso**). **Metriche** contiene i suoi grafici.
 
 ### Datastore
 
-![La pagina dei datastore con ogni datastore, la sua capacità usata e totale e una barra di utilizzo](/docs/static/images/VMwareDatastores.png)
-
-La pagina di un datastore dice quanto è pieno, in rosso oltre il 90 % e in ambra oltre l'80 %, quanto spazio è libero e, finché cresce, quanti giorni mancano prima che sia pieno. Elenca gli incidenti e gli avvisi aperti su di esso, e quali dei suoi due avvisi di capacità sono attivi.
+L'elenco **Datastores** mostra il datacenter di ogni datastore, la sua capacità e quanta ne è usata. La pagina di un datastore dice quanto è pieno, in rosso oltre il 90 % e in ambra oltre l'80 %, quanto spazio è libero e, finché cresce, quanti giorni mancano prima che sia pieno. Elenca gli incidenti e gli avvisi aperti su di esso, e quali dei suoi due avvisi di capacità sono attivi.
 
 ### Cluster
 

@@ -214,13 +214,9 @@ Ogni template legge almeno tre raccolte di ciò che controlla e scatta solo quan
 
 ### Quando ne scatta uno
 
-Con `nova-compute` fermo, la sua riga nella pagina **Servizi** del cloud passa a giù nel giro di pochi minuti:
+Con `nova-compute` fermo, la sua riga nella pagina **Servizi** del cloud passa a giù nel giro di pochi minuti.
 
-![La pagina Servizi con nova-compute giù sul suo host da 10 minuti, e tutti gli altri servizi e API attivi](/docs/static/images/OpenStackServicesComputeDown.png)
-
-Quando questo dura per l'intera finestra del template, **Compute Service Down** apre un incidente, che riporta l'host e si risolve da solo quando il servizio torna attivo:
-
-![Un incidente del template Compute Service Down, che riporta host, servizio e regione, spiega cosa è successo, con il monitor e il cloud sotto Risorse interessate](/docs/static/images/OpenStackIncidentComputeDown.png)
+Quando questo dura per l'intera finestra del template, **Compute Service Down** apre un incidente, che riporta l'host e si risolve da solo quando il servizio torna attivo.
 
 ### Cosa dicono i servizi
 

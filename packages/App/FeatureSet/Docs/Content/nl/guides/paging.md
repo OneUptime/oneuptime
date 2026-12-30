@@ -27,7 +27,7 @@ Uw server moet e-mail, sms-berichten en oproepen kunnen versturen. De hoofdbehee
 :::steps
 ### De begeleide installatie openen
 
-![Start vraagt "Wat wil je eerst doen?", met "De juiste persoon oproepen als er iets kapotgaat" aangevinkt](screen:home-goal-paging)
+![Het doel "De juiste persoon oproepen als er iets kapotgaat" op Start, aangevinkt](screen:home-goal-paging)
 
 Ga in uw project naar **Start** en klik in de checklist **Welkom bij OneUptime 👋** op **Stel een bereikbaarheidsbeleid in**. Bij een nieuw project stelt de startpagina vooraf de vraag **Wat wil je eerst doen?**: vink **De juiste persoon oproepen als er iets kapotgaat** aan en klik op **Doorgaan**. Ontbreekt de stap of is hij al klaar, druk dan op `Ctrl+K` (`Cmd+K` op een Mac), typ `get paged` en kies **De juiste persoon oproepen als er iets kapotgaat**. In **Bereikbaarheid** opent **Begeleide installatie** haar ook.
 
@@ -57,7 +57,7 @@ Onder **Wie wordt als eerste opgeroepen?** staat u al bij **Eerst opgeroepen**. 
 
 ![De stap "Wat als niemand antwoordt?", met "Opslaan en doorgaan" omcirkeld](screen:paging-no-answer)
 
-Laat onder **Wat als niemand antwoordt?** de optie **Iemand anders oproepen** geselecteerd, kies onder **Daarna opgeroepen** wie dat is, en houd **Minuten wachten** op `30` of wijzig de waarde. Klik op **Opslaan en doorgaan**. Op het Free-abonnement biedt de stap in plaats daarvan **Dezelfde mensen opnieuw oproepen** aan, met **Aantal keer opnieuw oproepen** op `2`.
+Laat onder **Wat als niemand antwoordt?** de optie **Iemand anders oproepen** geselecteerd, houd **Minuten wachten** op `30` of wijzig de waarde, en kies onder **Daarna opgeroepen** wie er wordt opgeroepen. Klik op **Opslaan en doorgaan**. Op het Free-abonnement biedt de stap in plaats daarvan **Dezelfde mensen opnieuw oproepen** aan, met **Aantal keer opnieuw oproepen** op `2`.
 
 ### Een testoproep sturen
 

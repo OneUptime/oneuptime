@@ -1241,11 +1241,7 @@ En [Meraki-tilkobling](/docs/monitor/network-traffic#cisco-meraki-uten-netflow) 
 
 Enhetens oversikt har et kort **Koblet til** som navngir svitsjen, porten og VLAN-et. En svitsj, ruter eller brannmur som rapporterer naboene sine over LLDP eller CDP, viser dem der i stedet: sin egen port, naboen (en lenke når den er en enhet her) og porten i den andre enden, med **Åpne kartet** ved siden av. På kartet viser enhetens skuff det samme under **Koblet til**, og lenkens skuff sier at den ble lært fra svitsjens videresendingstabell. Parent-Child-visningen tegner enheten under svitsjen. En lenke du har tegnet for hånd under **Enhetslenker** for det samme paret, slås sammen med den lærte i stedet for å doble den: den lærte porten erstatter en feilskrevet, og en forelder du har satt på den håndtegnede lenken, beholdes.
 
-![Parent-Child-topologivisning som tegner en kasse med bare ping under svitsjen sin via en lært lenke](/docs/static/images/NetworkTopologyLearnedLink.png)
-
-![Lenkens skuff forklarer at svitsjen lærte enhetens MAC-adresse på port Gi0/4](/docs/static/images/NetworkTopologyLearnedLinkDrawer.png)
-
-![Kortet Connected to på en enhets oversiktsside navngir svitsjen, porten og VLAN-et](/docs/static/images/NetworkDeviceConnectedToCard.png)
+![Parent-Child-visningen: to kasser og et kamera som bare svarer på ping, under svitsjen sin via stiplede lærte lenker](screen:network-learned-link)
 
 ## Beste praksis
 

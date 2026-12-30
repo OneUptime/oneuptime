@@ -43,7 +43,7 @@ Cliquez sur **Créer une clé d'ingestion**. La fenêtre a déjà rempli le nom 
 
 La nouvelle clé s'ouvre sur sa propre page. Copiez sa **Clé secrète** : c'est le `YOUR_TELEMETRY_INGESTION_TOKEN` de la configuration ci-dessous.
 
-![La page d'une clé d'ingestion de télémétrie, avec sa clé secrète](/docs/static/images/TelemetryIngestionKeyView.png)
+![La page de la nouvelle clé, avec « Cliquez pour afficher » entouré sous « Clé secrète »](screen:ingestion-key-server)
 :::
 
 ## Configurer Fluent Bit

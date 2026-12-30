@@ -42,7 +42,7 @@ flowchart TB
 
 Der neue Schlüssel öffnet sich auf einer eigenen Seite. Kopieren Sie den Wert unter **Geheimer Schlüssel**: Das ist das Token, das das SDK als `x-oneuptime-token` sendet. Ein Browser-Schlüssel ist dafür gedacht, öffentlich zu sein: Er funktioniert nur von den Ursprüngen aus, die Sie angeben, sendet nur Browser-Telemetrie und Sitzungswiedergaben und hat eine Obergrenze für Anfragen. Legen Sie nie einen Server-Schlüssel in eine Seite.
 
-![Die Seite eines Telemetrie-Ingestion-Schlüssels mit seinem geheimen Schlüssel](/docs/static/images/TelemetryIngestionKeyView.png)
+![Die Seite des neuen Schlüssels, „Zum Anzeigen klicken“ unter „Geheimer Schlüssel“ ist markiert](screen:ingestion-key-browser)
 
 ### Die Pakete installieren
 
