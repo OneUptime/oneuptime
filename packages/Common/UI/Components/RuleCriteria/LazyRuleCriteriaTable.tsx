@@ -55,9 +55,9 @@ const ruleCriteriaTable: LazyLibrary<RuleCriteriaTableLibrary> =
 
 /*
  * A rule's conditions in its row. Should the rows arrive first, a loading
- * line stands in for them until these do. A file that does not arrive
- * reaches the page's error boundary, which loads the new version in a tab
- * that a deploy left behind (ChunkLoadRecovery).
+ * line, as high as a line of text, stands in until these do. A file that
+ * does not arrive reaches the page's error boundary, which loads the new
+ * version in a tab that a deploy left behind (ChunkLoadRecovery).
  */
 export const LazyRuleCriteriaSummary: <TEntity extends BaseModel>(
   props: RuleCriteriaSummaryData<TEntity>,
@@ -74,7 +74,7 @@ export const LazyRuleCriteriaSummary: <TEntity extends BaseModel>(
   if (!library) {
     return (
       <Skeleton
-        className="h-4 w-40 max-w-full"
+        className="my-1 h-4 w-40 max-w-full"
         dataTestId="rule-criteria-loading"
       />
     );
