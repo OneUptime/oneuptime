@@ -638,7 +638,7 @@ const replaySessionSpanProcessor = {
 
 ```mermaid title="सेशन का रिकॉर्डिंग बैज कैसे तय होता है"
 flowchart TB
-    now["Recording now"] -->|"हर टैब खत्म,<br/>लगभग एक मिनट बाद"| ended["Recording ended"]
+    now["अभी रिकॉर्ड हो रहा है"] -->|"हर टैब खत्म,<br/>लगभग एक मिनट बाद"| ended["रिकॉर्डिंग ख़त्म हुई"]
     ended -->|"फ़ाइनलाइज़ हुआ"| final{"क्या हर चंक<br/>पहुँचा?"}
     now -->|"ब्राउज़र से कोई खबर नहीं:<br/>आखिरी चंक के<br/>10 से 15 मिनट बाद"| final
     final -->|"हाँ"| playable["Playable"]

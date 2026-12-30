@@ -187,7 +187,7 @@ flowchart TB
 
 每個範本步驟都在其 `MonitorStep.value` 物件中接受一個 `doNotSyncFields` 陣列。對於 API 監測器，可以這樣保護它的目標位址和整個標頭集合：
 
-```json title="monitorSteps (excerpt)"
+```json title="monitorSteps（節錄）"
 {
   "_type": "MonitorSteps",
   "value": {

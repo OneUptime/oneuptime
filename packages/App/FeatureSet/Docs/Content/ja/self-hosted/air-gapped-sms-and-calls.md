@@ -134,7 +134,7 @@ callProvider:
 
 1. インターネット接続されたステージングホストで音声パックのペアをダウンロードします（各 `.onnx` モデルには対応する `.onnx.json` サイドカーが必要です）。
 
-```bash title="Stage multilingual Piper voices"
+```bash title="多言語の Piper 音声を準備する"
 mkdir -p ./piper-voices
 # French (fr_FR), German (de_DE), and English (en_US) medium neural voices
 curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx
@@ -225,7 +225,7 @@ Docker Compose では `config.env` に `SIP_SRTP_MODE=required`（または `opt
 
 トークンはプロバイダーの設定ごとにキャッシュされ、期限の 30 秒前に更新されます。多数のアラートが同時に来ても、トークンのリクエストは 1 回で済みます。SMS または通話のエンドポイントが HTTP `401` を返すと、キャッシュされたトークンは自動的に破棄され、1 回だけ再試行されます。トークンのリクエストはすべて `customCaPem` とクラスターの `ssl.trustedCaBundle` に従い、クライアントシークレットも発行されたトークンも、ログとエラーメッセージから取り除かれます。
 
-```json title="Keycloak OAuth 2.0 client_credentials example (providerConfig)"
+```json title="Keycloak OAuth 2.0 client_credentials の例 (providerConfig)"
 {
   "url": "https://sms-api.internal.example.com/v1/messages",
   "tokenAuthMode": "oauth2-client-credentials",
@@ -237,7 +237,7 @@ Docker Compose では `config.env` に `SIP_SRTP_MODE=required`（または `opt
 }
 ```
 
-```json title="Wazo wazo-auth custom-login example (providerConfig)"
+```json title="Wazo wazo-auth custom-login の例 (providerConfig)"
 {
   "url": "https://wazo.internal.example.com/api/chatd/1.0/sms",
   "authUsername": "oneuptime-bot",

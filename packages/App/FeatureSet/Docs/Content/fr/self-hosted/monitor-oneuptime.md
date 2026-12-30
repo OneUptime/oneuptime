@@ -12,17 +12,17 @@ OneUptime enregistre comment il se porte pendant qu'il tourne : les requêtes au
 
 ## Fonctionnement
 
-```mermaid title="Two ways out"
+```mermaid title="Deux voies de sortie"
 flowchart TB
-    oneuptime["OneUptime's services:<br/>app, worker, probes, runner"]
-    otlp["OTLP over HTTP:<br/>traces, metrics, logs"]
-    scrape["/metrics on a port<br/>of each service"]
-    backend["A OneUptime project,<br/>a collector, Datadog,<br/>Prometheus"]
-    prometheus["Prometheus,<br/>then Grafana"]
-    oneuptime -->|"sends"| otlp
+    oneuptime["Les services de OneUptime :<br/>app, worker, sondes, runner"]
+    otlp["OTLP sur HTTP :<br/>traces, métriques, journaux"]
+    scrape["/metrics sur un port<br/>de chaque service"]
+    backend["Un projet OneUptime,<br/>un collecteur, Datadog,<br/>Prometheus"]
+    prometheus["Prometheus,<br/>puis Grafana"]
+    oneuptime -->|"envoie"| otlp
     otlp --> backend
-    oneuptime -->|"serves"| scrape
-    prometheus -->|"scrapes"| scrape
+    oneuptime -->|"sert"| scrape
+    prometheus -->|"collecte"| scrape
 ```
 
 OneUptime envoie ses traces, ses métriques et ses journaux par OTLP au point de terminaison que vous définissez, et peut aussi servir les mêmes métriques au format de Prometheus, pour qu'un Prometheus les collecte. Utilisez l'un ou l'autre, ou les deux : ils lisent les mêmes métriques.

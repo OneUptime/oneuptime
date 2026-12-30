@@ -20,10 +20,10 @@ OneUptime 为了监控本来就在观察你的环境，因此目录是根据它�
 
 ```mermaid title="进入同一个列表的三条途径"
 flowchart TB
-    T["你发送的<br/>遥测"] -->|"Discovered"| I["资产清单：<br/>每样东西一个条目，<br/>带稳定的身份键"]
-    R["OneUptime<br/>轮询器"] -->|"Mirrored，<br/>每 15 分钟"| I
-    Y["没有遥测<br/>的东西"] -->|"Added by you"| I
-    I --> L["All Items、<br/>Topology<br/>和条目页面"]
+    T["你发送的<br/>遥测"] -->|"已发现"| I["资产清单：<br/>每样东西一个条目，<br/>带稳定的身份键"]
+    R["OneUptime<br/>轮询器"] -->|"已镜像，<br/>每 15 分钟"| I
+    Y["没有遥测<br/>的东西"] -->|"由您添加"| I
+    I --> L["所有项目、<br/>拓扑<br/>和条目页面"]
     I --> X["自定义字段、<br/>CSV 导出和 API"]
 ```
 

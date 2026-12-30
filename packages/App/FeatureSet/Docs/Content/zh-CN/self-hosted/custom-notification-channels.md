@@ -54,7 +54,7 @@ flowchart TB
 | `X-OneUptime-Event` | 事件，例如 `on-call.incident.created` |
 | `X-OneUptime-Signature` | `sha256=` 加上原始请求体的十六进制 HMAC-SHA256，用渠道的签名密钥计算 |
 
-```json title="An incident page"
+```json title="事件的呼叫"
 {
   "version": 1,
   "event": "on-call.incident.created",
@@ -133,13 +133,13 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 | `escalate` | 此人无法处理：立即呼叫值班策略的下一级，并停止呼叫此人 |
 | `resolve` | 在此人自己的权限允许时，解决事件、警报或片段 |
 
-```bash title="Acknowledge a page"
+```bash title="确认呼叫"
 curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/acknowledge?token=…"
 ```
 
 响应会说明发生了什么，其中的文字可以由你的应用原样显示：
 
-```json title="The answer"
+```json title="响应"
 {
   "action": "acknowledge",
   "result": "acknowledged",
@@ -155,7 +155,7 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 通知会发往每个已开启的渠道，每个渠道一个请求，`event` 设为 `notification`：
 
-```json title="A notification"
+```json title="通知"
 {
   "version": 1,
   "event": "notification",

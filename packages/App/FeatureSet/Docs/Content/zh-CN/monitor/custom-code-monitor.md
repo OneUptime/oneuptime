@@ -61,7 +61,7 @@ sequenceDiagram
 
 脚本是一个 `async` 函数的函数体：你可以在顶层使用 `await`，用 `return` 返回结果，用 `throw` 让检查失败。下面的示例先登录，再用拿到的令牌调用一个端点，如果响应不符合预期就失败：
 
-```javascript title="Custom code monitor script"
+```javascript title="自定义代码监控脚本"
 // 1. Log in. axios rejects a 4xx or 5xx response, which fails the check.
 const login = await axios.post("https://api.example.com/v1/login", {
   username: "monitoring@example.com",

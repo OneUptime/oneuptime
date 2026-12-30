@@ -123,7 +123,7 @@ Clique em **Enviar teste** na linha dele. O seu endpoint recebe um evento cujo `
 Um acionamento é um `POST` JSON como o abaixo. Responda com qualquer status `2xx` em até 10 segundos; redirecionamentos não são seguidos.
 :::
 
-```json title="A page, as your endpoint receives it"
+```json title="Um acionamento, como o seu endpoint o recebe"
 {
   "eventType": "on-call.incident.created",
   "timestamp": "2026-10-15T09:30:00.000Z",

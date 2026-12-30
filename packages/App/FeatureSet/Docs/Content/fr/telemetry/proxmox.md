@@ -69,7 +69,7 @@ pveum acl modify / --roles PVEAuditor --tokens 'monitoring@pam!oneuptime'
 ```
 
 La première commande n'échoue, sans conséquence, que si `monitoring@pam` existe déjà : les jetons d'API portent leur propre secret, l'utilisateur n'a donc besoin ni de mot de passe ni de compte système. `pveum user token add` affiche le secret du jeton une seule fois ; l'ID du jeton est `monitoring@pam!oneuptime`.
-@tab Proxmox web UI
+@tab Interface web de Proxmox
 1. Allez dans *Datacenter → Permissions → API Tokens* et cliquez sur **Add**.
 2. Choisissez (ou créez) un utilisateur, donnez au jeton un ID comme `oneuptime`, et laissez **Privilege Separation** cochée.
 3. Copiez l'ID du jeton (`user@realm!tokenname`) et le secret : le secret n'est affiché qu'une seule fois.

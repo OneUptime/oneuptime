@@ -136,7 +136,7 @@ OneUptime AI 的一些呼叫簡短且範圍有限：每次調查後的信心分�
    - `gpt-5.1` - 建議的預設值，擅長工具呼叫和複雜調查
    - `gpt-5.1-mini` - 更快、更經濟
 
-```text title="Example configuration"
+```text title="設定範例"
 Name: Production OpenAI
 LLM Provider: OpenAI
 API Key: sk-xxxxxxxxxxxxxxxxxxxx
@@ -155,7 +155,7 @@ OpenAI 會自行快取它看過的提示，並對讀回的部分收取較低的�
    - `claude-opus-5-5` - 能力更強，適合最困難的調查
    - `claude-haiku-5-5` - 最快、最經濟
 
-```text title="Example configuration"
+```text title="設定範例"
 Name: Production Anthropic
 LLM Provider: Anthropic
 API Key: sk-ant-xxxxxxxxxxxxxxxxxxxx
@@ -183,7 +183,7 @@ Ollama 在你自己的機器上執行開放原始碼模型。
 5. 輸入基底 URL：OneUptime 伺服器連到 Ollama 伺服器時使用的位址，例如 `http://ollama:11434`（OneUptime 會自行加上 `/api/chat`）。`localhost` 無法使用：請參閱 [為自行託管的模型選擇基底 URL](#為自行託管的模型選擇基底-url)
 6. 輸入你拉取的模型名稱
 
-```text title="Ollama as a service named ollama on OneUptime's Docker Compose network"
+```text title="在 OneUptime 的 Docker Compose 網路中作為 ollama 服務執行的 Ollama"
 Name: Self-Hosted Ollama
 LLM Provider: Ollama
 Base URL: http://ollama:11434
@@ -239,7 +239,7 @@ OneUptime 會把這個 `options` 物件合併到它傳送給 Ollama 的選項中
 4. 輸入 **模型名稱**，或留空：留空時 OneUptime 會詢問你的伺服器提供哪些模型，並使用它列出的第一個模型（在 vLLM 上就是它提供的模型）。輸入的名稱必須與你的伺服器提供的某個模型一致
 5. 只有在你的伺服器要求時才輸入 **API 金鑰**；對於無金鑰的伺服器請留空
 
-```text title="A keyless vLLM"
+```text title="無金鑰的 vLLM"
 Name: Self-Hosted vLLM
 LLM Provider: OpenAI Compatible
 Base URL: http://vllm.internal:8000/v1
@@ -274,7 +274,7 @@ API Key: (leave blank)
 3. 輸入模型名稱：完整的 Hugging Face 模型 id（如果你設定了 `vllm.servedModelName`，則用它），或留空以使用 vLLM 提供的模型
 4. 只有在你設定了 `vllm.apiKey` 時才輸入 API 金鑰；對於無金鑰的 vLLM 請留空
 
-```text title="The in-cluster vLLM"
+```text title="叢集內的 vLLM"
 Name: In-Cluster vLLM
 LLM Provider: OpenAI Compatible
 Base URL: http://oneuptime-vllm.default.svc.cluster.local:8000/v1

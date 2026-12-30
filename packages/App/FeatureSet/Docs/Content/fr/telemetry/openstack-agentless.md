@@ -15,10 +15,10 @@ Surveillez un cloud OpenStack sans rien installer : saisissez l'adresse de Keyst
 
 ```mermaid
 flowchart TB
-    OU["OneUptime"] -->|"collect now,<br/>every 2 minutes"| P["Your probe"]
-    P -->|"HTTPS, read-only:<br/>Keystone, Nova, Placement,<br/>Neutron, Cinder, Glance"| OS["Your cloud"]
-    P -->|"metrics, as the<br/>OpenStack Agent<br/>sends them"| OU
-    OU --> V["OpenStack pages,<br/>monitors, alerts and AI"]
+    OU["OneUptime"] -->|"collecter maintenant,<br/>toutes les 2 minutes"| P["Votre sonde"]
+    P -->|"HTTPS, lecture seule :<br/>Keystone, Nova, Placement,<br/>Neutron, Cinder, Glance"| OS["Votre cloud"]
+    P -->|"métriques, telles que<br/>l'agent OpenStack<br/>les envoie"| OU
+    OU --> V["Pages OpenStack,<br/>moniteurs, alertes et IA"]
 ```
 
 Toutes les deux minutes, la sonde lit chaque service de chaque région choisie et envoie ce qu'elle a trouvé à OneUptime. Les données arrivent exactement comme celles de l'agent OpenStack, de sorte que chaque page OpenStack, chaque [moniteur OpenStack](/docs/monitor/openstack-monitor) et chaque modèle d'alerte les lit de la même façon.

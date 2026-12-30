@@ -54,7 +54,7 @@ Cada acionamento é uma solicitação `POST` com um corpo JSON:
 | `X-OneUptime-Event` | O evento, como `on-call.incident.created` |
 | `X-OneUptime-Signature` | `sha256=` e o HMAC-SHA256 em hexadecimal do corpo bruto, feito com o segredo de assinatura do canal |
 
-```json title="An incident page"
+```json title="Um acionamento por um incidente"
 {
   "version": 1,
   "event": "on-call.incident.created",
@@ -133,13 +133,13 @@ Quando a pessoa aperta um botão no seu app, o seu serviço envia uma solicitaç
 | `escalate` | A pessoa não pode atender: aciona agora o próximo nível da política de plantão e para de acionar a pessoa |
 | `resolve` | Resolve o incidente, alerta ou episódio, se as permissões da própria pessoa permitirem |
 
-```bash title="Acknowledge a page"
+```bash title="Confirmar um acionamento"
 curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/acknowledge?token=…"
 ```
 
 A resposta diz o que aconteceu, em palavras que o seu app pode exibir como estão:
 
-```json title="The answer"
+```json title="A resposta"
 {
   "action": "acknowledge",
   "result": "acknowledged",
@@ -155,7 +155,7 @@ Os acionamentos não são as únicas notificações que as pessoas recebem: o On
 
 Uma notificação vai para cada canal ativado, como uma solicitação por canal, com `event` definido como `notification`:
 
-```json title="A notification"
+```json title="Uma notificação"
 {
   "version": 1,
   "event": "notification",

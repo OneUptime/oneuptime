@@ -123,7 +123,7 @@ flowchart TB
 فراخوانی یک درخواست JSON از نوع `POST` مانند نمونهٔ زیر است. ظرف ۱۰ ثانیه با هر وضعیت `2xx` پاسخ دهید؛ تغییر مسیرها دنبال نمی‌شوند.
 :::
 
-```json title="A page, as your endpoint receives it"
+```json title="یک فراخوانی، همان‌طور که endpoint شما دریافت می‌کند"
 {
   "eventType": "on-call.incident.created",
   "timestamp": "2026-10-15T09:30:00.000Z",

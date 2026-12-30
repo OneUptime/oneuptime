@@ -123,7 +123,7 @@ Klik på **Send test** i dens række. Dit endpoint modtager en begivenhed, hvis 
 Et tilkald er en JSON-`POST` som den nedenfor. Svar med en vilkårlig `2xx`-status inden for 10 sekunder; omdirigeringer følges ikke.
 :::
 
-```json title="A page, as your endpoint receives it"
+```json title="Et tilkald, som dit endpoint modtager det"
 {
   "eventType": "on-call.incident.created",
   "timestamp": "2026-10-15T09:30:00.000Z",

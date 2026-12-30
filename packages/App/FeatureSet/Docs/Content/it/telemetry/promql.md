@@ -123,7 +123,7 @@ Fai clic su **Save & test**. Grafana esegue una query e dice che la fonte di dat
 
 Qualsiasi altro client Prometheus funziona allo stesso modo. Con curl:
 
-```bash title="Query OneUptime's Prometheus API"
+```bash title="Interrogare l'API Prometheus di OneUptime"
 curl -H "Authorization: Bearer $ONEUPTIME_API_KEY" \
   "https://oneuptime.com/api/prometheus/api/v1/query?query=up"
 ```

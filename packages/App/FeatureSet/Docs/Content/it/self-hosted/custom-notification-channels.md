@@ -54,7 +54,7 @@ Ogni avviso è una richiesta `POST` con un corpo JSON:
 | `X-OneUptime-Event` | L'evento, per esempio `on-call.incident.created` |
 | `X-OneUptime-Signature` | `sha256=` seguito dall'HMAC-SHA256 esadecimale del corpo grezzo, calcolato con il segreto di firma del canale |
 
-```json title="An incident page"
+```json title="Un avviso per un incidente"
 {
   "version": 1,
   "event": "on-call.incident.created",
@@ -133,13 +133,13 @@ Quando la persona preme un pulsante nella tua app, il tuo servizio invia una ric
 | `escalate` | La persona non può occuparsene: avvisa subito il livello successivo della policy di reperibilità e smette di avvisarla |
 | `resolve` | Risolve l'incidente, l'avviso o l'episodio, se i permessi della persona lo consentono |
 
-```bash title="Acknowledge a page"
+```bash title="Riconoscere un avviso"
 curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/acknowledge?token=…"
 ```
 
 La risposta dice cosa è successo, con parole che la tua app può mostrare così come sono:
 
-```json title="The answer"
+```json title="La risposta"
 {
   "action": "acknowledge",
   "result": "acknowledged",
@@ -155,7 +155,7 @@ Gli avvisi non sono le uniche notifiche che le persone ricevono: OneUptime le in
 
 Una notifica va a ogni canale attivo, come una richiesta per canale, con `event` impostato a `notification`:
 
-```json title="A notification"
+```json title="Una notifica"
 {
   "version": 1,
   "event": "notification",

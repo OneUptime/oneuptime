@@ -638,7 +638,7 @@ const replaySessionSpanProcessor = {
 
 ```mermaid title="세션의 녹화 배지가 정해지는 과정"
 flowchart TB
-    now["Recording now"] -->|"모든 탭이 닫히고,<br/>1분 뒤"| ended["Recording ended"]
+    now["지금 녹화 중"] -->|"모든 탭이 닫히고,<br/>1분 뒤"| ended["녹화 종료"]
     ended -->|"확정됨"| final{"모든 청크가<br/>도착했나요?"}
     now -->|"브라우저에서 아무것도 없음:<br/>마지막 청크 후<br/>10~15분"| final
     final -->|"예"| playable["Playable"]

@@ -123,7 +123,7 @@ Webhook 会把每次呼叫以 JSON 形式发送到你的 HTTPS 端点，供你�
 呼叫是一个如下所示的 JSON `POST` 请求。请在 10 秒内以任意 `2xx` 状态码响应；不会跟随重定向。
 :::
 
-```json title="A page, as your endpoint receives it"
+```json title="你的端点收到的呼叫"
 {
   "eventType": "on-call.incident.created",
   "timestamp": "2026-10-15T09:30:00.000Z",

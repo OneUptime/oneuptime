@@ -20,10 +20,10 @@ OneUptime bevakar redan din miljö för att övervaka den, så katalogen byggs u
 
 ```mermaid title="Tre vägar in i en lista"
 flowchart TB
-    T["Din<br/>telemetri"] -->|"Discovered"| I["Inventarie: ett objekt<br/>per sak, med en<br/>stabil identitetsnyckel"]
+    T["Din<br/>telemetri"] -->|"Upptäckt"| I["Inventarie: ett objekt<br/>per sak, med en<br/>stabil identitetsnyckel"]
     R["OneUptimes<br/>pollare"] -->|"Speglat var<br/>15:e minut"| I
     Y["Saker utan<br/>telemetri"] -->|"Tillagt av dig"| I
-    I --> L["All Items, Topologi<br/>och objektsidorna"]
+    I --> L["Alla objekt, Topologi<br/>och objektsidorna"]
     I --> X["Anpassade fält,<br/>CSV-exporten och API:t"]
 ```
 

@@ -54,7 +54,7 @@ Hver tilkalling er en `POST`-forespørsel med en JSON-body:
 | `X-OneUptime-Event` | Hendelsestypen, for eksempel `on-call.incident.created` |
 | `X-OneUptime-Signature` | `sha256=` og den heksadesimale HMAC-SHA256-en av den rå bodyen, laget med kanalens signeringshemmelighet |
 
-```json title="An incident page"
+```json title="En tilkalling om en hendelse"
 {
   "version": 1,
   "event": "on-call.incident.created",
@@ -133,13 +133,13 @@ Når personen trykker på en knapp i appen din, sender tjenesten din en `POST`-f
 | `escalate` | Personen kan ikke ta den: tilkaller nå neste nivå i vaktpolicyen og slutter å tilkalle personen |
 | `resolve` | Løser hendelsen, varselet eller episoden, hvis personens egne tillatelser tillater det |
 
-```bash title="Acknowledge a page"
+```bash title="Bekreft en tilkalling"
 curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/acknowledge?token=…"
 ```
 
 Svaret forteller hva som skjedde, med ord appen din kan vise som de er:
 
-```json title="The answer"
+```json title="Svaret"
 {
   "action": "acknowledge",
   "result": "acknowledged",
@@ -155,7 +155,7 @@ Tilkallinger er ikke de eneste varslingene folk får: OneUptime forteller dem og
 
 En varsling går til hver kanal som er slått på, som én forespørsel per kanal, med `event` satt til `notification`:
 
-```json title="A notification"
+```json title="En varsling"
 {
   "version": 1,
   "event": "notification",

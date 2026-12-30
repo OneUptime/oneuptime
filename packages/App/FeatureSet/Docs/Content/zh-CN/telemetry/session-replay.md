@@ -638,7 +638,7 @@ span 处理器会为每个 span 打上它开始时有效的 ID。如果改为把
 
 ```mermaid title="会话的录制徽标如何确定"
 flowchart TB
-    now["Recording now"] -->|"每个选项卡都已关闭,<br/>一分钟后"| ended["Recording ended"]
+    now["正在录制"] -->|"每个选项卡都已关闭,<br/>一分钟后"| ended["录制已结束"]
     ended -->|"已定稿"| final{"每个分块<br/>都到达了吗?"}
     now -->|"浏览器没有任何消息:<br/>最后一个分块后<br/>10 到 15 分钟"| final
     final -->|"是"| playable["Playable"]

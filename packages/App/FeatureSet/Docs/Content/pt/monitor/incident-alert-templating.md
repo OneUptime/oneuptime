@@ -55,13 +55,13 @@ Clique em **Salvar alterações**. O próximo incidente ou alerta que este crit�
 
 Um marcador é o nome de uma variável entre chaves duplas. Quando o incidente é criado, o OneUptime o substitui pelo valor da variável e mantém o texto ao redor como você o escreveu.
 
-```text title="Title template"
+```text title="Modelo de título"
 {{monitorName}} returned {{responseStatusCode}} in {{responseTimeInMs}} ms
 ```
 
 Se o monitor se chama `Checkout API`, o código de status da resposta é `502` e a resposta levou `842` milissegundos, o incidente recebe o título:
 
-```text title="Title as created"
+```text title="O título resultante"
 Checkout API returned 502 in 842 ms
 ```
 
@@ -103,7 +103,7 @@ Cada canal renderiza o texto em um tempo que cresce com o seu tamanho. Uma parte
 
 `{{#each path}}` repete o texto até `{{/each}}` uma vez para cada item da lista em `path`:
 
-```text title="Loop syntax"
+```text title="Sintaxe de um loop"
 {{#each arrayPath}}
   ...text with {{field}} placeholders for each item...
 {{/each}}
@@ -119,7 +119,7 @@ Dentro do loop:
 
 Por exemplo, um [monitor de requisições recebidas](/docs/monitor/incoming-request-monitor) que recebe esta notificação de alerta:
 
-```json title="Request body"
+```json title="Corpo da Requisição"
 {
   "receiver": "payments",
   "alerts": [
@@ -131,7 +131,7 @@ Por exemplo, um [monitor de requisições recebidas](/docs/monitor/incoming-requ
 
 e tem este modelo de descrição:
 
-```text title="Description template"
+```text title="Modelo de descrição"
 Alerts for {{requestBody.receiver}}:
 {{#each requestBody.alerts}}
 - {{@index}}: {{labels.alertname}} ({{status}})
@@ -140,7 +140,7 @@ Alerts for {{requestBody.receiver}}:
 
 cria um incidente cuja descrição fica como abaixo. Cada item mantém as quebras de linha ao seu redor, então uma linha em branco separa os itens, e a descrição continua mostrando uma única lista:
 
-```text title="Description as created"
+```text title="A descrição resultante"
 Alerts for payments:
 
 - 0: HighLatency (firing)
@@ -355,7 +355,7 @@ Um monitor sintético executa o seu script uma vez para cada navegador e tamanho
 
 Cada entrada de `screenshots` é uma captura de tela que o script fez, com o nome que o script deu a ela (`screenshots["login-page"] = await page.screenshot()`), como texto base64. Para mostrar uma na descrição ou nas notas de remediação de um incidente ou alerta, escreva uma imagem ao redor dela:
 
-```text title="Description template"
+```text title="Modelo de descrição"
 {{syntheticResponses[0].scriptError}}
 
 ![Login page](data:image/png;base64,{{syntheticResponses[0].screenshots.login-page}})
@@ -373,7 +373,7 @@ A captura de tela então aparece na página do incidente ou do alerta, nas pági
 
 Para mostrar a captura de tela de cada execução que falhou, coloque a imagem em um loop. Aqui o script salva cada captura como `screenshots["failure"]`:
 
-```text title="Description template"
+```text title="Modelo de descrição"
 ### What the page looked like
 {{#each syntheticResponses}}
 **{{browserType}} / {{screenSizeType}}**: {{scriptError}}
@@ -495,11 +495,11 @@ Os monitores Logs, Traces, Eventos de segurança, IA / LLM e SQL Query não têm
 
 ### Uma API lenta
 
-```text title="Title"
+```text title="Título"
 {{monitorName}} is slow: {{responseTimeInMs}} ms
 ```
 
-```text title="Description"
+```text title="Descrição"
 ### API error
 Status: **{{responseStatusCode}}**
 Latency: **{{responseTimeInMs}} ms**
@@ -508,13 +508,13 @@ Message: `{{responseBody.error.message}}`
 
 ### Um certificado prestes a expirar
 
-```text title="Title"
+```text title="Título"
 Certificate for {{commonName}} expires {{expiresAt}}
 ```
 
 ### Um servidor ficando sem espaço
 
-```text title="Description"
+```text title="Descrição"
 ### {{hostname}}
 CPU: **{{cpuUsagePercent}}%**
 Memory: **{{memoryUsagePercent}}%**
@@ -532,7 +532,7 @@ Memory: **{{memoryUsagePercent}}%**
 
 ### Uma verificação de ping, IP ou porta que falhou
 
-```text title="Description"
+```text title="Descrição"
 {{monitorName}} could not be reached: {{failureCause}}
 Timed out: {{isTimeout}}
 Response time: {{responseTimeInMs}} ms
@@ -540,7 +540,7 @@ Response time: {{responseTimeInMs}} ms
 
 ### Cada execução de um monitor sintético
 
-```text title="Description"
+```text title="Descrição"
 ### Synthetic monitor results
 {{#each syntheticResponses}}
 - **{{browserType}} / {{screenSizeType}}**: {{result}} in {{executionTimeInMs}} ms
@@ -551,7 +551,7 @@ Response time: {{responseTimeInMs}} ms
 
 ### Uma verificação de código personalizado
 
-```text title="Description"
+```text title="Descrição"
 The script ran for {{executionTimeInMs}} ms and returned {{result}}.
 Last log line: {{logMessages[last]}}
 ```
@@ -560,11 +560,11 @@ Last log line: {{logMessages[last]}}
 
 Estes exemplos supõem que o dispositivo tem credenciais SNMP: em um dispositivo só com ping, tudo exceto `{{isOnline}}` fica como escrito.
 
-```text title="Title"
+```text title="Título"
 {{sysName}}: {{interfacesDown}} interfaces down
 ```
 
-```text title="Description"
+```text title="Descrição"
 ### {{sysName}} ({{sysLocation}})
 Online: {{isOnline}}
 SNMP walk: {{responseTimeInMs}} ms
@@ -576,11 +576,11 @@ SNMP walk: {{responseTimeInMs}} ms
 
 ### Exceções em um serviço
 
-```text title="Title"
+```text title="Título"
 {{exceptions[0].type}} in {{exceptions[0].serviceName}}: {{exceptions[0].message}}
 ```
 
-```text title="Description"
+```text title="Descrição"
 {{exceptionCount}} exceptions in the window. The most frequent:
 {{#each exceptions}}
 - {{type}} in {{serviceName}} ({{environment}}), {{occurrenceCount}} times: {{message}} [Open in OneUptime]({{url}})
@@ -589,11 +589,11 @@ SNMP walk: {{responseTimeInMs}} ms
 
 ### Alertas do Alertmanager ou do Grafana
 
-```text title="Title"
+```text title="Título"
 [{{requestBody.status}}] {{requestBody.receiver}}
 ```
 
-```text title="Description"
+```text title="Descrição"
 ### Alerts from {{requestBody.receiver}}
 {{#each requestBody.alerts}}
 **Alert {{@index}}**: {{labels.alertname}}

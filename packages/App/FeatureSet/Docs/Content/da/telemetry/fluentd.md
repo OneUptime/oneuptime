@@ -190,7 +190,7 @@ Denne konfiguration modtager poster over Fluentds forward-protokol på port `242
 
 Med `bind 0.0.0.0` og ingen `<security>`-sektion kan alle, der kan nå port `24224`, sende logs til OneUptime under din indtagelsesnøgle. For at modtage poster fra Fluentd eller Fluent Bit på andre værter skal du lytte på alle adresser, kræve en delt nøgle af hver afsender og bruge TLS. Erstat `<source>`-sektionen i det komplette eksempel med:
 
-```text title="fluentd.conf on this host"
+```text title="fluentd.conf på denne vært"
 <source>
   @type forward
   port 24224
@@ -208,7 +208,7 @@ Med `bind 0.0.0.0` og ingen `<security>`-sektion kan alle, der kan nå port `242
 
 `cert_path` og `private_key_path` er et certifikat til denne værts navn, her `fluentd.example.com`, og dets nøgle, som Fluentds bruger skal kunne læse. Fluentd advarer, når nøglen ikke har nogen adgangsfrase; `private_key_passphrase` sætter en. Erstat `YOUR_SHARED_KEY` med en lang tilfældig hemmelighed, for eksempel en fra `openssl rand -base64 32`, og giv hver afsender den samme:
 
-```text title="fluentd.conf on each sender"
+```text title="fluentd.conf på hver afsender"
 <match **>
   @type forward
   transport tls

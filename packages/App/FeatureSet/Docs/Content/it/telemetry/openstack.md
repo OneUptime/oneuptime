@@ -134,7 +134,7 @@ Ogni OneUptime serve lo script di installazione e i file dell'agente per la prop
 Scegli il livello che hai deciso. Ognuno crea una credenziale applicativa, che stampa un `id` e un `secret`: il secret viene mostrato una sola volta. Dalle una scadenza e mai `--unrestricted`, che le permetterebbe di creare altre credenziali.
 
 :::tabs
-@tab Level 1: Full view
+@tab Livello 1: Vista completa
 Come admin, crea un progetto e un account per l'agente:
 
 ```bash
@@ -198,7 +198,7 @@ Sui servizi che un cloud potrebbe non eseguire, ciò che ha ottenuto ogni livell
 Keystone non richiede nulla. Con le regole adattate, `service_type` impostato e le API riavviate, ogni lettura ha risposto `200` e ogni scrittura `401`, su ogni release che registriamo. L'exporter ottiene ciò che ottiene un admin, tranne utenti e gruppi di Keystone, di proposito. Vale anche per i servizi che un cloud potrebbe non eseguire: registrato su DevStack, il livello 1 ha ottenuto le stesse serie della credenziale di un admin da ciascuno di quelli che l'exporter legge, e ogni scrittura ha risposto `401`.
 
 Se non vuoi fare questa modifica, crea la stessa credenziale senza `--access-rules`: una semplice credenziale applicativa admin. Funziona e può scrivere, quindi lo script diagnostico la etichetta come tale.
-@tab Level 2: Infrastructure only
+@tab Livello 2: Solo infrastruttura
 Come admin, crea il ruolo, un progetto che non contiene nulla e ha quota zero, e un account:
 
 ```bash
@@ -234,7 +234,7 @@ openstack application credential create oneuptime-agent --expiration 2027-11-01T
 ```
 
 Dare il ruolo su un progetto reale per vederne i volumi e i router permette all'account anche di scrivere lì, su un cloud dove Cinder ha `enforce_new_defaults` disattivato. Lo script diagnostico avvisa quando il progetto della credenziale contiene delle risorse.
-@tab Level 3: Project view
+@tab Livello 3: Vista progetto
 Assegna a un account il semplice ruolo `reader` sul progetto, poi, autenticato con quell'account su quel progetto, crea la credenziale:
 
 ```bash

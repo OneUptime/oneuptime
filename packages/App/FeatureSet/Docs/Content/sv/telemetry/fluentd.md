@@ -190,7 +190,7 @@ Den här konfigurationen tar emot poster över Fluentds forward-protokoll på po
 
 Med `bind 0.0.0.0` och inget avsnitt `<security>` kan alla som når port `24224` skicka loggar till OneUptime under din intagningsnyckel. För att ta emot poster från Fluentd eller Fluent Bit på andra värdar lyssnar du på alla adresser, kräver en delad nyckel av varje avsändare och använder TLS. Ersätt avsnittet `<source>` i det fullständiga exemplet med:
 
-```text title="fluentd.conf on this host"
+```text title="fluentd.conf på den här värden"
 <source>
   @type forward
   port 24224
@@ -208,7 +208,7 @@ Med `bind 0.0.0.0` och inget avsnitt `<security>` kan alla som når port `24224`
 
 `cert_path` och `private_key_path` är ett certifikat för den här värdens namn, här `fluentd.example.com`, och dess nyckel, som Fluentds användare måste kunna läsa. Fluentd varnar när nyckeln saknar lösenfras; `private_key_passphrase` anger en. Ersätt `YOUR_SHARED_KEY` med en lång slumpmässig hemlighet, till exempel en från `openssl rand -base64 32`, och ge varje avsändare samma:
 
-```text title="fluentd.conf on each sender"
+```text title="fluentd.conf på varje avsändare"
 <match **>
   @type forward
   transport tls

@@ -638,7 +638,7 @@ const replaySessionSpanProcessor = {
 
 ```mermaid title="Как определяется значок записи сеанса"
 flowchart TB
-    now["Recording now"] -->|"Все вкладки закрыты,<br/>через минуту"| ended["Recording ended"]
+    now["Идёт запись"] -->|"Все вкладки закрыты,<br/>через минуту"| ended["Запись завершена"]
     ended -->|"Финализирован"| final{"Дошёл ли каждый<br/>фрагмент?"}
     now -->|"Ничего от браузера:<br/>через 10–15 минут после<br/>последнего фрагмента"| final
     final -->|"Да"| playable["Playable"]

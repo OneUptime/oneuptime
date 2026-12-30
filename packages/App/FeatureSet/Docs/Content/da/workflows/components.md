@@ -280,11 +280,11 @@ Kør et par linjer JavaScript, når de andre blokke ikke kan det, du har brug fo
 | **JavaScript-kode** | Din kode. Det, den returnerer med `return`, bliver blokkens **Værdi**. Den kan bruge `await`.                                       |
 | **Argumenter**       | Et JSON-objekt med værdier til koden, som læser dem som `args`. Sæt variabler og værdier fra tidligere blokke her; selve koden kan ikke læse dem. |
 
-```json title="Arguments"
+```json title="Argumenter"
 { "title": "{{local.components.incident-on-create-1.returnValues.model.title}}" }
 ```
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript-kode"
 const words = args.title.split(" ");
 
 return {
@@ -308,7 +308,7 @@ Kør et par linjer JavaScript, og tag derefter **Ja** eller **Nej** efter det, d
 | **JavaScript-kode** | Din kode. `return true` tager **Ja**. For også at give værdier videre returnerer du et objekt med `proceed: true`, værdierne og en `reason`. |
 | **Argumenter**       | Et JSON-objekt med værdier til koden, som læser dem som `args`, som i **Kør egen JavaScript**. |
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript-kode"
 if (args.environment !== "production") {
   return { proceed: false, reason: "Not production, so nothing was sent." };
 }
@@ -471,7 +471,7 @@ Tilføj **Hent filer fra Markdown** efter udløseren. Sæt **Posttype** til **H�
 
 Tilføj **Kør egen JavaScript** til dens udgang **Succes**, med disse **Argumenter**:
 
-```json title="Arguments"
+```json title="Argumenter"
 {
   "subject": "{{local.components.incident-on-create-1.returnValues.model.title}}",
   "description": "{{local.components.incident-on-create-1.returnValues.model.description}}",
@@ -481,7 +481,7 @@ Tilføj **Kør egen JavaScript** til dens udgang **Succes**, med disse **Argumen
 
 Koden får hver adresse på et billede til at pege på dets vedhæftning (`cid:` og dets `contentId`) og vedhæfter billedet indlejret under samme ID:
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript-kode"
 const escapeHtml = (text) =>
   text
     .replace(/&/g, "&amp;")
@@ -584,7 +584,7 @@ Den kan ikke vise en liste over filer eller læse en ud fra dens ID: Den læser 
 
 For at vedhæfte filerne til e-mailen sendt med Microsoft Graph i [eksemplet ovenfor](#eksempel-indlejrede-billeder-i-en-e-mail-sendt-med-microsoft-graph) skal du tilføje **Hent vedhæftninger fra post** efter **Hent filer fra Markdown**, tilføje `"attachments": {{local.components.get-attachments-from-record-1.returnValues.files}}` til kodens **Argumenter** og tilføje hver af dem med `isInline: false`:
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript-kode"
 for (const file of args.attachments) {
   attachments.push({
     "@odata.type": "#microsoft.graph.fileAttachment",

@@ -54,7 +54,7 @@ flowchart TB
 | `X-OneUptime-Event` | Событие, например `on-call.incident.created` |
 | `X-OneUptime-Signature` | `sha256=` и шестнадцатеричный HMAC-SHA256 необработанного тела, вычисленный с секретом подписи канала |
 
-```json title="An incident page"
+```json title="Вызов по инциденту"
 {
   "version": 1,
   "event": "on-call.incident.created",
@@ -133,13 +133,13 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 | `escalate` | Человек не может взяться: сразу вызывает следующий уровень политики дежурства и перестаёт вызывать его |
 | `resolve` | Устраняет инцидент, оповещение или эпизод, если собственные разрешения человека это позволяют |
 
-```bash title="Acknowledge a page"
+```bash title="Подтвердить вызов"
 curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/acknowledge?token=…"
 ```
 
 Ответ сообщает, что произошло, словами, которые ваше приложение может показать как есть:
 
-```json title="The answer"
+```json title="Ответ"
 {
   "action": "acknowledge",
   "result": "acknowledged",
@@ -155,7 +155,7 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 Уведомление уходит в каждый включённый канал, одним запросом на канал, с `event`, равным `notification`:
 
-```json title="A notification"
+```json title="Уведомление"
 {
   "version": 1,
   "event": "notification",

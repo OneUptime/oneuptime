@@ -142,7 +142,7 @@ Klicka på **Lägg till komponent** och klicka sedan på **API-anrop POST (JSON)
 
 Klicka på API-blocket, där det står **Click to set up**. Ange din slutpunkt i **URL**. Skriv JSON:en som ska skickas i **Begärandekropp**, använd **{ }** för att infoga incidentens fält där du behöver dem och klicka på **Spara**.
 
-```json title="Request Body"
+```json title="Begärandekropp"
 {
   "id": "{{local.components.incident-on-create-1.returnValues.model._id}}",
   "title": "{{local.components.incident-on-create-1.returnValues.model.title}}",

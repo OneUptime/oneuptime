@@ -142,7 +142,7 @@ Klikk på **Legg til komponent**, og klikk deretter på **API-kall POST (JSON)**
 
 Klikk på API-blokken, der det står **Click to set up**. Skriv endepunktet ditt i **URL**. Skriv JSON-en som skal sendes, i **Forespørselstekst**, bruk **{ }** til å sette inn feltene til hendelsen der du trenger dem, og klikk på **Lagre**.
 
-```json title="Request Body"
+```json title="Forespørselstekst"
 {
   "id": "{{local.components.incident-on-create-1.returnValues.model._id}}",
   "title": "{{local.components.incident-on-create-1.returnValues.model.title}}",

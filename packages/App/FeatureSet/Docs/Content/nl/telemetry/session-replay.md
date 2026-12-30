@@ -638,7 +638,7 @@ De toestanden van de badge Opname:
 
 ```mermaid title="Hoe de badge Opname van een sessie tot rust komt"
 flowchart TB
-    now["Recording now"] -->|"Elk tabblad is beëindigd,<br/>een minuut later"| ended["Recording ended"]
+    now["Wordt nu opgenomen"] -->|"Elk tabblad is beëindigd,<br/>een minuut later"| ended["Opname beëindigd"]
     ended -->|"Afgerond"| final{"Is elke chunk<br/>aangekomen?"}
     now -->|"Niets van de browser:<br/>10 tot 15 minuten na<br/>de laatste chunk"| final
     final -->|"Ja"| playable["Playable"]

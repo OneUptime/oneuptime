@@ -54,7 +54,7 @@ Jeder Alarm ist eine `POST`-Anfrage mit einem JSON-Body:
 | `X-OneUptime-Event` | Das Ereignis, etwa `on-call.incident.created` |
 | `X-OneUptime-Signature` | `sha256=` und der hexadezimale HMAC-SHA256 des unveränderten Bodys, erstellt mit dem Signaturgeheimnis des Kanals |
 
-```json title="An incident page"
+```json title="Ein Alarm zu einem Vorfall"
 {
   "version": 1,
   "event": "on-call.incident.created",
@@ -133,13 +133,13 @@ Drückt die Person in Ihrer App eine Schaltfläche, sendet Ihr Dienst eine `POST
 | `escalate` | Die Person kann ihn nicht übernehmen: alarmiert sofort die nächste Stufe der Bereitschaftsrichtlinie und hört auf, sie zu alarmieren |
 | `resolve` | Behebt den Vorfall, die Warnung oder die Episode, wenn die eigenen Berechtigungen der Person es erlauben |
 
-```bash title="Acknowledge a page"
+```bash title="Einen Alarm bestätigen"
 curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/acknowledge?token=…"
 ```
 
 Die Antwort sagt, was passiert ist, in Worten, die Ihre App unverändert anzeigen kann:
 
-```json title="The answer"
+```json title="Die Antwort"
 {
   "action": "acknowledge",
   "result": "acknowledged",
@@ -155,7 +155,7 @@ Alarme sind nicht die einzigen Benachrichtigungen, die Personen erhalten: OneUpt
 
 Eine Benachrichtigung geht an jeden eingeschalteten Kanal, als eine Anfrage pro Kanal, mit `event` auf `notification`:
 
-```json title="A notification"
+```json title="Eine Benachrichtigung"
 {
   "version": 1,
   "event": "notification",

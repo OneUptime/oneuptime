@@ -47,7 +47,7 @@ SMS と通話はそれぞれ 1 件の `POST` リクエストで、JSON の本文
 | `X-OneUptime-Signature` | `sha256=` に続けて、署名シークレットをキーとした本文の HMAC-SHA256 を 16 進数で |
 | `User-Agent` | `OneUptime-CallAndSmsGateway/1.0` |
 
-```json title="An on-call page by SMS"
+```json title="SMS によるオンコールの呼び出し"
 {
   "version": 1,
   "event": "sms",
@@ -89,7 +89,7 @@ SMS と通話はそれぞれ 1 件の `POST` リクエストで、JSON の本文
 
 OneUptime をほかの言語で使っている人への通話には、その言葉が 2 回含まれます。すべての通話と同じく英語で `message` に、そしてその人の言語で `inLanguage` に含まれます。音声を選ぶのはゲートウェイなので、OneUptime はゲートウェイがどの言語を話せるかを知ることができません。ゲートウェイに `inLanguage.language` の言語の音声がある場合は、その音声で `inLanguage.message` を読み上げてください。ない場合は、代わりに `message` を英語で読み上げてください。ある言語の言葉を別の言語の音声に渡さないでください。聞き取ってもらえません。`message` だけを読むゲートウェイは、これまでどおり動作し、英語で話します。
 
-```json title="A call to someone who reads German"
+```json title="ドイツ語で読む人への通話"
 {
   "event": "call",
   "message": "This is a call from OneUptime. Your verification code is 4  8  2  9  1  3. …",
@@ -126,7 +126,7 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 
 通話中の操作や返信で相手が応答すると、ゲートウェイは `actions` 内の対応するリンクに `POST` リクエストを送信します。リンクはカスタムチャネルのリンクと同じように機能します。API キーは不要で、各リンクにはその呼び出し専用の、7 日間有効なトークンが含まれ、アクションは呼び出された本人が行ったものとして記録されます。各アクションと応答については、[呼び出しに対応する](/docs/self-hosted/custom-notification-channels#呼び出しに対応する) を参照してください。
 
-```bash title="Acknowledge a page"
+```bash title="呼び出しを確認する"
 curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/acknowledge?token=…"
 ```
 

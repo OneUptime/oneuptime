@@ -134,7 +134,7 @@ callProvider:
 
 1. 在联网的暂存主机上下载成对的语音包（每个 `.onnx` 模型都必须配有对应的 `.onnx.json` 元数据文件）：
 
-```bash title="Stage multilingual Piper voices"
+```bash title="准备多语言的 Piper 语音"
 mkdir -p ./piper-voices
 # French (fr_FR), German (de_DE), and English (en_US) medium neural voices
 curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx
@@ -225,7 +225,7 @@ sipVoiceGateway:
 
 令牌按提供商配置缓存，并在过期前 30 秒刷新。大量警报同时到来时，它们共用一次令牌请求；如果短信或呼叫端点返回 HTTP `401`，缓存的令牌会自动作废并重试一次。所有令牌请求都遵循 `customCaPem` 和集群的 `ssl.trustedCaBundle`，客户端密钥和已签发的令牌都会从日志和错误消息中清除。
 
-```json title="Keycloak OAuth 2.0 client_credentials example (providerConfig)"
+```json title="Keycloak OAuth 2.0 client_credentials 示例（providerConfig）"
 {
   "url": "https://sms-api.internal.example.com/v1/messages",
   "tokenAuthMode": "oauth2-client-credentials",
@@ -237,7 +237,7 @@ sipVoiceGateway:
 }
 ```
 
-```json title="Wazo wazo-auth custom-login example (providerConfig)"
+```json title="Wazo wazo-auth custom-login 示例（providerConfig）"
 {
   "url": "https://wazo.internal.example.com/api/chatd/1.0/sms",
   "authUsername": "oneuptime-bot",

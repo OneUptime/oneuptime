@@ -53,7 +53,7 @@ Grafana에서 **Connections → Data sources → Add data source**를 열고 **L
 
 이제 Explore, 줄 위에 표시되는 로그 양, 레이블 브라우저, 대시보드가 Loki를 읽듯이 OneUptime을 읽습니다. logcli와 다른 Loki 클라이언트도 같은 방식으로 작동합니다. curl로는 다음과 같습니다.
 
-```bash title="Query OneUptime's Loki API"
+```bash title="OneUptime의 Loki API 쿼리하기"
 curl -G -H "Authorization: Bearer $ONEUPTIME_API_KEY" \
   "https://oneuptime.com/api/loki/loki/api/v1/query_range" \
   --data-urlencode 'query={service_name="checkout"} |= "error"'

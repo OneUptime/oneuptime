@@ -54,7 +54,7 @@ Elke oproep is een `POST`-verzoek met een JSON-body:
 | `X-OneUptime-Event` | De gebeurtenis, zoals `on-call.incident.created` |
 | `X-OneUptime-Signature` | `sha256=` en de hexadecimale HMAC-SHA256 van de onbewerkte body, gemaakt met het ondertekeningsgeheim van het kanaal |
 
-```json title="An incident page"
+```json title="Een melding over een incident"
 {
   "version": 1,
   "event": "on-call.incident.created",
@@ -133,13 +133,13 @@ Wanneer de persoon in uw app op een knop drukt, stuurt uw dienst een `POST`-verz
 | `escalate` | De persoon kan het niet aannemen: roept nu het volgende niveau van het bereikbaarheidsbeleid op en stopt met het oproepen van deze persoon |
 | `resolve` | Lost het incident, de waarschuwing of de episode op, als de eigen machtigingen van de persoon dat toestaan |
 
-```bash title="Acknowledge a page"
+```bash title="Een melding bevestigen"
 curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/acknowledge?token=…"
 ```
 
 Het antwoord zegt wat er is gebeurd, in woorden die uw app zo kan tonen:
 
-```json title="The answer"
+```json title="Het antwoord"
 {
   "action": "acknowledge",
   "result": "acknowledged",
@@ -155,7 +155,7 @@ Oproepen zijn niet de enige meldingen die mensen krijgen: OneUptime laat hen ook
 
 Een melding gaat naar elk kanaal dat aan staat, als één verzoek per kanaal, met `event` op `notification`:
 
-```json title="A notification"
+```json title="Een melding"
 {
   "version": 1,
   "event": "notification",

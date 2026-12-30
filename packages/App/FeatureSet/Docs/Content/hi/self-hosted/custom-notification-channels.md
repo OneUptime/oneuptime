@@ -54,7 +54,7 @@ flowchart TB
 | `X-OneUptime-Event` | इवेंट, जैसे `on-call.incident.created` |
 | `X-OneUptime-Signature` | `sha256=` और रॉ बॉडी का हेक्स HMAC-SHA256, जो चैनल के साइनिंग सीक्रेट से बना होता है |
 
-```json title="An incident page"
+```json title="किसी घटना का पेज"
 {
   "version": 1,
   "event": "on-call.incident.created",
@@ -133,13 +133,13 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 | `escalate` | वे इसे नहीं ले सकते: ऑन-कॉल नीति के अगले स्तर को अभी पेज करती है और उन्हें पेज करना बंद कर देती है |
 | `resolve` | घटना, अलर्ट या एपिसोड को हल करती है, अगर उनकी अपनी अनुमतियाँ इसकी इजाज़त दें |
 
-```bash title="Acknowledge a page"
+```bash title="पेज स्वीकार करना"
 curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/acknowledge?token=…"
 ```
 
 जवाब बताता है कि क्या हुआ, ऐसे शब्दों में जिन्हें आपका ऐप जैसे के तैसे दिखा सकता है:
 
-```json title="The answer"
+```json title="जवाब"
 {
   "action": "acknowledge",
   "result": "acknowledged",
@@ -155,7 +155,7 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 एक सूचना हर चालू चैनल पर जाती है, हर चैनल के लिए एक अनुरोध के रूप में, जिसमें `event` का मान `notification` होता है:
 
-```json title="A notification"
+```json title="एक सूचना"
 {
   "version": 1,
   "event": "notification",

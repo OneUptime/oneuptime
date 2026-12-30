@@ -249,7 +249,7 @@ OpenStack-Helm は Prometheus、Alertmanager、エクスポーターのチャー
 
 prometheus-alertmanager チャートを実行している場合は、チャートの values の `conf.alertmanager` にレシーバーを追加し、ルートをそこに向けます。
 
-```yaml title="prometheus-alertmanager values"
+```yaml title="prometheus-alertmanager の values"
 conf:
   alertmanager: |
     global:
@@ -270,7 +270,7 @@ conf:
 
 これらのサービスのログをこのクラウドの**ログ**ページにも表示し、スタックトレースを 1 件のレコードにまとめるには、サービスが動作する名前空間とともに、エージェントの values にクラウド名を指定します。
 
-```yaml title="Kubernetes agent values"
+```yaml title="Kubernetes エージェントの values"
 logs:
   openStack:
     cloudName: prod-eu
@@ -282,7 +282,7 @@ logs:
 
 Keystone の監査証跡と各 API の監査フィルターを、[セキュリティイベント](/docs/telemetry/openstack#誰が何をしたか)に取り込みます。どちらもサービス自身のログに書き込まれ、バスに消費者はいません。OneUptime は、**セキュリティイベント → 接続**で**ログからセキュリティイベントを見つける**を有効にすると、そこから読み取ります。Kubernetes エージェントは、values で指定したクラウドについて、どちらもポッドのログから読み取ります。
 
-```yaml title="keystone's values.yaml"
+```yaml title="keystone の values.yaml"
 conf:
   keystone:
     DEFAULT:
@@ -296,7 +296,7 @@ conf:
 
 チャートの `logging.conf` はルートロガーを `WARNING` のままにしており、ログドライバーは専用のロガーの下に書き込むため、そのロガーを用意しないと何も書き込まれません。values のリストはチャートのリストを置き換えるので、`keys` にはチャートにあるものに加えて次を入れます。
 
-```yaml title="keystone's values.yaml"
+```yaml title="keystone の values.yaml"
 conf:
   logging:
     loggers:
@@ -314,7 +314,7 @@ conf:
 
 Nova、Neutron、Cinder で誰が何をしたかを記録する場合、それらのチャートの `conf.paste` には各パイプラインに監査フィルターがすでにあり、書き込み先を指定するだけです。それぞれ `conf.logging` に同じロガーが必要です。Glance のチャートにはマップはありますが、フィルターもパイプライン内のその置き場所もないため、その `conf.paste` に両方を追加してください。
 
-```yaml title="nova's values.yaml"
+```yaml title="nova の values.yaml"
 conf:
   nova:
     audit_middleware_notifications:
@@ -329,7 +329,7 @@ Atmosphere は、独自のアラートルール付きの kube-prometheus-stack �
 
 Atmosphere には実際に担当者を呼び出してきたアラートルールが同梱されているため、最初の 1 時間から機能します。すでにあるレシーバーと並べて Atmosphere の設定にレシーバーを追加し、デプロイします。
 
-```yaml title="Atmosphere configuration"
+```yaml title="Atmosphere の設定"
 kube_prometheus_stack_helm_values:
   alertmanager:
     config:
@@ -348,7 +348,7 @@ kube_prometheus_stack_helm_values:
 
 これらのサービスのログをこのクラウドの**ログ**ページにも表示し、スタックトレースを 1 件のレコードにまとめるには、サービスが動作する名前空間とともに、エージェントの values にクラウド名を指定します。
 
-```yaml title="Kubernetes agent values"
+```yaml title="Kubernetes エージェントの values"
 logs:
   openStack:
     cloudName: prod-eu
@@ -360,7 +360,7 @@ logs:
 
 Keystone の監査証跡と各 API の監査フィルターを、[セキュリティイベント](/docs/telemetry/openstack#誰が何をしたか)に取り込みます。どちらもサービス自身のログに書き込まれ、バスに消費者はいません。OneUptime は、**セキュリティイベント → 接続**で**ログからセキュリティイベントを見つける**を有効にすると、そこから読み取ります。Kubernetes エージェントは、values で指定したクラウドについて、どちらもポッドのログから読み取ります。
 
-```yaml title="your inventory's variables"
+```yaml title="インベントリーの変数"
 keystone_helm_values:
   conf:
     keystone:
@@ -375,7 +375,7 @@ keystone_helm_values:
 
 Nova、Neutron、Cinder で誰が何をしたかを記録する場合、Atmosphere がデプロイするチャートには各パイプラインに監査フィルターがすでにあり、`nova_helm_values`、`neutron_helm_values`、`cinder_helm_values` で書き込み先を指定するだけです。Glance のチャートにはフィルターもパイプライン内のその置き場所もないため、`glance_helm_values` の `conf.paste` に両方を追加してください。
 
-```yaml title="your inventory's variables"
+```yaml title="インベントリーの変数"
 nova_helm_values:
   conf:
     nova:
@@ -458,7 +458,7 @@ spec:
 
 これらのサービスのログをこのクラウドの**ログ**ページにも表示し、スタックトレースを 1 件のレコードにまとめるには、サービスが動作する名前空間とともに、エージェントの values にクラウド名を指定します。
 
-```yaml title="Kubernetes agent values"
+```yaml title="Kubernetes エージェントの values"
 logs:
   openStack:
     cloudName: prod-eu
@@ -474,7 +474,7 @@ logs:
 
 Keystone の監査証跡と各 API の監査フィルターを、[セキュリティイベント](/docs/telemetry/openstack#誰が何をしたか)に取り込みます。どちらもサービス自身のログに書き込まれ、バスに消費者はいません。OneUptime は、**セキュリティイベント → 接続**で**ログからセキュリティイベントを見つける**を有効にすると、そこから読み取ります。Kubernetes エージェントは、values で指定したクラウドについて、どちらもポッドのログから読み取ります。
 
-```yaml title="your OpenStackControlPlane"
+```yaml title="お使いの OpenStackControlPlane リソース"
 spec:
   keystone:
     template:
@@ -491,7 +491,7 @@ spec:
 
 Nova と Neutron で誰が何をしたかを記録するには、それぞれ `customServiceConfig` にフィルターの設定を、`defaultConfigOverwrite` に paste ファイルを入れます。Cinder と Glance のオペレーターは paste ファイルを受け付けないため、ここからそれらに届くものはありません。
 
-```yaml title="your OpenStackControlPlane"
+```yaml title="お使いの OpenStackControlPlane リソース"
 spec:
   nova:
     template:
@@ -509,7 +509,7 @@ StackLight は、独自のアラートルールで、OpenStack のサービス�
 
 StackLight にはアラートルールが同梱されているため、最初の 1 時間から機能します。レシーバーとそのルートを StackLight の values に追加してください。Mirantis のドキュメントの例には Webhook ではなく他のレシーバーが載っており、MOSK 上では実行していません。
 
-```yaml title="StackLight values"
+```yaml title="StackLight の values"
 alertmanagerSimpleConfig:
   genericReceivers:
     - name: oneuptime
@@ -533,7 +533,7 @@ alertmanagerSimpleConfig:
 
 Nova、Neutron、Cinder、Glance で誰が何をしたかを記録するには、MOSK 独自の設定があり、監査フィルターはすでに組み込まれています。ログドライバーを使うと各サービスは標準出力に書き込み、Kubernetes エージェントは、values で指定したクラウドについて、それをポッドのログから読み取ります。どれもサービス自身のログに書き込まれ、バスに消費者はいません。OneUptime は、**セキュリティイベント → 接続**で**ログからセキュリティイベントを見つける**を有効にすると、そこから読み取ります。
 
-```yaml title="your OpenStackDeployment"
+```yaml title="お使いの OpenStackDeployment リソース"
 spec:
   features:
     logging:
@@ -544,7 +544,7 @@ spec:
 
 この設定は Keystone を対象としません。Keystone 自身の監査証跡は `spec:services` で設定しますが、Mirantis はこれを検証せず、責任も負わないため、サポート契約を踏まえて検討してください。
 
-```yaml title="your OpenStackDeployment"
+```yaml title="お使いの OpenStackDeployment リソース"
 spec:
   services:
     identity:

@@ -134,7 +134,7 @@ OpenStack 沒有全域唯讀角色，這是監控它最困難的地方：
 選擇你決定的層級。每一級都會建立一個應用程式憑證，並印出 `id` 與 `secret`：secret 只會顯示一次。請為它設定到期日，且絕不要使用 `--unrestricted`，那會讓它能建立更多憑證。
 
 :::tabs
-@tab Level 1: Full view
+@tab 第 1 級：完整檢視
 以 admin 身分，為代理程式建立專案與帳號：
 
 ```bash
@@ -198,7 +198,7 @@ service_type = compute
 Keystone 不需要任何額外設定。規則調整好、`service_type` 設定完成且 API 重新啟動後，在我們記錄的每個版本上，每次讀取都回應 `200`，每次寫入都回應 `401`。匯出器取得的內容與 admin 相同，唯獨 Keystone 的使用者與群組，這是刻意的。對雲端可能不會執行的服務也一樣：在 DevStack 上的紀錄顯示，第 1 級從匯出器讀取的每個服務得到的序列都與 admin 的憑證相同，而每次寫入都回應 `401`。
 
 如果你不打算做這項變更，也可以不加 `--access-rules` 建立同樣的憑證：也就是一般的 admin 應用程式憑證。它可以運作，但也能寫入，所以診斷指令碼會把它標示為這種憑證。
-@tab Level 2: Infrastructure only
+@tab 第 2 級：僅基礎設施
 以 admin 身分，建立角色、一個不存放任何東西且配額為零的專案，以及一個帳號：
 
 ```bash
@@ -234,7 +234,7 @@ openstack application credential create oneuptime-agent --expiration 2027-11-01T
 ```
 
 若為了看到真實專案的磁碟區與路由器而把角色加在該專案上，在 Cinder 的 `enforce_new_defaults` 關閉的雲端上，也會讓該帳號能在那裡寫入。當憑證所屬的專案存放了東西時，診斷指令碼會發出警告。
-@tab Level 3: Project view
+@tab 第 3 級：專案檢視
 為某個帳號授予該專案上的一般 `reader` 角色，然後以該帳號登入該專案，建立憑證：
 
 ```bash

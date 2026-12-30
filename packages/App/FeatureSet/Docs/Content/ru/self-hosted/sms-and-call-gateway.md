@@ -47,7 +47,7 @@ flowchart TB
 | `X-OneUptime-Signature` | `sha256=`, за которым следует HMAC-SHA256 тела в шестнадцатеричном виде, вычисленный с секретом подписи в качестве ключа |
 | `User-Agent` | `OneUptime-CallAndSmsGateway/1.0` |
 
-```json title="An on-call page by SMS"
+```json title="Вызов дежурного по SMS"
 {
   "version": 1,
   "event": "sms",
@@ -89,7 +89,7 @@ flowchart TB
 
 Звонок тому, кто пользуется OneUptime на другом языке, несёт свои слова дважды: на английском — в `message`, как любой звонок, — и на языке человека — в `inLanguage`. Голос выбирает ваш шлюз, поэтому OneUptime не может знать, на каких языках он говорит. Если у вашего шлюза есть голос языка `inLanguage.language`, произносите этим голосом `inLanguage.message`. Если такого голоса нет, произносите вместо этого `message` на английском. Никогда не отдавайте слова одного языка голосу другого языка: их не поймут. Шлюз, который читает только `message`, работает как прежде и говорит по-английски.
 
-```json title="A call to someone who reads German"
+```json title="Звонок тому, кто читает по-немецки"
 {
   "event": "call",
   "message": "This is a call from OneUptime. Your verification code is 4  8  2  9  1  3. …",
@@ -126,7 +126,7 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 
 Когда человек отвечает во время звонка или ответным сообщением, ваш шлюз отправляет запрос `POST` по соответствующей ссылке из `actions`. Ссылки работают так же, как у пользовательского канала: им не нужен ключ API, каждая несёт токен только для этого вызова, действительный 7 дней, и действие записывается как выполненное человеком, которого вызвали. Каждое действие и ответ описаны в разделе [Действия с вызовом](/docs/self-hosted/custom-notification-channels#действия-с-вызовом).
 
-```bash title="Acknowledge a page"
+```bash title="Подтвердить вызов"
 curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/acknowledge?token=…"
 ```
 

@@ -638,7 +638,7 @@ Opptaksmerkets tilstander:
 
 ```mermaid title="Slik faller en økts opptaksmerke på plass"
 flowchart TB
-    now["Recording now"] -->|"Hver fane er avsluttet,<br/>et minutt senere"| ended["Recording ended"]
+    now["Tar opp nå"] -->|"Hver fane er avsluttet,<br/>et minutt senere"| ended["Opptak avsluttet"]
     ended -->|"Ferdigstilt"| final{"Kom hver<br/>chunk fram?"}
     now -->|"Ingenting fra nettleseren:<br/>10 til 15 minutter etter<br/>den siste chunken"| final
     final -->|"Ja"| playable["Playable"]

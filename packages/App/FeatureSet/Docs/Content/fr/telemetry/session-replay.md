@@ -638,7 +638,7 @@ Les états du badge Enregistrement :
 
 ```mermaid title="Comment le badge Enregistrement d'une session se stabilise"
 flowchart TB
-    now["Recording now"] -->|"Chaque onglet terminé,<br/>environ une minute après"| ended["Recording ended"]
+    now["Enregistrement en cours"] -->|"Chaque onglet terminé,<br/>environ une minute après"| ended["Enregistrement terminé"]
     ended -->|"Finalisée"| final{"Chaque fragment<br/>est-il arrivé ?"}
     now -->|"Aucun signe du navigateur :<br/>10 à 15 minutes après<br/>le dernier fragment"| final
     final -->|"Oui"| playable["Playable"]

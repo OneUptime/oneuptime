@@ -445,7 +445,7 @@ Byg først den modtagende arbejdsgang:
 Slå det til, og få derefter Jira til at kalde det, fra en automatiseringsregel eller fra en webhook:
 
 :::tabs
-@tab Automation rule
+@tab Automatiseringsregel
 1. Åbn projektets automatisering i Jira: **Space settings → Automation**, eller **Project settings → Automation** på ældre websteder. Til flere projekter bruger du **Settings → System → Global automation**.
 2. Opret en regel med triggeren **Work item transitioned** (**Issue transitioned** på ældre websteder), sat til at køre, når statussen flytter til **Done**. Triggeren **Work item updated** udelader statusændringer.
 3. Tilføj handlingen **Send web request**: **Web request URL** arbejdsgangens URL, **HTTP method** `POST`, en `Content-Type: application/json`-header og en **Custom data**-brødtekst:
@@ -465,7 +465,7 @@ Slå det til, og få derefter Jira til at kalde det, fra en automatiseringsregel
 For at være sikker på, at en anmodning kommer fra din regel, tilføjer du en ekstra header, `X-OneUptime-Secret`, med en værdi, du selv finder på, og bruger handlingens indstilling **Hide** på den. Sæt i arbejdsgangen en **Hvis / Ellers**-blok før opdateringen: **Værdi, der skal tjekkes** `{{local.components.webhook-1.returnValues.request-headers.x-oneuptime-secret}}`, **Sammenligning** **er lig med** og **Sammenlign med** den samme værdi, gemt i en hemmelig global variabel.
 
 Send web request kalder kun portene 80, 8080, 443, 6017, 8443, 8444, 7990, 8090, 8085, 8060, 8900 og 9900. Jira Cloud trækker regelkørsler fra en månedlig kvote, der afhænger af dit abonnement, så en regel på hver overgang i et travlt projekt løber op.
-@tab Jira webhook
+@tab Jira-webhook
 1. Gå som Jira-administrator til **Settings → System → WebHooks** (under **Advanced**), og klik på **Create a WebHook**.
 2. Indsæt arbejdsgangens URL, sæt flueben ved **Issue updated**, og angiv et JQL-filter, f.eks. `project = OPS AND labels = oneuptime`.
 3. Læs Jiras egen payload i arbejdsgangen: `issue` indeholder sagen, og `changelog.items` indeholder hvert ændret felt, før og efter. Ved en statusændring tager du det element, hvis `field` er `status`. En **Kør egen JavaScript**-blok er den nemmeste måde at læse det på.

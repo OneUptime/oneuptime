@@ -638,7 +638,7 @@ Optagelsesmærkets tilstande:
 
 ```mermaid title="Sådan falder en sessions optagelsesmærke på plads"
 flowchart TB
-    now["Recording now"] -->|"Hver fane er afsluttet,<br/>et minut senere"| ended["Recording ended"]
+    now["Optager nu"] -->|"Hver fane er afsluttet,<br/>et minut senere"| ended["Optagelse afsluttet"]
     ended -->|"Afsluttet"| final{"Ankom hver<br/>chunk?"}
     now -->|"Intet fra browseren:<br/>10 til 15 minutter efter<br/>den sidste chunk"| final
     final -->|"Ja"| playable["Playable"]

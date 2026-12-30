@@ -54,7 +54,7 @@ flowchart TB
 | `X-OneUptime-Event` | رویداد، مانند `on-call.incident.created` |
 | `X-OneUptime-Signature` | `sha256=` و HMAC-SHA256 هگزادسیمالِ بدنهٔ خام، ساخته‌شده با رمز امضای کانال |
 
-```json title="An incident page"
+```json title="فراخوانی برای یک حادثه"
 {
   "version": 1,
   "event": "on-call.incident.created",
@@ -133,13 +133,13 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 | `escalate` | فرد نمی‌تواند آن را بپذیرد: سطح بعدی سیاست آنکال را همین حالا فرا می‌خواند و دیگر او را فرا نمی‌خواند |
 | `resolve` | حادثه، هشدار یا اپیزود را برطرف می‌کند، اگر دسترسی‌های خود فرد اجازه دهد |
 
-```bash title="Acknowledge a page"
+```bash title="تأیید یک فراخوان"
 curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/acknowledge?token=…"
 ```
 
 پاسخ می‌گوید چه اتفاقی افتاد، با واژه‌هایی که برنامهٔ شما می‌تواند همان‌طور که هست نشان دهد:
 
-```json title="The answer"
+```json title="پاسخ"
 {
   "action": "acknowledge",
   "result": "acknowledged",
@@ -155,7 +155,7 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 یک اعلان به هر کانالی که روشن است می‌رود، برای هر کانال یک درخواست، با `event` برابر با `notification`:
 
-```json title="A notification"
+```json title="یک اعلان"
 {
   "version": 1,
   "event": "notification",

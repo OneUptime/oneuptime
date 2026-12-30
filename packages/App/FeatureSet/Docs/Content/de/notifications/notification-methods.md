@@ -123,7 +123,7 @@ Klicken Sie in seiner Zeile auf **Test senden**. Ihr Endpunkt erhält ein Ereign
 Ein Alarm ist ein JSON-`POST` wie der unten. Antworten Sie innerhalb von 10 Sekunden mit einem beliebigen `2xx`-Status; Weiterleitungen werden nicht verfolgt.
 :::
 
-```json title="A page, as your endpoint receives it"
+```json title="Ein Alarm, wie ihn Ihr Endpunkt empfängt"
 {
   "eventType": "on-call.incident.created",
   "timestamp": "2026-10-15T09:30:00.000Z",

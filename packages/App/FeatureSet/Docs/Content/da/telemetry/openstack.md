@@ -134,7 +134,7 @@ Hver OneUptime serverer agentens installationsscript og filer til sin egen versi
 Vælg det niveau, du valgte. Hvert opretter en applikationslegitimation, som udskriver et `id` og en `secret`: hemmeligheden vises kun én gang. Giv den en udløbsdato og aldrig `--unrestricted`, som ville lade den oprette flere legitimationer.
 
 :::tabs
-@tab Level 1: Full view
+@tab Niveau 1: Fuld visning
 Opret som admin et projekt og en konto til agenten:
 
 ```bash
@@ -198,7 +198,7 @@ På de tjenester, en cloud måske ikke kører, afviger det, hvert niveau fik på
 Keystone kræver intet. Med reglerne tilpasset, `service_type` sat og API'erne genstartet blev hver læsning besvaret med `200` og hver skrivning med `401`, på hver version vi har optaget. Exporteren får det, en admin får, bortset fra Keystones brugere og grupper, med vilje. Det gælder også de tjenester, en cloud måske ikke kører: optaget på DevStack fik niveau 1 de samme serier som en admins legitimation fra hver, exporteren læser, og hver skrivning blev besvaret med `401`.
 
 Hvis du ikke vil lave den ændring, så opret den samme legitimation uden `--access-rules`: en almindelig admin-applikationslegitimation. Den virker, og den kan skrive, så diagnosescriptet mærker den som sådan.
-@tab Level 2: Infrastructure only
+@tab Niveau 2: Kun infrastruktur
 Opret som admin rollen, et projekt der intet rummer og har nul kvote, og en konto:
 
 ```bash
@@ -234,7 +234,7 @@ openstack application credential create oneuptime-agent --expiration 2027-11-01T
 ```
 
 Hvis du lægger rollen på et rigtigt projekt for at se dets volumener og routere, kan kontoen også skrive der, på en cloud hvor Cinder har `enforce_new_defaults` slået fra. Diagnosescriptet advarer, når legitimationens projekt rummer noget.
-@tab Level 3: Project view
+@tab Niveau 3: Projektvisning
 Giv en konto den almindelige `reader`-rolle på projektet, og opret derefter legitimationen, logget ind som den konto på det projekt:
 
 ```bash

@@ -123,7 +123,7 @@ OneUptime으로 돌아와 **메시지를 보냈습니다 — 확인**을 클릭�
 호출은 아래와 같은 JSON `POST`입니다. 10초 안에 아무 `2xx` 상태로 응답하세요. 리디렉션은 따라가지 않습니다.
 :::
 
-```json title="A page, as your endpoint receives it"
+```json title="엔드포인트가 받는 호출"
 {
   "eventType": "on-call.incident.created",
   "timestamp": "2026-10-15T09:30:00.000Z",

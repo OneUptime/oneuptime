@@ -142,7 +142,7 @@ flowchart TB
 
 روی بلوک API که رویش **برای راه‌اندازی کلیک کنید** نوشته شده کلیک کنید. نقطه پایانی خود را در **URL** بگذارید. در **بدنه درخواست** محتوای JSON برای فرستادن را بنویسید، هر جا لازم بود با **{ }** فیلدهای حادثه را درج کنید، و روی **ذخیره** کلیک کنید.
 
-```json title="Request Body"
+```json title="بدنه درخواست"
 {
   "id": "{{local.components.incident-on-create-1.returnValues.model._id}}",
   "title": "{{local.components.incident-on-create-1.returnValues.model.title}}",

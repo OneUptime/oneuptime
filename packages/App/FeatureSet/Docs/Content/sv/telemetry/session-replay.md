@@ -638,7 +638,7 @@ Inspelningsmärkets tillstånd:
 
 ```mermaid title="Så hamnar en sessions inspelningsmärke på plats"
 flowchart TB
-    now["Recording now"] -->|"Varje flik har avslutats,<br/>en minut senare"| ended["Recording ended"]
+    now["Spelar in nu"] -->|"Varje flik har avslutats,<br/>en minut senare"| ended["Inspelning avslutad"]
     ended -->|"Slutförd"| final{"Kom varje<br/>chunk fram?"}
     now -->|"Ingenting från webbläsaren:<br/>10 till 15 minuter efter<br/>den sista chunken"| final
     final -->|"Ja"| playable["Playable"]

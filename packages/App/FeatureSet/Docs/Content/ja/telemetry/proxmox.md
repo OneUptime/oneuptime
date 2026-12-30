@@ -69,7 +69,7 @@ pveum acl modify / --roles PVEAuditor --tokens 'monitoring@pam!oneuptime'
 ```
 
 最初のコマンドは、`monitoring@pam` がすでに存在する場合にだけ失敗しますが、害はありません。API トークンは独自のシークレットを持つため、ユーザーにパスワードやシステムアカウントは不要です。`pveum user token add` はトークンのシークレットを 1 回だけ表示します。トークン ID は `monitoring@pam!oneuptime` です。
-@tab Proxmox web UI
+@tab Proxmox の Web UI
 1. *Datacenter → Permissions → API Tokens* に移動し、**Add** をクリックします。
 2. ユーザーを選び (または作成し)、トークンに `oneuptime` のような ID を付け、**Privilege Separation** はチェックしたままにします。
 3. トークン ID (`user@realm!tokenname`) とシークレットをコピーします。シークレットは 1 回しか表示されません。

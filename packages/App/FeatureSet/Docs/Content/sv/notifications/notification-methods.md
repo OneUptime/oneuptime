@@ -123,7 +123,7 @@ Klicka på **Skicka test** på dess rad. Din slutpunkt tar emot en händelse dä
 Ett larm är en JSON-`POST` som den nedan. Svara med valfri `2xx`-status inom 10 sekunder; omdirigeringar följs inte.
 :::
 
-```json title="A page, as your endpoint receives it"
+```json title="Ett larm, så som din slutpunkt tar emot det"
 {
   "eventType": "on-call.incident.created",
   "timestamp": "2026-10-15T09:30:00.000Z",

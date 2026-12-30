@@ -50,7 +50,7 @@ flowchart TB
 
 در blueprint، **Managed Configuration** عامل را باز کنید و تنظیماتش را بچسبانید. Esper جای‌نگهدارها را روی هر دستگاه پر می‌کند، با Esper Agent 8.00.0764 یا جدیدتر:
 
-```json title="Managed configuration"
+```json title="پیکربندی مدیریت‌شده"
 {
   "oneuptime_url": "https://oneuptime.com",
   "oneuptime_token": "YOUR_TELEMETRY_INGESTION_TOKEN",

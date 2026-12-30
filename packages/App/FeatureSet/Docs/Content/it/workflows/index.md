@@ -142,7 +142,7 @@ Fai clic su **Aggiungi componente**, poi su **Chiamata API POST (JSON)** sotto *
 
 Fai clic sul blocco API, che mostra **Click to set up**. Inserisci il tuo endpoint in **URL**. In **Corpo della Richiesta**, scrivi il JSON da inviare, usando **{ }** per inserire i campi dell'incidente dove servono, e fai clic su **Salva**.
 
-```json title="Request Body"
+```json title="Corpo della Richiesta"
 {
   "id": "{{local.components.incident-on-create-1.returnValues.model._id}}",
   "title": "{{local.components.incident-on-create-1.returnValues.model.title}}",

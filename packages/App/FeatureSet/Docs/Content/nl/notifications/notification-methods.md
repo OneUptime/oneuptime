@@ -123,7 +123,7 @@ Klik op **Test verzenden** in de rij ervan. Je endpoint ontvangt een gebeurtenis
 Een oproep is een JSON-`POST` zoals hieronder. Antwoord binnen 10 seconden met een willekeurige `2xx`-status; omleidingen worden niet gevolgd.
 :::
 
-```json title="A page, as your endpoint receives it"
+```json title="Een oproep, zoals je endpoint die ontvangt"
 {
   "eventType": "on-call.incident.created",
   "timestamp": "2026-10-15T09:30:00.000Z",

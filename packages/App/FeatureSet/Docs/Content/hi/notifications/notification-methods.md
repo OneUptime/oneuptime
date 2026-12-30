@@ -123,7 +123,7 @@ OneUptime में वापस आकर **मैंने संदेश भ
 पेज नीचे दिए गए जैसा एक JSON `POST` है। 10 सेकंड के भीतर किसी भी `2xx` स्थिति के साथ जवाब दें; रीडायरेक्ट का पालन नहीं किया जाता।
 :::
 
-```json title="A page, as your endpoint receives it"
+```json title="पेज, जैसा आपके endpoint को मिलता है"
 {
   "eventType": "on-call.incident.created",
   "timestamp": "2026-10-15T09:30:00.000Z",

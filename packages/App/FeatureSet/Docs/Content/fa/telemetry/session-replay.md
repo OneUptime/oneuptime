@@ -638,7 +638,7 @@ const replaySessionSpanProcessor = {
 
 ```mermaid title="نشان ضبط یک نشست چگونه تثبیت می‌شود"
 flowchart TB
-    now["Recording now"] -->|"همه زبانه‌ها پایان یافتند،<br/>حدود یک دقیقه بعد"| ended["Recording ended"]
+    now["در حال ضبط"] -->|"همه زبانه‌ها پایان یافتند،<br/>حدود یک دقیقه بعد"| ended["ضبط پایان یافت"]
     ended -->|"نهایی شد"| final{"آیا همه قطعه‌ها<br/>رسیدند؟"}
     now -->|"خبری از مرورگر نیست:<br/>۱۰ تا ۱۵ دقیقه پس از<br/>آخرین قطعه"| final
     final -->|"بله"| playable["Playable"]

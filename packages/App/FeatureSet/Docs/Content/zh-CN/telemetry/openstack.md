@@ -24,11 +24,11 @@ OneUptime OpenStack 代理用于监控 OpenStack 云：它的服务和代理、H
 
 代理由两个固定版本的上游程序及其配置组成，运行在同一台机器上：[openstack-exporter](https://github.com/openstack-exporter/openstack-exporter) 读取云的 API 并将其转换为 `openstack_*` 序列，OpenTelemetry Collector 每次向它请求一个 OpenStack 服务，为每个序列标记其所属的云和区域，再发送到 OneUptime。除非你添加会读取日志的可选[日志配置档](#服务日志)，否则控制器或计算节点上不会运行任何东西。
 
-```mermaid title="From a cloud to OneUptime"
+```mermaid title="从云到 OneUptime"
 flowchart TB
     apis["Keystone, Nova, Neutron, Cinder,<br/>Glance, Placement"]
-    exporter["openstack-exporter"] -->|"reads with<br/>your credential"| apis
-    collector["Collector"] -->|"one service at a time,<br/>every 2 or 5 minutes"| exporter
+    exporter["openstack-exporter"] -->|"使用你的凭据<br/>读取"| apis
+    collector["Collector"] -->|"一次一个服务，<br/>每 2 或 5 分钟"| exporter
     collector -->|"OTLP"| oneuptime["OneUptime"]
 ```
 
@@ -134,7 +134,7 @@ OpenStack 没有全局只读角色，这是监控它最困难的一点：
 选择你选定的级别。每个级别都会创建一个应用凭据，并输出一个 `id` 和一个 `secret`：secret 只显示一次。请给它设置过期时间，并且绝不要使用 `--unrestricted`，它会让该凭据能够创建更多凭据。
 
 :::tabs
-@tab Level 1: Full view
+@tab 级别 1：完整视图
 以 admin 身份，为代理创建一个项目和一个账户：
 
 ```bash
@@ -198,7 +198,7 @@ service_type = compute
 Keystone 不需要任何设置。在规则调整完成、`service_type` 设置好并重启 API 之后，在我们记录的每个版本上，每次读取都返回 `200`，每次写入都返回 `401`。exporter 得到的内容与 admin 相同，只是有意不包含 Keystone 的用户和组。对于云可能没有运行的服务同样如此：在 DevStack 上的记录显示，对 exporter 读取的每个服务，级别 1 得到的序列与 admin 凭据相同，且每次写入都返回 `401`。
 
 如果你不愿做这项更改，可以不带 `--access-rules` 创建同样的凭据：即普通的 admin 应用凭据。它可以正常工作，但也可以写入，所以诊断脚本会将其标记为这种凭据。
-@tab Level 2: Infrastructure only
+@tab 级别 2：仅基础设施
 以 admin 身份，创建角色、一个不含任何内容且配额为零的项目，以及一个账户：
 
 ```bash
@@ -234,7 +234,7 @@ openstack application credential create oneuptime-agent --expiration 2027-11-01T
 ```
 
 在 Cinder 的 `enforce_new_defaults` 关闭的云上，为了查看某个真实项目的卷和路由器而把该角色加到该项目上，也会让该账户能在那里写入。当凭据所在的项目中有内容时，诊断脚本会发出警告。
-@tab Level 3: Project view
+@tab 级别 3：项目视图
 给一个账户授予该项目上的普通 `reader` 角色，然后以该账户登录到该项目，创建凭据：
 
 ```bash

@@ -134,7 +134,7 @@ callProvider:
 
 1. 인터넷에 연결된 스테이징 호스트에서 음성 팩 쌍을 다운로드합니다(각 `.onnx` 모델에는 일치하는 `.onnx.json` 사이드카 파일이 필요합니다).
 
-```bash title="Stage multilingual Piper voices"
+```bash title="다국어 Piper 음성 준비하기"
 mkdir -p ./piper-voices
 # French (fr_FR), German (de_DE), and English (en_US) medium neural voices
 curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx
@@ -225,7 +225,7 @@ Docker Compose에서는 `config.env`에 `SIP_SRTP_MODE=required`(또는 `optiona
 
 토큰은 공급자 구성별로 캐시되고 만료 30초 전에 갱신됩니다. 경고가 한꺼번에 많이 와도 토큰 요청 하나를 함께 쓰며, SMS 또는 통화 엔드포인트가 HTTP `401`로 응답하면 캐시된 토큰을 자동으로 버리고 한 번 다시 시도합니다. 모든 토큰 요청은 `customCaPem`과 클러스터의 `ssl.trustedCaBundle`을 따르며, 클라이언트 비밀과 발급된 토큰은 모두 로그와 오류 메시지에서 제거됩니다.
 
-```json title="Keycloak OAuth 2.0 client_credentials example (providerConfig)"
+```json title="Keycloak OAuth 2.0 client_credentials 예시(providerConfig)"
 {
   "url": "https://sms-api.internal.example.com/v1/messages",
   "tokenAuthMode": "oauth2-client-credentials",
@@ -237,7 +237,7 @@ Docker Compose에서는 `config.env`에 `SIP_SRTP_MODE=required`(또는 `optiona
 }
 ```
 
-```json title="Wazo wazo-auth custom-login example (providerConfig)"
+```json title="Wazo wazo-auth custom-login 예시(providerConfig)"
 {
   "url": "https://wazo.internal.example.com/api/chatd/1.0/sms",
   "authUsername": "oneuptime-bot",

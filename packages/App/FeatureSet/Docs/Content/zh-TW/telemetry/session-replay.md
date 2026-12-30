@@ -638,7 +638,7 @@ span 處理器會為每個 span 加上它開始時有效的 ID。如果改為把
 
 ```mermaid title="工作階段的錄製徽章如何確定"
 flowchart TB
-    now["Recording now"] -->|"每個分頁都已結束,<br/>約一分鐘後"| ended["Recording ended"]
+    now["正在錄製"] -->|"每個分頁都已結束,<br/>約一分鐘後"| ended["錄製已結束"]
     ended -->|"已定稿"| final{"每個區塊<br/>都抵達了嗎?"}
     now -->|"瀏覽器沒有任何消息:<br/>最後一個區塊後<br/>10 到 15 分鐘"| final
     final -->|"是"| playable["Playable"]

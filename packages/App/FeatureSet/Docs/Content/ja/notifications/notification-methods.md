@@ -123,7 +123,7 @@ Webhook は、各呼び出しを JSON としてあなたの HTTPS エンドポ�
 呼び出しは、以下のような JSON の `POST` です。10 秒以内に任意の `2xx` ステータスで応答してください。リダイレクトはたどられません。
 :::
 
-```json title="A page, as your endpoint receives it"
+```json title="エンドポイントが受け取る呼び出し"
 {
   "eventType": "on-call.incident.created",
   "timestamp": "2026-10-15T09:30:00.000Z",

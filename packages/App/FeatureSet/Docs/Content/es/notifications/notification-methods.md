@@ -123,7 +123,7 @@ Haz clic en **Enviar prueba** en su fila. Tu endpoint recibe un evento cuyo `eve
 Un aviso es un `POST` JSON como el de abajo. Responde con cualquier estado `2xx` en menos de 10 segundos; las redirecciones no se siguen.
 :::
 
-```json title="A page, as your endpoint receives it"
+```json title="Un aviso, tal como lo recibe tu endpoint"
 {
   "eventType": "on-call.incident.created",
   "timestamp": "2026-10-15T09:30:00.000Z",

@@ -249,7 +249,7 @@ OpenStack-Helm предлагает чарты для Prometheus, Alertmanager �
 
 Если вы запускаете его чарт prometheus-alertmanager, добавьте получателя в `conf.alertmanager` в значениях чарта и направьте на него свой маршрут:
 
-```yaml title="prometheus-alertmanager values"
+```yaml title="Значения prometheus-alertmanager"
 conf:
   alertmanager: |
     global:
@@ -270,7 +270,7 @@ conf:
 
 Чтобы журналы этих служб попадали и на страницу **Журналы** этого облака, причём каждый stack trace как одна запись, укажите облако в значениях агента вместе с пространствами имён, в которых работают его службы:
 
-```yaml title="Kubernetes agent values"
+```yaml title="Значения агента Kubernetes"
 logs:
   openStack:
     cloudName: prod-eu
@@ -282,7 +282,7 @@ logs:
 
 Журнал аудита Keystone и фильтр аудита на каждом API попадают в [События безопасности](/docs/telemetry/openstack#кто-что-сделал). Каждый пишет в собственный журнал службы, без потребителя на шине. OneUptime читает их оттуда, когда включено **Искать события безопасности в логах**, в разделе **События безопасности → Подключения**. Агент для Kubernetes читает оба из журналов подов, если облако названо в его значениях.
 
-```yaml title="keystone's values.yaml"
+```yaml title="values.yaml чарта keystone"
 conf:
   keystone:
     DEFAULT:
@@ -296,7 +296,7 @@ conf:
 
 `logging.conf` чарта держит корневой логгер на уровне `WARNING`, а драйвер log пишет под собственным логгером, поэтому без логгера для него ничего не записывается. Список в значениях заменяет список чарта, поэтому `keys` содержит то, что есть в чарте, плюс это:
 
-```yaml title="keystone's values.yaml"
+```yaml title="values.yaml чарта keystone"
 conf:
   logging:
     loggers:
@@ -314,7 +314,7 @@ conf:
 
 Чтобы узнать, кто что сделал через Nova, Neutron и Cinder: в `conf.paste` их чартов фильтр аудита уже есть в каждом конвейере, и ему нужно указать, куда писать. Каждому нужен тот же логгер в `conf.logging`. В чарте Glance есть карта, но нет ни фильтра, ни места для него в конвейерах: добавьте оба в его `conf.paste`.
 
-```yaml title="nova's values.yaml"
+```yaml title="values.yaml чарта nova"
 conf:
   nova:
     audit_middleware_notifications:
@@ -329,7 +329,7 @@ Atmosphere запускает kube-prometheus-stack со своими прави
 
 Atmosphere поставляет правила оповещений, которые уже будили реальных людей, поэтому это работает с первого часа. Добавьте получателя в конфигурацию Atmosphere рядом с теми получателями, что у вас уже есть, и разверните её:
 
-```yaml title="Atmosphere configuration"
+```yaml title="Конфигурация Atmosphere"
 kube_prometheus_stack_helm_values:
   alertmanager:
     config:
@@ -348,7 +348,7 @@ kube_prometheus_stack_helm_values:
 
 Чтобы журналы этих служб попадали и на страницу **Журналы** этого облака, причём каждый stack trace как одна запись, укажите облако в значениях агента вместе с пространствами имён, в которых работают его службы:
 
-```yaml title="Kubernetes agent values"
+```yaml title="Значения агента Kubernetes"
 logs:
   openStack:
     cloudName: prod-eu
@@ -360,7 +360,7 @@ logs:
 
 Журнал аудита Keystone и фильтр аудита на каждом API попадают в [События безопасности](/docs/telemetry/openstack#кто-что-сделал). Каждый пишет в собственный журнал службы, без потребителя на шине. OneUptime читает их оттуда, когда включено **Искать события безопасности в логах**, в разделе **События безопасности → Подключения**. Агент для Kubernetes читает оба из журналов подов, если облако названо в его значениях.
 
-```yaml title="your inventory's variables"
+```yaml title="Переменные вашего инвентаря"
 keystone_helm_values:
   conf:
     keystone:
@@ -375,7 +375,7 @@ keystone_helm_values:
 
 Чтобы узнать, кто что сделал через Nova, Neutron и Cinder: в чартах, которые разворачивает Atmosphere, фильтр аудита уже есть в каждом конвейере, и ему нужно указать, куда писать, в `nova_helm_values`, `neutron_helm_values` и `cinder_helm_values`. В чарте Glance нет ни фильтра, ни места для него в конвейерах: добавьте оба в его `conf.paste`, в `glance_helm_values`.
 
-```yaml title="your inventory's variables"
+```yaml title="Переменные вашего инвентаря"
 nova_helm_values:
   conf:
     nova:
@@ -458,7 +458,7 @@ spec:
 
 Чтобы журналы этих служб попадали и на страницу **Журналы** этого облака, причём каждый stack trace как одна запись, укажите облако в значениях агента вместе с пространствами имён, в которых работают его службы:
 
-```yaml title="Kubernetes agent values"
+```yaml title="Значения агента Kubernetes"
 logs:
   openStack:
     cloudName: prod-eu
@@ -474,7 +474,7 @@ logs:
 
 Журнал аудита Keystone и фильтр аудита на каждом API попадают в [События безопасности](/docs/telemetry/openstack#кто-что-сделал). Каждый пишет в собственный журнал службы, без потребителя на шине. OneUptime читает их оттуда, когда включено **Искать события безопасности в логах**, в разделе **События безопасности → Подключения**. Агент для Kubernetes читает оба из журналов подов, если облако названо в его значениях.
 
-```yaml title="your OpenStackControlPlane"
+```yaml title="Ваш ресурс OpenStackControlPlane"
 spec:
   keystone:
     template:
@@ -491,7 +491,7 @@ spec:
 
 Чтобы узнать, кто что сделал через Nova и Neutron: каждый принимает настройку фильтра в своём `customServiceConfig`, а свой paste-файл в `defaultConfigOverwrite`. Операторы Cinder и Glance не принимают paste-файл, поэтому до них здесь ничего не доходит.
 
-```yaml title="your OpenStackControlPlane"
+```yaml title="Ваш ресурс OpenStackControlPlane"
 spec:
   nova:
     template:
@@ -509,7 +509,7 @@ StackLight уже следит за службами OpenStack, MariaDB, Memcach
 
 StackLight поставляет правила оповещений, поэтому это работает с первого часа. Добавьте получателя и его маршрут в значения StackLight. Документация Mirantis показывает другие получатели, а не webhook, и на MOSK это не запускалось:
 
-```yaml title="StackLight values"
+```yaml title="Значения StackLight"
 alertmanagerSimpleConfig:
   genericReceivers:
     - name: oneuptime
@@ -533,7 +533,7 @@ alertmanagerSimpleConfig:
 
 Чтобы узнать, кто что сделал через Nova, Neutron, Cinder и Glance: у MOSK для этого есть собственная настройка, с уже установленным фильтром аудита. С драйвером log каждая служба пишет в свой стандартный вывод, а агент для Kubernetes читает его из журналов подов, если облако названо в его значениях. Каждая пишет в собственный журнал службы, без потребителя на шине. OneUptime читает их оттуда, когда включено **Искать события безопасности в логах**, в разделе **События безопасности → Подключения**.
 
-```yaml title="your OpenStackDeployment"
+```yaml title="Ваш ресурс OpenStackDeployment"
 spec:
   features:
     logging:
@@ -544,7 +544,7 @@ spec:
 
 Эта настройка не охватывает Keystone. Его собственный журнал аудита использует `spec:services`, которое Mirantis не проверяет и за которое не отвечает, поэтому взвесьте это с учётом договора поддержки:
 
-```yaml title="your OpenStackDeployment"
+```yaml title="Ваш ресурс OpenStackDeployment"
 spec:
   services:
     identity:

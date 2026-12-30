@@ -123,7 +123,7 @@ Fate clic su **Invia prova** nella sua riga. Il vostro endpoint riceve un evento
 Una chiamata è un `POST` JSON come quello qui sotto. Rispondete con un qualsiasi stato `2xx` entro 10 secondi; i reindirizzamenti non vengono seguiti.
 :::
 
-```json title="A page, as your endpoint receives it"
+```json title="Una chiamata, come la riceve il vostro endpoint"
 {
   "eventType": "on-call.incident.created",
   "timestamp": "2026-10-15T09:30:00.000Z",

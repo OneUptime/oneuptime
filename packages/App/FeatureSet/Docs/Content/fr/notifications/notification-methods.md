@@ -123,7 +123,7 @@ Cliquez sur **Envoyer le test** dans sa ligne. Votre point de terminaison reçoi
 Une alerte est un `POST` JSON comme celui ci-dessous. Répondez avec n'importe quel statut `2xx` en moins de 10 secondes ; les redirections ne sont pas suivies.
 :::
 
-```json title="A page, as your endpoint receives it"
+```json title="Une alerte, telle que votre point de terminaison la reçoit"
 {
   "eventType": "on-call.incident.created",
   "timestamp": "2026-10-15T09:30:00.000Z",

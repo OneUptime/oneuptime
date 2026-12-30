@@ -54,7 +54,7 @@ flowchart TB
 | `X-OneUptime-Event` | イベント。例: `on-call.incident.created` |
 | `X-OneUptime-Signature` | `sha256=` と、チャネルの署名シークレットで計算した生の本文の 16 進 HMAC-SHA256 |
 
-```json title="An incident page"
+```json title="インシデントの呼び出し"
 {
   "version": 1,
   "event": "on-call.incident.created",
@@ -133,13 +133,13 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 | `escalate` | その人が対応できない場合です。オンコールポリシーの次のレベルをすぐに呼び出し、その人の呼び出しを止めます |
 | `resolve` | その人自身の権限で許可されていれば、インシデント、アラート、エピソードを解決します |
 
-```bash title="Acknowledge a page"
+```bash title="呼び出しを確認する"
 curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/acknowledge?token=…"
 ```
 
 応答には何が起きたかが示されます。その文言は、アプリでそのまま表示できます。
 
-```json title="The answer"
+```json title="応答"
 {
   "action": "acknowledge",
   "result": "acknowledged",
@@ -155,7 +155,7 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 通知は、オンになっているすべてのチャネルに、チャネルごとに 1 つのリクエストとして送られます。 `event` は `notification` です。
 
-```json title="A notification"
+```json title="通知"
 {
   "version": 1,
   "event": "notification",

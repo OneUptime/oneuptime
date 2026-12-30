@@ -54,7 +54,7 @@ flowchart TB
 | `X-OneUptime-Event` | 事件，例如 `on-call.incident.created` |
 | `X-OneUptime-Signature` | `sha256=` 加上原始本文的十六進位 HMAC-SHA256，以管道的簽署密鑰計算 |
 
-```json title="An incident page"
+```json title="事件的呼叫"
 {
   "version": 1,
   "event": "on-call.incident.created",
@@ -133,13 +133,13 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 | `escalate` | 此人無法處理：立即呼叫待命策略的下一級，並停止呼叫此人 |
 | `resolve` | 在此人自己的權限允許時，解決事件、警示或片段 |
 
-```bash title="Acknowledge a page"
+```bash title="確認呼叫"
 curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/acknowledge?token=…"
 ```
 
 回應會說明發生了什麼，其中的文字可以由你的應用程式原樣顯示：
 
-```json title="The answer"
+```json title="回應"
 {
   "action": "acknowledge",
   "result": "acknowledged",
@@ -155,7 +155,7 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 通知會傳往每個已開啟的管道，每個管道一個要求，`event` 設為 `notification`：
 
-```json title="A notification"
+```json title="通知"
 {
   "version": 1,
   "event": "notification",

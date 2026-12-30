@@ -24,11 +24,11 @@ OneUptime OpenStack 에이전트는 OpenStack 클라우드를 모니터링합니
 
 에이전트는 고정된 버전의 업스트림 프로그램 두 개와 그 설정으로 이루어지며, 한 대의 머신에서 실행됩니다. [openstack-exporter](https://github.com/openstack-exporter/openstack-exporter)가 클라우드의 API를 읽어 `openstack_*` 시리즈로 변환하고, OpenTelemetry Collector가 OpenStack 서비스를 하나씩 요청해 각 시리즈에 출처 클라우드와 리전을 표시한 뒤 OneUptime으로 보냅니다. 컨트롤러나 컴퓨트 노드에서는 아무것도 실행되지 않습니다. 단, 해당 노드의 로그를 읽는 선택 사항인 [logs 프로필](#서비스-로그)을 추가한 경우는 예외입니다.
 
-```mermaid title="From a cloud to OneUptime"
+```mermaid title="클라우드에서 OneUptime까지"
 flowchart TB
     apis["Keystone, Nova, Neutron, Cinder,<br/>Glance, Placement"]
-    exporter["openstack-exporter"] -->|"reads with<br/>your credential"| apis
-    collector["Collector"] -->|"one service at a time,<br/>every 2 or 5 minutes"| exporter
+    exporter["openstack-exporter"] -->|"자격 증명으로<br/>읽음"| apis
+    collector["Collector"] -->|"한 번에 서비스 하나씩,<br/>2분 또는 5분마다"| exporter
     collector -->|"OTLP"| oneuptime["OneUptime"]
 ```
 
@@ -134,7 +134,7 @@ Octavia, Ironic, Heat, Magnum, Manila, Designate, Barbican, Swift, Trove, Gnocch
 선택한 단계에 맞게 진행하세요. 각 단계는 애플리케이션 자격 증명을 만들고, `id`와 `secret`이 출력됩니다. secret은 한 번만 표시됩니다. 만료 시점을 지정하고, 자격 증명을 추가로 만들 수 있게 되는 `--unrestricted`는 절대 사용하지 마세요.
 
 :::tabs
-@tab Level 1: Full view
+@tab 1단계: 전체 보기
 admin 권한으로 에이전트용 프로젝트와 계정을 만듭니다.
 
 ```bash
@@ -198,7 +198,7 @@ service_type = compute
 Keystone은 아무것도 필요하지 않습니다. 규칙을 조정하고, `service_type`을 설정하고, API를 재시작하면 기록된 모든 릴리스에서 모든 읽기는 `200`, 모든 쓰기는 `401`로 응답했습니다. exporter는 Keystone의 사용자와 그룹(의도적으로 제외)을 빼면 admin이 얻는 것과 같은 결과를 얻습니다. 클라우드가 실행하지 않을 수도 있는 서비스도 마찬가지입니다. DevStack에서 기록한 바로는, 1단계는 exporter가 읽는 각 서비스에서 admin 자격 증명과 같은 시리즈를 얻었고 모든 쓰기는 `401`로 응답했습니다.
 
 이 변경을 하지 않으려면 `--access-rules` 없이 같은 자격 증명, 즉 일반 admin 애플리케이션 자격 증명을 만드세요. 작동하지만 쓰기도 가능하므로, 진단 스크립트가 그렇게 표시합니다.
-@tab Level 2: Infrastructure only
+@tab 2단계: 인프라 전용
 admin 권한으로 역할, 아무것도 없고 할당량이 0인 프로젝트, 계정을 만듭니다.
 
 ```bash
@@ -234,7 +234,7 @@ openstack application credential create oneuptime-agent --expiration 2027-11-01T
 ```
 
 볼륨과 라우터를 보려고 실제 프로젝트에 역할을 부여하면, Cinder의 `enforce_new_defaults`가 꺼져 있는 클라우드에서는 그 계정이 거기에 쓸 수도 있게 됩니다. 자격 증명의 프로젝트에 항목이 있으면 진단 스크립트가 경고합니다.
-@tab Level 3: Project view
+@tab 3단계: 프로젝트 보기
 계정에 해당 프로젝트의 일반 `reader` 역할을 부여한 다음, 그 계정으로 그 프로젝트에 로그인한 상태에서 자격 증명을 만듭니다.
 
 ```bash

@@ -54,7 +54,7 @@ Varje larm är en `POST`-begäran med en JSON-body:
 | `X-OneUptime-Event` | Händelsen, till exempel `on-call.incident.created` |
 | `X-OneUptime-Signature` | `sha256=` och den hexadecimala HMAC-SHA256 av den råa bodyn, skapad med kanalens signeringshemlighet |
 
-```json title="An incident page"
+```json title="Ett larm om en incident"
 {
   "version": 1,
   "event": "on-call.incident.created",
@@ -133,13 +133,13 @@ När personen trycker på en knapp i din app skickar din tjänst en `POST`-begä
 | `escalate` | Personen kan inte ta det: larmar nu nästa nivå i jourpolicyn och slutar larma personen |
 | `resolve` | Löser incidenten, larmet eller episoden, om personens egna behörigheter tillåter det |
 
-```bash title="Acknowledge a page"
+```bash title="Bekräfta ett larm"
 curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/acknowledge?token=…"
 ```
 
 Svaret talar om vad som hände, med ord som din app kan visa som de är:
 
-```json title="The answer"
+```json title="Svaret"
 {
   "action": "acknowledge",
   "result": "acknowledged",
@@ -155,7 +155,7 @@ Larm är inte de enda aviseringar som personer får: OneUptime talar också om n
 
 En avisering går till varje påslagen kanal, som en begäran per kanal, med `event` satt till `notification`:
 
-```json title="A notification"
+```json title="En avisering"
 {
   "version": 1,
   "event": "notification",

@@ -225,7 +225,7 @@ JSON 입력란 — 레코드 구성 요소의 **데이터(JSON 객체)** 와 **�
 
 예를 들어 이 **메시지 텍스트**는 웹훅이 보낸 각 경고를 나열합니다.
 
-```text title="Message Text"
+```text title="메시지 텍스트"
 {{#each local.components.ci-webhook.returnValues.request-body.alerts}}
 - {{@index}}: {{name}} is {{status}}
 {{/each}}
@@ -269,7 +269,7 @@ PagerDuty를 호출하는 워크플로:
 
 `ApiKey` 헤더와 함께 `PUT /api/workflow-variable/<variable-id>` 를 보내되, 바꾸려는 필드를 — 많은 사람이 여기서 실수합니다 — **`data` 객체로 감싸서** 보내세요.
 
-```json title="Request Body"
+```json title="요청 본문"
 {
   "data": {
     "content": "{{local.components.get-token.returnValues.response-body.access_token}}"

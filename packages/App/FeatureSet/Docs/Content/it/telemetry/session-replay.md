@@ -638,7 +638,7 @@ Gli stati del badge Registrazione:
 
 ```mermaid title="Come si assesta il badge Registrazione di una sessione"
 flowchart TB
-    now["Recording now"] -->|"Ogni scheda è terminata,<br/>un minuto dopo"| ended["Recording ended"]
+    now["Registrazione in corso"] -->|"Ogni scheda è terminata,<br/>un minuto dopo"| ended["Registrazione terminata"]
     ended -->|"Finalizzata"| final{"È arrivato ogni<br/>frammento?"}
     now -->|"Niente dal browser:<br/>da 10 a 15 minuti dopo<br/>l'ultimo frammento"| final
     final -->|"Sì"| playable["Playable"]

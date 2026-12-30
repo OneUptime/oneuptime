@@ -54,7 +54,7 @@ Cada aviso es una solicitud `POST` con un cuerpo JSON:
 | `X-OneUptime-Event` | El evento, como `on-call.incident.created` |
 | `X-OneUptime-Signature` | `sha256=` y el HMAC-SHA256 en hexadecimal del cuerpo sin procesar, calculado con el secreto de firma del canal |
 
-```json title="An incident page"
+```json title="Un aviso de un incidente"
 {
   "version": 1,
   "event": "on-call.incident.created",
@@ -133,13 +133,13 @@ Cuando la persona pulsa un botón en tu aplicación, tu servicio envía una soli
 | `escalate` | No puede atenderlo: avisa ya al siguiente nivel de la política de guardia y deja de avisarle |
 | `resolve` | Resuelve el incidente, la alerta o el episodio, si sus propios permisos lo permiten |
 
-```bash title="Acknowledge a page"
+```bash title="Reconocer un aviso"
 curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/acknowledge?token=…"
 ```
 
 La respuesta dice qué ha pasado, con palabras que tu aplicación puede mostrar tal cual:
 
-```json title="The answer"
+```json title="La respuesta"
 {
   "action": "acknowledge",
   "result": "acknowledged",
@@ -155,7 +155,7 @@ Los avisos no son las únicas notificaciones que reciben las personas: OneUptime
 
 Una notificación va a cada canal activado, como una solicitud por canal, con `event` igual a `notification`:
 
-```json title="A notification"
+```json title="Una notificación"
 {
   "version": 1,
   "event": "notification",

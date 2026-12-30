@@ -54,7 +54,7 @@ flowchart TB
 | `X-OneUptime-Event` | 이벤트. 예: `on-call.incident.created` |
 | `X-OneUptime-Signature` | `sha256=`와, 채널의 서명 비밀 값으로 만든 원본 본문의 16진수 HMAC-SHA256 |
 
-```json title="An incident page"
+```json title="인시던트 호출"
 {
   "version": 1,
   "event": "on-call.incident.created",
@@ -133,13 +133,13 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 | `escalate` | 그 사람이 맡을 수 없을 때입니다. 온콜 정책의 다음 단계를 즉시 호출하고 그 사람에 대한 호출을 멈춥니다 |
 | `resolve` | 그 사람의 권한이 허용하면 인시던트, 경고 또는 에피소드를 해결합니다 |
 
-```bash title="Acknowledge a page"
+```bash title="호출 확인하기"
 curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/acknowledge?token=…"
 ```
 
 응답은 무슨 일이 있었는지 앱에서 그대로 보여 줄 수 있는 문구로 알려 줍니다.
 
-```json title="The answer"
+```json title="응답"
 {
   "action": "acknowledge",
   "result": "acknowledged",
@@ -155,7 +155,7 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 알림은 켜져 있는 모든 채널로 가며, 채널마다 요청 하나씩 `event`가 `notification`으로 설정되어 전송됩니다.
 
-```json title="A notification"
+```json title="알림"
 {
   "version": 1,
   "event": "notification",

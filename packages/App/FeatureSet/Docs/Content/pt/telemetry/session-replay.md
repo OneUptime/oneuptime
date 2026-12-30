@@ -638,7 +638,7 @@ Os estados do selo Gravação:
 
 ```mermaid title="Como o selo Gravação de uma sessão se define"
 flowchart TB
-    now["Recording now"] -->|"Cada aba terminou,<br/>um minuto depois"| ended["Recording ended"]
+    now["Gravando agora"] -->|"Cada aba terminou,<br/>um minuto depois"| ended["Gravação encerrada"]
     ended -->|"Finalizada"| final{"Todos os fragmentos<br/>chegaram?"}
     now -->|"Nada do navegador:<br/>de 10 a 15 minutos depois<br/>do último fragmento"| final
     final -->|"Sim"| playable["Playable"]

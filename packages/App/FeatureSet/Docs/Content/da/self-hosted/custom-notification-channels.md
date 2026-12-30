@@ -54,7 +54,7 @@ Hvert tilkald er en `POST`-anmodning med en JSON-body:
 | `X-OneUptime-Event` | Hændelsestypen, for eksempel `on-call.incident.created` |
 | `X-OneUptime-Signature` | `sha256=` og den hexadecimale HMAC-SHA256 af den rå body, lavet med kanalens signeringshemmelighed |
 
-```json title="An incident page"
+```json title="Et tilkald om en hændelse"
 {
   "version": 1,
   "event": "on-call.incident.created",
@@ -133,13 +133,13 @@ Når personen trykker på en knap i din app, sender din tjeneste en `POST`-anmod
 | `escalate` | Personen kan ikke tage det: tilkalder nu næste niveau i vagtpolitikken og holder op med at tilkalde personen |
 | `resolve` | Løser hændelsen, advarslen eller episoden, hvis personens egne tilladelser giver lov til det |
 
-```bash title="Acknowledge a page"
+```bash title="Bekræft et tilkald"
 curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/acknowledge?token=…"
 ```
 
 Svaret fortæller, hvad der skete, med ord, som din app kan vise, som de er:
 
-```json title="The answer"
+```json title="Svaret"
 {
   "action": "acknowledge",
   "result": "acknowledged",
@@ -155,7 +155,7 @@ Tilkald er ikke de eneste notifikationer, folk får: OneUptime fortæller dem og
 
 En notifikation går til hver kanal, der er slået til, som én anmodning pr. kanal, med `event` sat til `notification`:
 
-```json title="A notification"
+```json title="En notifikation"
 {
   "version": 1,
   "event": "notification",

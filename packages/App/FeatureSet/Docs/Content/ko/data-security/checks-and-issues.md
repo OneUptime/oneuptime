@@ -145,13 +145,13 @@ stateDiagram-v2
     state "수락됨" as Accepted
     state "해결됨" as Resolved
     state "문제 아님" as NotAnIssue
-    [*] --> Open: A check fails
-    Open --> Resolved: The check passes
-    Open --> Accepted: Someone accepts<br/>the risk
-    Open --> NotAnIssue: Someone says it<br/>is not an issue
-    Accepted --> Open: The acceptance<br/>expires
-    Accepted --> Resolved: The check passes
-    Resolved --> Open: The check<br/>fails again
+    [*] --> Open: 점검에 실패함
+    Open --> Resolved: 점검을 통과함
+    Open --> Accepted: 누군가 위험을<br/>수용함
+    Open --> NotAnIssue: 누군가 문제가<br/>아니라고 함
+    Accepted --> Open: 수용 기한이<br/>만료됨
+    Accepted --> Resolved: 점검을 통과함
+    Resolved --> Open: 점검에 다시<br/>실패함
 ```
 
 OneUptime은 검사가 실행되면서 이슈를 열고, 갱신하고, 해결합니다. 사람이 이슈에 대해 하는 일은 그다음에 무슨 일이 일어날지 정하는 것입니다.

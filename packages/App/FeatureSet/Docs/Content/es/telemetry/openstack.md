@@ -134,7 +134,7 @@ Cada OneUptime sirve el script de instalación del agente y sus archivos para su
 Elige el nivel que escogiste. Cada uno crea una credencial de aplicación, que imprime un `id` y un `secret`: el secreto se muestra una sola vez. Dale una fecha de caducidad y nunca `--unrestricted`, que le permitiría crear más credenciales.
 
 :::tabs
-@tab Level 1: Full view
+@tab Nivel 1: Vista completa
 Como admin, crea un proyecto y una cuenta para el agente:
 
 ```bash
@@ -198,7 +198,7 @@ En los servicios que una nube puede no ejecutar, lo que obtuvo cada nivel en nub
 Keystone no necesita nada. Con las reglas ajustadas, `service_type` definido y las API reiniciadas, toda lectura respondió `200` y toda escritura `401`, en todas las versiones que registramos. El exporter obtiene lo que obtiene un admin, salvo los usuarios y grupos de Keystone, a propósito. Eso vale también para los servicios que una nube puede no ejecutar: registrado en DevStack, el nivel 1 obtuvo las mismas series que la credencial de un admin de cada uno que lee el exporter, y toda escritura respondió `401`.
 
 Si no vas a hacer ese cambio, crea la misma credencial sin `--access-rules`: una credencial de aplicación de admin simple. Funciona y puede escribir, por lo que el script de diagnóstico la etiqueta como tal.
-@tab Level 2: Infrastructure only
+@tab Nivel 2: Solo infraestructura
 Como admin, crea el rol, un proyecto que no contenga nada y tenga cuota cero, y una cuenta:
 
 ```bash
@@ -234,7 +234,7 @@ openstack application credential create oneuptime-agent --expiration 2027-11-01T
 ```
 
 Poner el rol en un proyecto real para ver sus volúmenes y routers también permite a la cuenta escribir ahí, en una nube donde Cinder tiene `enforce_new_defaults` desactivado. El script de diagnóstico avisa cuando el proyecto de la credencial contiene cosas.
-@tab Level 3: Project view
+@tab Nivel 3: Vista de proyecto
 Da a una cuenta el rol `reader` simple en el proyecto y, después, con la sesión iniciada con esa cuenta en ese proyecto, crea la credencial:
 
 ```bash

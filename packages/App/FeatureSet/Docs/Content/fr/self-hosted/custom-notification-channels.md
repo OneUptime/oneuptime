@@ -54,7 +54,7 @@ Chaque alerte est une requête `POST` avec un corps JSON :
 | `X-OneUptime-Event` | L'événement, par exemple `on-call.incident.created` |
 | `X-OneUptime-Signature` | `sha256=` suivi du HMAC-SHA256 hexadécimal du corps brut, calculé avec le secret de signature du canal |
 
-```json title="An incident page"
+```json title="Une alerte pour un incident"
 {
   "version": 1,
   "event": "on-call.incident.created",
@@ -133,13 +133,13 @@ Quand la personne appuie sur un bouton dans votre application, votre service env
 | `escalate` | La personne ne peut pas s'en charger : alerte tout de suite le niveau suivant de la politique d'astreinte et cesse de l'alerter |
 | `resolve` | Résout l'incident, l'alerte ou l'épisode, si ses propres autorisations le permettent |
 
-```bash title="Acknowledge a page"
+```bash title="Prendre en compte une alerte"
 curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/acknowledge?token=…"
 ```
 
 La réponse dit ce qui s'est passé, en mots que votre application peut afficher tels quels :
 
-```json title="The answer"
+```json title="La réponse"
 {
   "action": "acknowledge",
   "result": "acknowledged",
@@ -155,7 +155,7 @@ Les alertes ne sont pas les seules notifications que reçoivent les personnes : 
 
 Une notification part vers chaque canal activé, en une requête par canal, avec `event` défini sur `notification` :
 
-```json title="A notification"
+```json title="Une notification"
 {
   "version": 1,
   "event": "notification",

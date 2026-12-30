@@ -123,7 +123,7 @@ flowchart TB
 Вызов — это JSON-запрос `POST`, как показано ниже. Ответьте любым статусом `2xx` в течение 10 секунд; перенаправления не выполняются.
 :::
 
-```json title="A page, as your endpoint receives it"
+```json title="Вызов, каким его получает ваш endpoint"
 {
   "eventType": "on-call.incident.created",
   "timestamp": "2026-10-15T09:30:00.000Z",
