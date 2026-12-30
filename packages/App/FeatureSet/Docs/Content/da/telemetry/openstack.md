@@ -348,15 +348,11 @@ Uden Docker kan du spørge med `systemctl status oneuptime-openstack-agent oneup
 
 Cloudens **Oversigt** fortæller, om dens data når frem til OneUptime, hvad der kræver opmærksomhed først, og hvordan hver tjeneste klarer sig:
 
-![En OpenStack-clouds oversigt: om dens data er forbundet, antallene af det, den rapporterer, den fejlede instans og volumen, der kræver opmærksomhed, og dens API'er, hypervisorer, vCPU'er, hukommelse og lagerplads](/docs/static/images/OpenStackCloudOverview.png)
+![Toppen af en OpenStack-clouds oversigt: den er forbundet, men usund, med dens antal og det, der kræver opmærksomhed, det mest presserende først](screen:openstack-cloud-overview)
 
-**Hypervisorer** fortæller, hvad Nova og Placement har lovet på hver compute-vært:
+**Hypervisorer** lister hver compute-vært med dens tilstand, dens aggregater og dens region, og hvad Nova og Placement har lovet på den: vCPU'er, hukommelse og disk.
 
-![Siden Hypervisorer med en compute-vært, dens tilstand, de vCPU'er, den hukommelse og det disklager der er allokeret på den, dens aggregater og dens region](/docs/static/images/OpenStackHypervisors.png)
-
-**Instanser** lister hver instans med dens status med Novas egne ord, dens projekt, flavor og hypervisor:
-
-![Siden Instanser med fem instanser og deres status, projekt, flavor, hypervisor og region, hvoraf én er i ERROR og én i SHUTOFF](/docs/static/images/OpenStackInstances.png)
+**Instanser** lister hver instans med dens status med Novas egne ord, dens projekt, flavor og hypervisor.
 
 ## Miljøvariabler
 
@@ -737,9 +733,9 @@ En clouds side **Topologi** tegner den region for region: tilgængelighedszoner,
 
 Over 5.000 dele læser kortet det, der er fejlet, og hvad det tager med sig, frem for alt, åbner på de værter, der fejlede, og siger, hvad det udeladte. **Kræver opmærksomhed** indsnævrer det til alt det øvrige. [Infrastruktur](/docs/telemetry/topology) tegner clouden ved siden af dine værter og klynger.
 
-Med `nova-compute` stoppet på en vært bliver værten rød med sine instanser under sig, og siden tæller den åbne hændelse og advarsel:
+Med `nova-compute` stoppet på en vært viser **Kræver opmærksomhed** værten i rødt med dens instanser, og den tjeneste, der er stoppet:
 
-![Siden Topologi med nova-compute stoppet: værten er rød og viser Down, dens instanser ligger under den og kræver opmærksomhed, og én hændelse og én advarsel er åbne](/docs/static/images/OpenStackTopologyComputeDown.png)
+![Siden Topologi indsnævret til »Kræver opmærksomhed«: værten er rød og nede, dens instanser kræver opmærksomhed, og nova-compute er nede](screen:openstack-topology-compute-down)
 
 En dels sprængradius er det, den tager med sig, efter antal og efter projekt:
 
@@ -1319,8 +1315,6 @@ workers = 1
 OpenStack-Helms Nova-chart sætter begge til 1 allerede og skalerer med pods.
 
 ### Spor en forespørgsel
-
-![En clouds side Spor: hvornår den seneste span ankom, hvilke tjenester der har været i et spor og hvilke ikke, og kommandoerne, der signerer en forespørgsel på denne cloud](/docs/static/images/OpenStackTraces.png)
 
 **Spor en forespørgsel**, på din clouds side **Spor**, har kommandoerne til denne cloud. De beder om din nøgle uden at gentage den, hvilket holder den ude af din shells historik og maskinens procesliste:
 

@@ -6,9 +6,18 @@ import React, {
 } from "react";
 import MetricType from "Common/Models/DatabaseModels/MetricType";
 import Service from "Common/Models/DatabaseModels/Service";
-import ValueFormatter from "Common/Utils/ValueFormatter";
-import { getUnitNameInLanguage } from "Common/UI/Components/Charts/Utils/UnitNames";
+import ValueFormatter, {
+  ValueFormatterOptions,
+} from "Common/Utils/ValueFormatter";
+import {
+  getUnitNameInLanguage,
+  getValueFormatterOptionsForReader,
+} from "Common/UI/Components/Charts/Utils/UnitNames";
 import OneUptimeDate from "Common/Types/Date";
+import {
+  getTextReadingDirectionByMostLetters,
+  LEFT_TO_RIGHT,
+} from "Common/Types/ReadingDirection";
 import MetricSparkline, { SparklinePoint } from "./MetricSparkline";
 import ObjectID from "Common/Types/ObjectID";
 import { getVisibleMetricServices } from "./MetricRowData";
@@ -111,15 +120,24 @@ const MetricRow: FunctionComponent<MetricRowProps> = (
         serviceIds: props.serviceIds,
       });
   const rawUnit: string = props.valueUnit || metric.unit || "";
-  const formatterOptions: { metricName: string } = {
-    metricName: metric.name || "",
-  };
+  const formatterOptions: ValueFormatterOptions =
+    getValueFormatterOptionsForReader(translator, metric.name || "");
   // The unit's name in the reader's language ("Millisekunden").
-  const readableUnit: string = getUnitNameInLanguage(
-    rawUnit,
-    translator,
-    formatterOptions,
-  );
+  const readableUnit: string = getUnitNameInLanguage(rawUnit, translator, {
+    metricName: metric.name || "",
+  });
+  /*
+   * The newest value as the metric's chart writes it: in the reader's
+   * digits, scale and words ("1,23 Mio.", "۱٫۵ ساعت", #22160).
+   */
+  const displayedValueText: string =
+    displayedValue === undefined
+      ? ""
+      : `${ValueFormatter.formatValue(
+          displayedValue,
+          rawUnit,
+          formatterOptions,
+        )}${props.valueSuffix || ""}`;
 
   const isInteractive: boolean = Boolean(props.onClick);
 
@@ -214,22 +232,22 @@ const MetricRow: FunctionComponent<MetricRowProps> = (
           >
             <div className="font-mono text-sm font-semibold tabular-nums text-gray-900">
               {/*
-               * A number and its unit read left to right on every page: on a
-               * Persian one "65 Count" read "Count 65", while "4.95K Count"
-               * beside it kept its order. font-mono again on the isolate:
-               * the page's `* { font-family }` outranks inheriting it.
+               * A number and its unit read the way the unit's letters do, on
+               * every page: "۱٫۵۴ MB" from the left on a Persian one, where
+               * it read "MB ۱٫۵۴", and "۱٫۵ ساعت" from the right. A number
+               * alone, as with Latin letters, from the left. font-mono again
+               * on the isolate: the page's `* { font-family }` outranks
+               * inheriting it.
                */}
               <bdi
-                dir="ltr"
+                dir={
+                  getTextReadingDirectionByMostLetters(displayedValueText) ||
+                  LEFT_TO_RIGHT
+                }
                 data-testid="metric-row-value-number"
                 className="font-mono"
               >
-                {ValueFormatter.formatValue(
-                  displayedValue,
-                  rawUnit,
-                  formatterOptions,
-                )}
-                {props.valueSuffix || ""}
+                {displayedValueText}
               </bdi>
             </div>
             {/*

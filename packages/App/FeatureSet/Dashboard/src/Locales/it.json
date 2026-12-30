@@ -25683,6 +25683,7 @@
   "Live inventory of serverless function instances (faas.instance), as last reported via OpenTelemetry. Populated by the ingest pipeline; not user-editable.": "Live inventory of serverless function instances (faas.instance), as last reported via OpenTelemetry. Populated by the ingest pipeline; not user-editable.",
   "Live inventory of this function's instances (faas.instance), as last reported via OpenTelemetry.": "Inventario in tempo reale delle istanze di questa funzione (faas.instance), come riportato l'ultima volta tramite OpenTelemetry.",
   "Live investigation": "Live investigation",
+  "Live memory": "Memoria attiva",
   "Live memory (bytes)": "Memoria attiva (byte)",
   "Live memory (objects)": "Memoria attiva (oggetti)",
   "Live paused while inspecting": "Diretta in pausa durante l’ispezione",

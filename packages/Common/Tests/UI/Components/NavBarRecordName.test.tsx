@@ -57,11 +57,13 @@ const GERMAN: Record<string, string> = {
 };
 
 let isGerman: boolean = false;
+let pageLanguage: string = "en";
 
 jest.mock("react-i18next", () => {
   return {
     useTranslation: () => {
       return {
+        i18n: { language: pageLanguage },
         t: (key: string, options?: { defaultValue?: string }): string => {
           if (isGerman && GERMAN[key]) {
             return GERMAN[key]!;
@@ -117,6 +119,7 @@ function setWindowWidth(widthInPx: number): void {
 
 beforeEach(() => {
   isGerman = false;
+  pageLanguage = "en";
   page = standInForScrolledPage();
   setWindowWidth(1280);
   Navigation.setLocation({
@@ -479,6 +482,15 @@ describe("how the bar says it", () => {
     ).toHaveAttribute("dir", "rtl");
   });
 
+  test("after its kind, a word of the page's, a name stays in the page's line", () => {
+    pageLanguage = "fa";
+    draw(scheduleNamed(PRIMARY));
+    scrollTo(700);
+
+    expect(nameElement()).not.toHaveAttribute("dir");
+    expect(nameInBar()).toBe(`On-Call Schedule ${PRIMARY}`);
+  });
+
   test("not to a screen reader, which has the title wherever the page is", () => {
     draw(scheduleNamed(PRIMARY));
     scrollTo(700);
@@ -520,6 +532,34 @@ describe("on a phone, where the bar has room for one name", () => {
     draw(incident("Manually declared"));
     scrollTo(700);
     expect(nameInBar()).toBe("INC-18 Manually declared");
+  });
+
+  /*
+   * On a Persian page the box read from the right, so a long English name's
+   * second line was cut at its start: "...ndefined (reading 'id')" (#22183).
+   */
+  test("a name of the other direction is cut at its own end, with its number or without", () => {
+    const error: string =
+      "TypeError: Cannot read properties of undefined (reading 'id')";
+
+    for (const drawn of [
+      { breadcrumbLinks: trailNaming(error) },
+      incident(error),
+    ]) {
+      pageLanguage = "fa";
+      draw(drawn);
+      scrollTo(700);
+      expect(nameElement()).toHaveAttribute("dir", "ltr");
+      // As wide as its words, where the page's lines start.
+      expect(nameElement()).toHaveClass("line-clamp-2", "w-fit", "max-w-full");
+      cleanup();
+
+      pageLanguage = "en";
+      draw(drawn);
+      scrollTo(700);
+      expect(nameElement()).not.toHaveAttribute("dir");
+      cleanup();
+    }
   });
 
   test("the button is still the product's, and still opens the menu", () => {

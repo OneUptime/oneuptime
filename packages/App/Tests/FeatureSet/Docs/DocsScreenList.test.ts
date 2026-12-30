@@ -16,6 +16,7 @@ import {
   DocsLink,
   listPages,
   scanPage,
+  STATIC_DIR,
 } from "./DocsContentSupport";
 import PageMap from "../../../FeatureSet/Dashboard/src/Utils/PageMap";
 import { beforeAll, describe, expect, it } from "@jest/globals";
@@ -27,6 +28,8 @@ import path from "path";
  * names a fixture and a Dashboard page that exist, reaches its state with
  * the Dashboard's own words, and is shown by a docs page; every screenshot
  * a docs page shows is on the list, and described in the page's language.
+ * No page shows a picture made by hand: one is in one language for every
+ * reader, and nothing says when it is out of date (#22147).
  *
  * RouteMap is imported late, with a browser stub: it pulls in
  * Common/UI/Config, which reads `window` as it loads.
@@ -114,6 +117,9 @@ function fixtureOf(shot: DocsScreen): DocsScreenFixture {
 }
 
 const SCREEN_SCHEME: string = "screen:";
+
+// Where the docs keep the pictures they serve themselves.
+const OWN_PICTURES: string = "/docs/static/";
 
 // What names a shot on a page, as an image or by mistake as a link.
 function screenLinksOf(lang: string, page: string): Array<DocsLink> {
@@ -252,10 +258,14 @@ describe("the docs' shot list", () => {
   );
 
   it.each(SHOT_CASES)(
-    "%s is cropped to one thing, at a window a docs column can show",
+    "%s is cropped to one thing, or two that belong together, at a window a docs column can show",
     (_name: string, shot: DocsScreen) => {
-      expect(shot.crop.trim().length).toBeGreaterThan(0);
-      expect(shot.crop).not.toBe("body");
+      for (const part of [shot.crop, ...(shot.cropTo ? [shot.cropTo] : [])]) {
+        expect(part.trim().length).toBeGreaterThan(0);
+        expect(part).not.toBe("body");
+      }
+      // A picture that reaches down to a second card starts at another one.
+      expect(shot.cropTo).not.toBe(shot.crop);
       expect(shot.width).toBeGreaterThanOrEqual(375);
       expect(shot.width).toBeLessThanOrEqual(1440);
       expect(shot.height).toBeGreaterThanOrEqual(600);
@@ -344,7 +354,12 @@ describe("the fixtures the docs screens run", () => {
         if (fixture.languages === "every") {
           expect(sources).toContain("/locales/");
         }
+        // Its dates in that language too, as the Dashboard's own i18n has them.
+        expect(sources).toContain("followLanguageForDates(i18next)");
       }
+      // Persian letters in the product's font, never the machine's (#22147).
+      expect(sources).toContain("arabicScriptFontFace()");
+      expect(sources).toContain("serveInterSubset(");
       expect(Number.isNaN(Date.parse(fixture.now))).toBe(false);
       expect(fixture.projectId).toMatch(/^[0-9a-f-]{36}$/);
     },
@@ -382,6 +397,35 @@ describe("the screenshots the docs show", () => {
         languages: Array.from(languages).sort(),
       }).toEqual({ shot: shot.name, languages: [...DOCS_LANGUAGES].sort() });
     }
+  });
+
+  it("are the only pictures of its own the docs show: no page has one made by hand", () => {
+    const madeByHand: Array<string> = DOCS_LANGUAGES.flatMap(
+      (lang: string): Array<string> => {
+        return listPages(lang).flatMap((page: string): Array<string> => {
+          return scanPage(lang, page)
+            .links.filter((link: DocsLink): boolean => {
+              return link.isImage && link.target.startsWith(OWN_PICTURES);
+            })
+            .map((link: DocsLink): string => {
+              return `${lang}/${page}:${link.line} ${link.target}`;
+            });
+        });
+      },
+    );
+
+    expect(madeByHand).toEqual([]);
+    // Nor does one lie beside the drawn ones, where no page shows it.
+    expect(
+      fs
+        .readdirSync(path.join(STATIC_DIR, "images"), { withFileTypes: true })
+        .filter((entry: fs.Dirent): boolean => {
+          return entry.isFile() && !entry.name.endsWith(".svg");
+        })
+        .map((entry: fs.Dirent): string => {
+          return entry.name;
+        }),
+    ).toEqual([]);
   });
 
   it("are shown as images, and described in the page's own language", () => {

@@ -49,6 +49,7 @@ import useChartAnnotations, {
   UseChartAnnotationsResult,
 } from "../Annotations/UseChartAnnotations";
 import { cx } from "../Utils/Cx";
+import { formatReaderFigure } from "../../../../../Types/DateLanguage";
 import { Translator } from "../../../../Utils/TranslateTemplate";
 import useTranslator from "../../../../Utils/UseTranslator";
 import { getYAxisDomain } from "../Utils/GetYAxisDomain";
@@ -950,8 +951,9 @@ const BarChart: React.ForwardRefExoticComponent<
     const prevLabelRef: React.MutableRefObject<string | undefined> =
       React.useRef<string | undefined>(undefined);
 
+    // A share of the whole bar, in the reader's digits and percent sign.
     function valueToPercent(value: number): string {
-      return `${(value * 100).toFixed(0)}%`;
+      return formatReaderFigure(value * 100, { decimals: 0, isPercent: true });
     }
 
     const onBarClick: (data: any, _: any, event: React.MouseEvent) => void =

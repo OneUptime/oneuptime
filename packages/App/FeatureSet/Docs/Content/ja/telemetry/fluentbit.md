@@ -43,7 +43,7 @@ Fluent Bit は各レコードを OpenTelemetry のエンベロープで包み、
 
 新しいキーは専用のページで開きます。その **シークレットキー** をコピーしてください。これが下の構成の `YOUR_TELEMETRY_INGESTION_TOKEN` です。
 
-![シークレットキーが表示されたテレメトリ取り込みキーのページ](/docs/static/images/TelemetryIngestionKeyView.png)
+![新しいキーのページ。「シークレットキー」の下の「クリックして表示」を枠で囲んでいます](screen:ingestion-key-server)
 :::
 
 ## Fluent Bit を構成する

@@ -214,13 +214,9 @@ Varje mall läser minst tre insamlingar av det den bevakar och utlöses bara nä
 
 ### När en utlöses
 
-När `nova-compute` är stoppad går dess rad på molnets sida **Tjänster** ner inom några minuter:
+När `nova-compute` är stoppad går dess rad på molnets sida **Tjänster** ner inom några minuter.
 
-![Sidan Tjänster med nova-compute nere på sin värd i 10 minuter, och alla andra tjänster och API:er uppe](/docs/static/images/OpenStackServicesComputeDown.png)
-
-När det har varat under mallens hela fönster öppnar **Compute Service Down** en incident, som namnger värden och återställs av sig själv när tjänsten är tillbaka:
-
-![En incident från mallen Compute-tjänst nere, som namnger värd, tjänst och region, berättar vad som hände, med monitorn och molnet under Berörda resurser](/docs/static/images/OpenStackIncidentComputeDown.png)
+När det har varat under mallens hela fönster öppnar **Compute Service Down** en incident, som namnger värden och återställs av sig själv när tjänsten är tillbaka.
 
 ### Vad tjänsterna säger
 

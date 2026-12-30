@@ -217,6 +217,16 @@ test.describe("header", () => {
     await expect(page.getByTestId("trace-header")).toContainText("api-gateway");
     await expect(page.getByTestId("trace-header")).toContainText("Server");
 
+    // The trail and the browser's tab say which trace this is (#22183).
+    const name: RegExp =
+      /POST \/api\/v1\/checkout · api-gateway · .*\d{1,2}:\d{2}:\d{2}/;
+    await expect(
+      page.getByRole("navigation", { name: "Breadcrumb" }),
+    ).toContainText(name);
+    await expect(page).toHaveTitle(
+      new RegExp(`^OneUptime \\| Project - Traces - ${name.source}`),
+    );
+
     const chips: Locator = page.getByTestId("trace-service-chip");
     await expect(chips).toHaveCount(5);
     await expect(chips.nth(0)).toContainText("payment-service");
@@ -961,6 +971,9 @@ test.describe("large and unusual traces", () => {
     );
     await expect(page.getByTestId("trace-signals")).toBeVisible();
     await expect(page.getByTestId("trace-waterfall")).toHaveCount(0);
+    await expect(page).toHaveTitle(
+      "OneUptime | Project - Traces - Trace Details",
+    );
   });
 
   test("a failed span read shows the error and retries", async ({

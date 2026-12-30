@@ -46,12 +46,10 @@ Inside, a summary card gives the total, the time window the rollup covers, and t
 Each section holds one row per resource rather than one row per event:
 
 - **Rows show where a resource ended up.** If an incident was created, then acknowledged, then resolved, that is a single row in its latest state, which makes the rollup _more_ current than three individual emails would have been.
-- **Counts add up.** Every row carries the time of its latest update, and a row that absorbed several says how many, so the sections and the summary card always add up to the same total.
+- **Counts add up.** Every row carries the time of its latest update, and a row that absorbed several says how many, such as `3 updates · latest 12:04 UTC`, so the sections and the summary card always add up to the same total.
 - **Severity and state are shown.** Alert and incident cards show the severity and state from their latest notification, including custom names. Older queued notifications without these details still appear, with the unavailable labels left out.
 
 Times are shown in UTC, with the date as well whenever a rollup spans more than one day.
-
-![A rollup email carrying fifteen notifications](/docs/static/images/NotificationRollupEmail.png)
 
 ## What is never rolled up
 

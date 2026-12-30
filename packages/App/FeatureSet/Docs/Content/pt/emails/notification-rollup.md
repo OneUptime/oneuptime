@@ -46,12 +46,10 @@ Dentro, um cartão de resumo mostra o total, a janela de tempo que o resumo cobr
 Cada seção traz uma linha por recurso em vez de uma linha por evento:
 
 - **As linhas mostram onde cada recurso terminou.** Se um incidente foi criado, depois reconhecido, depois resolvido, isso é uma única linha no estado mais recente, o que deixa o resumo _mais_ atual do que três e-mails separados teriam sido.
-- **As contagens batem.** Cada linha traz o horário da última atualização, e uma linha que absorveu várias diz quantas, para que as seções e o cartão de resumo sempre somem o mesmo total.
+- **As contagens batem.** Cada linha traz o horário da última atualização, e uma linha que absorveu várias diz quantas, por exemplo `3 updates · latest 12:04 UTC`, para que as seções e o cartão de resumo sempre somem o mesmo total.
 - **Gravidade e estado aparecem.** Os cartões de alertas e incidentes mostram a gravidade e o estado da última notificação, incluindo nomes personalizados. Notificações antigas na fila sem esses dados ainda aparecem, sem os rótulos que faltam.
 
 Os horários aparecem em UTC, com a data também sempre que um resumo abrange mais de um dia.
-
-![Um e-mail de resumo com quinze notificações](/docs/static/images/NotificationRollupEmail.png)
 
 ## O que nunca é resumido
 
