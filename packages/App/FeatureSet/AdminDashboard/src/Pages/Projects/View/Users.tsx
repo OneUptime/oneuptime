@@ -40,8 +40,8 @@ import Pill from "Common/UI/Components/Pill/Pill";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import { useServerCanSendEmail } from "Common/UI/Utils/ServerSending";
+import { INVITATION_LINK_COPY } from "Common/UI/Components/InvitationLink/InvitationLinkCopy";
 import InvitationLinkModal, {
-  INVITATION_LINK_COPY,
   getInvitationLinkRowAction,
 } from "Common/UI/Components/InvitationLink/InvitationLinkModal";
 import {

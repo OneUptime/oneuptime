@@ -59,7 +59,7 @@ flowchart TB
 
 ### 只授予所需的权限
 
-只读导出需要一个权限，即 **Read Inventory Item**：资产清单共用遥测权限，而没有自己的权限。在密钥的页面上点击 **添加权限** 并选择它。要写回值，还需添加 **Edit Inventory Item**。
+只读导出需要一个权限，即 **Read Inventory Item**。在密钥的页面上点击 **添加权限** 并选择它。要写回值，还需添加 **Edit Inventory Item**。
 
 ### 复制密钥
 

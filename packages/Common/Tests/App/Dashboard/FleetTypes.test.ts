@@ -1,5 +1,8 @@
 import { describe, expect, test } from "@jest/globals";
 import { AgentKind } from "../../../../App/FeatureSet/Dashboard/src/Components/AgentVersion/AgentKind";
+import FleetShow, {
+  FLEET_UPDATE_AVAILABLE_QUERY,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/Fleet/FleetShow";
 import {
   DEFAULT_FLEET_SORT,
   FLEET_KINDS,
@@ -8,7 +11,6 @@ import {
   FleetCounts,
   FleetItem,
   FleetKind,
-  FleetShow,
   FleetSort,
   FleetTroubleshootKind,
   canFleetItemUpgrade,
@@ -21,7 +23,6 @@ import {
   sortFleetItems,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Fleet/FleetTypes";
 import {
-  FLEET_UPDATE_AVAILABLE_QUERY,
   FleetView,
   getDefaultFleetView,
   readFleetView,

@@ -74,7 +74,7 @@
 
 ### JavaScript
 
-一段在 Runner 自己的 JavaScript 沙箱中运行的 JavaScript，运行在 [Runbook 代理](/docs/runbooks/agents) 上，而不是 OneUptime Worker 上：在你的某个 Runner 上，或者在步骤未选择 Runner 时，在 [全局 Runner](/docs/runbooks/agents#全局-runner) 上。
+一段在 Runner 自己的 JavaScript 沙箱中运行的 JavaScript，运行在 [Runner](/docs/runbooks/agents) 上，而不是 OneUptime Worker 上：在你的某个 Runner 上，或者在步骤未选择 Runner 时，在 [全局 Runner](/docs/runbooks/agents#全局-runner) 上。
 
 | 字段 | 作用 | 默认值 |
 | --- | --- | --- |
@@ -135,7 +135,7 @@ config = {
 
 ### Bash
 
-一个 bash 脚本，在你自己基础设施中的 [Runbook 代理](/docs/runbooks/agents) 上通过 `bash -c <script>` 运行。Bash 从不在 OneUptime Worker 上运行。
+一个 bash 脚本，在你自己基础设施中的 [Runner](/docs/runbooks/agents) 上通过 `bash -c <script>` 运行。Bash 从不在 OneUptime Worker 上运行。
 
 | 字段 | 作用 | 默认值 |
 | --- | --- | --- |
@@ -159,7 +159,7 @@ fi
 
 步骤以镜像的用户 `node`（UID 1000）运行，其主目录是 `/home/node`：请把步骤使用的密钥和 kubeconfig 挂载到 `/home/node/.ssh` 和 `/home/node/.kube`，并让该用户可以读取。镜像带有 Debian 的基本命令，以及 `bash`、`bzip2`、`curl`、`git`、`kubectl`、`node`、`npm`、`npx`、`openssl`、`pgrep`、`pkill`、`ps`、`scp`、`sftp`、`ssh`、`ssh-keygen`、`ssh-keyscan`、`top`、`unzip`、`wget` 和 `xz`。
 
-如果执行到达此步骤时所选 Runner 处于离线状态，步骤会等待至 **claim timeout** （默认 2 分钟），然后因超时而失败。在依赖 Bash 步骤之前，请在 **运行手册 → Runner** 下添加一个代理。
+如果执行到达此步骤时所选 Runner 处于离线状态，步骤会等待至 **claim timeout** （默认 2 分钟），然后因超时而失败。在依赖 Bash 步骤之前，请在 **运行手册 → Runner** 下添加一个 Runner。
 
 > [!TIP]
 > 不要把密码和令牌写进脚本。把它们存为机密 [Runbook 变量](/docs/runbooks/variables)，并在值应出现的位置写 `{{global.variables.NAME}}`：Runner 收到的脚本已填入值，而步骤输出中该位置显示为 `[REDACTED]`。
@@ -276,6 +276,6 @@ flowchart TB
 :::cards
 - [运行 Runbook](/docs/runbooks/running): 启动一次执行，并完成、批准或跳过其步骤。
 - [Runbook 规则](/docs/runbooks/rules): 在匹配的事件上自动启动此 Runbook。
-- [Runbook 代理](/docs/runbooks/agents): 安装你的脚本步骤所需的 Runner。
+- [Runner](/docs/runbooks/agents): 安装你的脚本步骤所需的 Runner。
 - [Runbook 变量](/docs/runbooks/variables): 让主机、密钥、密码和 kubeconfig 不出现在步骤中。
 :::

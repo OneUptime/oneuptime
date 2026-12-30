@@ -1,5 +1,7 @@
 import { getAdminServerSetupUrl } from "../../Utils/ServerEmail";
+import DismissalButton from "../Recommendations/DismissalButton";
 import SetupHealthApi from "./SetupHealthApi";
+import { getFindingDismissalGates } from "./SetupHealthDismissalGate";
 import {
   SERVER_FIX_WORDS,
   SETUP_HEALTH_WORDS_PAGE,
@@ -48,9 +50,6 @@ import React, {
  */
 export const FIX_CLASS_NAME: string =
   "inline-flex items-center gap-1.5 rounded-md bg-indigo-50 px-2.5 py-1 text-sm font-medium text-indigo-700 ring-1 ring-inset ring-indigo-200 transition hover:bg-indigo-100 hover:text-indigo-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500";
-
-export const DISMISS_CLASS_NAME: string =
-  "rounded text-sm text-gray-500 hover:text-gray-900 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500";
 
 // The box a finding's icon sits in, tinted by its level.
 const ICON_BOX_CLASS_NAME: string =
@@ -168,6 +167,31 @@ export const FindingFix: FunctionComponent<{
       {fix.text}
       <Icon icon={IconProp.ArrowRight} className="h-3.5 w-3.5 flex-none" />
     </Link>
+  );
+};
+
+// Dismiss, beside the fix: locked for somebody who may not change the record.
+export const FindingDismiss: FunctionComponent<{
+  finding: SetupHealthFinding;
+  onDismiss: (finding: SetupHealthFinding) => void;
+}> = (props: {
+  finding: SetupHealthFinding;
+  onDismiss: (finding: SetupHealthFinding) => void;
+}): ReactElement => {
+  const translator: Translator = useTranslator();
+
+  return (
+    <DismissalButton
+      gate={getFindingDismissalGates(props.finding).dismiss}
+      className="rounded text-sm text-gray-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+      hoverClassName="hover:text-gray-900 hover:underline"
+      dataTestId="setup-health-dismiss"
+      onClick={() => {
+        props.onDismiss(props.finding);
+      }}
+    >
+      {translator.translateText(SETUP_HEALTH_WORDS_PAGE.dismiss)}
+    </DismissalButton>
   );
 };
 

@@ -74,7 +74,7 @@ Runbook は、その **ステップ** ページでステップの順序付きリ
 
 ### JavaScript
 
-OneUptime Worker ではなく [Runbook エージェント](/docs/runbooks/agents) の JavaScript サンドボックスで実行される JavaScript です。自社の Runner で実行されるか、ステップが Runner を選ばない場合は [グローバル Runner](/docs/runbooks/agents#グローバル-runner) で実行されます。
+OneUptime Worker ではなく [Runner](/docs/runbooks/agents) の JavaScript サンドボックスで実行される JavaScript です。自社の Runner で実行されるか、ステップが Runner を選ばない場合は [グローバル Runner](/docs/runbooks/agents#グローバル-runner) で実行されます。
 
 | 項目 | 内容 | 既定値 |
 | --- | --- | --- |
@@ -135,7 +135,7 @@ config = {
 
 ### Bash
 
-自社インフラの [Runbook エージェント](/docs/runbooks/agents) 上で `bash -c <script>` で実行される bash スクリプトです。Bash が OneUptime Worker で実行されることはありません。
+自社インフラの [Runner](/docs/runbooks/agents) 上で `bash -c <script>` で実行される bash スクリプトです。Bash が OneUptime Worker で実行されることはありません。
 
 | 項目 | 内容 | 既定値 |
 | --- | --- | --- |
@@ -159,7 +159,7 @@ fi
 
 ステップはイメージのユーザー `node`（UID 1000）として実行され、そのホームフォルダーは `/home/node` です。ステップで使う鍵と kubeconfig は、このユーザーが読めるようにして `/home/node/.ssh` と `/home/node/.kube` にマウントしてください。イメージには Debian の基本コマンドと、`bash`、`bzip2`、`curl`、`git`、`kubectl`、`node`、`npm`、`npx`、`openssl`、`pgrep`、`pkill`、`ps`、`scp`、`sftp`、`ssh`、`ssh-keygen`、`ssh-keyscan`、`top`、`unzip`、`wget`、`xz` が含まれています。
 
-実行がこのステップに達したときに選んだ Runner がオフラインだと、ステップは **取得のタイムアウト** （既定では 2 分）まで待ってからタイムアウトで失敗します。Bash ステップに頼る前に、 **Runbook → Runner** でエージェントを追加してください。
+実行がこのステップに達したときに選んだ Runner がオフラインだと、ステップは **取得のタイムアウト** （既定では 2 分）まで待ってからタイムアウトで失敗します。Bash ステップに頼る前に、 **Runbook → Runner** で Runner を追加してください。
 
 > [!TIP]
 > パスワードやトークンをスクリプトに書かないでください。シークレットの [Runbook の変数](/docs/runbooks/variables) として保存し、値を入れる場所に `{{global.variables.NAME}}` と書きます。Runner は値が埋め込まれたスクリプトを受け取り、ステップの出力ではその場所に `[REDACTED]` と表示されます。
@@ -276,6 +276,6 @@ API と Terraform では、このスイッチはステップの `requireApproval
 :::cards
 - [Runbook を実行する](/docs/runbooks/running): 実行を開始し、ステップを完了、承認、スキップします。
 - [Runbook ルール](/docs/runbooks/rules): 一致するインシデントでこの Runbook を自動で開始します。
-- [Runbook エージェント](/docs/runbooks/agents): スクリプトのステップに必要な Runner をインストールします。
+- [Runner](/docs/runbooks/agents): スクリプトのステップに必要な Runner をインストールします。
 - [Runbook の変数](/docs/runbooks/variables): ホスト、鍵、パスワード、kubeconfig をステップに書かずに済ませます。
 :::

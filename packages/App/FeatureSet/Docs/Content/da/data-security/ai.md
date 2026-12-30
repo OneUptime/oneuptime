@@ -79,7 +79,7 @@ Et datalagers navn, dets cloud-id, dets tags, de beviser, en cloud svarede med, 
 
 ### Hvad der gemmes
 
-Hvert kalds række i **Projektindstillinger → AI → AI-logs** siger, hvilken funktion der kaldte hvilken model, dens tokens og dens omkostning. Den gemmer aldrig, hvad der blev sendt eller svaret: alle med rollen Projektmedlem eller Seer læser AI-logs, og Datasikkerheds poster er for deres ejere og sikkerhedsrollerne. OneUptimes egen telemetri registrerer heller aldrig, hvad Forklar med AI, feltforslagene eller vurderingerne af fund sendte, selv hvor serverens operatør registrerer, hvad andre AI-kald sender. Selve analysen gemmes på dens problem for alle, der må læse problemet, og en linje, der bygger på noget, en læser ikke må læse, skjules for læseren.
+Hvert kalds række i **Projektindstillinger → AI → AI-aktivitet** siger, hvilken funktion der kaldte hvilken model, dens tokens og dens omkostning. Den gemmer aldrig, hvad der blev sendt eller svaret: alle med rollen Projektmedlem eller Seer læser den side, og Datasikkerheds poster er for deres ejere og sikkerhedsrollerne. OneUptimes egen telemetri registrerer heller aldrig, hvad analysen, feltforslagene eller vurderingerne af fund sendte, selv hvor serverens operatør registrerer, hvad andre AI-kald sender. Selve analysen gemmes på dens problem for alle, der må læse problemet, og en linje, der bygger på noget, en læser ikke må læse, skjules for læseren.
 
 Når et kald mislykkes, gemmer Forklar med AI og feltforslagene ikke et ord af udbyderens fejl, som kan citere det, der blev sendt. Kodeagenten bag Ret med AI og Ret årsagen samt chatten i Spørg AI gemmer stadig et mislykket kalds udbyderfejl i dets række. Det gør kodeagenten bag Ret læk i koden også.
 

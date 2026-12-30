@@ -36,8 +36,10 @@ import {
   DataObservabilitySetupStep,
 } from "../../../Types/DataObservability/DataObservabilityAttention";
 import ObjectID from "../../../Types/ObjectID";
+import Permission from "../../../Types/Permission";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "../../../UI/Utils/Navigation";
+import PermissionUtil from "../../../UI/Utils/Permission";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
 import ProjectUtil from "../../../UI/Utils/Project";
 import { getJestSpyOn } from "../../Spy";
@@ -1164,6 +1166,86 @@ describe("connecting a database", () => {
       ),
     );
   });
+});
+
+/*
+ * Connecting takes what the server asks of it, permission to add data
+ * assets (#22148). The button was there for everybody, and the form refused
+ * at its end; and with no database yet it was offered to whoever may add
+ * database servers, which is another thing.
+ */
+describe("who may connect a database", () => {
+  const holding: (role: Permission) => void = (role: Permission): void => {
+    (
+      PermissionGate.check as unknown as jest.SpiedFunction<
+        typeof PermissionGate.check
+      >
+    ).mockRestore();
+    getJestSpyOn(PermissionUtil, "getAllPermissions").mockReturnValue([
+      role,
+      Permission.ProjectUser,
+    ]);
+  };
+
+  test.each([Permission.DataObservabilityAdmin, Permission.ProjectOwner])(
+    "a %s, with databases and with none yet",
+    async (role: Permission) => {
+      holding(role);
+      await openPage();
+      await screen.findByTestId(NEEDS_ATTENTION_TEST_ID);
+
+      expect(
+        screen.getByRole("button", { name: /Connect a Database/ }),
+      ).toBeEnabled();
+
+      cleanup();
+      overviewAnswer = busyOverview({ storeCount: 0, stores: [] });
+      await openPage();
+
+      expect(
+        within(await screen.findByTestId(PRODUCT_SHOWCASE_TEST_ID)).getByRole(
+          "button",
+          { name: /Connect a Database/ },
+        ),
+      ).toBeEnabled();
+    },
+  );
+
+  test.each([
+    Permission.ProjectMember,
+    Permission.DataObservabilityMember,
+    Permission.DataObservabilityViewer,
+  ])(
+    "a %s reads why not, and is offered no first one",
+    async (role: Permission) => {
+      holding(role);
+      await openPage();
+      await screen.findByTestId(NEEDS_ATTENTION_TEST_ID);
+
+      const button: HTMLElement = screen.getByRole("button", {
+        name: /Connect a Database/,
+      });
+
+      expect(button).toBeDisabled();
+
+      fireEvent.mouseEnter(button.closest<HTMLElement>('[tabindex="0"]')!);
+
+      expect(await screen.findByRole("tooltip")).toHaveTextContent(
+        "You do not have permission to connect databases. You need this permission: Create Data Asset.",
+      );
+
+      cleanup();
+      overviewAnswer = busyOverview({ storeCount: 0, stores: [] });
+      await openPage();
+
+      expect(
+        within(await screen.findByTestId(PRODUCT_SHOWCASE_TEST_ID)).queryByRole(
+          "button",
+          { name: /Connect a Database/ },
+        ),
+      ).toBeNull();
+    },
+  );
 });
 
 /*

@@ -40,7 +40,7 @@ flowchart TB
 
 ## Runner चरण कैसे भेजे जाते हैं
 
-JavaScript, Bash, SSH और kubectl चरण **कभी OneUptime Worker पर नहीं चलते**। उन्हें जॉब के रूप में किसी ख़ास [Runbook एजेंट](/docs/runbooks/agents) को भेजा जाता है: एक छोटी प्रोसेस जिसे आप अपने इंफ्रास्ट्रक्चर के किसी होस्ट पर इंस्टॉल करते हैं। जो चरण कोई Runner नहीं चुनता, वह [प्रोजेक्ट के डिफ़ॉल्ट Runner](/docs/runbooks/agents#प्रोजेक्ट-का-डिफ़ॉल्ट-runner) के पास जाता है, अगर प्रोजेक्ट का कोई है; वरना JavaScript चरण उन [ग्लोबल Runner](/docs/runbooks/agents#ग्लोबल-runner) के पास जाता है जिन्हें OneUptime हर प्रोजेक्ट के लिए चलाता है।
+JavaScript, Bash, SSH और kubectl चरण **कभी OneUptime Worker पर नहीं चलते**। उन्हें जॉब के रूप में किसी ख़ास [Runner](/docs/runbooks/agents) को भेजा जाता है: एक छोटी प्रोसेस जिसे आप अपने इंफ्रास्ट्रक्चर के किसी होस्ट पर इंस्टॉल करते हैं। जो चरण कोई Runner नहीं चुनता, वह [प्रोजेक्ट के डिफ़ॉल्ट Runner](/docs/runbooks/agents#प्रोजेक्ट-का-डिफ़ॉल्ट-runner) के पास जाता है, अगर प्रोजेक्ट का कोई है; वरना JavaScript चरण उन [ग्लोबल Runner](/docs/runbooks/agents#ग्लोबल-runner) के पास जाता है जिन्हें OneUptime हर प्रोजेक्ट के लिए चलाता है।
 
 भेजने का मॉडल:
 
@@ -125,7 +125,7 @@ Runbook वेरिएबल `RunbookAdmin` से बाहर हैं, ज�
 ## अगले कदम
 
 :::cards
-- [Runbook एजेंट](/docs/runbooks/agents): Runner इंस्टॉल करें, संचालित करें और उनकी समस्याएँ सुलझाएँ।
+- [Runner](/docs/runbooks/agents): Runner इंस्टॉल करें, संचालित करें और उनकी समस्याएँ सुलझाएँ।
 - [Runbook वेरिएबल](/docs/runbooks/variables): चरणों द्वारा इस्तेमाल किए जाने वाले मान और सीक्रेट, और उन्हें पाने वाले Runner।
 - [उपयोगकर्ता, टीमें और अनुमतियाँ](/docs/permissions/index): भूमिकाएँ, लेबल और टीमें कैसे तय करती हैं कि कौन क्या चलाता है।
 :::

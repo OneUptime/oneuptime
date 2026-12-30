@@ -2,6 +2,7 @@ import { DataObservabilityQuality } from "Common/Types/DataObservability/DataAle
 import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import PageComponentProps from "../PageComponentProps";
 import AppLink from "../../Components/AppLink/AppLink";
+import { getConnectDatabaseButtons } from "../../Components/DataObservability/ConnectDatabaseGate";
 import ConnectDatabaseModal from "../../Components/DataObservability/ConnectDatabaseModal";
 import DataSourceSuggestionsCard from "../../Components/DataObservability/DataSourceSuggestionsCard";
 import WatchedTablesCost from "../../Components/DataObservability/WatchedTablesCost";
@@ -59,7 +60,7 @@ import ProductShowcase, {
   getProductStartButton,
 } from "../../Components/ProductOnboarding/ProductShowcase";
 import { ProductKey } from "../../Components/ProductOnboarding/ProductOnboarding";
-import DatabaseServer from "Common/Models/DatabaseModels/DatabaseServer";
+import DataAsset from "Common/Models/DatabaseModels/DataAsset";
 
 /*
  * THE STATE OF THE PROJECT'S DATA, FIRST.
@@ -220,7 +221,7 @@ const DataObservabilityOverviewPage: FunctionComponent<
         <ProductShowcase
           product={ProductKey.DataObservability}
           startButton={getProductStartButton({
-            modelType: DatabaseServer,
+            modelType: DataAsset,
             button: {
               title: "Connect a Database",
               onClick: () => {
@@ -401,18 +402,16 @@ const DataObservabilityOverviewPage: FunctionComponent<
           title="Databases"
           headerLayout="stacked"
           description="Each connected database, how its last read went, and whether its alerts are on."
-          buttons={[
-            {
-              title: "Connect a Database",
-              phoneTitle: "Connect",
-              buttonStyle: ButtonStyleType.NORMAL,
-              icon: IconProp.Add,
-              onClick: () => {
-                setSuggestion(undefined);
-                setIsConnecting(true);
-              },
+          buttons={getConnectDatabaseButtons({
+            title: "Connect a Database",
+            phoneTitle: "Connect",
+            buttonStyle: ButtonStyleType.NORMAL,
+            icon: IconProp.Add,
+            onClick: () => {
+              setSuggestion(undefined);
+              setIsConnecting(true);
             },
-          ]}
+          })}
         >
           {/*
            * A database's name and facts, and how its last read went: side

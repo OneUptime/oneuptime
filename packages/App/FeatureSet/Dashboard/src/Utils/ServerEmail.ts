@@ -1,4 +1,4 @@
-import { INVITATION_LINK_COPY } from "Common/UI/Components/InvitationLink/InvitationLinkModal";
+import { INVITATION_LINK_COPY } from "Common/UI/Components/InvitationLink/InvitationLinkCopy";
 import { INVITATION_EMAIL_NOT_SENT_COPY } from "Common/UI/Components/InvitationLink/InvitationEmailNotSentPill";
 import { ADMIN_DASHBOARD_URL } from "Common/UI/Config";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";

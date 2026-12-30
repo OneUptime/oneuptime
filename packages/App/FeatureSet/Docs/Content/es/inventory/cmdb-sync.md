@@ -59,7 +59,7 @@ Abre **Ajustes del proyecto → Avanzado → Claves de API** y haz clic en **Cre
 
 ### Darle solo lo que necesita
 
-Una exportación de solo lectura necesita un único permiso, **Read Inventory Item**: el inventario comparte los permisos de telemetría en lugar de tener los suyos. En la página de la clave, haz clic en **Añadir permiso** y elígelo. Para escribir valores de vuelta, añade también **Edit Inventory Item**.
+Una exportación de solo lectura necesita un único permiso, **Read Inventory Item**. En la página de la clave, haz clic en **Añadir permiso** y elígelo. Para escribir valores de vuelta, añade también **Edit Inventory Item**.
 
 ### Copiar la clave
 

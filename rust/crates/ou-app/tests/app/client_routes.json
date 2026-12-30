@@ -4991,6 +4991,27 @@
     },
     {
       "method": "POST",
+      "path": "/api/recommendation-dismissal/dismiss",
+      "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Components/Recommendations/RecommendationDismissalUtil.ts"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/recommendation-dismissal/read",
+      "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Components/Recommendations/RecommendationDismissalUtil.ts"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/recommendation-dismissal/restore",
+      "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Components/Recommendations/RecommendationDismissalUtil.ts"
+      ]
+    },
+    {
+      "method": "POST",
       "path": "/api/resource-ai-access/agent-key",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/Cloud/CloudAiAgentSetupModal.tsx"

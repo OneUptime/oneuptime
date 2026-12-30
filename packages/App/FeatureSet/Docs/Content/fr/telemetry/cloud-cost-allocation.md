@@ -41,7 +41,7 @@ Ouvrez **Cloud → Dépenses → Groupes de coûts**. Un projet sans vue se voit
 | **Par étiquette** | Un groupe pour chaque valeur d'une étiquette que portent vos coûts, comme `team` ou `cost-center`. |
 | **Vos propres groupes** | Une vue vide. Vous écrivez les règles de chaque groupe. |
 
-OneUptime crée les groupes d'une vue par étiquette ou par équipe propriétaire à l'enregistrement, puis toutes les heures à mesure que de nouvelles valeurs d'étiquette et de nouveaux propriétaires apparaissent. Vous pouvez renommer ces groupes, les lier à une équipe ou les partager. Leurs règles restent celles d'OneUptime. Pour créer maintenant les groupes manquants, ouvrez la vue et cliquez sur **Créer les groupes maintenant**. Cela crée aussi ceux que vous avez supprimés, qu'OneUptime ne recrée pas de lui-même.
+OneUptime crée les groupes d'une vue par étiquette ou par équipe propriétaire quand vous l'enregistrez. Ensuite, une vue par équipe propriétaire reçoit dans l'heure un groupe pour chaque nouveau propriétaire. Une vue par étiquette en reçoit un pour chaque nouvelle valeur d'étiquette dans l'heure qui suit la lecture de vos coûts, car c'est alors qu'arrivent les nouvelles valeurs. Vous pouvez renommer ces groupes, les lier à une équipe ou les partager. Leurs règles restent celles d'OneUptime. Pour créer maintenant les groupes manquants, ouvrez la vue et cliquez sur **Créer les groupes maintenant**. Cela crée aussi ceux que vous avez supprimés, qu'OneUptime ne recrée pas de lui-même.
 
 Pour trier selon une autre étiquette, changez la **Clé d'étiquette** de la vue, ou ses **Groupes** entre une étiquette et les équipes propriétaires. OneUptime met les groupes de la nouvelle étiquette, ou des équipes, à la place de ceux qu'il avait créés. Les groupes que vous avez créés gardent leur place et leurs règles. OneUptime ne retire aucun groupe modifié depuis sa création, ni aucun groupe que nomment un budget, une ligne, un rapport, un tableau de bord ou les pourcentages d'un groupe partagé. Tant que la vue en a un, le changement est refusé : créez plutôt une nouvelle vue. Si vous passez **Groupes** à **Groupes que vous écrivez**, les groupes créés par OneUptime restent, et vous pouvez modifier leurs règles.
 
@@ -157,7 +157,7 @@ Un coût garde les étiquettes qu'il avait à sa lecture : les libellés d'un ex
 :::
 
 :::details Il manque un groupe à une vue par balise ou par équipe propriétaire
-OneUptime crée les groupes manquants toutes les heures : un pour chaque valeur de balise des coûts des 400 derniers jours, ou pour chaque équipe propriétaire de ressources cloud, jusqu'à 500 groupes. Cliquez sur **Créer les groupes maintenant** sur la page de la vue pour les créer aussitôt.
+OneUptime crée de lui-même les groupes manquants, jusqu'à 500. Une vue par équipe propriétaire en reçoit un, toutes les heures, pour chaque équipe propriétaire de ressources cloud. Une vue par étiquette en reçoit un pour chaque valeur d'étiquette des coûts des 400 derniers jours, dans l'heure qui suit la lecture de vos coûts. Cliquez sur **Créer les groupes maintenant** sur la page de la vue pour les créer aussitôt.
 :::
 
 :::details Les chiffres laissent un compte de côté

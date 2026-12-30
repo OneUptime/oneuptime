@@ -1437,7 +1437,7 @@ Ces constats renvoient au guide qui les traite, pour Docker Compose et Kubernete
 | Tâches planifiées qui ne s'exécutent pas, échouent sans cesse ou sont sautées | [Quand une tâche planifiée s'arrête ou échoue sans cesse](/docs/self-hosted/architecture#quand-une-tâche-planifiée-sarrête-ou-échoue-sans-cesse) |
 | Redémarrages de processus, mémoire, boucle d'événements et processus manquants | [Quand un processus redémarre sans cesse](/docs/self-hosted/architecture#quand-un-processus-redémarre-sans-cesse) |
 | Versions mélangées, paramètres qui diffèrent entre les pods, et version d'une sonde globale | [Quand des parties de OneUptime exécutent des versions ou des réglages différents](/docs/self-hosted/architecture#quand-des-parties-de-oneuptime-exécutent-des-versions-ou-des-réglages-différents) |
-| Agents Runbook globaux | [Quand un agent Runbook global cesse d'envoyer des heartbeats](/docs/runbooks/agents#quand-un-agent-runbook-global-cesse-denvoyer-des-heartbeats) |
+| Runners globaux | [Quand un Runner global cesse d'envoyer des heartbeats](/docs/runbooks/agents#quand-un-runner-global-cesse-denvoyer-des-heartbeats) |
 | Insertions refusées par ClickHouse, tables en lecture seule, Keeper et insertions distribuées | [Quand ClickHouse refuse la télémétrie](/docs/self-hosted/clickhouse-disk#quand-clickhouse-refuse-la-télémétrie) |
 | Télémétrie au-delà de sa rétention | [Télémétrie au-delà de sa rétention](/docs/self-hosted/clickhouse-disk#télémétrie-au-delà-de-sa-rétention) |
 | Disque ClickHouse qui devrait bientôt être plein | [Quand il se remplit](/docs/self-hosted/clickhouse-disk#quand-il-se-remplit) |

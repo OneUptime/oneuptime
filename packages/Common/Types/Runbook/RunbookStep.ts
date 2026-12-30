@@ -8,7 +8,7 @@ export interface JavaScriptStepConfig {
   script: string;
   timeoutInMs?: number;
   /*
-   * ID of the Runbook Agent that should execute this step. Required for the
+   * ID of the Runner that should execute this step. Required for the
    * step to execute — JavaScript never runs on the OneUptime Worker. Only the
    * selected agent may claim the job.
    */
@@ -54,7 +54,7 @@ export interface BashStepConfig {
   script: string;
   timeoutInMs?: number;
   /*
-   * ID of the Runbook Agent that should execute this step. Required for the
+   * ID of the Runner that should execute this step. Required for the
    * step to execute — bash never runs on the OneUptime Worker. Only the
    * selected agent may claim the job.
    */

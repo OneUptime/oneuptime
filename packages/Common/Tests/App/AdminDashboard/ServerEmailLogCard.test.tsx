@@ -31,10 +31,8 @@ import ServerEmailLogCard, {
   SERVER_EMAIL_LOG_SHOW_MORE_TEST_ID,
   getUnsentInvitation,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Settings/Email/ServerEmailLogCard";
-import {
-  INVITATION_LINK_COPY,
-  INVITATION_LINK_ROUTE,
-} from "../../../UI/Components/InvitationLink/InvitationLinkModal";
+import { INVITATION_LINK_COPY } from "../../../UI/Components/InvitationLink/InvitationLinkCopy";
+import { INVITATION_LINK_ROUTE } from "../../../UI/Components/InvitationLink/InvitationLinkModal";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import HTTPMethod from "../../../Types/API/HTTPMethod";
 import HTTPResponse from "../../../Types/API/HTTPResponse";

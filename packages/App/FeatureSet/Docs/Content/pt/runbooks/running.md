@@ -143,8 +143,8 @@ A mensagem diz, por exemplo, "This Bash step has no Runner. Bash steps run on a 
 A mensagem começa com "This step names variables it cannot use, so it was not run:" e diz, para cada variável, o que está errado e onde corrigir: não existe variável com esse nome, o segredo não tem valor ou o Runner da etapa não pode usá-lo. Crie a variável ou corrija o nome dela na etapa, ou deixe o Runner usar o segredo, e execute o runbook de novo. Consulte [Variáveis de runbook](/docs/runbooks/variables).
 :::
 
-:::details Uma etapa falhou porque nenhum agente de runbook a assumiu
-A mensagem diz "No runbook agent picked up this step before the wait window expired." O Runner da etapa não assumiu o trabalho dentro do seu claim timeout. Verifique em **Runbooks → Runners** se o Runner está **Conectado** e se **Executa runbooks** está ligado. Consulte [Agentes de runbook](/docs/runbooks/agents#solução-de-problemas). Uma etapa em um Runner global diz, em vez disso, "No global Runner picked up this step before the wait window expired.": execute o runbook de novo, aumente o claim timeout da etapa ou escolha um dos seus próprios Runners.
+:::details Uma etapa falhou porque nenhum Runner a assumiu
+A mensagem diz "No Runner picked up this step before the wait window expired." O Runner da etapa não assumiu o trabalho dentro do seu claim timeout. Verifique em **Runbooks → Runners** se o Runner está **Conectado** e se **Executa runbooks** está ligado. Consulte [Runners](/docs/runbooks/agents#solução-de-problemas). Uma etapa em um Runner global diz, em vez disso, "No global Runner picked up this step before the wait window expired.": execute o runbook de novo, aumente o claim timeout da etapa ou escolha um dos seus próprios Runners.
 :::
 
 :::details A execução está esperando há horas
@@ -160,5 +160,5 @@ O Worker do OneUptime que executava a etapa reiniciou ou parou de responder, e a
 :::cards
 - [Escrever um runbook](/docs/runbooks/authoring): Adicionar etapas Manual e aprovações onde uma pessoa deve decidir.
 - [Regras de runbook](/docs/runbooks/rules): Iniciar execuções automaticamente em novos incidentes.
-- [Agentes de runbook](/docs/runbooks/agents): Manter online os Runners de que suas etapas precisam.
+- [Runners](/docs/runbooks/agents): Manter online os Runners de que suas etapas precisam.
 :::

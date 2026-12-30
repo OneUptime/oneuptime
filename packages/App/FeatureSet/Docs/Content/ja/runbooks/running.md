@@ -143,8 +143,8 @@ Runbook の **設定** ページで **この Runbook を実行** スイッチが
 メッセージは "This step names variables it cannot use, so it was not run:" で始まり、変数ごとに何が問題でどこで直すかを示します。その名前の変数がない、シークレットに値がない、またはステップの Runner がそれを使えない、のいずれかです。変数を作成するか、ステップ内の名前を直すか、Runner がシークレットを使えるようにしてから、Runbook をもう一度実行してください。[Runbook の変数](/docs/runbooks/variables) を参照してください。
 :::
 
-:::details どの Runbook エージェントもステップを取得しなかったために失敗した
-メッセージは「No runbook agent picked up this step before the wait window expired.」です。ステップの Runner が取得のタイムアウト内にジョブを取得しませんでした。 **Runbook → Runner** で、Runner が **接続済み** で **Runbook を実行** がオンになっていることを確認してください。[Runbook エージェント](/docs/runbooks/agents#トラブルシューティング) を参照してください。 グローバル Runner のステップでは、代わりに「No global Runner picked up this step before the wait window expired.」となります。Runbook を再実行するか、ステップの取得のタイムアウトを延ばすか、自社の Runner を選んでください。
+:::details どの Runner もステップを取得しなかったために失敗した
+メッセージは「No Runner picked up this step before the wait window expired.」です。ステップの Runner が取得のタイムアウト内にジョブを取得しませんでした。 **Runbook → Runner** で、Runner が **接続済み** で **Runbook を実行** がオンになっていることを確認してください。[Runner](/docs/runbooks/agents#トラブルシューティング) を参照してください。 グローバル Runner のステップでは、代わりに「No global Runner picked up this step before the wait window expired.」となります。Runbook を再実行するか、ステップの取得のタイムアウトを延ばすか、自社の Runner を選んでください。
 :::
 
 :::details 実行が何時間も待っている
@@ -160,5 +160,5 @@ Runbook の **設定** ページで **この Runbook を実行** スイッチが
 :::cards
 - [Runbook を作成する](/docs/runbooks/authoring): 人が判断すべき箇所に Manual ステップと承認を追加します。
 - [Runbook ルール](/docs/runbooks/rules): 新しいインシデントで実行を自動で開始します。
-- [Runbook エージェント](/docs/runbooks/agents): ステップに必要な Runner をオンラインに保ちます。
+- [Runner](/docs/runbooks/agents): ステップに必要な Runner をオンラインに保ちます。
 :::

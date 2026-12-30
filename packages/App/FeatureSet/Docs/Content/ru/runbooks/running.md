@@ -143,8 +143,8 @@ stateDiagram-v2
 Сообщение начинается с "This step names variables it cannot use, so it was not run:" и для каждой переменной говорит, что не так и где это исправить: переменной с таким именем нет, у секрета нет значения или Runner шага не может его использовать. Создайте переменную или исправьте её имя в шаге либо разрешите Runner-у использовать секрет, а затем снова запустите runbook. См. [Переменные runbook-ов](/docs/runbooks/variables).
 :::
 
-:::details Шаг завершился сбоем, потому что его не забрал ни один агент runbook-ов
-Сообщение: «No runbook agent picked up this step before the wait window expired.» Runner шага не забрал задание в пределах своего claim timeout. Проверьте в **Сборники инструкций → Runner-ы**, что Runner в состоянии **Подключено** и что **Выполняет сборники инструкций** включено. См. [Агенты runbook-ов](/docs/runbooks/agents#устранение-неполадок). Шаг на глобальном Runner-е вместо этого сообщает «No global Runner picked up this step before the wait window expired.»: запустите runbook снова, увеличьте claim timeout шага или выберите один из собственных Runner-ов.
+:::details Шаг завершился сбоем, потому что его не забрал ни один Runner
+Сообщение: «No Runner picked up this step before the wait window expired.» Runner шага не забрал задание в пределах своего claim timeout. Проверьте в **Сборники инструкций → Runner-ы**, что Runner в состоянии **Подключено** и что **Выполняет сборники инструкций** включено. См. [Runner-ы](/docs/runbooks/agents#устранение-неполадок). Шаг на глобальном Runner-е вместо этого сообщает «No global Runner picked up this step before the wait window expired.»: запустите runbook снова, увеличьте claim timeout шага или выберите один из собственных Runner-ов.
 :::
 
 :::details Выполнение ждёт уже несколько часов
@@ -160,5 +160,5 @@ OneUptime Worker, выполнявший шаг, перезапустился и
 :::cards
 - [Написание runbook-а](/docs/runbooks/authoring): Добавьте Manual-шаги и подтверждения там, где решать должен человек.
 - [Правила runbook-ов](/docs/runbooks/rules): Запускайте выполнения автоматически при новых инцидентах.
-- [Агенты runbook-ов](/docs/runbooks/agents): Держите Runner-ы, нужные вашим шагам, в сети.
+- [Runner-ы](/docs/runbooks/agents): Держите Runner-ы, нужные вашим шагам, в сети.
 :::

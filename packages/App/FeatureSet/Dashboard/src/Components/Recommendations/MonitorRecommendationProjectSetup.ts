@@ -1,5 +1,6 @@
 import AlertSeverity from "Common/Models/DatabaseModels/AlertSeverity";
 import IncidentSeverity from "Common/Models/DatabaseModels/IncidentSeverity";
+import Monitor from "Common/Models/DatabaseModels/Monitor";
 import MonitorStatus from "Common/Models/DatabaseModels/MonitorStatus";
 import OnCallDutyPolicy from "Common/Models/DatabaseModels/OnCallDutyPolicy";
 import ListResult from "Common/Types/BaseDatabase/ListResult";
@@ -9,6 +10,11 @@ import { MonitorRecommendationSeverityOption } from "Common/Types/Monitor/Recomm
 import ObjectID from "Common/Types/ObjectID";
 import DropdownUtil from "Common/UI/Utils/Dropdown";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
+import PermissionGate, {
+  ModelAction,
+  PermissionGateOptions,
+  PermissionGateResult,
+} from "Common/UI/Utils/PermissionGate";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import {
   ServiceMonitorDefaultMissing,
@@ -27,6 +33,31 @@ import {
 export const CREATE_MONITORS_LOCKED_SENTENCE: string = translationKey(
   "You do not have permission to create monitors.",
 );
+
+/*
+ * Whether the person may create the recommended monitors: they may create
+ * monitors, and read what one is made with - the statuses and severities
+ * its criteria name, and the on-call policies it can page. A product's role
+ * brings none of these, and Monitor Member not all of them.
+ */
+export function getCreateMonitorsGate(): PermissionGateResult {
+  const options: PermissionGateOptions = {
+    sentence: CREATE_MONITORS_LOCKED_SENTENCE,
+  };
+  const gates: Array<PermissionGateResult> = [
+    PermissionGate.check(new Monitor(), ModelAction.Create, options),
+    PermissionGate.check(new MonitorStatus(), ModelAction.Read, options),
+    PermissionGate.check(new IncidentSeverity(), ModelAction.Read, options),
+    PermissionGate.check(new AlertSeverity(), ModelAction.Read, options),
+    PermissionGate.check(new OnCallDutyPolicy(), ModelAction.Read, options),
+  ];
+
+  return (
+    gates.find((gate: PermissionGateResult): boolean => {
+      return !gate.isAllowed;
+    }) || { isAllowed: true }
+  );
+}
 
 /*
  * What a project must have before a recommended monitor can be created in
@@ -76,6 +107,45 @@ export interface MonitorRecommendationProjectSetup {
   alertSeverityOptions: Array<MonitorRecommendationSeverityOption>;
   // Whether the project has an on-call policy to page anyone with.
   hasOnCallPolicies: boolean;
+}
+
+/*
+ * What a Recommendations page works with, for whoever opens it. Somebody
+ * who may not create monitors sees which of them are recommended and which
+ * are set up already, which hangs on none of this (the ids never reach a
+ * recommendation's fingerprint): nothing is read for them, where a read
+ * their role does not allow used to end the whole page. A browser that does
+ * not know their permissions yet learns them from the answer that refuses.
+ */
+export async function loadRecommendationsPageSetup(
+  translator: Translator,
+): Promise<MonitorRecommendationProjectSetup> {
+  const mayNotCreate: () => boolean = (): boolean => {
+    return Boolean(getCreateMonitorsGate().disabledReason);
+  };
+
+  if (!mayNotCreate()) {
+    try {
+      return await loadMonitorRecommendationProjectSetup(translator);
+    } catch (err) {
+      if (!mayNotCreate()) {
+        throw err;
+      }
+    }
+  }
+
+  return {
+    defaults: {
+      onlineMonitorStatusId: ObjectID.getZeroObjectID(),
+      offlineMonitorStatusId: ObjectID.getZeroObjectID(),
+      defaultMonitorStatusId: ObjectID.getZeroObjectID(),
+      defaultIncidentSeverityId: ObjectID.getZeroObjectID(),
+      defaultAlertSeverityId: ObjectID.getZeroObjectID(),
+    },
+    incidentSeverityOptions: [],
+    alertSeverityOptions: [],
+    hasOnCallPolicies: false,
+  };
 }
 
 export async function loadMonitorRecommendationProjectSetup(

@@ -123,7 +123,6 @@ import MonitorOwnerUser from "Common/Models/DatabaseModels/MonitorOwnerUser";
 import MonitorProbe from "Common/Models/DatabaseModels/MonitorProbe";
 import MonitorStatus from "Common/Models/DatabaseModels/MonitorStatus";
 import Probe from "Common/Models/DatabaseModels/Probe";
-import RecommendationDismissal from "Common/Models/DatabaseModels/RecommendationDismissal";
 import Project from "Common/Models/DatabaseModels/Project";
 import StatusPage from "Common/Models/DatabaseModels/StatusPage";
 import StatusPageCustomField from "Common/Models/DatabaseModels/StatusPageCustomField";
@@ -154,6 +153,7 @@ import UserUtil from "Common/UI/Utils/User";
 import ToastRegion from "Common/UI/Components/Toast/ToastRegion";
 import EN from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
 import { localeResources } from "../../SuiteHelpers/FixtureLocales";
+import { answerRecommendationDismissals } from "../../SuiteHelpers/RecommendationCoverageAnswers";
 import { answerSharedNames } from "../../SuiteHelpers/SharedNameAnswers";
 
 const PROJECT_ID = "10000000-0000-4000-8000-0000000000a1";
@@ -483,8 +483,6 @@ const TABLES = {
   // The Monitors menu's probe pages and its workspace (Slack, Teams) section.
   [tableName(Probe)]: [],
   [tableName(WorkspaceProjectAuthToken)]: [],
-  // Data Observability's suggested databases nobody has dismissed.
-  [tableName(RecommendationDismissal)]: [],
 };
 
 function rowsOf(modelType, verb) {
@@ -1146,6 +1144,16 @@ async function handleApi(method, options) {
       serialize(answer[1]((options && options.data) || {})),
       {},
     );
+  }
+
+  // Data Observability's suggested databases: nobody dismissed one.
+  const dismissals = answerRecommendationDismissals({
+    method,
+    url,
+    body: serialize((options && options.data) || {}),
+  });
+  if (dismissals) {
+    return dismissals;
   }
 
   if (

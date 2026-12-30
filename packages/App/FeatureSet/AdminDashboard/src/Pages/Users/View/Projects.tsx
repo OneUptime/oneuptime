@@ -29,8 +29,8 @@ import FieldType from "Common/UI/Components/Types/FieldType";
 import { UserProjectRow } from "Common/UI/Utils/ModelAPI/UserProjectsModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";
 import { useServerCanSendEmail } from "Common/UI/Utils/ServerSending";
+import { INVITATION_LINK_COPY } from "Common/UI/Components/InvitationLink/InvitationLinkCopy";
 import InvitationLinkModal, {
-  INVITATION_LINK_COPY,
   getInvitationLinkRowAction,
 } from "Common/UI/Components/InvitationLink/InvitationLinkModal";
 import {

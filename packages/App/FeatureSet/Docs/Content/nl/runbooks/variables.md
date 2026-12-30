@@ -116,6 +116,6 @@ Runbook-inloggegevens zijn sindsdien verwijderd, en een stap die er nog een noem
 
 :::cards
 - [Een runbook schrijven](/docs/runbooks/authoring): Schrijf de SSH- en kubectl-stappen die een variabele gebruiken.
-- [Runbook-agenten](/docs/runbooks/agents): Installeer de Runner aan wie een geheim wordt overgedragen.
+- [Runners](/docs/runbooks/agents): Installeer de Runner aan wie een geheim wordt overgedragen.
 - [Runbookconfiguratie en veiligheid](/docs/runbooks/configuration): Machtigingen en beveiliging voor de hele runbookstack.
 :::

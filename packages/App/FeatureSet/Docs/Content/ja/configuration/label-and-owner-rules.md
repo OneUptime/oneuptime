@@ -61,7 +61,7 @@ flowchart TB
 
 ### どの方法でルールを作成しても
 
-API、Terraform、ワークフロー、または [ラベルルールのインポート](/docs/configuration/label-rule-import-export) で作成したルールにも同じことが当てはまります。OneUptime は何も追加しない新しいルールを拒否し、入力すべき項目を示すメッセージを返します。これらのメッセージは、どの言語でも英語で表示されます。
+API、Terraform、ワークフロー、または [ラベルルールのインポート](/docs/configuration/label-rule-import-export) で作成したルールにも同じことが当てはまります。OneUptime は何も追加しない新しいルールを拒否し、入力すべき項目を示すメッセージを返します。
 
 | ルール | メッセージ |
 | --- | --- |

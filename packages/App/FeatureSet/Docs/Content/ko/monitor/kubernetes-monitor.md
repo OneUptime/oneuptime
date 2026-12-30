@@ -137,7 +137,7 @@ flowchart TB
 | 템플릿 | 범주 | 작동 조건 | 심각도 |
 | --- | --- | --- | --- |
 | Cluster Stopped Reporting | 가용성 | 클러스터의 에이전트에서 10분 동안 데이터가 들어오지 않음 | 심각 |
-| CrashLoopBackOff Detection | 워크로드 | 컨테이너가 15분 안에 다시 시작되었고 그중 절반 미만 동안만 준비됨 | 심각 |
+| CrashLoopBackOff Detection | 워크로드 | 컨테이너가 15분 안에 두 번 이상 다시 시작되었고 그중 절반 미만 동안만 준비됨 | 심각 |
 | Pod Stuck in Pending | 예약 중 | 15분 기간의 모든 샘플에서 어떤 Pod가 Pending 단계에 있음 | 경고 |
 | Node Not Ready | 노드 | 노드가 NotReady를 보고하거나 상태 보고를 멈춤(Unknown) | 심각 |
 | Node Under Pressure | 노드 | 노드가 10분 동안 MemoryPressure, DiskPressure 또는 PIDPressure를 보고함 | 경고 |
@@ -206,7 +206,7 @@ flowchart TB
 :::
 
 :::details 재시작에 CrashLoopBackOff Detection이 발생하지 않음
-이 템플릿은 컨테이너가 15분 안에 재시작하고 그중 절반 미만 동안만 준비되었을 때 발생하므로, 한 번 재시작하고 곧바로 돌아온 컨테이너는 알림을 보내지 않습니다. 이 템플릿은 `k8s.container.restarts.increase`를 읽는데, 이전 에이전트는 이를 보내지 않습니다. [에이전트를 업그레이드하세요](/docs/monitor/kubernetes-agent#업그레이드). 그 전에 템플릿으로 만든 모니터는 `k8s.container.restarts`가 같은 분의 두 샘플 사이에서 얼마나 늘었는지를 읽으므로, 두 분에 걸친 샘플 사이의 재시작을 놓칩니다. 삭제하고 템플릿으로 다시 만드세요. `filters.metrics.include`에 에이전트가 보내는 메트릭을 나열했다면 `k8s.container.restarts.increase`를 추가하세요. 워크로드로 범위를 지정한 모니터에는 `k8s.container.restarts.increase`의 워크로드 이름도 필요한데, 이전 에이전트는 이를 붙이지 않고 보냅니다. [에이전트를 업그레이드하세요](/docs/monitor/kubernetes-agent#업그레이드).
+이 템플릿은 컨테이너가 15분 안에 두 번 이상 재시작하고 그중 절반 미만 동안만 준비되었을 때 발생하므로, 한 번뿐인 재시작(또는 재시작하고 곧바로 돌아온 컨테이너)에는 알림을 보내지 않습니다. 이 템플릿은 `k8s.container.restarts.increase`를 읽는데, 이전 에이전트는 이를 보내지 않습니다. [에이전트를 업그레이드하세요](/docs/monitor/kubernetes-agent#업그레이드). 그 전에 템플릿으로 만든 모니터는 `k8s.container.restarts`가 같은 분의 두 샘플 사이에서 얼마나 늘었는지를 읽으므로, 두 분에 걸친 샘플 사이의 재시작을 놓칩니다. 삭제하고 템플릿으로 다시 만드세요. `filters.metrics.include`에 에이전트가 보내는 메트릭을 나열했다면 `k8s.container.restarts.increase`를 추가하세요. 워크로드로 범위를 지정한 모니터에는 `k8s.container.restarts.increase`의 워크로드 이름도 필요한데, 이전 에이전트는 이를 붙이지 않고 보냅니다. [에이전트를 업그레이드하세요](/docs/monitor/kubernetes-agent#업그레이드).
 :::
 
 :::details 실패한 Job에 Job Failures가 발생하지 않음

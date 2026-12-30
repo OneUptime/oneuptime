@@ -363,7 +363,7 @@ Hver abonnentvarsling har sin egen status ved siden av det det handler om. For e
 | **Notifications Being Sent** | **Varsler abonnentene** | Jobben arbeider seg gjennom abonnentene. Meldingen sier hvor mange som er sendt så langt. |
 | **Varslinger sendt** | **Abonnentene er varslet** | Det er sendt. Se nedenfor hva det betyr. |
 | **Mislyktes** | **Varsling mislyktes** | Ikke alle abonnenter fikk det, eller utsendingen stoppet. Meldingen sier hva som ble sendt, og hva **Prøv på nytt** gjør. |
-| **Notifications skipped.** | **Abonnentene er ikke varslet** | Det skulle ikke sendes noe, for eksempel fordi hendelsen er skjult på statussider. Meldingen sier hvorfor. |
+| **Notifications skipped.** | **Abonnentene er ikke varslet** | Ingenting ble sendt, for eksempel fordi hendelsen er skjult på statussider, ingen statusside viser den, eller ingen abonnent passet. Meldingen sier hvorfor. |
 
 ### Slik telles en utsending
 

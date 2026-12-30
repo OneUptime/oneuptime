@@ -7,12 +7,12 @@ Un OneUptime auto-hébergé garde ses identifiants stockés chiffrés avec une s
 - [Comment OneUptime le vérifie](#comment-oneuptime-le-vérifie): Un texte connu dans la base de données, lu à chaque démarrage.
 - [Quand il ne correspond pas](#quand-encryption_secret-ne-correspond-pas-à-la-base-de-données): Remettez-le à la valeur avec laquelle les données ont été écrites.
 - [Renouveler ENCRYPTION_SECRET](#renouveler-encryption_secret): Une commande sur Docker Compose, un Job sur Kubernetes.
-- [Les autres secrets](#les-autres-secrets): La clé du cluster, les clés des sondes et des agents Runbook, les mots de passe des magasins de données, les clés VAPID et Let's Encrypt.
+- [Les autres secrets](#les-autres-secrets): La clé du cluster, les clés des sondes et des Runners, les mots de passe des magasins de données, les clés VAPID et Let's Encrypt.
 :::
 
 ## ENCRYPTION_SECRET
 
-`ENCRYPTION_SECRET` chiffre chaque identifiant que OneUptime stocke : les paramètres SMTP, Twilio et de fournisseur d'e-mail du serveur, les secrets client de l'authentification unique, les secrets des moniteurs, les variables des flux de travail, les jetons des intégrations et les clés privées des certificats que OneUptime obtient de Let's Encrypt. C'est aussi la clé de chaque hachage de mot de passe, et du hachage par lequel chaque clé d'API, de sonde, d'agent Runbook, d'agent et d'ingestion est recherchée.
+`ENCRYPTION_SECRET` chiffre chaque identifiant que OneUptime stocke : les paramètres SMTP, Twilio et de fournisseur d'e-mail du serveur, les secrets client de l'authentification unique, les secrets des moniteurs, les variables des flux de travail, les jetons des intégrations et les clés privées des certificats que OneUptime obtient de Let's Encrypt. C'est aussi la clé de chaque hachage de mot de passe, et du hachage par lequel chaque clé d'API, de sonde, de Runner, d'agent et d'ingestion est recherchée.
 
 | Installation | Où il est défini |
 | --- | --- |
@@ -101,7 +101,7 @@ Sur le démarrage rapide autonome, appuyez sur **Adopter ENCRYPTION_SECRET** sur
 Renouvelez `ENCRYPTION_SECRET` quand c'est encore la valeur d'exemple que livre `config.example.env`, ou quand elle a pu fuiter. Un renouvellement exécute OneUptime avec la nouvelle clé comme `ENCRYPTION_SECRET` et l'ancienne comme `ENCRYPTION_SECRET_PREVIOUS`, puis chiffre de nouveau chaque valeur stockée avec la nouvelle clé :
 
 - Tant que `ENCRYPTION_SECRET_PREVIOUS` est défini, OneUptime lit ce que l'une ou l'autre clé a chiffré et n'écrit qu'avec la nouvelle : il continue donc de fonctionner tout du long, et un pod redémarré entre-temps lit tout.
-- Chaque identifiant stocké est déchiffré avec la clé qui l'a écrit et chiffré de nouveau, table par table, par petits lots. Les hachages de recherche des clés de sonde, d'agent Runbook, d'agent, d'ingestion, de moniteur et de flux de travail sont recalculés à partir des clés elles-mêmes : celles-ci continuent donc de fonctionner.
+- Chaque identifiant stocké est déchiffré avec la clé qui l'a écrit et chiffré de nouveau, table par table, par petits lots. Les hachages de recherche des clés de sonde, de Runner, d'agent, d'ingestion, de moniteur et de flux de travail sont recalculés à partir des clés elles-mêmes : celles-ci continuent donc de fonctionner.
 - Les mots de passe, les clés d'API, la clé API principale, les jetons bearer SCIM et les secrets des flux de listes de blocage ne sont conservés que sous la forme d'un hachage de la clé, jamais en clair : ils ne peuvent donc pas être chiffrés de nouveau. Tant que `ENCRYPTION_SECRET_PREVIOUS` est défini, chacun fonctionne encore, et est haché de nouveau avec la nouvelle clé à sa première utilisation.
 - Chaque utilisateur est déconnecté, car les jetons de connexion sont signés avec `ENCRYPTION_SECRET`, et chaque code de secours de l'authentification à deux facteurs cesse de fonctionner : les utilisateurs se reconnectent et créent de nouveaux codes de secours. Les liens de réinitialisation de mot de passe et de vérification déjà envoyés cessent aussi de fonctionner.
 - Les exceptions, les détections de sécurité et les épisodes qu'ouvrent les incidents et alertes privés sont regroupés par des empreintes faites avec `ENCRYPTION_SECRET` : ceux qui arrivent après le renouvellement commencent de nouveaux groupes au lieu de rejoindre ceux d'avant. Une recherche des relectures de session d'un utilisateur final ne trouve les sessions enregistrées avant le renouvellement que tant que `ENCRYPTION_SECRET_PREVIOUS` est défini. Une demande d'effacement par utilisateur efface les sessions de la personne d'avant et d'après le renouvellement, quelle que soit celle de ses clés qu'elle indique.
@@ -202,9 +202,9 @@ La clé du cluster que les propres services de OneUptime se présentent les uns 
 
 Ce qu'une sonde présente pour s'enregistrer comme sonde globale. Les sondes déjà enregistrées continuent de fonctionner. Une sonde que vous exécutez hors de l'installation s'enregistre avec la nouvelle valeur à partir de là : définissez-la là aussi. Sur Docker Compose, définissez-la dans `config.env` et exécutez `npm start` ; sur Kubernetes, définissez `registerProbeKey` (ou `externalSecrets.registerProbeKey`) et mettez à niveau.
 
-### Clés des sondes et des agents Runbook
+### Clés des sondes et des Runners
 
-Les sondes globales et l'agent Runbook fournis présentent `GLOBAL_PROBE_1_KEY`, `GLOBAL_PROBE_2_KEY` et `GLOBAL_RUNNER_KEY`, et se réenregistrent avec elles à chaque démarrage : définissez une nouvelle valeur dans `config.env` et exécutez `npm start`, sans interruption de la supervision. Une sonde ou un agent Runbook ajouté à un projet a une clé que OneUptime a créée : le bouton **Réinitialiser la clé de la sonde** sur la page de la sonde, ou le bouton **Réinitialiser la clé du Runner** sur la page de l'agent Runbook, en crée une nouvelle, que vous donnez ensuite à la sonde ou à l'agent Runbook. Renouveler `ENCRYPTION_SECRET` garde chacune de ces clés fonctionnelle.
+Les sondes globales et le Runner fournis présentent `GLOBAL_PROBE_1_KEY`, `GLOBAL_PROBE_2_KEY` et `GLOBAL_RUNNER_KEY`, et se réenregistrent avec elles à chaque démarrage : définissez une nouvelle valeur dans `config.env` et exécutez `npm start`, sans interruption de la supervision. Une sonde ou un Runner ajouté à un projet a une clé que OneUptime a créée : le bouton **Réinitialiser la clé de la sonde** sur la page de la sonde, ou le bouton **Réinitialiser la clé du Runner** sur la page du Runner, en crée une nouvelle, que vous donnez ensuite à la sonde ou au Runner. Renouveler `ENCRYPTION_SECRET` garde chacune de ces clés fonctionnelle.
 
 ### Mots de passe des magasins de données
 

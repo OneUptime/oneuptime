@@ -78,7 +78,7 @@ Chaque moniteur est vérifié par les sondes de votre projet, comme un moniteur 
 
 ## Limites
 
-Un import crée au plus 2 000 enregistrements : au plus 1 000 moniteurs et 50 pages de statut. Les abonnés ne comptent pas dans ce total : un import reprend au plus 5 000 abonnés. Tout ce qui dépasse une limite est affiché comme non importé. Relancez l'import pour reprendre le reste.
+Un import crée au plus 2 000 enregistrements : au plus 1 000 moniteurs et 50 pages de statut. Les abonnés ne comptent pas dans ce total : un import reprend au plus 5 000 abonnés, et passe ceux que des imports précédents ont déjà repris, sans les lister à nouveau. Tout ce qui dépasse une limite est affiché comme non importé. Relancez l'import pour reprendre le reste.
 
 Sur OneUptime Cloud, les moniteurs qui effectuent des vérifications ont besoin d'un moyen de paiement, et ce pour quoi votre offre n'a plus de place est affiché comme non importé, avec ce qu'il lui faut.
 

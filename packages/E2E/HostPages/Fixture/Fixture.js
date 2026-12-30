@@ -308,7 +308,6 @@ const store = {
   Alert: [],
   ScheduledMaintenance: [],
   Monitor: monitors,
-  RecommendationDismissal: [],
   MonitorStatus: [
     {
       _id: uuid("55000000", 1),
