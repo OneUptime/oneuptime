@@ -70933,5 +70933,6 @@
   "You do not have permission to dismiss suggestions.": "Non hai l'autorizzazione per nascondere suggerimenti.",
   "You do not have permission to restore findings.": "Non hai l'autorizzazione per ripristinare segnalazioni.",
   "You do not have permission to restore suggestions.": "Non hai l'autorizzazione per ripristinare suggerimenti.",
-  "Your permissions do not reach this record.": "Le tue autorizzazioni non arrivano a questo record."
+  "Your permissions do not reach this record.": "Le tue autorizzazioni non arrivano a questo record.",
+  "Grafana's $__rate_interval is four minutes here, long enough for a metric sent once a minute.": "Il $__rate_interval di Grafana qui è di quattro minuti, abbastanza per una metrica inviata una volta al minuto."
 }

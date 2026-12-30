@@ -70933,5 +70933,6 @@
   "You do not have permission to dismiss suggestions.": "Du har inte behörighet att dölja förslag.",
   "You do not have permission to restore findings.": "Du har inte behörighet att återställa fynd.",
   "You do not have permission to restore suggestions.": "Du har inte behörighet att återställa förslag.",
-  "Your permissions do not reach this record.": "Dina behörigheter når inte den här posten."
+  "Your permissions do not reach this record.": "Dina behörigheter når inte den här posten.",
+  "Grafana's $__rate_interval is four minutes here, long enough for a metric sent once a minute.": "Grafanas $__rate_interval är fyra minuter här, vilket räcker för ett mätvärde som skickas en gång per minut."
 }

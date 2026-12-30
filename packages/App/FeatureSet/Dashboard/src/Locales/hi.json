@@ -70933,5 +70933,6 @@
   "You do not have permission to dismiss suggestions.": "आपको सुझाव छिपाने की अनुमति नहीं है।",
   "You do not have permission to restore findings.": "आपको निष्कर्ष पुनर्स्थापित करने की अनुमति नहीं है।",
   "You do not have permission to restore suggestions.": "आपको सुझाव पुनर्स्थापित करने की अनुमति नहीं है।",
-  "Your permissions do not reach this record.": "आपकी अनुमतियां इस रिकॉर्ड तक नहीं पहुंचतीं।"
+  "Your permissions do not reach this record.": "आपकी अनुमतियां इस रिकॉर्ड तक नहीं पहुंचतीं।",
+  "Grafana's $__rate_interval is four minutes here, long enough for a metric sent once a minute.": "Grafana का $__rate_interval यहाँ चार मिनट का है, जो हर मिनट एक बार भेजे जाने वाले मेट्रिक के लिए काफ़ी है।"
 }

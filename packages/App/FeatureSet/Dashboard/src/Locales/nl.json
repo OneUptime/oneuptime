@@ -70933,5 +70933,6 @@
   "You do not have permission to dismiss suggestions.": "U hebt geen toestemming om voorstellen te verbergen.",
   "You do not have permission to restore findings.": "U hebt geen toestemming om bevindingen te herstellen.",
   "You do not have permission to restore suggestions.": "U hebt geen toestemming om voorstellen te herstellen.",
-  "Your permissions do not reach this record.": "Uw rechten gelden niet voor dit record."
+  "Your permissions do not reach this record.": "Uw rechten gelden niet voor dit record.",
+  "Grafana's $__rate_interval is four minutes here, long enough for a metric sent once a minute.": "De $__rate_interval van Grafana is hier vier minuten, lang genoeg voor een metriek die één keer per minuut wordt verzonden."
 }

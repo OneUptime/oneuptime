@@ -70933,5 +70933,6 @@
   "You do not have permission to dismiss suggestions.": "No tienes permiso para descartar sugerencias.",
   "You do not have permission to restore findings.": "No tienes permiso para restaurar hallazgos.",
   "You do not have permission to restore suggestions.": "No tienes permiso para restaurar sugerencias.",
-  "Your permissions do not reach this record.": "Tus permisos no llegan a este elemento."
+  "Your permissions do not reach this record.": "Tus permisos no llegan a este elemento.",
+  "Grafana's $__rate_interval is four minutes here, long enough for a metric sent once a minute.": "El $__rate_interval de Grafana es aquí de cuatro minutos, suficiente para una métrica que se envía una vez por minuto."
 }

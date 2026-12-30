@@ -70933,5 +70933,6 @@
   "You do not have permission to dismiss suggestions.": "ليس لديك إذن بإخفاء الاقتراحات.",
   "You do not have permission to restore findings.": "ليس لديك إذن باستعادة الملاحظات.",
   "You do not have permission to restore suggestions.": "ليس لديك إذن باستعادة الاقتراحات.",
-  "Your permissions do not reach this record.": "أذوناتك لا تشمل هذا العنصر."
+  "Your permissions do not reach this record.": "أذوناتك لا تشمل هذا العنصر.",
+  "Grafana's $__rate_interval is four minutes here, long enough for a metric sent once a minute.": "قيمة $__rate_interval من Grafana هنا أربع دقائق، وهي كافية لمقياس يُرسَل مرة كل دقيقة."
 }

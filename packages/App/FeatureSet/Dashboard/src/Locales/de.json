@@ -70933,5 +70933,6 @@
   "You do not have permission to dismiss suggestions.": "Sie haben keine Berechtigung, Vorschläge auszublenden.",
   "You do not have permission to restore findings.": "Sie haben keine Berechtigung, Befunde wiederherzustellen.",
   "You do not have permission to restore suggestions.": "Sie haben keine Berechtigung, Vorschläge wiederherzustellen.",
-  "Your permissions do not reach this record.": "Ihre Berechtigungen gelten nicht für diesen Datensatz."
+  "Your permissions do not reach this record.": "Ihre Berechtigungen gelten nicht für diesen Datensatz.",
+  "Grafana's $__rate_interval is four minutes here, long enough for a metric sent once a minute.": "Grafanas $__rate_interval ist hier vier Minuten lang. Das genügt für eine Metrik, die einmal pro Minute gesendet wird."
 }

@@ -70933,5 +70933,6 @@
   "You do not have permission to dismiss suggestions.": "您没有隐藏建议的权限。",
   "You do not have permission to restore findings.": "您没有恢复问题的权限。",
   "You do not have permission to restore suggestions.": "您没有恢复建议的权限。",
-  "Your permissions do not reach this record.": "您的权限不涵盖此记录。"
+  "Your permissions do not reach this record.": "您的权限不涵盖此记录。",
+  "Grafana's $__rate_interval is four minutes here, long enough for a metric sent once a minute.": "Grafana 的 $__rate_interval 在这里是四分钟，对每分钟发送一次的指标来说足够长。"
 }

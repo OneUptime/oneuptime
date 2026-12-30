@@ -70933,5 +70933,6 @@
   "You do not have permission to dismiss suggestions.": "제안을 숨길 권한이 없습니다.",
   "You do not have permission to restore findings.": "발견 사항을 복원할 권한이 없습니다.",
   "You do not have permission to restore suggestions.": "제안을 복원할 권한이 없습니다.",
-  "Your permissions do not reach this record.": "권한이 이 레코드에는 미치지 않습니다."
+  "Your permissions do not reach this record.": "권한이 이 레코드에는 미치지 않습니다.",
+  "Grafana's $__rate_interval is four minutes here, long enough for a metric sent once a minute.": "Grafana의 $__rate_interval은 여기서 4분입니다. 1분에 한 번 전송되는 메트릭에도 충분한 길이입니다."
 }

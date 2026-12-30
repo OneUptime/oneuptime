@@ -70933,5 +70933,6 @@
   "You do not have permission to dismiss suggestions.": "Du har ikke tilladelse til at skjule forslag.",
   "You do not have permission to restore findings.": "Du har ikke tilladelse til at gendanne fund.",
   "You do not have permission to restore suggestions.": "Du har ikke tilladelse til at gendanne forslag.",
-  "Your permissions do not reach this record.": "Dine tilladelser rækker ikke til denne post."
+  "Your permissions do not reach this record.": "Dine tilladelser rækker ikke til denne post.",
+  "Grafana's $__rate_interval is four minutes here, long enough for a metric sent once a minute.": "Grafanas $__rate_interval er fire minutter her, langt nok til en metrik, der sendes én gang i minuttet."
 }

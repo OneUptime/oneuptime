@@ -70933,5 +70933,6 @@
   "You do not have permission to dismiss suggestions.": "提案を非表示にする権限がありません。",
   "You do not have permission to restore findings.": "指摘を復元する権限がありません。",
   "You do not have permission to restore suggestions.": "提案を復元する権限がありません。",
-  "Your permissions do not reach this record.": "あなたの権限はこのレコードには及びません。"
+  "Your permissions do not reach this record.": "あなたの権限はこのレコードには及びません。",
+  "Grafana's $__rate_interval is four minutes here, long enough for a metric sent once a minute.": "Grafana の $__rate_interval は、ここでは 4 分です。1 分に 1 回送信されるメトリクスにも十分な長さです。"
 }

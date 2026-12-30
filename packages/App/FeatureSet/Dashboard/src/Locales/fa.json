@@ -70933,5 +70933,6 @@
   "You do not have permission to dismiss suggestions.": "مجوز پنهان کردن پیشنهادها را ندارید.",
   "You do not have permission to restore findings.": "مجوز بازیابی یافته‌ها را ندارید.",
   "You do not have permission to restore suggestions.": "مجوز بازیابی پیشنهادها را ندارید.",
-  "Your permissions do not reach this record.": "مجوزهای شما به این رکورد نمی‌رسد."
+  "Your permissions do not reach this record.": "مجوزهای شما به این رکورد نمی‌رسد.",
+  "Grafana's $__rate_interval is four minutes here, long enough for a metric sent once a minute.": "مقدار $__rate_interval در Grafana اینجا چهار دقیقه است و برای متریکی که دقیقه‌ای یک بار فرستاده می‌شود کافی است."
 }
