@@ -219,9 +219,14 @@ table `<T>` the schema-sync creates:
 - a **local** table `<T>Local` — `ReplicatedMergeTree` / `ReplicatedAggregatingMergeTree`,
   created `ON CLUSTER`, so each shard's replicas hold a consistent copy of that
   shard's data (coordinated by Keeper);
-- a **Distributed** table `<T>` (the name the app reads and writes) —
-  `Distributed('<cluster>', <db>, <T>Local, <shardingKey>)`. Reads scatter-gather
-  across shards; writes route by the sharding key.
+- a **Distributed** table `<T>` (the name the app reads, and writes once there is
+  a second shard) — `Distributed('<cluster>', <db>, <T>Local, <shardingKey>)`.
+  Reads scatter-gather across shards; writes route by the sharding key.
+
+With one shard there is nothing to route, and the app writes straight into
+`<T>Local`: it knows a batch it has stored before, so one that the app sends again,
+because no answer came, is there once. The app asks ClickHouse for its shards once
+a minute.
 
 The sharding key is **per-table**, chosen to be high-cardinality (so a big tenant
 spreads evenly across shards) and to co-locate what you read together — spans by

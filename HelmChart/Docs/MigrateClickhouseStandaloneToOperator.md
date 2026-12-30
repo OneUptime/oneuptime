@@ -170,7 +170,7 @@ scratch space in proportion to the standalone's data
 Both clusters hold each table `<T>` twice, as the schema does on every install
 ([Clickhouse.md](./Clickhouse.md#cluster-aware-analytics-schema)): the rows in a
 replicated local table `<T>Local`, and a `Distributed` table `<T>` over it, which
-OneUptime reads and writes.
+OneUptime reads.
 
 ### Option A — `clickhouse-backup` (recommended for large datasets)
 
