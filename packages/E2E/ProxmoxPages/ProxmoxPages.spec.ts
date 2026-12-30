@@ -1492,7 +1492,7 @@ const PART_PAGES: Array<{
 ];
 
 function desktopMenu(page: Page): Locator {
-  return page.locator("aside[role='navigation']");
+  return page.locator("[data-testid='side-menu']");
 }
 
 // A menu row by its title, as the menu draws it.

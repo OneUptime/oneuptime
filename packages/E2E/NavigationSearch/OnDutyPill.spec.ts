@@ -231,18 +231,23 @@ test.describe("on duty, in the top bar", () => {
     await expect(pill(page)).toBeVisible();
   });
 
-  test("the keyboard reaches it right before the bell, with a ring to see", async ({
+  // At 1024px it is its icon alone, and only the pointer was told more (#22182).
+  test("the keyboard reaches it right before the bell, with a ring to see, and is told what it stands for", async ({
     page,
   }: {
     page: Page;
   }) => {
-    await open(page, { width: 1280 });
+    await open(page, { width: 1024 });
 
     await bell(page, "en").focus();
     await page.keyboard.press("Shift+Tab");
 
     await expect(pill(page)).toBeFocused();
     await expect(pill(page)).not.toHaveCSS("box-shadow", "none");
+    await expect(page.getByRole("tooltip")).toHaveText([
+      "On duty for 2 policies",
+    ]);
+    await expect(page.getByRole("tooltip")).toBeInViewport({ ratio: 1 });
 
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("current-route")).toHaveText(

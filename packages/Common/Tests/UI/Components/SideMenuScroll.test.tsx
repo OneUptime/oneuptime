@@ -762,7 +762,7 @@ describe("the side menu scrolls its lit entry into sight", () => {
     });
 
     const card: HTMLElement = document.querySelector(
-      "aside[role='navigation'] div.sticky > div",
+      "[data-testid='side-menu'] div.sticky > div",
     ) as HTMLElement;
 
     expect(card).not.toBeNull();
@@ -835,7 +835,7 @@ describe("the side menu scrolls its lit entry into sight", () => {
       });
 
       const card: HTMLElement = document.querySelector(
-        "aside[role='navigation'] div.sticky > div",
+        "[data-testid='side-menu'] div.sticky > div",
       ) as HTMLElement;
 
       expect(card.style.maxHeight).toBe(
