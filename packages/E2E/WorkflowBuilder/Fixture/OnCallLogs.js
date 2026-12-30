@@ -12,7 +12,8 @@
  *                         is about an incident with a very long title.
  *                         &rows=workflows lists only the pages a workflow
  *                         started: no row is left that holds the name
- *                         column open
+ *                         column open. &width=1280 gives the card the width
+ *                         it has beside the side menu in a window of 1280px
  * ?page=on-call-timeline  one run's timeline: the REAL table
  *                         (ExecutionLogsTimelineTable) of a direct page -
  *                         two people paged, a schedule with nobody on call,
@@ -696,10 +697,10 @@ function Shell(props) {
 const CARD_WIDTH = "55rem";
 
 /*
- * And on a run's own page at 1280px, beside On-Call's side menu: its cards
- * are 940px wide, in the frame's 16px on either side.
+ * And in a window of 1280px, beside On-Call's side menu: a page's cards are
+ * 940px wide, in the frame's 16px on either side.
  */
-const RUN_PAGE_WIDTH = "972px";
+const WIDTH_AT_1280PX = "972px";
 
 /*
  * Navigates as the Dashboard does (its src/Index.tsx): each navigation renders
@@ -721,8 +722,11 @@ function Frame(props) {
 }
 
 export function OnCallLogsPage() {
+  const isAt1280px =
+    new URLSearchParams(window.location.search).get("width") === "1280";
+
   return (
-    <Frame>
+    <Frame width={isAt1280px ? WIDTH_AT_1280PX : undefined}>
       <ExecutionLogsTable />
     </Frame>
   );
@@ -740,7 +744,7 @@ export function OnCallTimelinePage() {
 
 export function OnCallRunPage() {
   return (
-    <Frame width={RUN_PAGE_WIDTH}>
+    <Frame width={WIDTH_AT_1280PX}>
       <RunView executionLogId={new ObjectID(DIRECT_PAGE_RUN_ID)} />
     </Frame>
   );

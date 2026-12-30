@@ -493,17 +493,18 @@ test.describe("On-call logs: direct pages among a policy's runs", () => {
       TITLE_COLUMN_FLOOR_IN_PX - 0.5,
     );
 
-    // When each run was triggered and how it stands begin inside the card.
-    const headers: Locator = page.locator("table thead th");
-    const [card, ...checkedHeaders] = (await boxesInOneFrame([
+    /*
+     * When it was triggered is under the title, where the logs do not fit
+     * their card, and how it stands begins inside the card.
+     */
+    const [card, status, when] = (await boxesInOneFrame([
       page.getByTestId("card"),
-      headers.filter({ hasText: "Triggered at" }),
-      headers.filter({ hasText: "Status" }),
-    ])) as [FrameBox, ...Array<FrameBox>];
+      page.locator("table thead th").filter({ hasText: "Status" }),
+      cell.locator("time"),
+    ])) as [FrameBox, FrameBox, FrameBox];
 
-    for (const header of checkedHeaders) {
-      expect(header.x).toBeLessThan(card.x + card.width);
-    }
+    expect(when.y).toBeGreaterThanOrEqual(titleBox.y + titleBox.height - 0.5);
+    expect(status.x).toBeLessThan(card.x + card.width);
 
     // On one line the title alone is wider than its column may be.
     const widthOnOneLine: number = await title.evaluate(
@@ -525,6 +526,65 @@ test.describe("On-call logs: direct pages among a policy's runs", () => {
 
     expect(widthOnOneLine).toBeGreaterThan(TITLE_COLUMN_CAP_IN_PX);
   });
+
+  /*
+   * How a run ended is what the list is read for. With the time in a column
+   * of its own the status had what was left: in a window of 1280px its pill
+   * said "Execution Co...", and in a narrower card it ran under the row's
+   * View Timeline (#22174).
+   */
+  for (const { where, url } of [
+    {
+      where: "beside the side menu at 1280px",
+      url: "/?page=on-call-logs&width=1280",
+    },
+    { where: "in a narrower card", url: "/?page=on-call-logs" },
+  ]) {
+    test(`${where}, how each run ended is whole and clear of the row's buttons`, async ({
+      page,
+      isMobile,
+    }: {
+      page: Page;
+      isMobile: boolean;
+    }) => {
+      test.skip(isMobile, "A phone draws each run as a card, not a table row.");
+
+      await page.goto(url);
+      await expect(page.locator("table tbody tr")).toHaveCount(6);
+      await expect(page.locator("table thead th")).toHaveText([
+        "Policy Name",
+        "Triggered By",
+        "Status",
+        "Actions",
+      ]);
+
+      const rows: Array<Locator> = await page.locator("table tbody tr").all();
+
+      for (const row of rows) {
+        const words: Locator = row
+          .getByText(/^(Executing|Execution Completed|Error)/)
+          .first();
+        const [status, button] = (await boxesInOneFrame([
+          words,
+          row.getByRole("button", { name: "View Timeline" }),
+        ])) as [FrameBox, FrameBox];
+
+        // Nothing of it is cut...
+        expect(
+          await words.evaluate((element: Element): number => {
+            return element.scrollWidth - element.clientWidth;
+          }),
+        ).toBeLessThanOrEqual(0);
+
+        // ...and nothing of it is under the buttons.
+        expect(status.x + status.width).toBeLessThanOrEqual(button.x + 0.5);
+      }
+
+      await expect(
+        page.getByText("Execution Completed - No One Notified"),
+      ).toBeVisible();
+    });
+  }
 
   /*
    * Every row here is a label with a workflow's name under it: nothing
