@@ -19,6 +19,9 @@
  *   other           clock, HTML, text, the widgets a public dashboard
  *                   cannot draw (log chart, trace chart and table, security
  *                   events), and a widget of a type nobody knows
+ *   typed           a value, a gauge, a chart, a table, text and a list whose
+ *                   every typed title, text and unit is also one of the
+ *                   Dashboard's own words, which its languages translate
  *
  * `data=empty` answers every list and chart with nothing, for the widgets'
  * empty states. Values are drawn from smooth curves, never a random
@@ -65,6 +68,10 @@ import DashboardStorageArrayVolumeListComponentUtil from "Common/Utils/Dashboard
 import DashboardStorageArrayHardwareListComponentUtil from "Common/Utils/Dashboard/Components/DashboardStorageArrayHardwareListComponent";
 import DashboardDockerSwarmNodeListComponentUtil from "Common/Utils/Dashboard/Components/DashboardDockerSwarmNodeListComponent";
 import DashboardDockerSwarmServiceListComponentUtil from "Common/Utils/Dashboard/Components/DashboardDockerSwarmServiceListComponent";
+import DashboardValueComponentUtil from "Common/Utils/Dashboard/Components/DashboardValueComponent";
+import DashboardGaugeComponentUtil from "Common/Utils/Dashboard/Components/DashboardGaugeComponent";
+import DashboardChartComponentUtil from "Common/Utils/Dashboard/Components/DashboardChartComponent";
+import DashboardTableComponentUtil from "Common/Utils/Dashboard/Components/DashboardTableComponent";
 import DashboardClockComponentUtil from "Common/Utils/Dashboard/Components/DashboardClockComponent";
 import DashboardHtmlComponentUtil from "Common/Utils/Dashboard/Components/DashboardHtmlComponent";
 import DashboardTextComponentUtil from "Common/Utils/Dashboard/Components/DashboardTextComponent";
@@ -144,6 +151,31 @@ const unknownWidget = () => {
     minWidthInDashboardUnits: 2,
     minHeightInDashboardUnits: 2,
     arguments: {},
+  };
+};
+
+/*
+ * A query of a metric that nobody gave a unit, with what a widget's owner
+ * typed for it.
+ */
+const typedQuery = (typed) => {
+  return {
+    metricAliasData: {
+      metricVariable: "a",
+      title: undefined,
+      description: undefined,
+      legend: undefined,
+      legendUnit: undefined,
+      ...typed,
+    },
+    metricQueryData: {
+      filterData: {
+        metricName: "helpdesk.tickets",
+        attributes: {},
+        aggegationType: "Sum",
+      },
+      groupBy: undefined,
+    },
   };
 };
 
@@ -235,6 +267,58 @@ const BOARDS = {
       component: unknownWidget(),
       dashboardViewConfig: config,
     });
+  },
+  /*
+   * What the board's owner typed reads as typed in every language, even where
+   * it is a word the widgets use too: German has "Öffnen" for "Open", the
+   * button (#22102).
+   */
+  typed: () => {
+    return fromDefaults(
+      [
+        DashboardValueComponentUtil,
+        DashboardGaugeComponentUtil,
+        DashboardChartComponentUtil,
+        DashboardTableComponentUtil,
+        DashboardTextComponentUtil,
+        DashboardIncidentListComponentUtil,
+      ],
+      [
+        {
+          title: "Open",
+          metricQueryConfig: typedQuery({ legendUnit: "Users" }),
+        },
+        {
+          gaugeTitle: "Pending",
+          metricQueryConfig: typedQuery({ legendUnit: "Services" }),
+        },
+        {
+          chartTitle: "Requests",
+          chartDescription: "Created",
+          metricQueryConfig: typedQuery({
+            legend: "Queue",
+            legendUnit: "Errors",
+          }),
+          size: { width: 6, height: 4 },
+        },
+        {
+          tableTitle: "Network",
+          columns: [
+            {
+              id: "tickets",
+              variable: "a",
+              header: "Duration",
+              kind: "Metric",
+              metricName: "helpdesk.tickets",
+              aggregation: "Sum",
+            },
+          ],
+          size: { width: 6, height: 4 },
+        },
+        { text: "Settings", size: { width: 6, height: 1 } },
+        { title: "Failed", size: { width: 6, height: 4 } },
+      ],
+    );
   },
 };
 
@@ -679,7 +763,12 @@ const columnValue = (resourceType, key, index, query) => {
     return Math.round((wave(index * 2, 1.1) + 0.2) * 4 * 1024 * 1024 * 1024);
   }
 
-  if (lower.indexOf("count") >= 0 || lower.indexOf("replicas") >= 0) {
+  if (
+    lower.indexOf("count") >= 0 ||
+    lower.indexOf("replicas") >= 0 ||
+    // containersRunning and containersStopped, not containerId.
+    /^containers[A-Z]/.test(key)
+  ) {
     return 1 + ((index * 2) % 5);
   }
 

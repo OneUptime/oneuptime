@@ -15,7 +15,8 @@ Which dashboard a page shows is its id (`Fixture/Scenarios.js`): one Light, one 
 one System, one made before the setting, one of each theme behind a password (`open
 sesame`), one the IP allowlist refuses and one whose link answers nobody. The query
 string sets the rest: `board` (the widgets: `kubernetes`, `host`, `slo`, `network`,
-`lists`, `containers`, `infrastructure` or `other`), `data=empty` (every widget's empty
+`lists`, `containers`, `infrastructure`, `other`, or `typed`, whose typed titles, texts
+and units are words of the Dashboard's too), `data=empty` (every widget's empty
 state), `variables=1` (the toolbar's variable pickers), `darkLogo=1` (a logo for the
 dark theme, `Fixture/logo-dark.svg`, beside the logo) and `seoTheme` (the theme the
 HTML is sent in when its server could not read the dashboard's, `none` for no theme).
@@ -57,5 +58,15 @@ theme and fit a phone. `Fixture/MockApi.js` answers the sign-in routes
 (`/private-user/<route>/<dashboard>`) and refuses the dashboard's own routes until
 someone has signed in, as the server does.
 
-This checks real browser rendering and the app's theme handling; the API, the
+`PublicDashboardLanguage.spec.ts` covers the visitor's language (#22102). The page here is
+built as its production build is, with the one small file of the widgets' words in each
+language (`SuiteHelpers/FixtureLocalesBuild.js`). On a desktop and a phone, a German
+browser reads the board in German from its first frame and loads that one file, an English
+one loads none, and nobody does before a dashboard's password; a language picked in the
+toolbar changes the page and the board in one frame, reads nothing from the server again
+and is remembered; what the board's owner typed reads as typed; a file that does not
+arrive leaves the widgets in English; and a Persian board reads right to left, in Persian
+figures.
+
+This checks real browser rendering, the app's theme and its languages; the API, the
 database and the deployed app's routing are outside this fixture.
