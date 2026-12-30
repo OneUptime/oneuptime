@@ -707,6 +707,30 @@ describe("a button that only explains, an (i)", () => {
     expect(shown()).toEqual([]);
   });
 
+  test("a mouse that presses it as it gets there shows them, slow as they are to come", async () => {
+    render(
+      <>
+        {/* Rich words wait a moment before they show, so as not to flicker. */}
+        <Tooltip richContent={<p>{P95}</p>} isShownOnPress={true}>
+          <button type="button" aria-label="About p95 duration">
+            i
+          </button>
+        </Tooltip>
+        <p>Elsewhere</p>
+      </>,
+    );
+
+    pointer(info(), "pointerover");
+    enter(info(), AT);
+    await click(info());
+    await leave(info());
+    expect(shown()).toEqual([P95]);
+
+    fireEvent.mouseDown(screen.getByText("Elsewhere"));
+    await settle();
+    expect(shown()).toEqual([]);
+  });
+
   test("without a press they go as the pointer leaves, as ever", async () => {
     render(<InfoTooltip label="p95 duration" text={P95} />);
 

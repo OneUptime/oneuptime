@@ -251,7 +251,21 @@ const TooltipPopup: FunctionComponent<PopupProps> = (
           ? `mouseenter ${focusTrigger} click`
           : `mouseenter ${focusTrigger}`
       }
-      hideOnClick={Boolean(props.isShownOnPress || props.isShownOnFirstTap)}
+      hideOnClick={
+        props.isShownOnPress ? "toggle" : Boolean(props.isShownOnFirstTap)
+      }
+      /*
+       * The press anywhere else, for isShownOnPress. Tippy's own way
+       * (hideOnClick true) also calls off, as the mouse goes down, words that
+       * have yet to come: a press on an (i) the pointer had only just reached
+       * showed nothing.
+       */
+      onClickOutside={(tooltip: Instance): void => {
+        if (props.isShownOnPress) {
+          tooltip.clearDelayTimeouts();
+          tooltip.hide();
+        }
+      }}
       maxWidth={isRich ? 380 : 350}
       delay={isRich ? [120, 80] : [0, 0]}
       duration={[150, 110]}
