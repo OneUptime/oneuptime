@@ -121,10 +121,14 @@ function appSees(): unknown {
   return screen.getByTestId("app").props.children;
 }
 
-function BannerWithApp(): React.JSX.Element {
+function BannerWithApp({
+  isOpen = true,
+}: {
+  isOpen?: boolean;
+}): React.JSX.Element {
   return (
     <SafeAreaInsetsContext.Provider value={INSETS}>
-      <OfflineBanner isOpen>
+      <OfflineBanner isOpen={isOpen}>
         <App />
       </OfflineBanner>
     </SafeAreaInsetsContext.Provider>
@@ -531,6 +535,13 @@ describe("On a network without the internet", () => {
     expect(appSees()).toBe("47/0");
   });
 
+  test("nobody is asked before somebody is signed in, and nothing is said", async () => {
+    await render(<BannerWithApp isOpen={false} />);
+
+    expect(screen.queryByTestId("offline-banner")).toBeNull();
+    expect(askServer).not.toHaveBeenCalled();
+  });
+
   test("nothing is said before it is known", async () => {
     askServer.mockReset().mockReturnValue(new Promise<never>(() => {}));
     await render(<BannerWithApp />);
@@ -544,7 +555,7 @@ describe("On a network without the internet", () => {
   test("the banner appears where it does not", async () => {
     await render(<BannerWithApp />);
 
-    expect(await screen.findByText("No internet connection")).toBeTruthy();
+    expect(await screen.findByText("Can't reach OneUptime")).toBeTruthy();
   });
 
   test("the page a Wi-Fi shows to be signed in to is no answer", async () => {
@@ -554,7 +565,7 @@ describe("On a network without the internet", () => {
     });
     await render(<BannerWithApp />);
 
-    expect(await screen.findByText("No internet connection")).toBeTruthy();
+    expect(await screen.findByText("Can't reach OneUptime")).toBeTruthy();
   });
 
   test("an acknowledgement goes to the server at once", async () => {
@@ -574,7 +585,7 @@ describe("On a network without the internet", () => {
 
     await changeNetwork(banner, NO_INTERNET);
 
-    expect(await screen.findByText("No internet connection")).toBeTruthy();
+    expect(await screen.findByText("Can't reach OneUptime")).toBeTruthy();
     expect(send).toHaveBeenCalledTimes(1);
   });
 

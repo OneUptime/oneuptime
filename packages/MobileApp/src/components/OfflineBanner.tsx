@@ -51,7 +51,10 @@ export default function OfflineBanner({
   isOpen,
   children,
 }: {
-  /** Somebody is signed in and has the app unlocked. Until then nothing is said of what waits. */
+  /**
+   * Somebody is signed in and has the app unlocked. Until then the server is
+   * not asked, and nothing is said of what waits.
+   */
   isOpen: boolean;
   children: React.ReactNode;
 }): React.JSX.Element {
@@ -62,13 +65,16 @@ export default function OfflineBanner({
   const [height, setHeight] = useState<number>(0);
 
   /*
-   * On a network without the internet, what counts is whether the OneUptime
-   * server answers. Where it does, as on an air-gapped site, nothing is wrong
-   * and nothing is said, all day long.
+   * On a network without the internet, which to an iPhone is every network
+   * (hooks/useNetworkStatus), what counts is whether the OneUptime server
+   * answers. Where it does, as on an air-gapped site, nothing is wrong and
+   * nothing is said, all day long.
    */
   const isWithoutInternet: boolean =
     isConnected && isInternetReachable === false;
-  const serverAnswers: boolean | null = useServerAnswers(isWithoutInternet);
+  const serverAnswers: boolean | null = useServerAnswers(
+    isWithoutInternet && isOpen,
+  );
   const reachesServer: boolean =
     isConnected && (!isWithoutInternet || serverAnswers === true);
 
@@ -146,11 +152,14 @@ export default function OfflineBanner({
       testID: "offline-banner",
     };
   } else if (isOffline) {
+    const reason: string = isConnected
+      ? "Can't reach OneUptime"
+      : "No internet connection";
     line = {
       message:
         isOpen && queue.queuedCount > 0
-          ? `No internet connection · ${queue.queuedCount} queued — will sync when online`
-          : "No internet connection",
+          ? `${reason} · ${queue.queuedCount} queued — will sync when online`
+          : reason,
       icon: "cloud-offline-outline",
       color: theme.colors.statusError,
       testID: "offline-banner",

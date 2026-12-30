@@ -46,7 +46,7 @@ test("the line that the app is offline leaves the project switcher free", async 
   await openWithoutInternet(page, { serverAnswers: false });
   const line = page.getByTestId("offline-banner");
   const switcher = page.getByTestId("project-switcher");
-  await expect(line).toHaveText(/No internet connection/);
+  await expect(line).toHaveText(/Can't reach OneUptime/);
   await capture(page, "server-does-not-answer", testInfo);
 
   const top = await line.boundingBox();
