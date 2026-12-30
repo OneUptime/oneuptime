@@ -244,6 +244,38 @@ const Hex: FunctionComponent<HexProps> = (props: HexProps): ReactElement => {
   };
 
   /*
+   * The tooltip of the tile that has the focus stays when the pointer leaves
+   * it. A tap on a phone rests no pointer on the tile, and on a public
+   * dashboard, where the tile opens nothing, its tooltip is what the tap is
+   * for. A press anywhere else puts it away.
+   */
+  const onMouseLeave: () => void = () => {
+    if (ref.current !== document.activeElement) {
+      onHoverEnd();
+    }
+  };
+
+  const isTooltipOpen: boolean = props.describedById !== undefined;
+
+  useEffect(() => {
+    if (!isTooltipOpen) {
+      return;
+    }
+
+    const onPointerDown: (event: Event) => void = (event: Event): void => {
+      if (!ref.current?.contains(event.target as Node | null)) {
+        onHoverEnd();
+      }
+    };
+
+    document.addEventListener("pointerdown", onPointerDown);
+
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+    };
+  }, [isTooltipOpen]);
+
+  /*
    * A tile reached with Tab says what it is as one under the pointer does:
    * its tooltip opens on focus and closes on blur. It used to open on the
    * pointer only, so a keyboard reader moved through a row of colors that
@@ -296,7 +328,7 @@ const Hex: FunctionComponent<HexProps> = (props: HexProps): ReactElement => {
       <div
         ref={ref}
         onMouseEnter={onMouseEnter}
-        onMouseLeave={onHoverEnd}
+        onMouseLeave={onMouseLeave}
         onFocus={onFocus}
         onBlur={onBlur}
         onClick={onClick}
