@@ -58,8 +58,8 @@ import React, { FunctionComponent, ReactElement } from "react";
  *   - Both columns are off until someone switches them on: for themselves,
  *     in a saved view, or for everyone in the project.
  *   - A list with a column of its own for either keeps that one alone.
- *   - A list of what nobody can create - a cloud's own resources, a
- *     message that was sent - is not asked who created it: it would read
+ *   - A list of what nobody can create - a Kubernetes cluster's pods, a
+ *     backup that ran - is not asked who created it: it would read
  *     "OneUptime" on every row.
  *   - What the reader may not read of a record is not offered, as with any
  *     column (BaseModelTable's own check).
