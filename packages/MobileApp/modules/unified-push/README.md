@@ -51,7 +51,7 @@ keeps them, and the private one never leaves the phone.
   address can send something there.
 - **The server says what a page looks like.** `readPage()` in `Push.kt` reads
   what `build_unified_push_message_json` (`rust/crates/ou-notifications`)
-  writes. A server up to 19.1.0 names no channel and no buttons: its pages are
+  writes. A server up to 19.0.0 names no channel and no buttons: its pages are
   shown as ordinary notifications.
 - **No VAPID key is sent.** A push app that asks for one refuses the
   registration.

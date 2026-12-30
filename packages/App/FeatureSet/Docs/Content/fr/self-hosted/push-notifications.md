@@ -289,7 +289,7 @@ Un téléphone Android sans Google Play Services, ou sur un réseau sans accès 
 6. Fermez l'application et envoyez un test au téléphone avec **Notification de test**, sous **Paramètres utilisateur > Méthodes de notification > Notifications push**.
 :::
 
-Les alertes s'affichent et sonnent comme par Google, avec les alertes critiques et avec des boutons pour prendre en compte et escalader. Un serveur OneUptime jusqu'à la version 19.1.0 les envoie comme des notifications ordinaires, sans les boutons. Après un redémarrage, un téléphone ne reçoit aucune alerte tant qu'il n'a pas été déverrouillé une première fois.
+Les alertes s'affichent et sonnent comme par Google, avec les alertes critiques et avec des boutons pour prendre en compte et escalader. Un serveur OneUptime jusqu'à la version 19.0.0 les envoie comme des notifications ordinaires, sans les boutons. Après un redémarrage, un téléphone ne reçoit aucune alerte tant qu'il n'a pas été déverrouillé une première fois.
 
 Chaque alerte est chiffrée pour le téléphone auquel elle est destinée (RFC 8291, `aes128gcm`) : ni le serveur de push ni l'application de push ne peuvent la lire. OneUptime n'envoie pas de clé VAPID, et un serveur de push qui en exige une ne peut pas être utilisé.
 

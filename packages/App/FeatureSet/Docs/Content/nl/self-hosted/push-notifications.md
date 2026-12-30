@@ -289,7 +289,7 @@ Een Android-telefoon zonder Google Play Services, of in een netwerk zonder weg n
 6. Sluit de app en stuur de telefoon een test met **Testmelding**, onder **Gebruikersinstellingen > Meldingsmethoden > Pushmeldingen**.
 :::
 
-Meldingen zien eruit en klinken zoals via Google, met kritieke meldingen en met knoppen om te bevestigen en te escaleren. Een OneUptime-server tot en met 19.1.0 stuurt ze als gewone meldingen, zonder de knoppen. Na een herstart krijgt een telefoon pas weer meldingen als hij één keer is ontgrendeld.
+Meldingen zien eruit en klinken zoals via Google, met kritieke meldingen en met knoppen om te bevestigen en te escaleren. Een OneUptime-server tot en met 19.0.0 stuurt ze als gewone meldingen, zonder de knoppen. Na een herstart krijgt een telefoon pas weer meldingen als hij één keer is ontgrendeld.
 
 Elke melding is versleuteld voor de telefoon waar hij naartoe gaat (RFC 8291, `aes128gcm`), dus de pushserver en de push-app kunnen hem niet lezen. OneUptime stuurt geen VAPID-sleutel, en een pushserver die er een eist, kunt u niet gebruiken.
 

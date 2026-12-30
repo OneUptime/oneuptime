@@ -404,7 +404,7 @@ makes the old ones: revert the change that added it.
 Since the release after 1.8.0 Android builds also link `modules/unified-push`,
 which brings pages to a phone without Google's push service through a push app
 such as ntfy (#22155). Up to 1.8.0 such a phone got none, in the de-Googled
-build either. On every other phone nothing changes. A server up to 19.1.0 sends
+build either. On every other phone nothing changes. A server up to 19.0.0 sends
 these pages as ordinary notifications, without the buttons.
 
 The module brings UnifiedPush's own library

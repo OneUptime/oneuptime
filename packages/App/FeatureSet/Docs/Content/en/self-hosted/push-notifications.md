@@ -289,7 +289,7 @@ An Android phone without Google Play Services, or on a network with no way to th
 6. Close the app and send the phone a test with **Test Notification**, under **User Settings > Notification Methods > Push Notifications**.
 :::
 
-Pages look and ring as they do through Google, with critical alerts and with buttons to acknowledge and escalate. A OneUptime server up to 19.1.0 sends them as ordinary notifications, without the buttons. After a restart, a phone gets no pages until it has been unlocked once.
+Pages look and ring as they do through Google, with critical alerts and with buttons to acknowledge and escalate. A OneUptime server up to 19.0.0 sends them as ordinary notifications, without the buttons. After a restart, a phone gets no pages until it has been unlocked once.
 
 Every page is encrypted for the phone it goes to (RFC 8291, `aes128gcm`), so the push server and the push app can't read it. OneUptime sends no VAPID key, and a push server that requires one can't be used.
 

@@ -289,7 +289,7 @@ Ein Android-Telefon ohne Google Play Services oder in einem Netzwerk ohne Weg in
 6. Schließen Sie die App und senden Sie dem Telefon unter **Benutzereinstellungen > Benachrichtigungsmethoden > Push-Benachrichtigungen** mit **Testbenachrichtigung** einen Test.
 :::
 
-Alarme sehen aus und klingeln wie über Google, mit kritischen Warnungen und mit Schaltflächen zum Bestätigen und Eskalieren. Ein OneUptime-Server bis einschließlich 19.1.0 sendet sie als gewöhnliche Benachrichtigungen ohne diese Schaltflächen. Nach einem Neustart bekommt ein Telefon erst wieder Alarme, wenn es einmal entsperrt wurde.
+Alarme sehen aus und klingeln wie über Google, mit kritischen Warnungen und mit Schaltflächen zum Bestätigen und Eskalieren. Ein OneUptime-Server bis einschließlich 19.0.0 sendet sie als gewöhnliche Benachrichtigungen ohne diese Schaltflächen. Nach einem Neustart bekommt ein Telefon erst wieder Alarme, wenn es einmal entsperrt wurde.
 
 Jeder Alarm ist für das Telefon verschlüsselt, an das er geht (RFC 8291, `aes128gcm`). Push-Server und Push-App können ihn also nicht lesen. OneUptime sendet keinen VAPID-Schlüssel; ein Push-Server, der einen verlangt, lässt sich nicht verwenden.
 

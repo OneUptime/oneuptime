@@ -289,7 +289,7 @@ En Android-telefon utan Google Play Services, eller i ett nätverk utan väg til
 6. Stäng appen och skicka ett test till telefonen med **Testavisering**, under **Användarinställningar > Aviseringsmetoder > Push-aviseringar**.
 :::
 
-Larmen ser ut och ringer som via Google, med kritiska larm och med knappar för att bekräfta och eskalera. En OneUptime-server till och med 19.1.0 skickar dem som vanliga aviseringar, utan knapparna. Efter en omstart får en telefon inga larm förrän den har låsts upp en gång.
+Larmen ser ut och ringer som via Google, med kritiska larm och med knappar för att bekräfta och eskalera. En OneUptime-server till och med 19.0.0 skickar dem som vanliga aviseringar, utan knapparna. Efter en omstart får en telefon inga larm förrän den har låsts upp en gång.
 
 Varje larm är krypterat för telefonen det ska till (RFC 8291, `aes128gcm`), så push-servern och push-appen kan inte läsa det. OneUptime skickar ingen VAPID-nyckel, och en push-server som kräver en kan inte användas.
 

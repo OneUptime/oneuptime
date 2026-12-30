@@ -289,7 +289,7 @@ En Android-telefon uten Google Play Services, eller på et nettverk uten vei til
 6. Lukk appen, og send telefonen en test med **Testvarsling** under **Brukerinnstillinger > Varslingsmetoder > Push-varslinger**.
 :::
 
-Varslene ser ut og ringer som gjennom Google, med kritiske varsler og med knapper for å bekrefte og eskalere. En OneUptime-server til og med 19.1.0 sender dem som vanlige varslinger uten knappene. Etter en omstart får en telefon ingen varsler før den er låst opp én gang.
+Varslene ser ut og ringer som gjennom Google, med kritiske varsler og med knapper for å bekrefte og eskalere. En OneUptime-server til og med 19.0.0 sender dem som vanlige varslinger uten knappene. Etter en omstart får en telefon ingen varsler før den er låst opp én gang.
 
 Hvert varsel er kryptert for telefonen det går til (RFC 8291, `aes128gcm`), så push-serveren og push-appen kan ikke lese det. OneUptime sender ingen VAPID-nøkkel, og en push-server som krever en, kan ikke brukes.
 

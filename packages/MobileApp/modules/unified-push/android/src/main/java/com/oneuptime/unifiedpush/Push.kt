@@ -34,7 +34,7 @@ internal fun readPage(message: String): Bundle {
   val page = JSONObject(message)
   val data = page.optJSONObject("data") ?: JSONObject()
 
-  // A server up to 19.1.0 has the address outside the data, and names no channel.
+  // A server up to 19.0.0 has the address outside the data, and names no channel.
   if (page.has("url")) {
     data.put("url", page.getString("url"))
   }

@@ -289,7 +289,7 @@ Un telefono Android senza Google Play Services, o in una rete senza accesso a In
 6. Chiudi l'app e invia un test al telefono con **Notifica di test**, in **Impostazioni utente > Metodi di notifica > Notifiche push**.
 :::
 
-Gli avvisi si vedono e suonano come tramite Google, con gli avvisi critici e con i pulsanti per riconoscere ed eseguire l'escalation. Un server OneUptime fino alla 19.1.0 li invia come normali notifiche, senza i pulsanti. Dopo un riavvio, un telefono non riceve avvisi finché non viene sbloccato una prima volta.
+Gli avvisi si vedono e suonano come tramite Google, con gli avvisi critici e con i pulsanti per riconoscere ed eseguire l'escalation. Un server OneUptime fino alla 19.0.0 li invia come normali notifiche, senza i pulsanti. Dopo un riavvio, un telefono non riceve avvisi finché non viene sbloccato una prima volta.
 
 Ogni avviso è cifrato per il telefono a cui è destinato (RFC 8291, `aes128gcm`), quindi il server push e l'app di push non possono leggerlo. OneUptime non invia una chiave VAPID, e un server push che la richiede non si può usare.
 

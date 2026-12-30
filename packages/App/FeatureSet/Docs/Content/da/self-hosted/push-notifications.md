@@ -289,7 +289,7 @@ En Android-telefon uden Google Play Services, eller på et netværk uden vej til
 6. Luk appen, og send telefonen en test med **Testnotifikation** under **Brugerindstillinger > Notifikationsmetoder > Push-notifikationer**.
 :::
 
-Alarmerne ser ud og ringer, som når de kommer gennem Google, med kritiske advarsler og med knapper til at kvittere og eskalere. En OneUptime-server til og med 19.1.0 sender dem som almindelige notifikationer uden knapperne. Efter en genstart får en telefon ingen alarmer, før den er blevet låst op.
+Alarmerne ser ud og ringer, som når de kommer gennem Google, med kritiske advarsler og med knapper til at kvittere og eskalere. En OneUptime-server til og med 19.0.0 sender dem som almindelige notifikationer uden knapperne. Efter en genstart får en telefon ingen alarmer, før den er blevet låst op.
 
 Hver alarm er krypteret til den telefon, den skal til (RFC 8291, `aes128gcm`), så push-serveren og push-appen kan ikke læse den. OneUptime sender ingen VAPID-nøgle, og en push-server, der kræver en, kan ikke bruges.
 
