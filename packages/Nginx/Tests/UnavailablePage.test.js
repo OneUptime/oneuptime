@@ -102,6 +102,9 @@ test("a person's browser: a page that says so and tries again every 10 seconds",
     page,
     /OneUptime is temporarily unavailable\. This page tries again by itself every 10 seconds\./,
   );
+  // Its address can hold a key: a sign-in link opened while the App restarts.
+  // Asking for the icon, the browser would name the page.
+  assert.match(page, /<head>.*<meta name="referrer" content="no-referrer">/);
   // Read as written by nginx, envsubst and this parser alike.
   assert.doesNotMatch(page, /[#${}]/);
 });

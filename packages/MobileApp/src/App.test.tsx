@@ -13,7 +13,7 @@ import { darkColors, lightColors, useTheme } from "./theme";
 
 /*
  * App is the frame around everything: providers, the status bar, the
- * navigator and the offline banner laid over it. What it owns visually is
+ * navigator and the offline banner above it. What it owns visually is
  * small and very visible - the status bar text must stay readable against
  * the canvas in both themes, and the canvas behind the navigator must match
  * the palette so nothing flashes white while screens mount.
@@ -211,11 +211,20 @@ jest.mock("./components/OfflineBanner", () => {
   ) as typeof import("react-native");
   return {
     __esModule: true,
-    default: function OfflineBannerStub(): React.JSX.Element {
+    default: function OfflineBannerStub({
+      children,
+    }: {
+      children: React.ReactNode;
+    }): React.JSX.Element {
       return ReactModule.createElement(
-        Text,
-        { testID: "offline-banner" },
-        "offline",
+        ReactModule.Fragment,
+        null,
+        ReactModule.createElement(
+          Text,
+          { testID: "offline-banner" },
+          "offline",
+        ),
+        children,
       );
     },
   };
@@ -236,6 +245,12 @@ afterEach(() => {
 
 type RenderedElement = ReturnType<typeof screen.getByTestId>;
 
+function componentName(node: React.ReactNode): string | undefined {
+  return React.isValidElement(node)
+    ? (node.type as { name?: string }).name
+    : undefined;
+}
+
 function hostedChildren(): React.ReactNode {
   return mockHostChildren.current;
 }
@@ -245,14 +260,14 @@ function frame(): RenderedElement {
 }
 
 describe("The app frame", () => {
-  test("renders the navigator with the offline banner after it, so the banner lies on top", async () => {
+  test("draws the navigator inside the offline banner, which has its line above it", async () => {
     await render(<App />);
 
     const children: Array<unknown> = frame().children;
-    expect(children).toContain(screen.getByTestId("root-navigator"));
-    expect(
-      children.indexOf(screen.getByTestId("offline-banner")),
-    ).toBeGreaterThan(children.indexOf(screen.getByTestId("root-navigator")));
+    expect(children).toContain(screen.getByTestId("offline-banner"));
+    expect(children.indexOf(screen.getByTestId("offline-banner"))).toBeLessThan(
+      children.indexOf(screen.getByTestId("root-navigator")),
+    );
   });
 
   test("clips to the screen and fills it", async () => {
@@ -269,11 +284,14 @@ describe("The app frame", () => {
     mockHostChildren.current = null;
     await render(<App />);
 
-    const hosted: React.ReactNode = hostedChildren();
-    expect(React.isValidElement(hosted)).toBe(true);
-    const hostedType: unknown = (hosted as React.ReactElement).type;
-    expect(hostedType).toBeInstanceOf(Function);
-    expect((hostedType as { name?: string }).name).toBe("RootNavigatorStub");
+    const banner: React.ReactNode = hostedChildren();
+    expect(componentName(banner)).toBe("OfflineBannerStub");
+    expect(
+      componentName(
+        (banner as React.ReactElement<{ children: React.ReactNode }>).props
+          .children,
+      ),
+    ).toBe("RootNavigatorStub");
   });
 });
 

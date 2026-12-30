@@ -205,7 +205,7 @@ Under **Moln → Utgifter → Besparingar** väljer du **Tillämpa** på en besp
 
 ### En ägare godkänner den
 
-En person som är angiven som ägare av resursen, eller en medlem i ett team som äger den, och som också får redigera den, godkänner ändringen. En resurs utan ägare godkänns av en Projektägare, Projektadministratör eller Molnadministratör. När du själv får godkänna den genomför **Tillämpa** den direkt, som dig. Annars väntar den under **Väntar på godkännande** tills en ägare väljer **Godkänn**, eller **Dölj** med en orsak. Medan den väntar räknar sidomenyn den bredvid **Besparingar**, tillsammans med alla andra ändringar som väntar på godkännande.
+En person som är angiven som ägare av resursen, eller en medlem i ett team som äger den, och som också får redigera den, godkänner ändringen. En resurs utan ägare godkänns av en Projektägare, Projektadministratör eller Molnadministratör. När du själv får godkänna den genomför **Tillämpa** den direkt, som dig. Annars väntar den under **Väntar på godkännande** tills en ägare väljer **Godkänn**, eller **Avfärda** med en orsak. Medan den väntar räknar sidomenyn den bredvid **Besparingar**, tillsammans med alla andra ändringar som väntar på godkännande.
 
 ### OneUptime genomför den
 
@@ -247,9 +247,9 @@ En OneUptime-etikett gör aldrig en resurs till icke-produktion för ett schema.
 
 ## AI-regler för besparingar
 
-Med **Aktivera AI** påslaget föreslår OneUptime AI efter varje läsning av kontots besparingar varje besparing den kan genomföra för resursens ägare, och de godkänner eller avvisar den under **Väntar på godkännande**. Under **Moln → Inställningar → AI-regler för besparingar** säger en regel vad OneUptime AI gör med de besparingar den matchar, efter typ av ändring, resursens miljö och dess moln: **Av**, **Föreslå för ägaren** eller **Agera utan att fråga**, upp till en månadsgräns. Utan regel föreslås varje besparing och ingen genomförs; med regler bara det en regel matchar, och mellan regler som matchar vinner den mest försiktiga.
+Med **Aktivera AI** påslaget föreslår OneUptime AI efter varje läsning av kontots besparingar varje besparing den kan genomföra för resursens ägare, och de godkänner eller avfärdar den under **Väntar på godkännande**. Under **Moln → Inställningar → AI-regler för besparingar** säger en regel vad OneUptime AI gör med de besparingar den matchar, efter typ av ändring, resursens miljö och dess moln: **Av**, **Föreslå för ägaren** eller **Agera utan att fråga**, upp till en månadsgräns. Utan regel föreslås varje besparing och ingen genomförs; med regler bara det en regel matchar, och mellan regler som matchar vinner den mest försiktiga.
 
-En regel agerar bara utan att fråga på en resurs som är känd för att inte vara produktion så som ett schema läser det, utifrån dess taggar eller dess konto och aldrig utifrån dess etiketter enbart, bara för en ändring som kan ångras, bara upp till den lägsta gränsen bland reglerna som matchar, och högst 10 gånger i timmen i ett projekt: Allt annat föreslås. Resursen läses igen precis innan ändringen görs, och en som då inte längre är känd för att inte vara produktion föreslås i stället. En ändring som görs utan att fråga finns på tidslinjerna med regeln som gjorde den, och dess ägare kan ångra den. En avvisad eller ångrad besparing föreslås inte igen på 30 dagar.
+En regel agerar bara utan att fråga på en resurs som är känd för att inte vara produktion så som ett schema läser det, utifrån dess taggar eller dess konto och aldrig utifrån dess etiketter enbart, bara för en ändring som kan ångras, bara upp till den lägsta gränsen bland reglerna som matchar, och högst 10 gånger i timmen i ett projekt: Allt annat föreslås. Resursen läses igen precis innan ändringen görs, och en som då inte längre är känd för att inte vara produktion föreslås i stället. En ändring som görs utan att fråga finns på tidslinjerna med regeln som gjorde den, och dess ägare kan ångra den. En avfärdad eller ångrad besparing föreslås inte igen på 30 dagar.
 
 ## Budgetar
 

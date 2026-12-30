@@ -23,7 +23,7 @@ Ogni controllo viene eseguito ogni 15 minuti, ogni ora, ogni 6 ore o ogni giorno
 
 ## Controlli suggeriti
 
-**Controlli suggeriti**, nella stessa scheda, propone i controlli che le colonne di una tabella richiedono, solo in base ai loro nomi e tipi: un id è univoco, un `customer_id` ha una riga corrispondente in `customers`, un'email ha l'aspetto di un'email, un importo non è negativo, uno stato mantiene i suoi valori abituali, e una tabella suddivisa per tenant viene contata per tenant. Una colonna che Data Security sa contenere un indirizzo email, un numero di telefono o un indirizzo IP viene vincolata a quel formato, qualunque sia il suo nome. Aggiungine uno, aggiungili tutti, oppure scartane uno per sempre.
+**Controlli suggeriti**, nella stessa scheda, propone i controlli che le colonne di una tabella richiedono, solo in base ai loro nomi e tipi: un id è univoco, un `customer_id` ha una riga corrispondente in `customers`, un'email ha l'aspetto di un'email, un importo non è negativo, uno stato mantiene i suoi valori abituali, e una tabella suddivisa per tenant viene contata per tenant. Una colonna che Data Security sa contenere un indirizzo email, un numero di telefono o un indirizzo IP viene vincolata a quel formato, qualunque sia il suo nome. Aggiungine uno, aggiungili tutti, oppure ignorane uno per sempre.
 
 ## Un controllo da una frase
 

@@ -162,7 +162,7 @@ De to felter er **Gruppenavn** (`name`) og **Overordnet gruppe** (`parentStatusP
   - **Gruppebeskrivelse** (`description`): valgfri markdown, vist under overskriften. Et billede i den vises for alle besøgende.
   - **Udvid på statusside som standard** (`isExpandedByDefault`): til som standard; afgør, om sektionen starter åben eller sammenfoldet for besøgende.
   - **Vis aktuel gruppestatus** (`showCurrentStatus`): til som standard. Viser en status ved siden af gruppeoverskriften.
-  - **Statusaggregering** (`statusAggregation`): **Værste status** som standard; afgør, hvordan gruppen samler sine ressourcers statusser (**Værste status**, **Delvist nedbrud**, **Offline-tærskel** eller **Bedste status**), med **Offline Threshold (%)** (`offlineThresholdPercent`), når **Offline-tærskel** er valgt.
+  - **Statusaggregering** (`statusAggregation`): **Værste status** som standard; afgør, hvordan gruppen samler sine ressourcers statusser (**Værste status**, **Delvist nedbrud**, **Offline-tærskel** eller **Bedste status**), med **Offline-tærskel (%)** (`offlineThresholdPercent`), når **Offline-tærskel** er valgt.
   - **Vis oppetid %** (`showUptimePercent`): fra som standard, med **Vælg oppetidspræcision**, når den er slået til.
 
 For at ændre en gruppe bruger du **Rediger gruppe** i panelets overskrift eller **Edit group** i navigatorens rækkemenu: **Rediger gruppe på statusside** åbner med knappen **Gem ændringer**. Panelets overskrift viser mærker for de indstillinger, der er slået til (**Gitter**, **Skjult som standard**, **Oppetid %**), så du kan se, hvordan en gruppe er sat op, uden at åbne formularen.

@@ -19,7 +19,7 @@ Een database die al voor Gegevensbeveiliging is gekoppeld, wordt ook bewaakt, zo
 
 ## Databases die je kunt koppelen
 
-**Databases die u kunt koppelen**, onder **Databases**, toont wat je project al kent en niemand heeft gekoppeld: databases waarmee je traces praten, databases in je cloudaccounts en databases die Database Monitoring bewaakt. **Koppelen** start het formulier vanuit wat van elk bekend is, met een verbindingsreeks om in te vullen. **Verbergen** voorkomt dat er een terugkomt. Er wordt niets gelezen totdat je hem koppelt.
+**Databases die u kunt koppelen**, onder **Databases**, toont wat je project al kent en niemand heeft gekoppeld: databases waarmee je traces praten, databases in je cloudaccounts en databases die Database Monitoring bewaakt. **Koppelen** start het formulier vanuit wat van elk bekend is, met een verbindingsreeks om in te vullen. **Negeren** voorkomt dat er een terugkomt. Er wordt niets gelezen totdat je hem koppelt.
 
 ## Via een Database Agent
 

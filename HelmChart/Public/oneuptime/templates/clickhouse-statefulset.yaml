@@ -215,6 +215,11 @@ spec:
         - name: clickhouse-config
           mountPath: /etc/clickhouse-server/config.d/custom.xml
           subPath: config.xml
+        # How ClickHouse stops. ClickHouse merges config.d in the files' order, so
+        # this one's name comes before custom.xml, whose values win.
+        - name: clickhouse-config-template
+          mountPath: /etc/clickhouse-server/config.d/00-shutdown.xml
+          subPath: shutdown.xml
         # Profile-level drop-in (no secrets, so mounted straight from the ConfigMap —
         # no envsubst needed). Batches the background Distributed-insert sender so it
         # keeps up with telemetry volume; otherwise system.distribution_queue backs up

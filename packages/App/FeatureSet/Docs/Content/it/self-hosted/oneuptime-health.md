@@ -1364,7 +1364,7 @@ OneUptime si controlla dall'interno, quindi non può vedere un suo container che
 
 ### Visto dall'host o dal cluster
 
-Ogni rilevazione riporta ciò che ha trovato il doctor, e la sua soluzione. Quando il doctor non ha potuto controllare nulla, la rilevazione è questa, con il motivo e ciò che gli serve. Esegui il doctor per vederle per intero:
+Ogni rilevazione riporta ciò che ha trovato il doctor, e la sua soluzione. Un controllo che non è stato possibile eseguire è elencato sotto, con il motivo e ciò che occorre fare. Quando il doctor non ha potuto controllare nulla, la rilevazione è questa, con il motivo e ciò che gli serve. Esegui il doctor per vederle per intero:
 
 :::tabs
 @tab Docker Compose

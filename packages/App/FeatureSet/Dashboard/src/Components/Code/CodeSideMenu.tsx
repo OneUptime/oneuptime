@@ -26,7 +26,7 @@ const CodeSideMenu: FunctionComponent = (): ReactElement => {
             title: "Tasks",
             to: RouteUtil.populateRouteParams(RouteMap[PageMap.CODE] as Route),
           },
-          icon: IconProp.Sparkles,
+          icon: IconProp.CheckCircle,
         },
         {
           link: {
@@ -35,7 +35,7 @@ const CodeSideMenu: FunctionComponent = (): ReactElement => {
               RouteMap[PageMap.CODE_REPOSITORIES] as Route,
             ),
           },
-          icon: IconProp.Code,
+          icon: IconProp.Folder,
         },
       ],
     },

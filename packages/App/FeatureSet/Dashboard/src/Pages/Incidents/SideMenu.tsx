@@ -164,7 +164,7 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
               RouteMap[PageMap.INCIDENTS_AI_LOGS] as Route,
             ),
           },
-          icon: IconProp.QueueList,
+          icon: IconProp.Bolt,
         },
         {
           link: {
@@ -300,7 +300,7 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
               RouteMap[PageMap.INCIDENTS_SETTINGS_RULES_AUDIT_LOGS] as Route,
             ),
           },
-          icon: IconProp.List,
+          icon: IconProp.ClipboardDocumentList,
         },
       ],
     },

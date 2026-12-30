@@ -39,13 +39,13 @@ De status van elke locatie komt van elk apparaat en elke monitor in haar subboom
 
 ## De hiërarchie
 
-Locaties vormen een boom. Elke locatie heeft een **Locatietype** en optioneel een bovenliggende locatie. Locatietypen zijn de eigen lijst van het project, onder **Netwerk → Instellingen → Locatietypen**, en een nieuw project begint met Account Type, Region, Franchisee, Market en Unit, in die volgorde van boven af, plus Data Center en Other. Typen vormen een eigen hiërarchie (**Parent Site Type**), die bepaalt welke locaties de ouder van een locatie kunnen zijn. Een type gemarkeerd als **Is Unit Level** is het onderste niveau van je omgeving, de afzonderlijke winkel of vestiging: de locaties ervan bevatten apparaten en monitors, geen andere locaties.
+Locaties vormen een boom. Elke locatie heeft een **Locatietype** en optioneel een bovenliggende locatie. Locatietypen zijn de eigen lijst van het project, onder **Netwerk → Instellingen → Locatietypen**, en een nieuw project begint met Account Type, Region, Franchisee, Market en Unit, in die volgorde van boven af, plus Data Center en Other. Typen vormen een eigen hiërarchie (**Bovenliggend locatietype**), die bepaalt welke locaties de ouder van een locatie kunnen zijn. Een type gemarkeerd als **Is eenheidsniveau** is het onderste niveau van je omgeving, de afzonderlijke winkel of vestiging: de locaties ervan bevatten apparaten en monitors, geen andere locaties.
 
-Het type, de naam, de beschrijving, de ouder en de ligging van een locatie bewerk je op één plek: de kaart **Site Settings** op de pagina **Instellingen** van de locatie. Het overzicht van de locatie toont ze met een link **Bewerken in Instellingen**, en de lijst **Locaties** voegt locaties toe maar bewerkt ze niet.
+Het type, de naam, de beschrijving, de ouder en de ligging van een locatie bewerk je op één plek: de kaart **Locatie-instellingen** op de pagina **Instellingen** van de locatie. Het overzicht van de locatie toont ze met een link **Bewerken in Instellingen**, en de lijst **Locaties** voegt locaties toe maar bewerkt ze niet.
 
 Locaties die niets bevatten, gaan in één stap: **Lege locaties verwijderen**, in het menu boven de lijst **Locaties**, toont elke locatie zonder apparaten en monitors (ook gearchiveerde), zonder locaties eronder en zonder endpoint, koppeling, regel of onderhoudsgebeurtenis die haar gebruikt. Het noemt de eerste tien en verwijdert na uw bevestiging precies de getoonde locaties: een locatie die intussen een apparaat of monitor krijgt, blijft bestaan. Het is voor wie locaties mag verwijderen.
 
-De kaart **Hierarchy** boven aan de pagina **Locaties** tekent de boom. Ze blijft ingeklapt tot je op **Hiërarchie tonen** klikt, en blijft de volgende keer zichtbaar als je haar zichtbaar laat. Ze toont eerst de locaties op het hoogste niveau, vijftig tegelijk, en de onderliggende locaties van een locatie zodra je die opent. **Locaties zoeken op naam** vindt een locatie overal in de boom en opent de locaties erboven, en **Locaties zonder apparaten en monitoren verbergen** laat elke locatie weg die geen van beide heeft, erin noch eronder.
+De kaart **Hiërarchie** boven aan de pagina **Locaties** tekent de boom. Ze blijft ingeklapt tot je op **Hiërarchie tonen** klikt, en blijft de volgende keer zichtbaar als je haar zichtbaar laat. Ze toont eerst de locaties op het hoogste niveau, vijftig tegelijk, en de onderliggende locaties van een locatie zodra je die opent. **Locaties zoeken op naam** vindt een locatie overal in de boom en opent de locaties erboven, en **Locaties zonder apparaten en monitoren verbergen** laat elke locatie weg die geen van beide heeft, erin noch eronder.
 
 Een apparaat of monitor hangt aan één locatie tegelijk. De subboom van een locatie is de locatie zelf plus elke locatie eronder, en de apparaten en monitors van de subboom zijn waaruit haar gezondheid wordt samengevat, dus een regio zonder iets van zichzelf heeft toch een status, omdat de units eronder die hebben.
 
@@ -59,13 +59,13 @@ Een apparaat of monitor hangt aan één locatie tegelijk. De subboom van een loc
 Ga naar **Netwerk → Locaties** en klik op **Locatie toevoegen**.
 
 ### Zeggen wat de locatie is
-Kies in de stap **Site Details** het **Locatietype** (wat voor plaats het is: een regio, een winkel, een datacenter) en typ een **Naam**. De **Locatiecode**, de beschrijving, het adres, en de breedte- en lengtegraad die de locatie op de kaart vastzetten, zijn ingeklapt onder **Meer velden**: vul ze nu of later in. Een locatiecode is een korte code, zoals een winkel- of vestigingsnummer (`1216`); [naamgevingsregels](/docs/monitor/network-device-monitor#apparaten-een-naam-geven-volgens-je-naamgevingsconventie) zetten hem met `{site.code}` in apparaatnamen.
+Kies in de stap **Locatiegegevens** het **Locatietype** (wat voor plaats het is: een regio, een winkel, een datacenter) en typ een **Naam**. De **Locatiecode**, de beschrijving, het adres, en de breedte- en lengtegraad die de locatie op de kaart vastzetten, zijn ingeklapt onder **Meer velden**: vul ze nu of later in. Een locatiecode is een korte code, zoals een winkel- of vestigingsnummer (`1216`); [naamgevingsregels](/docs/monitor/network-device-monitor#apparaten-een-naam-geven-volgens-je-naamgevingsconventie) zetten hem met `{site.code}` in apparaatnamen.
 
 ### Haar in de boom plaatsen
-Kies in de stap **Hierarchy** de **Parent Site** als de locatie onder een andere valt. Laat het leeg om de locatie op het hoogste niveau te houden.
+Kies in de stap **Hiërarchie** de **Bovenliggende locatie** als de locatie onder een andere valt. Laat het leeg om de locatie op het hoogste niveau te houden.
 
 ### Haar standaarden instellen
-Kies in de stap **Monitoring Defaults** de [standaardsonde en het standaard-inloggegevensprofiel](#monitoringstandaarden) voor apparaten die aan de locatie worden toegevoegd, en klik op **Locatie toevoegen**.
+Kies in de stap **Standaardinstellingen voor bewaking** de [standaardsonde en het standaard-inloggegevensprofiel](#monitoringstandaarden) voor apparaten die aan de locatie worden toegevoegd, en klik op **Locatie toevoegen**.
 :::
 
 Op de pagina **Onderliggende locaties** van een locatie vraagt **Onderliggende locatie toevoegen** alleen het type en de naam, op één pagina met de ligging ingeklapt, en plaatst de nieuwe locatie onder die locatie.
@@ -136,12 +136,12 @@ Een project dat nog geen locaties heeft, heeft toch een kaart: de Map toont dan 
 
 ## Monitoringstandaarden
 
-Een locatie is ook waar je één keer zegt hoe de apparaten erin worden gemonitord. **Instellingen bewerken** op de kaart **Site Settings** heeft een stap **Monitoring Defaults** met twee velden:
+Een locatie is ook waar je één keer zegt hoe de apparaten erin worden gemonitord. **Instellingen bewerken** op de kaart **Locatie-instellingen** heeft een stap **Standaardinstellingen voor bewaking** met twee velden:
 
 | Instelling | Effect |
 | --- | --- |
-| **Default Probe** | De sonde die apparaten in deze locatie pingt, en ze via SNMP walkt als ze inloggegevens hebben. Een apparaat dat in de locatie wordt aangemaakt zonder eigen sonde, neemt haar over, en dat doet ook een apparaat dat zonder sonde naar de locatie wordt verplaatst. |
-| **Default SNMP Credential Profile** | Het [inloggegevensprofiel](/docs/monitor/network-device-monitor#snmp-inloggegevens-en-inloggegevensprofielen) waarmee apparaten in deze locatie worden gewalkt als noch het apparaat noch zijn eigen profiel inloggegevens heeft. |
+| **Standaardsonde** | De sonde die apparaten in deze locatie pingt, en ze via SNMP walkt als ze inloggegevens hebben. Een apparaat dat in de locatie wordt aangemaakt zonder eigen sonde, neemt haar over, en dat doet ook een apparaat dat zonder sonde naar de locatie wordt verplaatst. |
+| **Standaardprofiel voor SNMP-inloggegevens** | Het [inloggegevensprofiel](/docs/monitor/network-device-monitor#snmp-inloggegevens-en-inloggegevensprofielen) waarmee apparaten in deze locatie worden gewalkt als noch het apparaat noch zijn eigen profiel inloggegevens heeft. |
 
 Stel beide in op een locatie en een nieuw apparaat daar kan met alleen zijn adres worden toegevoegd: het wordt vanaf zijn eerste poll gepingd en vanaf zijn eerste poll gewalkt.
 
@@ -157,7 +157,7 @@ Ze reiken ook verschillend ver omlaag in de boom:
 
 ## Hoe de gezondheid van de ouder wordt berekend
 
-Elke locatie kiest een van twee soorten overzichtsbeleid, op de kaart **Health Rollup** van haar pagina **Instellingen** (**Rollup Policy**).
+Elke locatie kiest een van twee soorten overzichtsbeleid, op de kaart **Samengevoegde gezondheid** van haar pagina **Instellingen** (**Samenvoegingsbeleid**).
 
 ### Slechtste status (standaard)
 
@@ -177,7 +177,7 @@ De status van de locatie wordt bepaald door het aandeel van de meldende apparate
 | Boven 0%, onder de drempel | Degraded: de status van het project die operationeel noch offline is, of Offline als het project er geen heeft |
 | Op of boven de drempel | Offline |
 
-De drempel wordt per locatie ingesteld, als **Offline Threshold (%)**, en is standaard 50.
+De drempel wordt per locatie ingesteld, als **Offline-drempel (%)**, en is standaard 50.
 
 Niets uitgevallen is Operational, hoe laag de drempel ook staat: een drempel van 0 betekent "elke uitval maakt dit offline", niet "een gezonde regio is offline".
 
@@ -263,7 +263,7 @@ Een monitor aan dezelfde gebeurtenis koppelen, doet nog steeds wat het altijd de
 
 ## Waarschuwen op een locatie
 
-De kaart **Alerting** op de pagina **Instellingen** van een locatie heeft **Alert When Unhealthy**: er opent een waarschuwing als het overzicht van de locatie naar een status gaat die niet operationeel is, en die lost zichzelf op als de locatie herstelt. **Ernst van waarschuwing** stelt de ernst in; leeg gelaten is het de zwaarste van het project. De eigenaren van de locatie, op haar pagina **Eigenaren**, zijn eigenaar van de waarschuwing.
+De kaart **Waarschuwingen** op de pagina **Instellingen** van een locatie heeft **Waarschuwen bij ongezond**: er opent een waarschuwing als het overzicht van de locatie naar een status gaat die niet operationeel is, en die lost zichzelf op als de locatie herstelt. **Ernst van waarschuwing** stelt de ernst in; leeg gelaten is het de zwaarste van het project. De eigenaren van de locatie, op haar pagina **Eigenaren**, zijn eigenaar van de waarschuwing.
 
 Er wordt alleen op de wijziging gewaarschuwd: het aanzetten voor een locatie die al ongezond is, wacht op de volgende wijziging in plaats van over het verleden te waarschuwen. Degraded is niet operationeel, dus een locatie met het percentagebeleid waarschuwt zodra een van haar meldende apparaten of monitors uitvalt, net als een locatie met het beleid van de slechtste status; de waarschuwing blijft open, zonder een tweede, terwijl de locatie tussen Degraded en Offline wisselt, en haar titel noemt de status die de locatie als eerste bereikte.
 
@@ -272,7 +272,7 @@ Als niets op een locatie nog een status meldt, omdat het pollen van haar apparat
 ## Problemen oplossen
 
 :::details Een regio is altijd rood
-De locatie staat op het beleid van de slechtste status, dus één offline apparaat of monitor ergens eronder maakt haar offline. Zet de regio op **Percentage uitgevallen** op haar kaart **Health Rollup**, met een drempel die past bij hoeveel van de regio uitgevallen moet zijn voordat je haar uitgevallen noemt.
+De locatie staat op het beleid van de slechtste status, dus één offline apparaat of monitor ergens eronder maakt haar offline. Zet de regio op **Percentage uitgevallen** op haar kaart **Samengevoegde gezondheid**, met een drempel die past bij hoeveel van de regio uitgevallen moet zijn voordat je haar uitgevallen noemt.
 :::
 
 :::details Een locatie toont — in plaats van een uptime
@@ -292,7 +292,7 @@ Niets op de locatie meldt een status: het pollen van haar apparaten staat uit of
 :::
 
 :::details De waarschuwing van een locatie ging niet af
-**Alert When Unhealthy** gaat af bij een overgang van een operationele status naar een andere, dus een locatie die al ongezond was toen je het aanzette, waarschuwt bij haar volgende wijziging, nadat ze hersteld is. Controleer ook of stemt wat eraan hangt: gearchiveerde apparaten en monitors, apparaten die op hun eerste poll wachten, apparaten die niemand pollt en monitors waarvan de bewaking uit staat doen dat nooit, en niets aan een locatie in onderhoud stemt mee in de samenvattingen daarboven.
+**Waarschuwen bij ongezond** gaat af bij een overgang van een operationele status naar een andere, dus een locatie die al ongezond was toen je het aanzette, waarschuwt bij haar volgende wijziging, nadat ze hersteld is. Controleer ook of stemt wat eraan hangt: gearchiveerde apparaten en monitors, apparaten die op hun eerste poll wachten, apparaten die niemand pollt en monitors waarvan de bewaking uit staat doen dat nooit, en niets aan een locatie in onderhoud stemt mee in de samenvattingen daarboven.
 :::
 
 ## Volgende stappen

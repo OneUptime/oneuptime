@@ -55,7 +55,7 @@ We ask that you give us a reasonable opportunity to fix the issue before any pub
 - Findings that require a misconfigured or intentionally insecure self-hosted deployment (for example, running with the `please-change-this-to-random-value` placeholder secrets from `config.example.env`, or exposing internal services to the public internet).
 - Denial of service, volumetric, or brute-force testing against OneUptime Cloud or any infrastructure you do not own.
 - Social engineering, phishing, or physical attacks against OneUptime staff or users.
-- Reports that consist solely of automated scanner output with no demonstrated impact.
+- Reports that consist solely of automated scanner output with no demonstrated impact. The Firefox and Chromium in the `browser-runner` image come with Playwright: [why a scan can list vulnerabilities in them](https://oneuptime.com/docs/self-hosted/supply-chain-security#vulnerability-reports).
 - Missing security headers, cookie flags, or TLS configuration issues with no demonstrated exploit.
 
 Please only test against your own self-hosted instance or your own OneUptime Cloud account.

@@ -54,6 +54,7 @@ import DashboardBaseComponentElement, {
   WIDGET_TYPE_BADGE_TEST_ID,
   preloadDashboardWidgets,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardBaseComponent";
+import { getWidgetTypeBadgeText } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Toolbar/WidgetCatalog";
 import DashboardBaseComponent from "../../../Types/Dashboard/DashboardComponents/DashboardBaseComponent";
 import DashboardComponentType from "../../../Types/Dashboard/DashboardComponentType";
 import { ObjectType } from "../../../Types/JSON";
@@ -128,6 +129,7 @@ function draw(
       onClick={openSettings}
       onDuplicateWidgetClick={noop}
       onDeleteWidgetClick={noop}
+      getWidgetTypeText={getWidgetTypeBadgeText}
       dndActiveMode={null}
       isAnyGestureActive={false}
       onMovePointerDown={noop}

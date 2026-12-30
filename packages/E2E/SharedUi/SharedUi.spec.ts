@@ -896,10 +896,9 @@ function expectIconBesideTheLastWord(reading: HelpSwitchTitleReading): void {
  *
  * A locked button keeps its reason in a tooltip, and a locked switch keeps
  * its reason behind the help icon after its title. Both opened on hover
- * alone, and a tap ends with the pointer leaving - Chrome sends mouseleave
- * as the finger lifts - so the reason showed for a moment and went: a
- * locked switch or button just looked broken. Now a tap shows the reason
- * and keeps it until the next tap. Real touch events, at a phone's width.
+ * alone, so after a tap the reason showed for a moment and went: a locked
+ * switch or button just looked broken. Now a tap shows the reason and keeps
+ * it until the next tap. Real touch events, at a phone's width.
  */
 test.describe("a locked button or switch says why on a tap", () => {
   test.use({

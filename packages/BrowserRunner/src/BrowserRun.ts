@@ -199,7 +199,8 @@ export function parseBrowserRunRequest(
  * (SyntheticMonitor.getChromeExecutablePath and getFirefoxExecutablePath):
  * in an installation whose name has the browser's in it, at one of the
  * places Playwright has put its executable. Every such installation is tried,
- * in name order, so Chromium's headless shell beside it is passed over.
+ * in name order, so Chromium's headless shell, which the image does not have
+ * and a developer's machine does, is passed over.
  */
 export function findBrowserExecutable(
   browserType: BrowserType,

@@ -1,4 +1,4 @@
-import { FormType } from "../../Components/Forms/ModelForm";
+import { FormType } from "../../Components/Forms/Types/FormType";
 import { APP_API_URL } from "../../Config";
 import API from "../API/API";
 import DatabaseModelAPI from "../ModelAPI/ModelAPI";

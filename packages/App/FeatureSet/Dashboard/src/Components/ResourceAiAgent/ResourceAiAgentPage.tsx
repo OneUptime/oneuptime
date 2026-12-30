@@ -1696,7 +1696,7 @@ const ResourceAiAgentPage: FunctionComponent<ComponentProps> = (
             <div data-testid="ai-agent-cloud-setup">
               <Button
                 title="Let AI fix problems"
-                icon={IconProp.Automation}
+                icon={IconProp.Brain}
                 buttonStyle={ButtonStyleType.PRIMARY}
                 dataTestId="ai-agent-cloud-set-up"
                 onClick={() => {

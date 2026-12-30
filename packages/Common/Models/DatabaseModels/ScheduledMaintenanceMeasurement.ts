@@ -63,7 +63,7 @@ import ScheduledMaintenanceStateRole from "../../Types/ScheduledMaintenance/Sche
   tableName: "ScheduledMaintenanceMeasurement",
   singularName: "Scheduled Maintenance Measurement",
   pluralName: "Scheduled Maintenance Measurements",
-  icon: IconProp.Clock,
+  icon: IconProp.Gauge,
   tableDescription:
     "A named duration between two points in a maintenance event's life, computed automatically for every event",
 })

@@ -249,7 +249,10 @@ push restarts the pull request's checks with all fixes so far.
   header of `Scripts/Security/ImageVulnerabilities.js` says how. A finding
   with no fix yet never fails the gate. A fix that Debian or Alpine published
   since the images were built needs no upgrade: run the workflow again, as the
-  summary then says (`gh run rerun <run id>`, all of it).
+  summary then says (`gh run rerun <run id>`, all of it). What is found in the
+  browser runner's Firefox and Chromium fails the gate only once a newer
+  Playwright brings a newer one, as nothing else does; until then the summary
+  lists it, and says so.
 - After every push to the release branch, merge the branch into `main`:
 
   ```bash
@@ -603,4 +606,7 @@ an agent can pick it up like any bug: the fix goes into `main` and ships with
 the next release, and the issue closes itself once a release no longer ships
 what it names. Closing one as not planned stops it being opened again; an entry
 in `Scripts/Security/image-vulnerability-exceptions.json` that names an issue
-keeps the run from opening another for what it accepts.
+keeps the run from opening another for what it accepts. The issue for the
+browser runner's Firefox and Chromium opens once a newer Playwright than
+`main`'s brings a newer one: upgrade it before the next release, whose gate
+stops on it.

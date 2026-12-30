@@ -3741,7 +3741,6 @@ async fn pg_license_store_rejects_undecryptable_ciphertext_and_honors_previous_s
     assert_eq!(inputs.db_token.as_deref(), Some("rotated-license-token"));
 
     // 2. Undecryptable ciphertext returns None everywhere and refresh never calls out to the server.
-    // Deterministic salts so lenient wrong-key AES unpadding cannot randomly yield valid UTF-8.
     let wrong_key =
         ou_crypto::encrypt_with_salt("unreadable-license-key", wrong_secret, b"lic-k-03");
     let wrong_tok =

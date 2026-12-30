@@ -109,7 +109,7 @@ const deletePermissions: Array<Permission> = [
   tableName: "CloudCostReport",
   singularName: "Cloud Cost Report",
   pluralName: "Cloud Cost Reports",
-  icon: IconProp.Report,
+  icon: IconProp.DocumentChartBar,
   tableDescription:
     "What your clouds cost, sent weekly or monthly by email to people, teams and addresses, and to Slack and Microsoft Teams channels: every account, one account, a cost group or a cost view with a section for each group's team.",
 })

@@ -134,7 +134,7 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
               RouteMap[PageMap.SETTINGS_WORKSPACE_NOTIFICATION_RULES] as Route,
             ),
           },
-          icon: IconProp.Bell,
+          icon: IconProp.Filter,
         },
         {
           link: {
@@ -158,7 +158,7 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
               RouteMap[PageMap.SETTINGS_TELEMETRY_INGESTION_KEYS] as Route,
             ),
           },
-          icon: IconProp.Key,
+          icon: IconProp.CloudArrowUp,
         },
         {
           link: {
@@ -276,7 +276,7 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
                     RouteMap[PageMap.SETTINGS_AI_CREDITS] as Route,
                   ),
                 },
-                icon: IconProp.Billing,
+                icon: IconProp.Wallet,
               },
             ]
           : []),
@@ -327,7 +327,7 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
               RouteMap[PageMap.SETTINGS_AI_LOGS] as Route,
             ),
           },
-          icon: IconProp.QueueList,
+          icon: IconProp.Bolt,
         },
       ],
     },
@@ -411,7 +411,7 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
               RouteMap[PageMap.SETTINGS_AUDIT_LOGS_EXPORT] as Route,
             ),
           ],
-          icon: IconProp.List,
+          icon: IconProp.ClipboardDocumentList,
         },
       ],
     },

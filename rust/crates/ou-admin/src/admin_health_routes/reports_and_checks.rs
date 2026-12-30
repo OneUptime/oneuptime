@@ -634,11 +634,13 @@ pub(crate) async fn handle_post_host_checks(
                 })
                 .filter_map(|item| {
                     let id = item.get("id").and_then(Value::as_str)?;
-                    let title = item.get("title").and_then(Value::as_str)?;
+                    // Its sentence and its fix, as the page says them (#22232). A check a
+                    // report only names did not run either, so it is kept without them.
                     Some(json!({
                         "id": id,
                         "component": item.get("component").and_then(Value::as_str),
-                        "title": title,
+                        "title": item.get("title").and_then(Value::as_str),
+                        "fix": item.get("fix").and_then(Value::as_str),
                     }))
                 })
                 .take(HOST_CHECKS_SKIPPED_LIMIT)

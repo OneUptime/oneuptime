@@ -36,7 +36,7 @@ const ExceptionsAISideMenu: FunctionComponent = (): ReactElement => {
               RouteMap[PageMap.EXCEPTIONS_AI_LOGS] as Route,
             ),
           },
-          icon: IconProp.QueueList,
+          icon: IconProp.Bolt,
         },
         {
           link: {

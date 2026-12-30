@@ -76,7 +76,7 @@ import Permission from "../../Types/Permission";
   tableName: "NetworkDeviceLinkRule",
   singularName: "Network Device Link Rule",
   pluralName: "Network Device Link Rules",
-  icon: IconProp.Link,
+  icon: IconProp.Switch,
   tableDescription:
     "Draw uplinks on the network topology map from labels: every device carrying the child labels is linked to the single device carrying the parent labels.",
 })

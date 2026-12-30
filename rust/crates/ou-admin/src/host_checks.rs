@@ -12,6 +12,8 @@
 //! - each kind of finding of the last report, the doctor's own words and fix, under "Seen from
 //!   the host" or "Seen from the cluster": the findings of one id are one finding, whichever
 //!   containers or pods they are about, at the worst level of them;
+//! - each check the doctor could not make (#22232): what was not checked and why, and how to
+//!   let it run, in the doctor's own words, on the card's line of its report;
 //! - when no report came for twice the schedule, that the reports stopped, worth a look - and
 //!   what the last one found, worth a look at most;
 //! - nothing a week after the last report came, or a day after one run by hand.
@@ -50,7 +52,8 @@ const BY_HAND_SHOWN_FOR: Duration = Duration::hours(24);
 /// The most findings, and checks that could not run, kept of a report.
 const FINDINGS_LIMIT: usize = 50;
 const SKIPPED_LIMIT: usize = 20;
-/// The longest text kept of what a finding found, and of its fix (`HOST_CHECK_TEXT_LIMIT`).
+/// The longest text kept of what a finding found, of why a check could not run, and of the fix
+/// of either (`HOST_CHECK_TEXT_LIMIT`).
 const TEXT_LIMIT: usize = 1000;
 const COMPONENT_LIMIT: usize = 200;
 /// The longest the sentences of one kind are said in (`SENTENCES_LIMIT`).
@@ -124,7 +127,18 @@ pub struct HostCheckFinding {
 pub struct HostCheckSkipped {
     pub id: String,
     pub component: Option<String>,
-    pub title: String,
+    /// What was not checked and why, in one English sentence; none of a report that names the
+    /// check alone.
+    pub title: Option<String>,
+    /// How to let it run, in English, when the doctor said it.
+    pub fix: Option<String>,
+}
+
+impl HostCheckSkipped {
+    /// Its name: what it is about, or its id.
+    fn name(&self) -> &str {
+        self.component.as_deref().unwrap_or(&self.id)
+    }
 }
 
 /// The last report of a source, as the server keeps it (`HostChecksReport`).
@@ -221,7 +235,8 @@ fn read_skipped(value: &Value) -> Option<HostCheckSkipped> {
     Some(HostCheckSkipped {
         id: read_id(entry.get("id"))?,
         component: read_text(entry.get("component"), COMPONENT_LIMIT),
-        title: read_text(entry.get("title"), TEXT_LIMIT)?,
+        title: read_text(entry.get("title"), TEXT_LIMIT),
+        fix: read_text(entry.get("fix"), TEXT_LIMIT),
     })
 }
 
@@ -424,6 +439,10 @@ pub fn host_check_findings(
 }
 
 /// The card's line of each report OneUptime Health says (`getLines`): the answer's `hostChecks`.
+///
+/// `skippedChecks` are the checks the doctor could not make, each with what the report says of
+/// it. `skipped` names them alone: what a page of a release before 19.1 reads, so one still open
+/// after the upgrade never says that nothing is to look at.
 pub fn host_checks_lines(facts: &[HostChecksFact]) -> Value {
     Value::Array(
         facts
@@ -438,7 +457,18 @@ pub fn host_checks_lines(facts: &[HostChecksFact]) -> Value {
                     "skipped": report
                         .skipped
                         .iter()
-                        .map(|check| check.component.clone().unwrap_or_else(|| check.id.clone()))
+                        .map(HostCheckSkipped::name)
+                        .collect::<Vec<_>>(),
+                    "skippedChecks": report
+                        .skipped
+                        .iter()
+                        .map(|check| {
+                            json!({
+                                "name": check.name(),
+                                "title": check.title.as_deref().map(as_sentence),
+                                "fix": check.fix,
+                            })
+                        })
                         .collect::<Vec<_>>(),
                 })
             })
@@ -475,8 +505,8 @@ mod tests {
             "everyMinutes": every,
             "findings": findings,
             "skipped": [
-                { "id": "disk-space", "component": null, "title": "df could not run." },
-                { "id": "certificate", "component": "oneuptime.example.com", "title": "No HOST to ask." },
+                { "id": "disk-space", "component": null, "title": "df could not run", "fix": "Install df." },
+                { "id": "certificate", "component": "oneuptime.example.com", "title": "No HOST to ask.", "fix": null },
                 { "id": "Not An Id", "title": "Left out." },
             ],
         })
@@ -510,7 +540,23 @@ mod tests {
                 fix: Some("Read its logs.".to_string()),
             }]
         );
-        assert_eq!(host.skipped.len(), 2);
+        assert_eq!(
+            host.skipped,
+            [
+                HostCheckSkipped {
+                    id: "disk-space".to_string(),
+                    component: None,
+                    title: Some("df could not run".to_string()),
+                    fix: Some("Install df.".to_string()),
+                },
+                HostCheckSkipped {
+                    id: "certificate".to_string(),
+                    component: Some("oneuptime.example.com".to_string()),
+                    title: Some("No HOST to ask.".to_string()),
+                    fix: None,
+                },
+            ]
+        );
         // A schedule no doctor may have is none: a report run by hand.
         let odd = json!({ "host": report("host", at(11, 50), json!(7), json!([])) });
         assert_eq!(read_state(Some(&odd))[0].every_minutes, None);
@@ -641,8 +687,82 @@ mod tests {
                 "everyMinutes": 60,
                 "isOverdue": true,
                 "skipped": ["disk-space", "oneuptime.example.com"],
+                "skippedChecks": [
+                    { "name": "disk-space", "title": "df could not run.", "fix": "Install df." },
+                    { "name": "oneuptime.example.com", "title": "No HOST to ask.", "fix": null },
+                ],
             }])
         );
+    }
+
+    /// #22232: the page says what was not checked and why, and how to let it run. A report that
+    /// gives less - one kept before the upgrade, without the fix, or one of a doctor that names
+    /// the check alone - is said as far as it goes, and never left out: the check did not run.
+    #[test]
+    fn a_check_the_doctor_left_out_is_said_as_far_as_its_report_goes() {
+        let refused = "Kubernetes does not let the doctor list events in namespace oneuptime, so these were not checked: the namespace's recent warning events";
+        let state = json!({
+            "cluster": {
+                "source": "cluster",
+                "receivedAt": at(11, 50).to_rfc3339(),
+                "checkedAt": at(11, 50).to_rfc3339(),
+                "everyMinutes": 15,
+                "findings": [],
+                "skipped": [
+                    { "id": "access-events-refused", "component": "access", "title": refused, "fix": "Run helm upgrade:\nit puts its Role back." },
+                    { "id": "volumes-unchecked", "component": "storage", "title": "Could not list the PersistentVolumeClaims (timed out)." },
+                    { "id": "images-unchecked", "component": "images", "title": "  ", "fix": "" },
+                    { "id": "autoscaling-unchecked" },
+                    { "component": "no id", "title": "Not kept: which check it was is not said." },
+                    { "id": "too-long", "title": "x".repeat(TEXT_LIMIT + 1), "fix": "y".repeat(TEXT_LIMIT + 1) },
+                ],
+            },
+        });
+        let lines = host_checks_lines(&host_checks_facts(&read_state(Some(&state)), at(12, 0)));
+        assert_eq!(
+            lines[0]["skippedChecks"].as_array().map(|checks| &checks[..4]),
+            Some(
+                [
+                    json!({ "name": "access", "title": format!("{refused}."), "fix": "Run helm upgrade: it puts its Role back." }),
+                    json!({ "name": "storage", "title": "Could not list the PersistentVolumeClaims (timed out).", "fix": null }),
+                    json!({ "name": "images", "title": null, "fix": null }),
+                    json!({ "name": "autoscaling-unchecked", "title": null, "fix": null }),
+                ]
+                .as_slice()
+            )
+        );
+        // No text is longer than what is kept of one, but for the end a sentence gets.
+        assert_eq!(
+            lines[0]["skippedChecks"][4],
+            json!({
+                "name": "too-long",
+                "title": format!("{}.", "x".repeat(TEXT_LIMIT)),
+                "fix": "y".repeat(TEXT_LIMIT),
+            })
+        );
+        // What a page of a release before 19.1 reads: every one of them, by name.
+        assert_eq!(
+            lines[0]["skipped"],
+            json!([
+                "access",
+                "storage",
+                "images",
+                "autoscaling-unchecked",
+                "too-long"
+            ])
+        );
+    }
+
+    /// At most so many are kept of a report, whatever it holds.
+    #[test]
+    fn a_report_keeps_so_many_checks_left_out_and_no_more() {
+        let mut held = report("host", at(11, 50), json!(15), json!([]));
+        held["skipped"] = (0..SKIPPED_LIMIT + 5)
+            .map(|index| json!({ "id": format!("check-{index}"), "title": "Not run." }))
+            .collect();
+        let reports = read_state(Some(&json!({ "host": held })));
+        assert_eq!(reports[0].skipped.len(), SKIPPED_LIMIT);
+        assert_eq!(reports[0].skipped[SKIPPED_LIMIT - 1].id, "check-19");
     }
 
     #[test]

@@ -428,7 +428,7 @@ Disse verktøyene finner ut hva som har skjedd i prosjektet ditt, ut fra telemet
 
 Et verktøy leser det API-nøkkelen eller den som er logget inn, har lov til å lese i dashbordet, og ingenting mer. Svaret utelater hemmeligheter og personopplysninger, unntatt personopplysningene i sikkerhetshendelsene, og lenker til siden i dashbordet som viser det samme. Koble til med `?toolsets=sre` for å få alle disse verktøyene på listen.
 
-Verktøyet **`confirm_or_dismiss_insight`** gjør det samme som knappene **Bekreft** og **Skjul** på en innsikt: `verdict: "Confirmed"` sier at funnet var verdt å si fra om, og `verdict: "Dismissed"` sier at det ikke var det, og lukker innsikten. Bekrefter du en skjult innsikt, åpnes den igjen. Svarene dine forteller OneUptime hvilke av funnene som hjelper. Verktøyet endrer innsikten, så en skrivebeskyttet tilkobling kan ikke bruke det; koble til med `?toolsets=closed-loop` for å få det på listen.
+Verktøyet **`confirm_or_dismiss_insight`** gjør det samme som knappene **Bekreft** og **Avvis** på en innsikt: `verdict: "Confirmed"` sier at funnet var verdt å si fra om, og `verdict: "Dismissed"` sier at det ikke var det, og lukker innsikten. Bekrefter du en avvist innsikt, åpnes den igjen. Svarene dine forteller OneUptime hvilke av funnene som hjelper. Verktøyet endrer innsikten, så en skrivebeskyttet tilkobling kan ikke bruke det; koble til med `?toolsets=closed-loop` for å få det på listen.
 
 Verktøyet **`start_code_task`** ber AI om å jobbe i et repositorium, slik forespørselsfeltet i **Kode** gjør: `message` sier hva som skal undersøkes eller rettes, og en `incidentId`, `alertId` eller `aiInsightId` legger ved det du ser på. Det samme gjelder for verktøyet som for en forespørsel i **Kode**: prosjektets plan, tillatelse til å redigere repositoriet, at AI er slått på i prosjektet, repositoriets tilkobling, en LLM-leverandør, de daglige grensene og en Runner som er tilkoblet. Oppgaven starter fra repositoriets hovedgren, eller fra `baseBranch`, og åpner en pull-forespørsel når den endrer kode; `list_code_tasks` viser hvordan det går. Verktøyet setter i gang arbeid, så en skrivebeskyttet tilkobling kan ikke bruke det; koble til med `?toolsets=closed-loop` for å få det på listen.
 
@@ -467,7 +467,7 @@ Serveren har også [Datasikkerhet-handlingene til Spør AI](/docs/data-security/
 - **`save_data_security_rule`**: en regel som `draft_data_security_rule` laget
 - **`respond_on_data_store`**: en responshandling gjennom datalagerets skytilkobling, som **Blokker offentlig tilgang**
 - **`fix_data_security_issue_with_ai`**: **Fiks med AI**, en pull-forespørsel som noen går gjennom og fletter
-- **`decide_data_security_proposal`**: **Godkjenn** eller **Skjul** på et forslag
+- **`decide_data_security_proposal`**: **Godkjenn** eller **Avvis** på et forslag
 
 Spør AI spør en person før noen av disse i alle moduser, på et kort som sier hva som endres, hva som slutter å virke og hva det koster: å respondere på et datalager, **Ikke sensitivt**, **Godta risiko**, **Ikke et problem**, å endre eierne av et datalager, å lagre en regel, å avgjøre et forslag, en rensing som noe leser, og **Bekreft** i et prosjekt som varsler noen ved et kritisk problem. Denne serveren kan ikke vise deg det kortet, så den avviser dem, sier hvorfor og nevner siden i OneUptime der du gjør endringen. Ingenting kjøres noen gang uten det.
 

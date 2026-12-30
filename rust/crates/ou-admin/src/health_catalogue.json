@@ -2403,9 +2403,14 @@
       "datastore": "ClickHouse",
       "precision": 2,
       "minimum": "26.7",
-      "newestTested": "26.7",
-      "recommended": "26.7",
-      "endOfLife": []
+      "newestTested": "26.8",
+      "recommended": "26.8",
+      "endOfLife": [
+        {
+          "version": "26.7",
+          "date": "2026-10-24"
+        }
+      ]
     },
     {
       "datastore": "Valkey",

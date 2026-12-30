@@ -5,12 +5,11 @@ name: Release Toolchain Pins
 # Every release build of the Terraform provider installs Go and GoReleaser at
 # the exact versions in .github/actions/setup-release-toolchain/versions.env,
 # so a version built again from its tag is the same bytes, and the release
-# writes the infrastructure agent's SBOMs with the syft it names (#11464). The
-# Grype it names looks for the vulnerabilities in every image (#22176). A
-# security fix in any of them reaches a release only once someone moves the
-# pin, and no update bot reads it: the repository runs neither Renovate nor
-# Dependabot. The images' own syft is older on purpose, and not compared here:
-# versions.env says why.
+# writes the infrastructure agent's SBOMs with the syft it names (#11464). That
+# syft lists what is in every image, and the Grype it names looks for the
+# vulnerabilities in it (#22176). A security fix in any of them reaches a
+# release only once someone moves the pin, and no update bot reads it: the
+# repository runs neither Renovate nor Dependabot.
 #
 # Every week, and by hand, Scripts/Release/ReleaseToolchain.js reads Go's
 # releases from go.dev and the others' from GitHub, and keeps the one issue

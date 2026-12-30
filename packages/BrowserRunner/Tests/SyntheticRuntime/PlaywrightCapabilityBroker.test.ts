@@ -27,6 +27,7 @@ import {
 } from "./Fixtures/OutboundProxyFixture";
 import OutboundProxy from "../../src/Utils/OutboundProxy";
 import FakeInternet, { FakeInternetRequest } from "./Fixtures/FakeInternet";
+import launchRunnerBrowser from "./Fixtures/RunnerBrowser";
 import TestCertificateAuthority from "./Fixtures/TestCertificateAuthority";
 import SelfSignedCertificate from "./Fixtures/SslTestCertificates";
 import {
@@ -85,7 +86,7 @@ describe("SyntheticRuntime PlaywrightCapabilityBroker", () => {
   let runtimeReadySpy: jest.Mock;
 
   beforeAll(async () => {
-    browser = await chromium.launch({ headless: true });
+    browser = await launchRunnerBrowser(chromium);
   });
 
   beforeEach(async () => {

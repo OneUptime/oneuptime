@@ -16,18 +16,27 @@
  *      any query string carrying pageToken= or token= before writing
  *      log_format main, so even a client that ignores Referrer-Policy cannot
  *      leak the token into another route's access line (static assets,
- *      Dashboard links, etc.).
+ *      Dashboard links, etc.). Its other rules, and the same ones for the
+ *      request itself, are in KeysStayOutOfTheLogs.test.js.
  */
 
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
 const http = require("node:http");
-const os = require("node:os");
-const path = require("node:path");
 const test = require("node:test");
 
-const { readNginxConf, stripComments } = require("./NginxConfigParser");
-const { nginxSkipReason, startNginx, wait } = require("./RealNginx");
+const {
+  readLogMap,
+  readNginxConf,
+  stripComments,
+} = require("./NginxConfigParser");
+const {
+  accessLogOf,
+  containerEnvironment,
+  errorLogOf,
+  logOnceItHolds,
+  nginxSkipReason,
+  startNginx,
+} = require("./RealNginx");
 const { reservePorts } = require("./ReservePorts");
 
 const ONEUPTIME_HOST = "oneuptime.example.com";
@@ -36,55 +45,13 @@ const ONEUPTIME_HOST = "oneuptime.example.com";
 const SAMPLE_JWT =
   "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJwdXJwb3NlIjoib24tY2FsbC1wYWdlIn0.fakeSignatureValueForLogTest123456";
 
-function loggedRefererMap() {
-  const match =
-    /^\s*map \$http_referer \$oneuptime_logged_referer \{\n([\s\S]*?)^\s*\}/m.exec(
-      stripComments(readNginxConf()),
-    );
-
-  assert.ok(match, "nginx.conf has no map for $oneuptime_logged_referer");
-
-  return match[1]
-    .split("\n")
-    .map((line) => {
-      return line.trim().replace(/\s+/g, " ");
-    })
-    .filter((line) => {
-      return line !== "";
-    });
-}
-
-function refererMapRegex() {
-  const lines = loggedRefererMap();
-  const ruleLine = lines.find((line) => {
-    return line.startsWith('"~');
-  });
-
-  assert.ok(ruleLine, "expected a regex rule in $oneuptime_logged_referer map");
-
-  const match =
-    /^"~(\*)?([^"]+)"\s+"\$oneuptime_referer_base\?\[REDACTED\]";$/.exec(
-      ruleLine,
-    );
-
-  assert.ok(
-    match,
-    `unexpected $oneuptime_logged_referer rule shape: ${ruleLine}`,
-  );
-
-  return new RegExp(match[2], match[1] ? "i" : "");
-}
+const loggedReferer = readLogMap("http_referer", "oneuptime_logged_referer");
 
 // ---------------------------------------------------------------------------
 // Static tests (always run)
 // ---------------------------------------------------------------------------
 
 test("nginx.conf sanitizes sensitive query strings in Referer before logging", () => {
-  const lines = loggedRefererMap();
-
-  assert.equal(lines.length, 2);
-  assert.ok(lines.includes("default $http_referer;"));
-
   const logFormatMatch = stripComments(readNginxConf()).match(
     /log_format\s+main\s+([\s\S]*?);/,
   );
@@ -100,9 +67,7 @@ test("nginx.conf sanitizes sensitive query strings in Referer before logging", (
   );
 });
 
-test("the Referer sanitization regex catches pageToken and token query parameters and leaves ordinary Referers alone", () => {
-  const pattern = refererMapRegex();
-
+test("the Referer sanitization catches pageToken and token query parameters and leaves ordinary Referers alone", () => {
   for (const [referer, expectedBase] of [
     [
       `https://oneuptime.example.com/api/user-notification-log-timeline/acknowledge-page/7e98eb9a-c886-445b-bd95-1fd85bbf9125?pageToken=${SAMPLE_JWT}`,
@@ -121,10 +86,7 @@ test("the Referer sanitization regex catches pageToken and token query parameter
       "https://oneuptime.example.com/api/user-notification-log-timeline/acknowledge-page/123",
     ],
   ]) {
-    const match = pattern.exec(referer);
-
-    assert.ok(match, `expected Referer to be redacted: ${referer}`);
-    assert.equal(match.groups.oneuptime_referer_base, expectedBase);
+    assert.equal(loggedReferer.write(referer), `${expectedBase}?[REDACTED]`);
   }
 
   for (const referer of [
@@ -135,8 +97,8 @@ test("the Referer sanitization regex catches pageToken and token query parameter
     "https://oneuptime.example.com/status-page/my-page?timezone=UTC",
   ]) {
     assert.equal(
-      pattern.test(referer),
-      false,
+      loggedReferer.write(referer),
+      referer,
       `ordinary Referer must stay intact: ${referer}`,
     );
   }
@@ -169,41 +131,6 @@ function requestNginx(port, address, headers = {}, method = "GET") {
   });
 }
 
-// The logs nginx.conf names, in the prefix startNginx gives nginx.
-function accessLogOf(nginx) {
-  return path.join(nginx.prefix, "logs", "access.log");
-}
-
-function errorLogOf(nginx) {
-  return path.join(nginx.prefix, "logs", "error.log");
-}
-
-function readLog(file) {
-  return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
-}
-
-/*
- * The log in `file` once `holds` is true of it, within 10 seconds. The
- * access log is buffered (buffer=64k flush=10s in nginx.conf), so nginx is
- * asked to reopen its logs each time, which writes out what it holds.
- */
-async function logOnceItHolds(nginx, file, holds, description) {
-  const deadline = Date.now() + 10000;
-
-  while (Date.now() < deadline) {
-    nginx.process.kill("SIGUSR1");
-    await wait(200);
-
-    const log = readLog(file);
-
-    if (holds(log)) {
-      return log;
-    }
-  }
-
-  assert.fail(`${description}: ${readLog(file)}`);
-}
-
 // The access log once it has a line naming `marker`, and that line.
 async function waitForAccessLine(nginx, marker) {
   const log = await logOnceItHolds(
@@ -220,36 +147,6 @@ async function waitForAccessLine(nginx, marker) {
     line: log.split("\n").find((candidate) => {
       return candidate.includes(marker);
     }),
-  };
-}
-
-/*
- * A stock install's container environment, IPv4 only, in front of the app
- * on `appPort`. Docker Compose, its quickstart and the Helm chart always give
- * the ingress NGINX_LISTEN_ADDRESS and NGINX_LISTEN_OPTIONS (empty unless
- * set), and run.sh exports NGINX_RESOLVER: without them the script leaves
- * ${NGINX_LISTEN_ADDRESS} in every listen, and nginx does not start (#13808).
- */
-function containerEnvironment(appPort) {
-  return {
-    HOST: ONEUPTIME_HOST,
-    SERVER_APP_HOSTNAME: "127.0.0.1",
-    APP_PORT: String(appPort),
-    SERVER_INGEST_HOSTNAME: "127.0.0.1",
-    INGEST_PORT: String(appPort),
-    SERVER_HOME_HOSTNAME: "127.0.0.1",
-    HOME_PORT: String(appPort),
-    BILLING_ENABLED: "false",
-    NGINX_RESOLVER: "127.0.0.1",
-    NGINX_LISTEN_ADDRESS: "",
-    NGINX_LISTEN_OPTIONS: "",
-    // No IPv6 twin on [::]:7849, which every nginx started here would share.
-    NGINX_IPV6_SUPPORT_FILE: path.join(
-      os.tmpdir(),
-      `oneuptime-no-ipv6-${process.pid}-absent`,
-    ),
-    NGINX_UPSTREAM_KEEPALIVE: "false",
-    NGINX_STATUS_PAGE_PROXY_CACHE: "false",
   };
 }
 
