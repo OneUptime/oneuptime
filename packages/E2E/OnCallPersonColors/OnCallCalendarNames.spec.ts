@@ -17,7 +17,8 @@ import path from "path";
  *   - are written down the block where it is too narrow for a word, in a
  *     phone's week;
  *   - never leave the block, and are cut at their own end whichever way the
- *     page and the name read.
+ *     page and the name read;
+ *   - lie over the line of the current time, which passes behind them (#22174).
  *
  * The agenda says all of them, a day's shifts beside its date.
  *
@@ -80,8 +81,8 @@ interface Block {
   roomUntil: number;
 }
 
-async function open(page: Page, query: string): Promise<void> {
-  await page.clock.setFixedTime(NOW);
+async function open(page: Page, query: string, now: Date = NOW): Promise<void> {
+  await page.clock.setFixedTime(now);
   await page.goto(`${SCHEDULE_PATH}?${query}`);
   await expect(
     page.getByTestId("layers-preview-calendar-event").first(),
@@ -523,6 +524,337 @@ test.describe("a week", () => {
   });
 });
 
+/*
+ * Over the words, the line hid when a shift began and then, for as long as it
+ * takes to pass a name, whose it is: who is on call now, just after they came
+ * on call.
+ */
+test.describe("the line of the current time", () => {
+  interface AtTheLine {
+    // The words the line meets.
+    words: Array<string>;
+    // Those of them it is drawn over.
+    hidden: Array<string>;
+    // Those it goes on beside without a little air between.
+    touched: Array<string>;
+    // How much of the line is seen, over the block and beside its words.
+    lineInPx: number;
+  }
+
+  async function readTheLine(page: Page): Promise<AtTheLine> {
+    const line: Locator = page.locator(".rbc-current-time-indicator");
+
+    await expect(line).toHaveCount(1);
+
+    return line.evaluate((element: HTMLElement): AtTheLine => {
+      element.scrollIntoView({ block: "center" });
+
+      const box: DOMRect = element.getBoundingClientRect();
+      const height: number = (box.top + box.bottom) / 2;
+      // From its dot, at the day's start, it goes on to the day's end.
+      const goesOnLeft: boolean =
+        window.getComputedStyle(element).direction === "rtl";
+      const words: Set<string> = new Set();
+      const hidden: Set<string> = new Set();
+      const touched: Set<string> = new Set();
+
+      // A press goes through the line to its block, and so would this look.
+      element.style.pointerEvents = "auto";
+
+      /*
+       * What is seen there is the first box from the top that paints a ground:
+       * a title lies over the line as a whole, and is see-through beside its
+       * words.
+       */
+      const isLineAt: (x: number) => boolean = (x: number): boolean => {
+        const seen: Element | undefined = document
+          .elementsFromPoint(x, height)
+          .find((each: Element): boolean => {
+            const style: CSSStyleDeclaration = window.getComputedStyle(each);
+
+            return (
+              style.backgroundClip !== "text" &&
+              style.backgroundColor !== "rgba(0, 0, 0, 0)"
+            );
+          });
+
+        return seen === element;
+      };
+
+      for (const block of Array.from(
+        element.parentElement!.querySelectorAll(".rbc-event"),
+      )) {
+        const around: DOMRect = block.getBoundingClientRect();
+        const walker: TreeWalker = document.createTreeWalker(
+          block,
+          NodeFilter.SHOW_TEXT,
+        );
+
+        while (walker.nextNode()) {
+          const text: Text = walker.currentNode as Text;
+
+          // What only a screen reader is told has no line of its own.
+          if (!text.data.trim() || text.parentElement!.offsetWidth <= 1) {
+            continue;
+          }
+
+          const isVertical: boolean = window
+            .getComputedStyle(text.parentElement!)
+            .writingMode.startsWith("vertical");
+          const range: Range = document.createRange();
+          range.selectNodeContents(text);
+
+          for (const part of Array.from(range.getClientRects())) {
+            // A name cut short goes on, unseen, under its block's edge...
+            if (
+              height < Math.max(part.top, around.top) ||
+              height > Math.min(part.bottom, around.bottom)
+            ) {
+              continue;
+            }
+
+            // ...and on one line, past the end of the box it is cut in.
+            let left: number = part.left;
+            let right: number = part.right;
+
+            for (
+              let each: HTMLElement = text.parentElement!;
+              each !== block;
+              each = each.parentElement!
+            ) {
+              const style: CSSStyleDeclaration = window.getComputedStyle(each);
+
+              if (style.display !== "inline") {
+                const its: DOMRect = each.getBoundingClientRect();
+                left = Math.max(left, its.left + parseFloat(style.paddingLeft));
+                right = Math.min(
+                  right,
+                  its.right - parseFloat(style.paddingRight),
+                );
+              }
+            }
+
+            words.add(text.data.trim());
+
+            for (let x: number = left + 1; x < right - 1; x += 2) {
+              if (isLineAt(x)) {
+                hidden.add(text.data.trim());
+              }
+            }
+
+            // Words written down their block have the line beside them.
+            if (!isVertical && isLineAt(goesOnLeft ? left - 2 : right + 2)) {
+              touched.add(text.data.trim());
+            }
+          }
+        }
+      }
+
+      let lineInPx: number = 0;
+
+      for (let x: number = Math.ceil(box.left); x < box.right; x++) {
+        lineInPx += isLineAt(x) ? 1 : 0;
+      }
+
+      element.style.pointerEvents = "";
+
+      return {
+        words: Array.from(words),
+        hidden: Array.from(hidden),
+        touched: Array.from(touched),
+        lineInPx: lineInPx,
+      };
+    });
+  }
+
+  async function expectWordsOverTheLine(
+    page: Page,
+    words: Array<string>,
+  ): Promise<void> {
+    const read: AtTheLine = await readTheLine(page);
+
+    expect(read).toEqual({
+      words: words,
+      hidden: [],
+      touched: [],
+      lineInPx: read.lineInPx,
+    });
+    // It still says what time it is.
+    expect(read.lineInPx).toBeGreaterThan(5);
+  }
+
+  const MOMENTS: Array<{
+    name: string;
+    at: string;
+    query: string;
+    words: Array<string>;
+  }> = [
+    {
+      name: "when the shift began",
+      at: "2026-12-09T09:20",
+      query: "people=long",
+      words: ["09:00 –"],
+    },
+    {
+      name: "the first line of a name",
+      at: "2026-12-09T09:45",
+      query: "people=long",
+      words: [MAXIMILIANA],
+    },
+    {
+      name: "a later line of it",
+      at: "2026-12-09T10:20",
+      query: "people=long",
+      words: [MAXIMILIANA],
+    },
+    {
+      name: "a cover's sign and name",
+      at: "2026-12-09T09:45",
+      query: "people=long&away=1",
+      words: ["⇄", YAMADA],
+    },
+    {
+      name: "the one line of a shift of an hour",
+      at: "2026-12-09T09:30",
+      query: "hours=short",
+      words: ["Catherine Cole"],
+    },
+    {
+      name: "a name that reads the other way from its page",
+      at: "2026-12-10T09:45",
+      query: "people=long",
+      words: [SHIRIN],
+    },
+    {
+      name: "a name on a page read right to left",
+      at: "2026-12-09T09:45",
+      query: "people=long&lang=fa",
+      words: [MAXIMILIANA],
+    },
+    {
+      name: "a name in the dark theme",
+      at: "2026-12-09T09:45",
+      query: "people=long&theme=dark",
+      words: [MAXIMILIANA],
+    },
+  ];
+
+  for (const moment of MOMENTS) {
+    test(`passes behind ${moment.name}`, async ({ page }: { page: Page }) => {
+      await open(page, moment.query, new Date(`${moment.at}:00.000Z`));
+      await expectWordsOverTheLine(page, moment.words);
+      await shot(page, `line-${moment.name.replace(/[^a-z]+/g, "-")}`);
+    });
+  }
+
+  /*
+   * How much is drawn in the last 8px of a line of words cut short: its "..."
+   * takes them, and no letter reaches them.
+   */
+  async function readTheCut(page: Page): Promise<number> {
+    const title: Locator = page.locator(
+      ".rbc-now .oneuptime-calendar-event--now .oneuptime-calendar-event-title",
+    );
+
+    await expect(title).toHaveCount(1);
+
+    const end: Box = await title.evaluate((element: HTMLElement): Box => {
+      element.scrollIntoView({ block: "center" });
+
+      const box: DOMRect = element.getBoundingClientRect();
+      const style: CSSStyleDeclaration = window.getComputedStyle(element);
+      const right: number = box.right - parseFloat(style.paddingRight);
+
+      return {
+        left: right - 8,
+        top: box.top,
+        right: right,
+        bottom: box.bottom,
+      };
+    });
+    const picture: Buffer = await page.screenshot({
+      clip: {
+        x: end.left,
+        y: end.top,
+        width: end.right - end.left,
+        height: end.bottom - end.top,
+      },
+      // The line has its own tests.
+      style: ".rbc-current-time-indicator { visibility: hidden; }",
+    });
+
+    return page.evaluate(async (base64: string): Promise<number> => {
+      const image: HTMLImageElement = new Image();
+      image.src = `data:image/png;base64,${base64}`;
+      await image.decode();
+
+      const canvas: HTMLCanvasElement = document.createElement("canvas");
+      canvas.width = image.width;
+      canvas.height = image.height;
+
+      const context: CanvasRenderingContext2D = canvas.getContext("2d")!;
+      context.drawImage(image, 0, 0);
+
+      const { data } = context.getImageData(0, 0, image.width, image.height);
+      let drawn: number = 0;
+
+      // Every pixel that is not the ground's, which is in the first corner.
+      for (let at: number = 0; at < data.length; at += 4) {
+        const difference: number =
+          Math.abs(data[at]! - data[0]!) +
+          Math.abs(data[at + 1]! - data[1]!) +
+          Math.abs(data[at + 2]! - data[2]!);
+
+        drawn += difference > 90 ? 1 : 0;
+      }
+
+      return drawn;
+    }, picture.toString("base64"));
+  }
+
+  for (const language of ["en", "fa"]) {
+    test(`leaves a name cut short its "...", on a page in "${language}"`, async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      await open(
+        page,
+        `hours=short&people=long&lang=${language}`,
+        new Date("2026-12-09T09:30:00.000Z"),
+      );
+      await expectWordsOverTheLine(page, [MAXIMILIANA]);
+      expect(await readTheCut(page)).toBeGreaterThan(2);
+    });
+  }
+
+  test("and stays behind them while the pointer is on the block", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, "people=long", new Date("2026-12-09T09:45:00.000Z"));
+    await page
+      .locator(".rbc-now .rbc-event")
+      .filter({ hasText: MAXIMILIANA })
+      .hover();
+    await expectWordsOverTheLine(page, [MAXIMILIANA]);
+  });
+
+  test("passes behind a name in a phone's day, and one written down a block of its week", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setViewportSize(PHONE);
+    await open(page, "people=long", new Date("2026-12-09T09:45:00.000Z"));
+    await expectWordsOverTheLine(page, [MAXIMILIANA]);
+
+    await showView(page, "week");
+    await expectWordsOverTheLine(page, [MAXIMILIANA]);
+  });
+});
+
 test.describe("a month", () => {
   test("a block stays one line high, with the name of whoever is on call first", async ({
     page,
@@ -878,15 +1210,21 @@ test.describe("on a page read right to left", () => {
           range.setEnd(text, 1);
           const first: DOMRect = range.getBoundingClientRect();
           const box: DOMRect = name.getBoundingClientRect();
-          const direction: string = window.getComputedStyle(name).direction;
+          const style: CSSStyleDeclaration = window.getComputedStyle(name);
+          const direction: string = style.direction;
+          /*
+           * The words begin inside it: the block of the shift it is now has a
+           * little air there, beside the line of the current time.
+           */
+          const air: number = parseFloat(style.paddingInlineStart);
 
           return {
             name: name.textContent || "",
             direction: direction,
             startsInView:
               direction === "rtl"
-                ? Math.abs(box.right - first.right) < 2
-                : Math.abs(first.left - box.left) < 2,
+                ? Math.abs(box.right - air - first.right) < 2
+                : Math.abs(first.left - air - box.left) < 2,
           };
         });
       });

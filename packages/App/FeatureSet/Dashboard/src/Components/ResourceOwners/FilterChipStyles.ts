@@ -31,6 +31,9 @@ export const FACET_FILTER_BAR_CLASS_NAME: string =
 export const FACET_FILTER_BAR_FOLDED_CLASS_NAME: string =
   "[&>*:has([data-filter-chip-set=false])]:hidden";
 
+// The folded row, for a chip in it: FacetFilterBar says so on the row.
+export const FACET_FILTER_BAR_FOLDED_SELECTOR: string = '[data-folded="true"]';
+
 /*
  * The pill: shape, border, fill and hover. The colours come from below.
  * Never wider than the place it is given (max-w-full): a dropdown chip's

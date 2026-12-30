@@ -955,7 +955,7 @@ describe("useResourceOwners exposes the chips a tile moves", () => {
    * different things. The bar is the shared FacetFilterBar (the Session
    * Replay list draws its chips in it too): the hook hands it the function
    * while a chip holds a value, and the bar's button calls what it is
-   * handed.
+   * handed, before anything else (where the focus goes, #22174).
    */
   test("the bar's Clear all button calls that same function", () => {
     expect(HOOK).toContain(
@@ -971,7 +971,7 @@ describe("useResourceOwners exposes the chips a tile moves", () => {
 
     expect(bar).toContain(
       squash(
-        'const clearAll: ReactElement | null = props.onClearAll ? ( <button type="button" onClick={props.onClearAll}',
+        'const clearAll: ReactElement | null = props.onClearAll ? ( <button type="button" onClick={(event: React.MouseEvent) => { props.onClearAll?.();',
       ),
     );
     // Drawn on Filter's line on a phone, at the row's end from md up.

@@ -187,6 +187,14 @@ const ExecutionLogsTable: FunctionComponent<ComponentProps> = (
       },
       title: "Triggered at",
       type: FieldType.DateTime,
+      /*
+       * When, under what triggered it, where the logs do not fit their card.
+       * With a column of its own there it took the status's room: beside the
+       * side menu at 1280px how a run ended was cut to "Execution Co...",
+       * and in a narrower card it ran under the row's View Timeline.
+       */
+      hideBelowLargeScreen: true,
+      foldInto: "triggeredByIncident",
     },
     {
       field: {

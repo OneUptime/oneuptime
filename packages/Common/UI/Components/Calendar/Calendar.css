@@ -358,6 +358,94 @@
     0 0 0 3px rgb(17 24 39 / 0.35);
 }
 
+/* The line passes behind the words of the block it is in, as behind a label
+   on a chart. Over them it hid when a shift began and then, for as long as it
+   takes to pass a name, whose it is: who is on call now, just after they came
+   on call. The words lie over the line on their block's own colour, each line
+   of them as wide as it is, with a little air where the line goes on. That air
+   is room the block has at its edge: no word is cut for it. A filter would put
+   the whole block under the line again, so this one has none on hover.
+
+   The colour comes down to the words from their block, in either theme. What
+   it passes on the way shows none of it (it is clipped to their letters): the
+   title, over the line as a whole so that the "..." of a name cut short is
+   too, is see-through beside its words. */
+.oneuptime-calendar .rbc-now .oneuptime-calendar-event--now * {
+  background-color: inherit;
+  -webkit-background-clip: text;
+  background-clip: text;
+}
+
+.oneuptime-calendar
+  .rbc-now
+  .oneuptime-calendar-event--now
+  .oneuptime-calendar-event-title,
+.oneuptime-calendar
+  .rbc-now
+  .oneuptime-calendar-event--now
+  .oneuptime-calendar-event-title
+  > * {
+  box-sizing: content-box;
+  margin-inline: 0 -0.25rem;
+  padding-inline: 0 0.25rem;
+}
+
+/* A title that reads the other way from the page begins there. */
+.oneuptime-calendar
+  .rbc-now
+  .oneuptime-calendar-event--now
+  .oneuptime-calendar-event-title[dir],
+.oneuptime-calendar
+  .rbc-now
+  .oneuptime-calendar-event--now
+  .oneuptime-calendar-event-title[dir]
+  > * {
+  margin-inline: -0.25rem 0;
+  padding-inline: 0.25rem 0;
+}
+
+.oneuptime-calendar
+  .rbc-now
+  .oneuptime-calendar-event--now
+  .oneuptime-calendar-event-title {
+  position: relative;
+  z-index: 4; /* the line's is 3 */
+}
+
+.oneuptime-calendar
+  .rbc-now
+  .oneuptime-calendar-event--now
+  .oneuptime-calendar-event-title
+  > * {
+  -webkit-background-clip: border-box;
+  background-clip: border-box;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+.oneuptime-calendar .rbc-now .rbc-event.oneuptime-calendar-event--now:hover {
+  filter: none;
+}
+
+/* A block that writes its time (below): the time too. Its colour is what is
+   paler than the name's here: with the opacity it has elsewhere (0.85) the
+   line would show through. */
+@container oneuptime-calendar-block (height >= 1.875rem) and (width >= 2.5rem) {
+  .oneuptime-calendar .rbc-now .oneuptime-calendar-event--now .rbc-event-label {
+    position: relative;
+    z-index: 4;
+    -webkit-background-clip: border-box;
+    background-clip: border-box;
+    box-sizing: content-box;
+    inline-size: fit-content;
+    max-inline-size: 100%;
+    margin-inline-end: -0.25rem;
+    padding-inline-end: 0.25rem;
+    color: color-mix(in srgb, currentcolor 85%, transparent);
+    opacity: 1;
+  }
+}
+
 .oneuptime-calendar .rbc-time-slot {
   color: #9ca3af; /* gray-400 */
 }

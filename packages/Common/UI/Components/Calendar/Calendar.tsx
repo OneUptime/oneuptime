@@ -22,6 +22,7 @@ import {
   CalendarEventAppearance,
   getOverlayEventStyle,
   getSoftEventStyle,
+  NOW_EVENT_CLASS_NAME,
   OVERLAY_EVENT_CLASS_NAME,
   SOFT_EVENT_CLASS_NAME,
 } from "./CalendarEventTone";
@@ -1019,6 +1020,23 @@ const CalendarElement: FunctionComponent<ComponentProps> = (
       };
     }
 
+    /*
+     * One of the page's own blocks, with the current time in it: the line for
+     * that time passes behind its words. react-big-calendar draws today's
+     * column again each time it moves the line, so this keeps up with it in
+     * the one column that has a line, where it is read (Calendar.css).
+     */
+    const now: Date = props.getNow?.() || OneUptimeDate.getCurrentDate();
+    const blockClassName: string | undefined =
+      [
+        className,
+        event.start <= now && now < event.end
+          ? NOW_EVENT_CLASS_NAME
+          : undefined,
+      ]
+        .filter(Boolean)
+        .join(" ") || undefined;
+
     if (appearance === CalendarEventAppearance.Soft) {
       const softStyle: React.CSSProperties = {
         // Its stripe on the leading edge of a block on this page.
@@ -1032,8 +1050,8 @@ const CalendarElement: FunctionComponent<ComponentProps> = (
 
       return {
         style: softStyle,
-        className: className
-          ? `${className} ${SOFT_EVENT_CLASS_NAME}`
+        className: blockClassName
+          ? `${blockClassName} ${SOFT_EVENT_CLASS_NAME}`
           : SOFT_EVENT_CLASS_NAME,
       };
     }
@@ -1061,7 +1079,7 @@ const CalendarElement: FunctionComponent<ComponentProps> = (
         event.accentColor.toString();
     }
 
-    return className ? { style, className } : { style };
+    return blockClassName ? { style, className: blockClassName } : { style };
   };
 
   /*

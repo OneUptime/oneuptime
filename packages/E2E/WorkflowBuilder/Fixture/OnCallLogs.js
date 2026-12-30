@@ -12,7 +12,8 @@
  *                         is about an incident with a very long title.
  *                         &rows=workflows lists only the pages a workflow
  *                         started: no row is left that holds the name
- *                         column open
+ *                         column open. &width=1280 gives the card the width
+ *                         it has beside the side menu in a window of 1280px
  * ?page=on-call-timeline  one run's timeline: the REAL table
  *                         (ExecutionLogsTimelineTable) of a direct page -
  *                         two people paged, a schedule with nobody on call,
@@ -39,6 +40,9 @@
  *                         and a policy with a very long name (#16336)
  *                         &run=deleted is a run whose incident and policy
  *                         were deleted since: it keeps their ids alone
+ *                         &run=named-rules is a run whose escalation rules
+ *                         have names of their own, longer than "Level 1",
+ *                         with the statuses that take the most room
  *
  * Nothing of the tables is faked: the columns, the cells' wrapping, the
  * phone layout and the card are the Dashboard's own. Only the API is stood
@@ -113,6 +117,9 @@ export const LONG_POLICY_NAME =
 // And a schedule: its team, its rotation, and which of them it is.
 export const LONG_SCHEDULE_NAME =
   "TT - System - Infrastructure Team Alpha - Primary";
+
+// An escalation rule, named for who it pages.
+export const LONG_RULE_NAME = "Payments platform on-call engineers";
 
 // A title as long as people write them: it wraps, in a column of its own.
 export const LONG_INCIDENT_TITLE =
@@ -503,6 +510,39 @@ const SHOWN_RUN_TIMELINE = [
 ];
 
 /*
+ * A run whose escalation rules are named for who they page, as most are, with
+ * the statuses that take the most room (?page=on-call-run&run=named-rules).
+ */
+const NAMED_RULES_TIMELINE = [
+  step({
+    id: 20,
+    ruleName: LONG_RULE_NAME,
+    user: ALEX,
+    scheduleName: LONG_SCHEDULE_NAME,
+    channels: [OnCallPageChannel.Push, OnCallPageChannel.SMS],
+    status: OnCallDutyExecutionLogTimelineStatus.PassedOn,
+    statusMessage: ON_CALL_PAGE_PASSED_ON_STATUS_MESSAGE,
+  }),
+  step({
+    id: 21,
+    ruleName: "Engineering managers",
+    user: SAM,
+    channels: [OnCallPageChannel.Email],
+    status: OnCallDutyExecutionLogTimelineStatus.NotificationSent,
+    statusMessage: "Notification sent by email.",
+  }),
+  step({
+    id: 22,
+    ruleName: "Engineering managers",
+    user: JANE,
+    channels: [OnCallPageChannel.Email, OnCallPageChannel.Call],
+    status: OnCallDutyExecutionLogTimelineStatus.SuccessfullyAcknowledged,
+    statusMessage: "Successfully acknowledged.",
+    acknowledged: true,
+  }),
+];
+
+/*
  * A policy's run in an alert storm, in a project that limits how many SMS
  * messages and calls one person gets (OnCallHeldLine): Alex had reached the
  * limit, so their SMS waits for the summary; Sam's call was held too, and
@@ -558,7 +598,7 @@ function shownTimeline() {
   const shown = params.get("run");
 
   if (params.get("page") === "on-call-run") {
-    return SHOWN_RUN_TIMELINE;
+    return shown === "named-rules" ? NAMED_RULES_TIMELINE : SHOWN_RUN_TIMELINE;
   }
 
   if (shown === "next-in-rotation") {
@@ -696,10 +736,10 @@ function Shell(props) {
 const CARD_WIDTH = "55rem";
 
 /*
- * And on a run's own page at 1280px, beside On-Call's side menu: its cards
- * are 940px wide, in the frame's 16px on either side.
+ * And in a window of 1280px, beside On-Call's side menu: a page's cards are
+ * 940px wide, in the frame's 16px on either side.
  */
-const RUN_PAGE_WIDTH = "972px";
+const WIDTH_AT_1280PX = "972px";
 
 /*
  * Navigates as the Dashboard does (its src/Index.tsx): each navigation renders
@@ -721,8 +761,11 @@ function Frame(props) {
 }
 
 export function OnCallLogsPage() {
+  const isAt1280px =
+    new URLSearchParams(window.location.search).get("width") === "1280";
+
   return (
-    <Frame>
+    <Frame width={isAt1280px ? WIDTH_AT_1280PX : undefined}>
       <ExecutionLogsTable />
     </Frame>
   );
@@ -740,7 +783,7 @@ export function OnCallTimelinePage() {
 
 export function OnCallRunPage() {
   return (
-    <Frame width={RUN_PAGE_WIDTH}>
+    <Frame width={WIDTH_AT_1280PX}>
       <RunView executionLogId={new ObjectID(DIRECT_PAGE_RUN_ID)} />
     </Frame>
   );
