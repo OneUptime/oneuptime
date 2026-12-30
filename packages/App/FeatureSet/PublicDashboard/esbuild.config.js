@@ -1,9 +1,12 @@
 const path = require("path");
 const { createConfig, build, watch } = require("Common/UI/esbuild-config");
+const { createWidgetLocalesPlugin } = require("./widget-locales");
 
 const config = createConfig({
   serviceName: "PublicDashboard",
   publicPath: "/public-dashboard/dist/",
+  // The widgets' words in each language, out of the Dashboard's locale files.
+  additionalPlugins: [createWidgetLocalesPlugin()],
 });
 
 /*

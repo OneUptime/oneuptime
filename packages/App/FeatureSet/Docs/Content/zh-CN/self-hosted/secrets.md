@@ -204,7 +204,7 @@ OneUptime 自己的各个服务彼此出示的集群密钥。在 Docker Compose 
 
 ### 探测器和 Runner 的密钥
 
-自带的全局探测器和 Runner 出示 `GLOBAL_PROBE_1_KEY`、`GLOBAL_PROBE_2_KEY` 和 `GLOBAL_RUNNER_KEY`，并在每次启动时用它们重新注册：在 `config.env` 中设置新值并运行 `npm start`，监控不会中断。添加到项目中的探测器或 Runner 拥有一个由 OneUptime 生成的密钥：探测器页面上的 **重置探测器密钥** 按钮或 Runner 页面上的 **重置 Runbook 代理密钥** 按钮会生成一个新密钥，然后你把它交给该探测器或 Runner。轮换 `ENCRYPTION_SECRET` 会让这些密钥全部继续有效。
+自带的全局探测器和 Runner 出示 `GLOBAL_PROBE_1_KEY`、`GLOBAL_PROBE_2_KEY` 和 `GLOBAL_RUNNER_KEY`，并在每次启动时用它们重新注册：在 `config.env` 中设置新值并运行 `npm start`，监控不会中断。添加到项目中的探测器或 Runner 拥有一个由 OneUptime 生成的密钥：探测器页面上的 **重置探测器密钥** 按钮或 Runner 页面上的 **重置 Runner 密钥** 按钮会生成一个新密钥，然后你把它交给该探测器或 Runner。轮换 `ENCRYPTION_SECRET` 会让这些密钥全部继续有效。
 
 ### 数据存储密码
 

@@ -264,7 +264,8 @@ const PAGES = [
     // 2026-12-03: 731,855 bytes (714.7 KiB), the permissions' descriptions loaded only by the pages that show one (#12424): 12,504 bytes less; plain http's gzip counts 855,642, 14,736 less. The ceiling lowered to about 2% above it.
     // 2026-12-03: 724,290 bytes (707.3 KiB), its scripts written in ES2020 as the source is, not rewritten for ES2017 (#12418): 7,776 bytes less; plain http's gzip counts 846,873, 8,899 less. The ceiling lowered to about 2% above it.
     // 2026-12-10: 683,521 bytes (667.5 KiB) in 130 files, typeorm's decorators alone, recording nothing (Common/UI/TypeOrmInBrowser.ts), not typeorm's whole browser build and the packages it brings, which no browser ran (#13475): 47,754 bytes and 2 files less; plain http's gzip counts 796,461, 57,213 less. The ceiling lowered to about 2% above it.
-    ceiling: 681 * KIB,
+    // 2026-12-30: 697,710 bytes (681.4 KiB) in 138 files, with what loads its widgets' words in the language its visitor reads (#22102): 1,417 bytes more than main's 696,293 that day, which left 1.0 KiB under the ceiling; plain http's gzip counts 812,017, 1,755 more. The words are no part of it: one file of 49 to 56 KiB, which a visitor who reads English never asks for (Common/Tests/UI/PublicDashboardWidgetLocales.test.ts holds its size). The ceiling raised to about 2% above it.
+    ceiling: 695 * KIB,
   },
   {
     frontend: "Dashboard",

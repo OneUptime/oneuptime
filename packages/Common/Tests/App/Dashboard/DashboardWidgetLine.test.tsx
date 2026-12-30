@@ -6,7 +6,6 @@ import React, { ReactElement } from "react";
 import { I18nextProvider } from "react-i18next";
 import DashboardWidgetLine, {
   DashboardWidgetLineTag,
-  getWidgetPageLanguage,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardWidgetLine";
 import { ResourceListNameCell } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardResourceListBase";
 import {
@@ -37,8 +36,9 @@ import { isolated } from "../../Helpers/IsolateMarks";
  * and still starts on the board's side, under its column's name. Words
  * that read the board's way are drawn exactly as they were.
  *
- * A public dashboard's page is English, read from the left, whatever its
- * visitor's browser speaks: its lines are read against English there.
+ * A public dashboard speaks its visitor's language, page and widgets alike
+ * (#22102), so its lines are read against that language, as they are on the
+ * project's own boards.
  */
 
 const ENGLISH_NAME: string = "checkout-api-production-7d9f8b6c4";
@@ -112,28 +112,13 @@ function drawCellOn(language: string, cell: ReactElement): void {
   );
 }
 
-describe("the language a widget's lines are laid out in", () => {
-  test("in the Dashboard: the reader's, which the page is laid out in", () => {
-    for (const language of ["ar", "fa", "de", "en", "pt-BR"]) {
-      expect(getWidgetPageLanguage(language)).toBe(language);
-    }
-  });
+describe("a widget's line where no language is set up", () => {
+  test("is read against English", () => {
+    render(<DashboardWidgetLine text={ENGLISH_NAME} dataTestId="english" />);
+    render(<DashboardWidgetLine text={ARABIC_NAME} dataTestId="arabic" />);
 
-  test("with no language set up: English", () => {
-    expect(getWidgetPageLanguage(undefined)).toBe("en");
-    expect(getWidgetPageLanguage(null)).toBe("en");
-    expect(getWidgetPageLanguage("")).toBe("en");
-  });
-
-  test("on a public dashboard: English, whatever the visitor's browser speaks", () => {
-    setPublicDashboardContext(PUBLIC_DASHBOARD);
-
-    for (const language of ["ar", "fa", "de", "en"]) {
-      expect(getWidgetPageLanguage(language)).toBe("en");
-    }
-
-    setPublicDashboardContext(null);
-    expect(getWidgetPageLanguage("ar")).toBe("ar");
+    expect(screen.getByTestId("english")).not.toHaveAttribute("dir");
+    expect(screen.getByTestId("arabic")).toHaveAttribute("dir", "rtl");
   });
 });
 
@@ -354,7 +339,7 @@ describe.each(["de", "en"])(
 
 describe("a widget's line on a public dashboard", () => {
   test.each(["ar", "fa"])(
-    "a visitor whose browser speaks %s sees an English name as the English page draws it",
+    "a visitor reading %s sees an English name left to right, on the page's own side",
     (language: string) => {
       setPublicDashboardContext(PUBLIC_DASHBOARD);
 
@@ -367,27 +352,32 @@ describe("a widget's line on a public dashboard", () => {
         />,
       );
 
-      expect(screen.getByTestId("line")).not.toHaveAttribute("dir");
-      expect(screen.getByTestId("line").className).toBe(ONE_LINE_CELL);
+      expect(screen.getByTestId("line")).toHaveAttribute("dir", "ltr");
+      expect(screen.getByTestId("line")).toHaveClass(
+        LINE_ALIGNED_AS_THE_PAGE_CLASS_NAME,
+      );
     },
   );
 
-  test("an Arabic name on it reads right to left, as on any English page", () => {
+  test("an Arabic name on it reads as the page of an Arabic visitor does, and right to left for a German one", () => {
     setPublicDashboardContext(PUBLIC_DASHBOARD);
 
-    drawOn(
-      "ar",
-      <DashboardWidgetLine
-        text={ARABIC_NAME}
-        className={ONE_LINE_CELL}
-        dataTestId="line"
-      />,
-    );
+    for (const [language, direction] of [
+      ["ar", null],
+      ["de", "rtl"],
+    ] as Array<[string, string | null]>) {
+      drawOn(
+        language,
+        <DashboardWidgetLine
+          text={ARABIC_NAME}
+          className={ONE_LINE_CELL}
+          dataTestId="line"
+        />,
+      );
 
-    expect(screen.getByTestId("line")).toHaveAttribute("dir", "rtl");
-    expect(screen.getByTestId("line")).toHaveClass(
-      LINE_ALIGNED_AS_THE_PAGE_CLASS_NAME,
-    );
+      expect(screen.getByTestId("line").getAttribute("dir")).toBe(direction);
+      cleanup();
+    }
   });
 });
 

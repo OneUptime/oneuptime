@@ -1,6 +1,6 @@
 {
   "baseline": {
-    "keys": 70549,
+    "keys": 70537,
     "untranslated": 4096
   },
   "sameAsEnglish": [
@@ -539,6 +539,9 @@
     "Runbook {{id}}",
     "Runbooks",
     "Runbooks ({{count}})",
+    "Runbooks › Runners",
+    "Runner",
+    "Runners",
     "SCIM (System for Cross-domain Identity Management)",
     "SELinux",
     "SHA",

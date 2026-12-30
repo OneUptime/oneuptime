@@ -1097,6 +1097,15 @@ export const SOURCE_ROOTS: Array<SourceRoot> = [
     kind: "keys",
   },
   /*
+   * What an SLO widget that follows a toolbar variable says while the
+   * variable names no single SLO. The widget looked the sentences up, but
+   * no file had them (#22102).
+   */
+  {
+    directory: "packages/Common/Utils/Dashboard/SloWidgetSource.ts",
+    kind: "keys",
+  },
+  /*
    * The banner at the top of an SLO's pages: each notice's title, its
    * sentence of what to do and its link (#8446). The banner looks them up;
    * the worker's statuses they are read from stay as written.

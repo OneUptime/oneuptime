@@ -82,8 +82,8 @@ import { answerProductAnalyticsReads } from "../../UI/Rum/ProductAnalyticsEvents
  *   the two numbers met in one run, "4,210100%", the margin drawn outside
  *   it. They are now a flex row's two boxes, a gap apart.
  *
- * A German or English board, and a public dashboard (an English page), are
- * drawn as they always were. The CSS the boxes' classes get is the page's
+ * A German or English board is drawn as it always was, and a public
+ * dashboard as a board of its visitor's language is (#22102). The CSS the boxes' classes get is the page's
  * own: the vendored Tailwind runtime and the reading-direction script, run
  * over the classes the widget draws (last in the file).
  */
@@ -580,8 +580,8 @@ describe("the widget's title on a board read from the left", () => {
   });
 });
 
-describe("the widget's title on a public dashboard - an English page, whatever its visitor reads", () => {
-  test("an English title is drawn as the page draws it, though the visitor reads Arabic", async () => {
+describe("the widget's title on a public dashboard, whose visitor reads Arabic", () => {
+  test("an English title reads left to right, on the page's own side", async () => {
     await inLanguage("ar");
     setPublicDashboardContext(PUBLIC_DASHBOARD);
 
@@ -600,14 +600,15 @@ describe("the widget's title on a public dashboard - an English page, whatever i
     );
 
     // Nothing is read on a public dashboard: the title over its notice.
-    expectDrawnAsItWas(
+    expectReadItsOwnWay(
       await screen.findByTestId(`${FUNNEL_WIDGET_TEST_ID}-title`),
       FUNNEL_TITLE,
+      "ltr",
     );
     expect(postMock).not.toHaveBeenCalled();
   });
 
-  test("an Arabic title reads right to left on that English page", async () => {
+  test("an Arabic title is drawn as the page draws it", async () => {
     await inLanguage("ar");
     setPublicDashboardContext(PUBLIC_DASHBOARD);
 
@@ -622,10 +623,9 @@ describe("the widget's title on a public dashboard - an English page, whatever i
       { wrapper: InRouter },
     );
 
-    expectReadItsOwnWay(
+    expectDrawnAsItWas(
       await screen.findByTestId(`${RETENTION_WIDGET_TEST_ID}-title`),
       ARABIC_TITLE,
-      "rtl",
     );
   });
 });

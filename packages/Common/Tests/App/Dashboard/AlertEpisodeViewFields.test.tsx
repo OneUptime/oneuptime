@@ -22,29 +22,24 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
 
 /*
  * Issue #3374's twin. The Alert Episode detail page carried a byte for byte
- * copy of the crashing Incident Episode severity renderer, including the
- * throw - and alertSeverityId is nullable in exactly the same way, so an
- * Alert Episode created without a severity could not be opened either. The severity field's
- * getElement threw BadDataException("Episode Severity not found") from inside
- * Detail's own render, so the whole route was replaced by the app level
- * "Something went wrong" boundary. The only recovery was deleting the episode,
- * which detached every member alert.
+ * copy of the crashing Incident Episode severity renderer, and
+ * alertSeverityId is nullable in exactly the same way, so an Alert Episode
+ * created without a severity could not be opened either. The severity row of the
+ * details card threw from inside Detail's own render, so the whole route was
+ * replaced by the app level "Something went wrong" boundary. The only recovery
+ * was deleting the episode, which detached every member alert.
  *
- * These tests drive the real page against a fake server and assert what a
- * person actually sees: the Episode Severity row, holding a placeholder.
- *
- * The current state field had the identical shape. Its FK is NOT NULL, but the
- * relation is nullable with orphanedRowAction "nullify" and nothing stops an
- * in-use AlertState from being soft deleted - so it is covered here too.
+ * The card names neither the severity nor the state any more: the header above
+ * it does, once, and draws a missing one as none (EpisodeChangeState.test.tsx).
+ * What is left here is that the page stands without either.
  *
  * Detail now also swallows a throwing field renderer as a last resort. That
  * guard must NOT be what makes these pass: every case asserts the page never
  * logged "threw and was ignored", which is how a regression at the page level
  * stays visible instead of being quietly absorbed by the framework.
  *
- * The overview itself was later redesigned (header, stat bar, member list,
- * compact details column), so the last describe blocks pin that layout's
- * behaviour against the same fake server.
+ * The rest pins the overview's layout and what it reads and hands its header,
+ * against the same fake server.
  */
 
 const EPISODE_ID: string = "11111111-1111-4111-8111-111111111111";
@@ -159,15 +154,10 @@ import PermissionUtil from "../../../UI/Utils/Permission";
 import UserUtil from "../../../UI/Utils/User";
 import ProjectUtil from "../../../UI/Utils/Project";
 import ModelListCache from "../../../UI/Utils/ModelListCache";
-import {
-  EMPTY_VALUE_MARK,
-  EMPTY_VALUE_TEST_ID,
-} from "../../../UI/Components/Detail/EmptyValue";
 import AlertEpisodeOwnerTeam from "../../../Models/DatabaseModels/AlertEpisodeOwnerTeam";
 import AlertEpisodeOwnerUser from "../../../Models/DatabaseModels/AlertEpisodeOwnerUser";
 import Team from "../../../Models/DatabaseModels/Team";
 import { EventStatusFact } from "../../../../App/FeatureSet/Dashboard/src/Components/EventView/EventStatusPanel";
-import { getEventStartTileText } from "../../../../App/FeatureSet/Dashboard/src/Utils/EventOverview";
 import { refuseRequestsTo } from "../../Helpers/RealNetworkRequests";
 
 /*
@@ -189,7 +179,6 @@ const pageProps: PageComponentProps = {
 interface EpisodeSpec {
   severity?: AlertSeverity | null | undefined;
   state?: AlertState | null | undefined;
-  isManuallyCreated?: boolean | undefined;
 }
 
 type BuildSeverityFunction = (
@@ -256,8 +245,6 @@ const buildEpisode: BuildEpisodeFunction = (
   episode.episodeNumberWithPrefix = "#7";
   episode.alertCount = 0;
   episode.createdAt = new Date("2026-01-01T00:00:00.000Z");
-  // The column's default: nobody made it by hand.
-  episode.isManuallyCreated = spec.isManuallyCreated ?? false;
 
   if (spec.severity) {
     episode.alertSeverity = spec.severity;
@@ -286,6 +273,11 @@ const emptyList: EmptyListFunction = () => {
   };
 };
 
+// The page is drawn, down to its details card's own read.
+const waitForDetails: () => Promise<void> = async (): Promise<void> => {
+  await screen.findByText("Episode Number");
+};
+
 type RenderPageFunction = (spec: EpisodeSpec) => Promise<void>;
 
 const renderPage: RenderPageFunction = async (
@@ -295,9 +287,7 @@ const renderPage: RenderPageFunction = async (
 
   render(<AlertEpisodeView {...pageProps} />);
 
-  await waitFor((): void => {
-    expect(screen.getByText("Episode Severity")).toBeInTheDocument();
-  });
+  await waitForDetails();
 };
 
 /*
@@ -334,75 +324,9 @@ const fieldValue: FieldValueFunction = (title: string): string => {
   return (fieldValueElement(title).textContent || "").trim();
 };
 
-/*
- * A field the episode has no value for. The page draws a bare "-" for it,
- * and since 3e034e6b7f2 the card draws that as its own empty value: the
- * dash every empty field is, read out as "Not set" (Detail/EmptyValue).
- * It is all that field's row says.
- */
-type ExpectEmptyFieldFunction = (title: string) => void;
-
-const expectEmptyField: ExpectEmptyFieldFunction = (title: string): void => {
-  const empty: HTMLElement = within(fieldValueElement(title)).getByTestId(
-    EMPTY_VALUE_TEST_ID,
-  );
-
-  expect(within(empty).getByText(EMPTY_VALUE_MARK)).toHaveAttribute(
-    "aria-hidden",
-    "true",
-  );
-  expect(fieldValue(title)).toEqual((empty.textContent || "").trim());
-};
-
-type PillForFunction = (title: string) => HTMLElement;
-
-const pillFor: PillForFunction = (title: string): HTMLElement => {
-  const label: HTMLElement = screen.getByText(title);
-  const labelRoot: Element | null = label.closest("div.space-y-1");
-  const pill: HTMLElement | null | undefined =
-    labelRoot?.parentElement?.querySelector<HTMLElement>(
-      '[data-testid="pill"]',
-    );
-
-  if (!pill) {
-    throw new Error(`The field "${title}" rendered no pill`);
-  }
-
-  return pill;
-};
-
-// The pill is a tint of its colour; its dot is the colour itself.
-type PillColorFunction = (pill: HTMLElement) => string;
-
-const pillColor: PillColorFunction = (pill: HTMLElement): string => {
-  const dot: HTMLElement | null = pill.querySelector<HTMLElement>(
-    '[data-testid="pill-dot"]',
-  );
-
-  if (!dot) {
-    throw new Error("The pill rendered no dot");
-  }
-
-  return dot.style.backgroundColor;
-};
-
-// A stat bar cell: label span -> label row -> cell; the value is the 2nd child.
-type StatValueFunction = (label: string) => string;
-
-const statValue: StatValueFunction = (label: string): string => {
-  const cell: HTMLElement | null | undefined =
-    screen.getByText(label).parentElement?.parentElement;
-
-  return (cell?.children[1]?.textContent || "").trim();
-};
-
-// Everything a stat tile says: its label, value, note and description.
-const statCellText: StatValueFunction = (label: string): string => {
-  const cell: HTMLElement | null | undefined = within(
-    screen.getByRole("group", { name: "Episode timing" }),
-  ).getByText(label).parentElement?.parentElement;
-
-  return (cell?.textContent || "").trim();
+// What the page handed its header, last.
+const headerProps: () => Record<string, any> = (): Record<string, any> => {
+  return changeStateProps.current!;
 };
 
 type ExpectNoCrashFunction = () => void;
@@ -530,155 +454,50 @@ afterEach((): void => {
   jest.restoreAllMocks();
 });
 
-describe("Alert Episode detail page: severity (issue #3374)", () => {
-  test("renders the page when the episode has no severity at all", async () => {
-    await renderPage({ state: buildState("Created", new Color("#4b5563")) });
+describe("Alert Episode detail page: without a severity or a state (issue #3374)", () => {
+  test.each([
+    ["neither on the row", {}],
+    ["both explicitly null", { alertSeverity: null, currentAlertState: null }],
+  ])(
+    "opens with %s, and says the rest of the episode",
+    async (_missing: string, row: Record<string, null>) => {
+      getItemMock.mockResolvedValue(
+        Object.assign(buildEpisode({}), row) as never,
+      );
 
-    expect(screen.getByText("Episode Severity")).toBeInTheDocument();
-    expectEmptyField("Episode Severity");
-    expectNoCrash();
-  });
+      render(<AlertEpisodeView {...pageProps} />);
+      await waitForDetails();
 
-  test("renders the page when the severity relation is explicitly null", async () => {
-    getItemMock.mockResolvedValue(
-      Object.assign(
-        buildEpisode({ state: buildState("Created", new Color("#4b5563")) }),
-        { alertSeverity: null },
-      ) as never,
-    );
+      expect(fieldValue("Episode Number")).toContain("#7");
+      expect(fieldValue("Alert Count")).toEqual("0");
+      // An episode with no grouping rule is a manual one, not a crash.
+      expect(fieldValue("Grouping Rule")).toEqual("Manual Episode");
+      // The ID is no longer a field of the card: it is the card's ID line.
+      expect(screen.queryByText("Episode ID")).toBeNull();
+      expect(screen.getByTestId("detail-id-value")).toHaveTextContent(
+        EPISODE_ID,
+      );
+      expectNoCrash();
+    },
+  );
 
-    render(<AlertEpisodeView {...pageProps} />);
-
-    await waitFor((): void => {
-      expect(screen.getByText("Episode Severity")).toBeInTheDocument();
+  // Said once, in the header: its state, its severity and who opened it.
+  test("the card says nothing the header says", async () => {
+    await renderPage({
+      severity: buildSeverity("Critical", new Color("#ef4444")),
+      state: buildState("Created", new Color("#4b5563")),
     });
 
-    expectEmptyField("Episode Severity");
-    expectNoCrash();
-  });
-
-  test("still renders the rest of the episode when severity is missing", async () => {
-    await renderPage({ state: buildState("Created", new Color("#4b5563")) });
-
-    expect(fieldValue("Episode Number")).toContain("#7");
-    expect(fieldValue("Alert Count")).toEqual("0");
-    /*
-     * No createdByUser on an API-created episode: who opened it is said once,
-     * under when, in the stat bar's Created tile - not as a details row.
-     */
+    expect(screen.queryByText("Current State")).toBeNull();
+    expect(screen.queryByText("Episode Severity")).toBeNull();
     expect(screen.queryByText("Created By")).toBeNull();
-    expect(statCellText("Created")).toContain("Automatically");
-    // An episode with no grouping rule is a manual one, not a crash.
-    expect(fieldValue("Grouping Rule")).toEqual("Manual Episode");
-    // The ID is no longer a field of the card: it is the card's ID line.
-    expect(screen.queryByText("Episode ID")).toBeNull();
-    expect(screen.getByTestId("detail-id-value")).toHaveTextContent(EPISODE_ID);
-    expectNoCrash();
-  });
-
-  test("a manual episode whose creator is not on record says nothing under Created, not Automatically", async () => {
-    await renderPage({
-      state: buildState("Created", new Color("#4b5563")),
-      isManuallyCreated: true,
-    });
-
-    expect(fieldValue("Episode Number")).toContain("#7");
-    expect(statCellText("Created")).toContain("Created");
-    expect(statCellText("Created")).not.toContain("Automatically");
-    expect(statCellText("Created")).not.toContain("By ");
-    expectNoCrash();
-  });
-
-  test("renders the severity pill when the episode has one", async () => {
-    await renderPage({
-      severity: buildSeverity("Critical", new Color("#ef4444")),
-      state: buildState("Created", new Color("#4b5563")),
-    });
-
-    const pill: HTMLElement = pillFor("Episode Severity");
-
-    expect(pill.textContent).toContain("Critical");
-    expect(pillColor(pill)).toEqual("rgb(239, 68, 68)");
-    expectNoCrash();
-  });
-
-  test("falls back to Unknown when the severity has no name", async () => {
-    await renderPage({
-      severity: buildSeverity(null, new Color("#ef4444")),
-      state: buildState("Created", new Color("#4b5563")),
-    });
-
-    expect(pillFor("Episode Severity").textContent).toContain("Unknown");
-    expectNoCrash();
-  });
-
-  test("renders a severity with no color instead of crashing", async () => {
-    await renderPage({
-      severity: buildSeverity("Critical", null),
-      state: buildState("Created", new Color("#4b5563")),
-    });
-
-    const pill: HTMLElement = pillFor("Episode Severity");
-
-    expect(pill.textContent).toContain("Critical");
-    // Black is the declared fallback in the page.
-    expect(pillColor(pill)).toEqual("rgb(0, 0, 0)");
-    expectNoCrash();
-  });
-});
-
-describe("Alert Episode detail page: current state", () => {
-  test("renders a placeholder when the state relation is absent", async () => {
-    await renderPage({
-      severity: buildSeverity("Critical", new Color("#ef4444")),
-    });
-
-    expect(screen.getByText("Current State")).toBeInTheDocument();
-    expectEmptyField("Current State");
-    expectNoCrash();
-  });
-
-  test("renders the state pill when the episode has one", async () => {
-    await renderPage({
-      severity: buildSeverity("Critical", new Color("#ef4444")),
-      state: buildState("Acknowledged", new Color("#f59e0b")),
-    });
-
-    const pill: HTMLElement = pillFor("Current State");
-
-    expect(pill.textContent).toContain("Acknowledged");
-    expect(pillColor(pill)).toEqual("rgb(245, 158, 11)");
-    expectNoCrash();
-  });
-
-  test("falls back to Unknown when the state has no name", async () => {
-    await renderPage({
-      severity: buildSeverity("Critical", new Color("#ef4444")),
-      state: buildState(null, new Color("#f59e0b")),
-    });
-
-    expect(pillFor("Current State").textContent).toContain("Unknown");
-    expectNoCrash();
-  });
-
-  test("renders a state with no color instead of crashing", async () => {
-    await renderPage({
-      severity: buildSeverity("Critical", new Color("#ef4444")),
-      state: buildState("Created", null),
-    });
-
-    expect(pillColor(pillFor("Current State"))).toEqual("rgb(0, 0, 0)");
-    expectNoCrash();
-  });
-});
-
-describe("Alert Episode detail page: both relations missing", () => {
-  test("renders both placeholders when state and severity are absent", async () => {
-    await renderPage({});
-
-    expectEmptyField("Episode Severity");
-    expectEmptyField("Current State");
-    expect(fieldValue("Episode Number")).toContain("#7");
+    expect(screen.queryByText("Critical")).toBeNull();
+    expect(screen.queryByTestId("pill")).toBeNull();
+    // Nor does the card read them.
+    for (const call of getItemMock.mock.calls) {
+      expect(call[0].select).not.toHaveProperty("alertSeverity");
+      expect(call[0].select).not.toHaveProperty("currentAlertState");
+    }
     expectNoCrash();
   });
 });
@@ -705,8 +524,6 @@ describe("Alert Episode overview: details column", () => {
     // "Created At" is not a row any more: it is on the ID line below.
     expect(rowTitles).toEqual([
       "Episode Number",
-      "Current State",
-      "Episode Severity",
       "Alert Count",
       "Grouping Rule",
       "On-Call Policies",
@@ -827,14 +644,11 @@ describe("Alert Episode overview: loading and layout", () => {
     const status: HTMLElement = screen.getByRole("status");
 
     expect(status).toHaveTextContent("Loading episode");
-    expect(
-      screen
-        .getByTestId("event-overview-skeleton-stats")
-        .querySelectorAll(".bg-white"),
-    ).toHaveLength(4);
+    // The page has no tiles, so the skeleton holds no place for any.
+    expect(screen.queryByTestId("event-overview-skeleton-stats")).toBeNull();
 
     // Nothing below the skeleton mounts (and fetches) until the page is ready.
-    expect(screen.queryByText("Episode Severity")).toBeNull();
+    expect(screen.queryByText("Episode Number")).toBeNull();
     expect(changeStateProps.current).toBeNull();
 
     /*
@@ -904,9 +718,7 @@ describe("Alert Episode overview: loading and layout", () => {
     // The page loads: the details card only renders on a loaded page.
     await renderPage({ state: buildState("Created", new Color("#4b5563")) });
 
-    expect(
-      screen.getByRole("group", { name: "Episode timing" }),
-    ).toBeInTheDocument();
+    expect(changeStateProps.current).not.toBeNull();
     expect(screen.queryByText(/Couldn't refresh episode timings/)).toBeNull();
     expect(listCallsFor(Alert)).toHaveLength(0);
 
@@ -919,27 +731,17 @@ describe("Alert Episode overview: loading and layout", () => {
     expectNoCrash();
   });
 
-  test("renders the header, a four-cell stat bar and the member list", async () => {
+  test("renders the header and the member list, and no card of times between them", async () => {
     await renderPage({ state: buildState("Created", new Color("#4b5563")) });
 
     expect(changeStateProps.current?.["episodeId"].toString()).toBe(EPISODE_ID);
-
-    const statBar: HTMLElement = screen.getByRole("group", {
-      name: "Episode timing",
-    });
-
-    expect(within(statBar).getByText("Created")).toBeInTheDocument();
-    expect(within(statBar).getByText("Acknowledged in")).toBeInTheDocument();
-    expect(within(statBar).getByText("Resolved in")).toBeInTheDocument();
-    expect(within(statBar).getByText("Alerts")).toBeInTheDocument();
-    // How long it has lasted is the header's: no tile says it again.
-    expect(within(statBar).queryByText("Duration")).toBeNull();
-    expect(
-      Array.from(statBar.children).map((cell: Element): string => {
-        return cell.firstElementChild?.textContent || "";
-      }),
-    ).toEqual(["Created", "Acknowledged in", "Resolved in", "Alerts"]);
-    expect(statValue("Alerts")).toBe("0");
+    /*
+     * The times stand under the states they belong to, in the header, and
+     * how many alerts it holds is in the details card and over the list.
+     */
+    expect(screen.queryByText("Acknowledged in")).toBeNull();
+    expect(screen.queryByText("Resolved in")).toBeNull();
+    expect(fieldValue("Alert Count")).toBe("0");
 
     await waitFor((): void => {
       expect(
@@ -981,72 +783,6 @@ describe("Alert Episode overview: loading and layout", () => {
     expectNoCrash();
   });
 
-  test("measures the stat bar from createdAt with the project's state names", async () => {
-    const startedAt: Date = new Date("2026-09-14T18:00:00.000Z");
-
-    const ackState: AlertState = new AlertState();
-    ackState.id = new ObjectID(ACK_STATE_ID);
-    ackState.name = "Triaged";
-    ackState.isAcknowledgedState = true;
-
-    const resolvedState: AlertState = new AlertState();
-    resolvedState.id = new ObjectID(RESOLVED_STATE_ID);
-    resolvedState.name = "Fixed";
-    resolvedState.isResolvedState = true;
-
-    const ackTimeline: AlertEpisodeStateTimeline =
-      new AlertEpisodeStateTimeline();
-    ackTimeline.alertStateId = new ObjectID(ACK_STATE_ID);
-    // Written long after creation, so a first-timeline start would be wrong.
-    ackTimeline.startsAt = new Date(startedAt.getTime() + 42 * 60 * 1000);
-
-    const resolvedTimeline: AlertEpisodeStateTimeline =
-      new AlertEpisodeStateTimeline();
-    resolvedTimeline.alertStateId = new ObjectID(RESOLVED_STATE_ID);
-    resolvedTimeline.startsAt = new Date(startedAt.getTime() + 125 * 60 * 1000);
-
-    getListMock.mockImplementation((...args: Array<any>) => {
-      const modelType: unknown = args[0]?.modelType;
-
-      if (modelType === AlertState) {
-        return Promise.resolve({
-          data: [ackState, resolvedState],
-          count: 2,
-          skip: 0,
-          limit: 2,
-        });
-      }
-
-      if (modelType === AlertEpisodeStateTimeline) {
-        return Promise.resolve({
-          data: [resolvedTimeline, ackTimeline],
-          count: 2,
-          skip: 0,
-          limit: 2,
-        });
-      }
-
-      return Promise.resolve(emptyList());
-    });
-
-    const episode: AlertEpisode = buildEpisode({});
-    episode.createdAt = startedAt;
-    episode.alertCount = 3;
-
-    getItemMock.mockResolvedValue(episode as never);
-
-    render(<AlertEpisodeView {...pageProps} />);
-
-    await waitFor((): void => {
-      expect(screen.getByText("Triaged in")).toBeInTheDocument();
-    });
-
-    expect(statValue("Triaged in")).toBe("42\u00A0minutes");
-    expect(statValue("Fixed in")).toBe("2\u00A0hours, 5\u00A0minutes");
-    expect(statValue("Created")).toBe(getEventStartTileText(startedAt));
-    expect(statValue("Alerts")).toBe("3");
-  });
-
   test("a state change refreshes the page in place instead of unmounting it", async () => {
     serveMember("Member before the change");
 
@@ -1070,11 +806,9 @@ describe("Alert Episode overview: loading and layout", () => {
       pending = changeStateProps.current!["onActionComplete"]();
     });
 
-    // No skeleton, no loader: the stat bar and header stay on screen.
+    // No skeleton, no loader: the details card and the list stay on screen.
     expect(screen.queryByText("Loading episode")).toBeNull();
-    expect(
-      screen.getByRole("group", { name: "Episode timing" }),
-    ).toBeInTheDocument();
+    expect(screen.getByText("Episode Number")).toBeInTheDocument();
 
     await act(async () => {
       await pending;
@@ -1090,13 +824,13 @@ describe("Alert Episode overview: loading and layout", () => {
           return call[0].limit === 8;
         }).length,
       ).toBe(memberCallsBefore + 1);
-      // Page timing getItem plus the details card reload.
+      // The page's own read plus the details card's.
       expect(getItemMock.mock.calls.length).toBeGreaterThanOrEqual(
         detailFetchesBefore + 2,
       );
     });
 
-    expect(screen.getByText("Episode Severity")).toBeInTheDocument();
+    expect(screen.getByText("Episode Number")).toBeInTheDocument();
     expectNoCrash();
   });
 
@@ -1112,9 +846,7 @@ describe("Alert Episode overview: loading and layout", () => {
 
     fireEvent.click(screen.getByTestId("refresh-button"));
 
-    await waitFor((): void => {
-      expect(screen.getByText("Episode Severity")).toBeInTheDocument();
-    });
+    await waitForDetails();
 
     expect(screen.queryByText("Episode service down")).toBeNull();
   });
@@ -1134,10 +866,7 @@ describe("Alert Episode overview: loading and layout", () => {
       );
     });
 
-    expect(
-      screen.getByRole("group", { name: "Episode timing" }),
-    ).toBeInTheDocument();
-    expect(screen.getByText("Episode Severity")).toBeInTheDocument();
+    expect(screen.getByText("Episode Number")).toBeInTheDocument();
   });
 });
 
@@ -1476,9 +1205,7 @@ describe("Alert Episode overview: moving to another episode on the same route", 
       <AlertEpisodeView {...pageProps} />,
     );
 
-    await waitFor((): void => {
-      expect(screen.getByText("Episode Severity")).toBeInTheDocument();
-    });
+    await waitForDetails();
 
     const headerRendersBefore: number = changeStateHistory.length;
 
@@ -1486,7 +1213,7 @@ describe("Alert Episode overview: moving to another episode on the same route", 
     view.rerender(<AlertEpisodeView {...pageProps} />);
 
     expect(screen.getByRole("status")).toHaveTextContent("Loading episode");
-    expect(screen.queryByText("Episode Severity")).toBeNull();
+    expect(screen.queryByText("Episode Number")).toBeNull();
 
     await waitFor((): void => {
       expect(readsFor(OTHER_EPISODE_ID, isPageRead)).toBe(1);
@@ -1514,17 +1241,10 @@ describe("Alert Episode overview: moving to another episode on the same route", 
       resolveOther(otherEpisode);
     });
 
-    await waitFor((): void => {
-      expect(statValue("Alerts")).toBe("5");
-    });
+    await waitForDetails();
 
-    expect(changeStateProps.current?.["episodeId"].toString()).toBe(
-      OTHER_EPISODE_ID,
-    );
-
-    await waitFor((): void => {
-      expect(screen.getByText("Episode Severity")).toBeInTheDocument();
-    });
+    expect(headerProps()["episodeId"].toString()).toBe(OTHER_EPISODE_ID);
+    expect(fieldValue("Alert Count")).toBe("5");
 
     // The details card mounted once for the new episode: one read, not two.
     expect(
@@ -1549,9 +1269,7 @@ describe("Alert Episode overview: moving to another episode on the same route", 
       <AlertEpisodeView {...pageProps} />,
     );
 
-    await waitFor((): void => {
-      expect(screen.getByText("Episode Severity")).toBeInTheDocument();
-    });
+    await waitForDetails();
 
     // Handed to the previous episode's header, which can still call it.
     const previousOnActionComplete: () => Promise<void> =
@@ -1587,8 +1305,9 @@ describe("Alert Episode overview: moving to another episode on the same route", 
       resolveOther(otherEpisode);
     });
 
-    await waitFor((): void => {
-      expect(statValue("Alerts")).toBe("5");
-    });
+    await waitForDetails();
+
+    expect(headerProps()["episodeId"].toString()).toBe(OTHER_EPISODE_ID);
+    expect(fieldValue("Alert Count")).toBe("5");
   });
 });

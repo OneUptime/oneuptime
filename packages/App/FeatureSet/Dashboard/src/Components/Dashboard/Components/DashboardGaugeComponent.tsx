@@ -20,6 +20,7 @@ import { RangeStartAndEndDateTimeUtil } from "Common/Types/Time/RangeStartAndEnd
 import DashboardVariableInterpolation from "Common/Utils/Dashboard/VariableInterpolation";
 import findMetricType from "Common/Utils/Metrics/FindMetricType";
 import GaugeWidgetView from "./GaugeWidgetView";
+import { isTypedUnit } from "Common/UI/Components/Charts/Utils/UnitNames";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 import { useDashboardWidgetPlace } from "./DashboardWidgetPreview";
 import {
@@ -179,10 +180,13 @@ const DashboardGaugeComponentElement: FunctionComponent<ComponentProps> = (
     props.component.arguments.metricQueryConfig?.metricQueryData.filterData.metricName?.toString() ||
     "";
   // The unit picked for the query, which its values were converted to.
-  const rawUnit: string =
-    metricQueryConfig?.metricAliasData?.legendUnit ||
-    findMetricType(props.metricTypes, metricName)?.unit ||
-    "";
+  const pickedUnit: string | undefined =
+    metricQueryConfig?.metricAliasData?.legendUnit;
+  const metricUnit: string | undefined = findMetricType(
+    props.metricTypes,
+    metricName,
+  )?.unit;
+  const rawUnit: string = pickedUnit || metricUnit || "";
 
   const isConfigured: boolean = isMetricWidgetQuerySet(
     props.component.arguments.metricQueryConfig,
@@ -224,6 +228,7 @@ const DashboardGaugeComponentElement: FunctionComponent<ComponentProps> = (
         setupMessage={setupMessage}
         title={props.component.arguments.gaugeTitle}
         rawUnit={rawUnit}
+        isUnitTyped={isTypedUnit(pickedUnit, metricUnit)}
         metricName={metricName}
         minValue={props.component.arguments.minValue ?? 0}
         maxValue={props.component.arguments.maxValue ?? 100}

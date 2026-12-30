@@ -256,6 +256,8 @@ export default class UptimeMaintenanceUtil {
      * reader's clock otherwise.
      */
     timezone?: string | undefined;
+    // Says the year of each day it writes, on the reader's clock.
+    showYear?: boolean | undefined;
   }): MaintenanceWindowText | null {
     const start: Date | null = this.toDate(data.startsAt);
 
@@ -288,13 +290,14 @@ export default class UptimeMaintenanceUtil {
 
     const startText: string = OneUptimeDate.getDateAsLocalShortDateTimeString(
       start,
-      { use12HourFormat: use12HourFormat },
+      { use12HourFormat: use12HourFormat, showYear: data.showYear },
     );
 
     const endText: string = OneUptimeDate.areOnTheSameLocalDay(start, end)
       ? this.getTimeOfDayText(end, use12HourFormat)
       : OneUptimeDate.getDateAsLocalShortDateTimeString(end, {
           use12HourFormat: use12HourFormat,
+          showYear: data.showYear,
         });
 
     const startZone: string = OneUptimeDate.getLocalZoneAbbr(start);

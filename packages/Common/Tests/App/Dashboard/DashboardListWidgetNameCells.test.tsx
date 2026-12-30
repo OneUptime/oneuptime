@@ -57,9 +57,9 @@ import { readDashboardLocale } from "../../Helpers/DashboardLocales";
  *     always was, and an Arabic name's reads right to left;
  *   - a cell that holds a figure or a state (a time, a count, a status) is
  *     the board's on every board: it is written for its reader already;
- *   - on a public dashboard - an English page whatever its visitor's
- *     browser speaks - an English name is drawn as the English page draws
- *     it.
+ *   - on a public dashboard, which speaks its visitor's language as a
+ *     project's own board speaks its reader's (#22102), an Arabic visitor
+ *     sees what an Arabic reader does.
  */
 
 type ListRequest = { query: JSONObject; limit: number };
@@ -676,6 +676,46 @@ test("every list widget is drawn here", () => {
   ).toBe(LIST_WIDGETS.length);
 });
 
+/*
+ * A list on a board read from the right: each English name in a cell that
+ * reads left to right, lined up on the board's side, and every other cell
+ * the board's.
+ */
+function expectNamesOnRightToLeftBoard(
+  container: HTMLElement,
+  listWidget: ListWidgetCase,
+): void {
+  for (const name of listWidget.names) {
+    const cells: Array<HTMLElement> = cellsHolding(container, name);
+
+    // Named in the failure: the list draws this name in a cell of its own.
+    expect({ name, drawn: cells.length > 0 }).toEqual({
+      name,
+      drawn: true,
+    });
+
+    for (const cell of cells) {
+      expect({ name, dir: cell.getAttribute("dir") }).toEqual({
+        name,
+        dir: "ltr",
+      });
+      expect(cell).toHaveClass("truncate", LINE_ALIGNED_AS_THE_PAGE_CLASS_NAME);
+    }
+  }
+
+  const arabicCell: HTMLElement = cellsHolding(container, ARABIC_NAME)[0]!;
+
+  expect(arabicCell).not.toHaveAttribute("dir");
+  expect(arabicCell).not.toHaveClass(LINE_ALIGNED_AS_THE_PAGE_CLASS_NAME);
+
+  // Only a name's cell reads its own way: a figure's or a state's is the board's.
+  for (const cell of bodyCells(container)) {
+    if (cell.hasAttribute("dir")) {
+      expect(listWidget.names).toContain((cell.textContent || "").trim());
+    }
+  }
+}
+
 describe.each(["ar", "fa"])("on a %s board", (language: string) => {
   beforeEach(async () => {
     await inLanguage(language);
@@ -690,41 +730,7 @@ describe.each(["ar", "fa"])("on a %s board", (language: string) => {
     async (_type: string, listWidget: ListWidgetCase) => {
       const { container } = await drawList(listWidget);
 
-      for (const name of listWidget.names) {
-        const cells: Array<HTMLElement> = cellsHolding(container, name);
-
-        // Named in the failure: the list draws this name in a cell of its own.
-        expect({ name, drawn: cells.length > 0 }).toEqual({
-          name,
-          drawn: true,
-        });
-
-        for (const cell of cells) {
-          expect({ name, dir: cell.getAttribute("dir") }).toEqual({
-            name,
-            dir: "ltr",
-          });
-          expect(cell).toHaveClass(
-            "truncate",
-            LINE_ALIGNED_AS_THE_PAGE_CLASS_NAME,
-          );
-        }
-      }
-
-      const arabicCell: HTMLElement = cellsHolding(container, ARABIC_NAME)[0]!;
-
-      expect(arabicCell).not.toHaveAttribute("dir");
-      expect(arabicCell).not.toHaveClass(LINE_ALIGNED_AS_THE_PAGE_CLASS_NAME);
-
-      /*
-       * Only a name's cell reads its own way: a figure's or a state's is
-       * the board's.
-       */
-      for (const cell of bodyCells(container)) {
-        if (cell.hasAttribute("dir")) {
-          expect(listWidget.names).toContain((cell.textContent || "").trim());
-        }
-      }
+      expectNamesOnRightToLeftBoard(container, listWidget);
     },
   );
 });
@@ -766,7 +772,7 @@ describe.each(["de", "en"])("on a %s board", (language: string) => {
   );
 });
 
-describe("on a public dashboard, an English page whatever its visitor's browser speaks", () => {
+describe("on a public dashboard, whose visitor reads Arabic", () => {
   test.each(
     POSTGRES_LIST_WIDGETS.map(
       (listWidget: ListWidgetCase): [string, ListWidgetCase] => {
@@ -774,29 +780,14 @@ describe("on a public dashboard, an English page whatever its visitor's browser 
       },
     ),
   )(
-    "%s: a visitor reading Arabic sees an English name as the English page draws it",
+    "%s: a name is drawn as on the project's own Arabic board",
     async (_type: string, listWidget: ListWidgetCase) => {
       setPublicDashboardContext(PUBLIC_DASHBOARD);
       await inLanguage("ar");
 
       const { container } = await drawList(listWidget);
 
-      for (const name of listWidget.names) {
-        const cells: Array<HTMLElement> = cellsHolding(container, name);
-
-        expect(cells.length).toBeGreaterThan(0);
-
-        for (const cell of cells) {
-          expect(cell).not.toHaveAttribute("dir");
-          expect(cell).not.toHaveClass(LINE_ALIGNED_AS_THE_PAGE_CLASS_NAME);
-        }
-      }
-
-      // An Arabic name there reads right to left, as on any English page.
-      expect(cellsHolding(container, ARABIC_NAME)[0]).toHaveAttribute(
-        "dir",
-        "rtl",
-      );
+      expectNamesOnRightToLeftBoard(container, listWidget);
     },
   );
 });

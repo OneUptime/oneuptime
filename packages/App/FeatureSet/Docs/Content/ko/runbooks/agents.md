@@ -53,7 +53,7 @@ Runner를 쓰면 이런 단계가 여러분이 관리하는 호스트에서 실�
 
 ## 글로벌 Runner
 
-글로벌 Runner는 OneUptime이 모든 프로젝트를 위해 실행하는 Runner입니다. 자신의 Runner를 고르지 않은 JavaScript 단계는 프로젝트에 [기본 Runner](#프로젝트-기본-runner)가 없는 한 그중 하나에서 실행되므로, 아무것도 설치하기 전에 단계를 작성할 수 있습니다. **런북 → Runbook 에이전트**는 내 Runner 위의 **글로벌 Runner** 아래에 이들을 나열하며, JavaScript 단계의 **Runner** 드롭다운은 **글로벌 Runner**를 맨 먼저, 또는 프로젝트 기본 Runner 바로 다음에 보여 줍니다. Bash, SSH, kubectl 단계의 드롭다운은 이를 맨 마지막에 흐리게 표시하며 **JavaScript 단계만 실행합니다.** 라고 알려 줍니다. 이런 단계는 모든 프로젝트가 함께 쓰는 Runner가 아니라 네트워크 안에 있는 내 Runner에서 실행됩니다.
+글로벌 Runner는 OneUptime이 모든 프로젝트를 위해 실행하는 Runner입니다. 자신의 Runner를 고르지 않은 JavaScript 단계는 프로젝트에 [기본 Runner](#프로젝트-기본-runner)가 없는 한 그중 하나에서 실행되므로, 아무것도 설치하기 전에 단계를 작성할 수 있습니다. **런북 → Runner**는 내 Runner 위의 **글로벌 Runner** 아래에 이들을 나열하며, JavaScript 단계의 **Runner** 드롭다운은 **글로벌 Runner**를 맨 먼저, 또는 프로젝트 기본 Runner 바로 다음에 보여 줍니다. Bash, SSH, kubectl 단계의 드롭다운은 이를 맨 마지막에 흐리게 표시하며 **JavaScript 단계만 실행합니다.** 라고 알려 줍니다. 이런 단계는 모든 프로젝트가 함께 쓰는 Runner가 아니라 네트워크 안에 있는 내 Runner에서 실행됩니다.
 
 | | 글로벌 Runner | 내 Runner |
 | --- | --- | --- |
@@ -77,7 +77,7 @@ Runner를 쓰면 이런 단계가 여러분이 관리하는 호스트에서 실�
 
 마스터 관리자는 글로벌 Runner를 코드 수정에서 완전히 뺄 수 있습니다. Admin Dashboard의 **글로벌 Runner** 페이지 **추가 필드**에 있는 스위치 **AI 코드 수정 실행**은 기본적으로 켜져 있습니다. 끄면 OneUptime은 그 Runner에 코드 수정을 맡기지 않고 어떤 저장소의 토큰도 넘기지 않으므로, JavaScript 단계만 실행합니다. OneUptime Cloud에서 글로벌 Runner는 수정마다 만들어지는 토큰으로 GitHub와 GitLab 저장소에서만 작업합니다. Forgejo, Gitea, Git 저장소에는 연결 자체의 토큰으로 접근하므로, 그 코드 수정은 직접 운영하는 Runner에서 실행되며, GitLab이 OneUptime에 그 토큰을 만들도록 허용하지 않는 GitLab 저장소의 수정도 마찬가지입니다. GitLab은 Maintainer 역할과 `api` 범위를 가진 사람의 토큰에 대해서만, 자체 관리형 GitLab이나 GitLab.com Premium 또는 Ultimate에서 그런 토큰을 만듭니다. 코드를 분리해야 하는 여러 테넌트를 운영하는 자체 호스팅 설치에서는 `GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY=true` 로 같은 규칙을 켤 수 있습니다. 단일 테넌트 설치는 그대로입니다.
 
-여러분의 네트워크에 접근해야 하는 단계나, 직접 관리하는 호스트에 두고 싶은 단계에는 내 Runner 중 하나를 고르세요. 모든 단계를 내 Runner에서 실행하려면 **런북 → Runbook 에이전트** 맨 아래의 **글로벌 Runner 사용**을 끕니다. 그러면 Runner를 고르지 않은 JavaScript 단계는 프로젝트 기본 Runner에서 실행되거나, 기본 Runner가 없으면 내 Runner 중 하나를 고를 때까지 그 이유를 알리며 실패합니다. 내 Runner를 고른 단계는 어느 경우든 그 Runner를 유지합니다. 코드의 설정에서 Runner를 선택하지 않은 코드 저장소도 프로젝트 기본 Runner에서 작업하고, 기본 Runner가 없으면 글로벌 Runner에서 작업하며, 이 스위치가 꺼져 있는 동안에는 내 Runner가 필요합니다. [코드](/docs/ai/ai-agent#저장소의-runner-선택하기)를 참조하세요.
+여러분의 네트워크에 접근해야 하는 단계나, 직접 관리하는 호스트에 두고 싶은 단계에는 내 Runner 중 하나를 고르세요. 모든 단계를 내 Runner에서 실행하려면 **런북 → Runner** 맨 아래의 **글로벌 Runner 사용**을 끕니다. 그러면 Runner를 고르지 않은 JavaScript 단계는 프로젝트 기본 Runner에서 실행되거나, 기본 Runner가 없으면 내 Runner 중 하나를 고를 때까지 그 이유를 알리며 실패합니다. 내 Runner를 고른 단계는 어느 경우든 그 Runner를 유지합니다. 코드의 설정에서 Runner를 선택하지 않은 코드 저장소도 프로젝트 기본 Runner에서 작업하고, 기본 Runner가 없으면 글로벌 Runner에서 작업하며, 이 스위치가 꺼져 있는 동안에는 내 Runner가 필요합니다. [코드](/docs/ai/ai-agent#저장소의-runner-선택하기)를 참조하세요.
 
 ### 글로벌 Runner의 출처
 
@@ -85,7 +85,7 @@ OneUptime Cloud에서는 OneUptime이 글로벌 Runner를 실행합니다. 자�
 
 마스터 관리자는 다른 호스트에서 단계와 코드 수정을 실행하도록 글로벌 Runner를 더 추가할 수 있습니다. Admin Dashboard에서 **설정**, 이어서 **글로벌 Runner**를 열고 하나를 만든 다음, 그 **ID 및 키 표시**가 알려 주는 명령을 인터넷에 접근할 수 있는 호스트에서 실행합니다. 그 컨테이너의 기본값을 그대로 두세요. `no-new-privileges`로 시작했거나 `SETUID`와 `SETGID` 권한 없이 시작한 컨테이너는 각 단계를 자체 사용자로 실행할 수 없으므로, 단계는 Runner 자신의 사용자로 실행되고(여전히 각각 자체 프로세스에서), 로그에 그렇게 표시됩니다.
 
-함께 제공되는 글로벌 Runner를 끄려면 Docker Compose의 `config.env`에서 `GLOBAL_RUNNER_REPLICAS=0`을 설정하거나, Helm 차트에서 `globalRunner.enabled`를 `false`로 설정합니다. 글로벌 Runner가 전혀 없으면 **런북 → Runbook 에이전트**에는 내 Runner만 표시되며, 모든 JavaScript 단계와 모든 코드 저장소는 그중 하나를 고릅니다.
+함께 제공되는 글로벌 Runner를 끄려면 Docker Compose의 `config.env`에서 `GLOBAL_RUNNER_REPLICAS=0`을 설정하거나, Helm 차트에서 `globalRunner.enabled`를 `false`로 설정합니다. 글로벌 Runner가 전혀 없으면 **런북 → Runner**에는 내 Runner만 표시되며, 모든 JavaScript 단계와 모든 코드 저장소는 그중 하나를 고릅니다.
 
 ### 글로벌 Runner가 하트비트를 멈추면
 
@@ -110,7 +110,7 @@ OneUptime Cloud에서는 OneUptime이 글로벌 Runner를 실행합니다. 자�
 
 ### 1. 에이전트 레코드 만들기
 
-**런북 → Runbook 에이전트**로 가서 새 에이전트를 만듭니다. **Runner 만들기**를 클릭하고 한 페이지에 있는 필드를 채웁니다.
+**런북 → Runner**로 가서 새 에이전트를 만듭니다. **Runner 만들기**를 클릭하고 한 페이지에 있는 필드를 채웁니다.
 
 | 필드 | 위치 | 참고 |
 | --- | --- | --- |
@@ -123,9 +123,9 @@ Runner는 기능 변경을 다음 하트비트 때 반영하므로 다시 시작
 
 ### 2. 설치 명령 복사
 
-Runner 행에서 **설정 지침 표시**를 클릭합니다. **런북 에이전트 설정** 대화 상자에 이 Runner의 ID와 키가 이미 들어 있는 `docker run` 명령이 표시됩니다. 같은 명령이 Runner 자체 페이지의 **설정 지침** 아래에도 있습니다.
+Runner 행에서 **설정 지침 표시**를 클릭합니다. **Runner 설정** 대화 상자에 이 Runner의 ID와 키가 이미 들어 있는 `docker run` 명령이 표시됩니다. 같은 명령이 Runner 자체 페이지의 **설정 지침** 아래에도 있습니다.
 
-키를 읽을 수 있는 사람은 프로젝트 소유자, 프로젝트 관리자, 런북 관리자뿐입니다. 다른 모든 사람에게는 명령 대신 "이 런북 에이전트의 키를 볼 수 있는 권한이 없습니다"가 표시됩니다.
+키를 읽을 수 있는 사람은 프로젝트 소유자, 프로젝트 관리자, 런북 관리자뿐입니다. 다른 모든 사람에게는 명령 대신 "이 Runner의 키를 볼 수 있는 권한이 없습니다"가 표시됩니다.
 
 ### 3. 자체 인프라의 호스트에서 실행
 
@@ -154,11 +154,11 @@ ONEUPTIME_URL=https://oneuptime.yourdomain.com \
 
 ### 4. 에이전트가 연결되었는지 확인
 
-**런북 → Runbook 에이전트**로 돌아갑니다. 컨테이너가 시작된 뒤 1분 안에 Runner의 **상태**가 **연결됨**으로 바뀌고 **마지막 확인**이 새로 고쳐져야 합니다. Runner 자체 페이지의 **런북 에이전트 상태** 카드에는 **런북 에이전트 버전**과 **호스트**가 표시됩니다. 계속 **연결된 적 없음** 또는 **연결 끊김**이 표시되면 [문제 해결](#문제-해결)을 참조하세요.
+**런북 → Runner**로 돌아갑니다. 컨테이너가 시작된 뒤 1분 안에 Runner의 **상태**가 **연결됨**으로 바뀌고 **마지막 확인**이 새로 고쳐져야 합니다. Runner 자체 페이지의 **Runner 상태** 카드에는 **Runner 버전**과 **호스트**가 표시됩니다. 계속 **연결된 적 없음** 또는 **연결 끊김**이 표시되면 [문제 해결](#문제-해결)을 참조하세요.
 
 ### 5. 에이전트 최신 상태 유지
 
-에이전트가 OneUptime보다 오래된 버전으로 실행 중이면, 에이전트 페이지의 **런북 에이전트 버전** 옆에 경고 표시가 나타납니다. 그것을 선택하면 업그레이드 방법이 표시됩니다. 새 이미지를 받고 컨테이너를 제거한 다음 2단계의 설치 명령을 다시 실행합니다. Kubernetes 에이전트 차트가 설치한 에이전트는 차트로 업그레이드합니다.
+에이전트가 OneUptime보다 오래된 버전으로 실행 중이면, 에이전트 페이지의 **Runner 버전** 옆에 경고 표시가 나타납니다. 그것을 선택하면 업그레이드 방법이 표시됩니다. 새 이미지를 받고 컨테이너를 제거한 다음 2단계의 설치 명령을 다시 실행합니다. Kubernetes 에이전트 차트가 설치한 에이전트는 차트로 업그레이드합니다.
 
 ```bash
 docker pull oneuptime/runner:{{RUNNER_IMAGE_TAG}}
@@ -174,7 +174,7 @@ Runbook의 **단계**에 JavaScript, Bash, SSH 또는 kubectl 단계를 추가�
 
 ### Runner 선택
 
-단계의 **추가 필드**를 여세요. 그 안의 **Runner** 드롭다운에는 프로젝트의 모든 Runner와 각 Runner의 연결 여부가 표시되며, 접힌 줄에는 단계가 실행되는 Runner가 표시됩니다. 프로젝트에 아직 Runner가 없으면 단계가 그렇게 알려 주고 **Runbooks › Runners**를 안내합니다. 첫 번째 선택지는 Runner를 고르지 않은 단계가 실행되는 곳입니다. **프로젝트 기본값** 표시가 붙은 [프로젝트 기본 Runner](#프로젝트-기본-runner)이거나, 그것이 없으면 JavaScript 단계의 경우 **글로벌 Runner**입니다.
+단계의 **추가 필드**를 여세요. 그 안의 **Runner** 드롭다운에는 프로젝트의 모든 Runner와 각 Runner의 연결 여부가 표시되며, 접힌 줄에는 단계가 실행되는 Runner가 표시됩니다. 프로젝트에 아직 Runner가 없으면 단계가 그렇게 알려 주고 **런북 › Runner**를 안내합니다. 첫 번째 선택지는 Runner를 고르지 않은 단계가 실행되는 곳입니다. **프로젝트 기본값** 표시가 붙은 [프로젝트 기본 Runner](#프로젝트-기본-runner)이거나, 그것이 없으면 JavaScript 단계의 경우 **글로벌 Runner**입니다.
 
 ### 단계 저장
 
@@ -189,7 +189,7 @@ Runner가 둘 이상 필요한가요? 각각 만들고 각 단계에 알맞은 R
 
 프로젝트는 Twilio 설정 하나를 기본값으로 삼듯이, 내 Runner 중 하나를 기본값으로 삼을 수 있습니다. 그러면 Runner를 고르지 않은 모든 Runbook 단계가 그 Runner에서 실행됩니다. Bash, SSH, kubectl 단계는 물론, 기본값이 없으면 글로벌 Runner에서 실행되었을 JavaScript 단계도 마찬가지입니다. 코드의 설정에서 Runner를 선택하지 않은 모든 코드 저장소의 AI도 그 Runner에서 작업합니다.
 
-Runner를 기본값으로 삼으려면 **런북 → Runbook 에이전트**로 가서 그 Runner 행의 **⋯** 메뉴를 열고 **프로젝트 기본값으로 설정**을 클릭한 뒤 **프로젝트 기본값으로 지정**으로 확인합니다. 또는 Runner를 열고 **프로젝트 기본값** 카드에서 **프로젝트 기본값으로 사용**을 켭니다. 목록은 기본 Runner의 이름 옆에 **프로젝트 기본값**을 표시하며, 단계의 **Runner** 드롭다운도 첫 번째 선택지에 같은 표시를 합니다. 프로젝트의 기본 Runner는 하나뿐이므로, 다른 Runner를 기본값으로 삼으면 기존 것이 바뀝니다. 같은 메뉴의 **프로젝트 기본값으로 사용 중지**나 Runner 페이지의 스위치로 사용을 멈출 수 있습니다.
+Runner를 기본값으로 삼으려면 **런북 → Runner**로 가서 그 Runner 행의 **⋯** 메뉴를 열고 **프로젝트 기본값으로 설정**을 클릭한 뒤 **프로젝트 기본값으로 지정**으로 확인합니다. 또는 Runner를 열고 **프로젝트 기본값** 카드에서 **프로젝트 기본값으로 사용**을 켭니다. 목록은 기본 Runner의 이름 옆에 **프로젝트 기본값**을 표시하며, 단계의 **Runner** 드롭다운도 첫 번째 선택지에 같은 표시를 합니다. 프로젝트의 기본 Runner는 하나뿐이므로, 다른 Runner를 기본값으로 삼으면 기존 것이 바뀝니다. 같은 메뉴의 **프로젝트 기본값으로 사용 중지**나 Runner 페이지의 스위치로 사용을 멈출 수 있습니다.
 
 Runner를 고르지 않은 단계가 실행되는 곳:
 
@@ -256,7 +256,7 @@ Runbook 실행은 처음부터 끝까지 하나의 Worker에서 실행되므로,
 
 ### 온라인 에이전트가 없음
 
-단계가 실행될 때 선택한 Runner가 오프라인이면, 작업은 claim timeout이 지날 때까지 `Pending`으로 기다린 뒤 "No runbook agent picked up this step before the wait window expired."와 함께 단계가 실패합니다. 실제로 Runbook을 실행하기 전에 **Runbook 에이전트** 페이지에서 커버리지를 확인하세요. 글로벌 Runner의 단계는 대신 "No global Runner picked up this step before the wait window expired."와 함께 실패합니다.
+단계가 실행될 때 선택한 Runner가 오프라인이면, 작업은 claim timeout이 지날 때까지 `Pending`으로 기다린 뒤 "No runbook agent picked up this step before the wait window expired."와 함께 단계가 실패합니다. 실제로 Runbook을 실행하기 전에 **Runner** 페이지에서 커버리지를 확인하세요. 글로벌 Runner의 단계는 대신 "No global Runner picked up this step before the wait window expired."와 함께 실패합니다.
 
 런북보다 먼저 알 수 있도록, Runner 페이지에 나오는 Runner 소유자는 Runner가 하트비트 없이 5분이 지나 오프라인이 되면 한 번, 다시 돌아오면 한 번 알림을 받습니다. 소유자가 없는 Runner는 프로젝트 소유자에게 알립니다. 각자 **사용자 설정 → 알림 설정**의 **Runner 상태 변경됨**에서 알림 받는 방법을 고르며, 처음에는 이메일로 켜져 있습니다.
 
@@ -296,7 +296,7 @@ Runner는 시작할 때 다음을 읽습니다.
 :::steps
 ### 키 재설정
 
-**런북 → Runbook 에이전트**에서 Runner를 열고 **런북 에이전트 키 재설정**을 클릭한 다음 확인합니다. Runner는 새 키를 받을 때까지 연결하지 못합니다.
+**런북 → Runner**에서 Runner를 열고 **Runner 키 재설정**을 클릭한 다음 확인합니다. Runner는 새 키를 받을 때까지 연결하지 못합니다.
 
 ### 새 키로 컨테이너 실행
 
@@ -308,7 +308,7 @@ docker rm -f oneuptime-runner
 
 ### 다시 연결되는지 확인
 
-**런북 → Runbook 에이전트**에서 Runner의 **상태**가 1분 안에 **연결됨**으로 돌아옵니다.
+**런북 → Runner**에서 Runner의 **상태**가 1분 안에 **연결됨**으로 돌아옵니다.
 :::
 
 ## 권한

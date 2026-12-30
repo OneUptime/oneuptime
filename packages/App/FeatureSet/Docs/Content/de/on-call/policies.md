@@ -111,7 +111,7 @@ Manche Alarmierungen gehen nach der Bestätigung weiter, bis jemand antwortet, d
 
 Eine von Hand gestartete Richtlinie ist eine, die mit **Bereitschaftsdienst-Richtlinie ausführen** gestartet wurde oder durch eine Alarmierung aus Slack oder Microsoft Teams, die sie nennt. Sie alarmiert Stufe für Stufe wie jeder Lauf, mit Anrufen und wiederholten Push-Benachrichtigungen, und dass jemand anderes den Vorfall bestätigt, beendet sie nicht: So alarmieren Sie ein weiteres Team zu einem Vorfall, an dem schon jemand arbeitet. Wen sie alarmiert hat, antwortet aus der Nachricht seiner Alarmierung, per Anruf oder SMS oder indem er den Vorfall selbst bestätigt; sobald der Vorfall bestätigt ist, bietet die Seite des Vorfalls **Erneut bestätigen** an. **Eskalieren** gibt sie an die nächste Stufe weiter. Bei einem Vorfall, einer Warnung oder einer Episode, die behoben ist, wird nichts gestartet, und Sie erfahren, warum: Das Dashboard schaltet **Bereitschaftsdienst-Richtlinie ausführen** aus und nennt den Grund. Ihre Benachrichtigungen sagen, wer welche Richtlinie gestartet hat, und enthalten die Nachricht, die mit einer Alarmierung aus Slack oder Microsoft Teams geschickt wurde.
 
-## SMS und Anrufe bei einer Alarmflut begrenzen
+## SMS und Anrufe bei einer Flut von Warnungen begrenzen
 
 Fällt etwas aus, das viele Dienste gemeinsam nutzen, können Hunderte Warnungen innerhalb von Minuten dieselbe Person alarmieren, jede mit einer eigenen SMS und einem eigenen Anruf. Ein Projektinhaber oder Projektadministrator kann festlegen, wie viele genügen: Öffnen Sie **Bereitschaft → Einstellungen → SMS- und Anruflimits** und schalten Sie **SMS und Anrufe an eine Person begrenzen** ein. Das ist ausgeschaltet, bis jemand es einschaltet, und beginnt mit diesen Einstellungen:
 

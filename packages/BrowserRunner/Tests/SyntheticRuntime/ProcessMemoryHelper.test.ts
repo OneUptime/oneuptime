@@ -168,7 +168,7 @@ describe("Process-memory helper tooling", () => {
      */
     if (isCi()) {
       throw new Error(
-        `The real-kernel process-memory helper test needs Linux and gcc and must not be skipped on CI: ${UNAVAILABLE_REASON}. Install gcc on the runner (see .github/workflows/test.probe.yaml).`,
+        `The real-kernel process-memory helper test needs Linux and gcc and must not be skipped on CI: ${UNAVAILABLE_REASON}. The test stage of packages/BrowserRunner/Dockerfile.tpl has it.`,
       );
     }
   });

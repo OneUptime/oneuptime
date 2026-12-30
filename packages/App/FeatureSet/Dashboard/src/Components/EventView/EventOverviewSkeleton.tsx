@@ -5,7 +5,11 @@ import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 
 export interface ComponentProps {
-  // How many cells the real stat bar under the hero has. Defaults to 3.
+  /*
+   * A page that is not an event's - a monitor's, an SLO's - has a headline in
+   * its hero and a stat bar under it, of this many tiles. An event's header
+   * says its times itself (EventStateTrack).
+   */
   statCount?: EventStatBarColumns | undefined;
   // Announced to screen readers, e.g. "Loading incident". Defaults to "Loading".
   loadingText?: string | undefined;
@@ -58,16 +62,16 @@ const CardPlaceholder: FunctionComponent<CardPlaceholderProps> = (
 
 /*
  * First-load placeholder for the incident, alert, scheduled maintenance and
- * episode overview pages. It mirrors the loaded layout - header card, stat
- * bar, then a two-thirds / one-third grid of cards - so the page does not
- * jump when the data lands. Later refreshes keep the loaded page mounted
- * and never show this.
+ * episode overview pages, and for a monitor's and an SLO's. It mirrors the
+ * loaded layout - header card, the stat bar of a page that has one, then a
+ * two-thirds / one-third grid of cards - so the page does not jump when the
+ * data lands. Later refreshes keep the loaded page mounted and never show
+ * this.
  */
 const EventOverviewSkeleton: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
-  const statCount: EventStatBarColumns = props.statCount || 3;
 
   return (
     <div
@@ -83,20 +87,27 @@ const EventOverviewSkeleton: FunctionComponent<ComponentProps> = (
          * The header, as the header's own placeholder draws it. The page's
          * status above already says what loads, so it says nothing more.
          */}
-        <EventHeaderSkeleton testId="event-overview-skeleton-hero" />
+        <EventHeaderSkeleton
+          testId="event-overview-skeleton-hero"
+          hasHeadline={Boolean(props.statCount)}
+        />
 
-        <div data-testid="event-overview-skeleton-stats">
-          <EventStatBar columns={statCount}>
-            {range(statCount).map((cell: number) => {
-              return (
-                <div key={cell} className="min-w-0 bg-white px-5 py-4">
-                  <div className="h-3 w-24 max-w-full rounded bg-gray-100" />
-                  <div className="mt-2 h-6 w-20 max-w-full rounded bg-gray-200" />
-                </div>
-              );
-            })}
-          </EventStatBar>
-        </div>
+        {props.statCount ? (
+          <div data-testid="event-overview-skeleton-stats">
+            <EventStatBar columns={props.statCount}>
+              {range(props.statCount).map((cell: number) => {
+                return (
+                  <div key={cell} className="min-w-0 bg-white px-5 py-4">
+                    <div className="h-3 w-24 max-w-full rounded bg-gray-100" />
+                    <div className="mt-2 h-6 w-20 max-w-full rounded bg-gray-200" />
+                  </div>
+                );
+              })}
+            </EventStatBar>
+          </div>
+        ) : (
+          <></>
+        )}
 
         <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-3">
           <div className="min-w-0 space-y-5 xl:col-span-2">

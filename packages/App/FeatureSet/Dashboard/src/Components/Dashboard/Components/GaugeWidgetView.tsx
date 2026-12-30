@@ -16,9 +16,7 @@ import {
   computeGaugeValueFontPx,
   gaugeAngleForPercentage,
 } from "./GaugeArcData";
-import DashboardWidgetLine, {
-  getWidgetPageLanguage,
-} from "./DashboardWidgetLine";
+import DashboardWidgetLine from "./DashboardWidgetLine";
 import { getNumberSpacingClassName } from "./DashboardWidgetDigits";
 import { getLineDirection } from "Common/UI/Utils/LineDirection";
 import { ReadingDirection } from "Common/Types/ReadingDirection";
@@ -126,6 +124,8 @@ export interface GaugeWidgetViewProps {
    * tick tooltips, and the min/max footer.
    */
   rawUnit: string;
+  // A person typed it, over the metric's own: a word of theirs stays as typed.
+  isUnitTyped?: boolean | undefined;
   /*
    * Metric name, used only for ValueFormatter's name-based heuristics.
    * Empty for external data, which has no OneUptime metric behind it.
@@ -313,7 +313,11 @@ const GaugeWidgetView: FunctionComponent<GaugeWidgetViewProps> = (
    * language.
    */
   const formatterOptions: ValueFormatterOptions =
-    getValueFormatterOptionsForReader(translator, metricName);
+    getValueFormatterOptionsForReader(
+      translator,
+      metricName,
+      props.isUnitTyped,
+    );
 
   /*
    * The number and its unit as two parts, so the gauge can render the big
@@ -362,7 +366,7 @@ const GaugeWidgetView: FunctionComponent<GaugeWidgetViewProps> = (
    */
   const centreDirection: ReadingDirection | undefined = getLineDirection(
     displayUnit,
-    getWidgetPageLanguage(translator.language),
+    translator.language,
   );
 
   /*

@@ -6,9 +6,10 @@ import { afterEach, describe, expect, test } from "@jest/globals";
 
 /*
  * Overview pages show this on first load instead of a full-page loader, so
- * the header, stat bar and card grid appear in place and the page does not
- * jump when data lands. It must announce itself once, politely, and hide
- * the decorative blocks from assistive technology.
+ * the header and the card grid appear in place and the page does not jump
+ * when data lands - with the stat bar between them on a monitor's and an
+ * SLO's page, which have one. It must announce itself once, politely, and
+ * hide the decorative blocks from assistive technology.
  */
 
 afterEach(() => {
@@ -44,7 +45,7 @@ describe("EventOverviewSkeleton accessibility", () => {
   });
 
   test("hides every placeholder block from assistive technology", () => {
-    render(<EventOverviewSkeleton />);
+    render(<EventOverviewSkeleton statCount={4} />);
 
     const status: HTMLElement = screen.getByRole("status");
     const decorative: Element | null = status.querySelector(
@@ -92,8 +93,34 @@ describe("EventOverviewSkeleton layout", () => {
     );
   });
 
-  test("places the hero, then the stat bar, then the card grid", () => {
+  /*
+   * An event's times stand under its states, in its header (EventStateTrack):
+   * there is no card of tiles between the header and the rest of the page.
+   */
+  test("an event's page is its header, then the card grid", () => {
     render(<EventOverviewSkeleton />);
+
+    const hero: HTMLElement = screen.getByTestId(
+      "event-overview-skeleton-hero",
+    );
+
+    expect(screen.queryByTestId("event-overview-skeleton-stats")).toBeNull();
+    expect(hero.nextElementSibling).toContainElement(
+      screen.getAllByTestId(
+        "event-overview-skeleton-main-card",
+      )[0] as HTMLElement,
+    );
+    // Its hero holds the strip of states' place, not a headline's.
+    expect(
+      within(hero).getByTestId("event-header-skeleton-track"),
+    ).toBeInTheDocument();
+    expect(
+      within(hero).queryByTestId("event-header-skeleton-headline"),
+    ).toBeNull();
+  });
+
+  test("a page with a stat bar places the hero, then the stat bar, then the card grid", () => {
+    render(<EventOverviewSkeleton statCount={4} />);
 
     const hero: HTMLElement = screen.getByTestId(
       "event-overview-skeleton-hero",
@@ -112,12 +139,13 @@ describe("EventOverviewSkeleton layout", () => {
       stats.compareDocumentPosition(mainCard) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-  });
-
-  test("defaults to three stat cells", () => {
-    render(<EventOverviewSkeleton />);
-
-    expect(getStatCells()).toHaveLength(3);
+    // A monitor and an SLO have a headline in their hero, and no states.
+    expect(
+      within(hero).getByTestId("event-header-skeleton-headline"),
+    ).toBeInTheDocument();
+    expect(
+      within(hero).queryByTestId("event-header-skeleton-track"),
+    ).toBeNull();
   });
 
   test("matches the stat bar's cell count when asked", () => {

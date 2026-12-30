@@ -695,7 +695,14 @@ pub(crate) async fn dispatch_cli(
     registry: &CollectorRegistry,
     shutdown: watch::Receiver<bool>,
 ) -> Result<Option<String>, String> {
-    let cli = AgentCli::try_parse_from(&raw_args).map_err(|e| e.to_string())?;
+    let cli = match AgentCli::try_parse_from(&raw_args) {
+        Ok(cli) => cli,
+        // Its help or its version, which somebody asked for, is an answer and no error.
+        Err(asked) if !asked.use_stderr() => {
+            return Ok(Some(asked.to_string().trim_end().to_string()));
+        }
+        Err(wrong) => return Err(wrong.to_string()),
+    };
 
     if cli.check_config {
         let summary = config_summary(&raw_args, &env)?;

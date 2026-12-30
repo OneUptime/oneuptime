@@ -148,7 +148,7 @@ export const shoot: (
 export const press: (target: Locator) => Promise<void> = async (
   target: Locator,
 ): Promise<void> => {
-  await target.scrollIntoViewIfNeeded();
+  // It scrolls there itself, and looks again when the control was drawn anew.
   await target.click();
 };
 

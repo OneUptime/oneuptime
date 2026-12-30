@@ -144,7 +144,7 @@ De melding begint met "This step names variables it cannot use, so it was not ru
 :::
 
 :::details Een stap is mislukt omdat geen runbook-agent hem oppakte
-De melding luidt "No runbook agent picked up this step before the wait window expired." De Runner van de stap pakte de taak niet op binnen zijn claim timeout. Controleer onder **Runbooks → Runbook-agenten** of de Runner **Verbonden** is en of **Voert Runbooks uit** aan staat. Zie [Runbook-agenten](/docs/runbooks/agents#problemen-oplossen). Een stap op een globale Runner meldt in plaats daarvan "No global Runner picked up this step before the wait window expired.": voer het runbook opnieuw uit, verhoog de claim timeout van de stap, of kies een van uw eigen Runners.
+De melding luidt "No runbook agent picked up this step before the wait window expired." De Runner van de stap pakte de taak niet op binnen zijn claim timeout. Controleer onder **Runbooks → Runners** of de Runner **Verbonden** is en of **Voert Runbooks uit** aan staat. Zie [Runbook-agenten](/docs/runbooks/agents#problemen-oplossen). Een stap op een globale Runner meldt in plaats daarvan "No global Runner picked up this step before the wait window expired.": voer het runbook opnieuw uit, verhoog de claim timeout van de stap, of kies een van uw eigen Runners.
 :::
 
 :::details De uitvoering wacht al uren

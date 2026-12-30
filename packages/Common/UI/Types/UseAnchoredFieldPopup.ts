@@ -146,7 +146,7 @@ export const getAnchoredPopupLeft: (data: {
 /*
  * How wide a popup opened from a field is (#14304). The button that opens a
  * people picker's list is one small control of a field as wide as its form:
- * the list takes the field's width, the room its names have. Never narrower
+ * a list whose names need the room takes the field's width. Never narrower
  * than the popup is on its own, nor wider than popupMaxWidth, past which a
  * line is long to read.
  */

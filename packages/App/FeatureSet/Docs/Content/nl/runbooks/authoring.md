@@ -159,7 +159,7 @@ fi
 
 Een stap loopt als de gebruiker `node` (UID 1000) van de image, met `/home/node` als thuismap: koppel de sleutels en de kubeconfig die uw stappen gebruiken aan op `/home/node/.ssh` en `/home/node/.kube`, leesbaar voor die gebruiker. De image heeft de basisopdrachten van Debian, en `bash`, `bzip2`, `curl`, `git`, `kubectl`, `node`, `npm`, `npx`, `openssl`, `pgrep`, `pkill`, `ps`, `scp`, `sftp`, `ssh`, `ssh-keygen`, `ssh-keyscan`, `top`, `unzip`, `wget` en `xz`.
 
-Is de gekozen Runner offline wanneer de uitvoering deze stap bereikt, dan wacht de stap tot de **claim timeout** (standaard 2 minuten) en mislukt dan door een time-out. Voeg een agent toe onder **Runbooks → Runbook-agenten** voordat u op een Bash-stap vertrouwt.
+Is de gekozen Runner offline wanneer de uitvoering deze stap bereikt, dan wacht de stap tot de **claim timeout** (standaard 2 minuten) en mislukt dan door een time-out. Voeg een agent toe onder **Runbooks → Runners** voordat u op een Bash-stap vertrouwt.
 
 > [!TIP]
 > Houd wachtwoorden en tokens uit het script. Sla ze op als geheime [runbookvariabelen](/docs/runbooks/variables) en schrijf `{{global.variables.NAME}}` waar de waarde moet komen: de Runner krijgt het script met de waarde ingevuld, en de uitvoer van de stap toont `[REDACTED]` op die plek.

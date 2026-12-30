@@ -306,7 +306,7 @@ Varje repository väljer den Runner som AI arbetar i det på: öppna **Fler inst
 | **Global Runner** | Skriver ändringen och öppnar pull requesten utan att bygga eller testa den: ditt repositorys egen CI kontrollerar ändringen. |
 | En av dina Runners | Bygger och testar också ändringen så som repositoriets `AGENTS.md` säger, på en värd som du kontrollerar. |
 
-Bara den Runner som ett repository arbetar på får dess uppgifter och en token för det. OneUptime öppnar själv varje uppgifts pull request, så den token en Runner får för ett GitHub-repository når bara det enda repositoryt och pushar till det, men öppnar ingen pull request, och den den får för ett GitLab-repository, där GitLab låter OneUptime skapa den, är en projektåtkomsttoken skapad för den uppgiften: den når bara det enda projektet, pushar och anropar inget API, upphör av sig själv senast vid slutet av nästa dag i UTC och återkallas när uppgiften är klar. Ett Forgejo-, Gitea- eller Git-repositorys token är anslutningens egen. I ett projekt som stänger av **Använd globala Runners** under **Runbooks → Runbook-agenter** behöver varje repository en av projektets egna Runners: den som det väljer, eller projektets standard-Runner. En Runners sida listar de repositoryn som arbetar på den.
+Bara den Runner som ett repository arbetar på får dess uppgifter och en token för det. OneUptime öppnar själv varje uppgifts pull request, så den token en Runner får för ett GitHub-repository når bara det enda repositoryt och pushar till det, men öppnar ingen pull request, och den den får för ett GitLab-repository, där GitLab låter OneUptime skapa den, är en projektåtkomsttoken skapad för den uppgiften: den når bara det enda projektet, pushar och anropar inget API, upphör av sig själv senast vid slutet av nästa dag i UTC och återkallas när uppgiften är klar. Ett Forgejo-, Gitea- eller Git-repositorys token är anslutningens egen. I ett projekt som stänger av **Använd globala Runners** under **Runbooks → Runners** behöver varje repository en av projektets egna Runners: den som det väljer, eller projektets standard-Runner. En Runners sida listar de repositoryn som arbetar på den.
 
 ### Kör en egen Runner
 
@@ -315,7 +315,7 @@ Så här kör du en Runner någon annanstans, till exempel på en maskin nära d
 :::steps
 ### Skapa Runnern
 
-Skapa en Runner under **Runbooks → Runbook-agenter** och klicka på **Visa installationsinstruktioner** på dess rad. Kommandot innehåller Runnerns hemliga nyckel, som bara en Projektägare, Projektadministratör eller Runbook-administratör kan läsa. Det ser ut så här:
+Skapa en Runner under **Runbooks → Runners** och klicka på **Visa installationsinstruktioner** på dess rad. Kommandot innehåller Runnerns hemliga nyckel, som bara en Projektägare, Projektadministratör eller Runbook-administratör kan läsa. Det ser ut så här:
 
 ```bash
 docker run --name oneuptime-runner --restart unless-stopped \
@@ -331,7 +331,7 @@ docker run --name oneuptime-runner --restart unless-stopped \
 
 ### Kontrollera att den ansluter
 
-Runnern visas som ansluten på sidan **Runbooks → Runbook-agenter** inom en minut eller två. Om inte, läs containerns logg (`docker logs oneuptime-runner`) efter ett fel med inloggningsuppgifter eller nätverk.
+Runnern visas som ansluten på sidan **Runbooks → Runners** inom en minut eller två. Om inte, läs containerns logg (`docker logs oneuptime-runner`) efter ett fel med inloggningsuppgifter eller nätverk.
 :::
 
 Alla sätt att köra containern fungerar (Docker Compose, Kubernetes och så vidare), så länge den har de här variablerna och kan nå din OneUptime-instans över HTTPS:
@@ -393,5 +393,5 @@ Kör OneUptime, Runnern och modellen själv (till exempel med Ollama), så lämn
 :::cards
 - [GitHub App](/docs/ai/github-app): Be om en ändring, en revidering eller en granskning direkt från GitHub.
 - [AI SRE](/docs/ai/ai-sre): Utredningarna vars analyser åtgärdsuppgifter kan göra till pull requests.
-- [Runbook-agenter](/docs/runbooks/agents): Workern som utför varje åtgärdskörning.
+- [Runners](/docs/runbooks/agents): Workern som utför varje åtgärdskörning.
 :::

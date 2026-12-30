@@ -144,7 +144,7 @@ Il messaggio inizia con "This step names variables it cannot use, so it was not 
 :::
 
 :::details Un passaggio è fallito perché nessun agente di runbook l'ha preso in carico
-Il messaggio dice "No runbook agent picked up this step before the wait window expired." Il Runner del passaggio non ha preso in carico il lavoro entro il suo claim timeout. Verifica in **Runbook → Agenti di runbook** che il Runner sia **Connesso** e che **Esegue i runbook** sia attivo. Vedi [Agenti di runbook](/docs/runbooks/agents#risoluzione-dei-problemi). Un passaggio su un Runner globale dice invece "No global Runner picked up this step before the wait window expired.": esegui di nuovo il runbook, aumenta il claim timeout del passaggio oppure scegli uno dei tuoi Runner.
+Il messaggio dice "No runbook agent picked up this step before the wait window expired." Il Runner del passaggio non ha preso in carico il lavoro entro il suo claim timeout. Verifica in **Runbook → Runner** che il Runner sia **Connesso** e che **Esegue i runbook** sia attivo. Vedi [Agenti di runbook](/docs/runbooks/agents#risoluzione-dei-problemi). Un passaggio su un Runner globale dice invece "No global Runner picked up this step before the wait window expired.": esegui di nuovo il runbook, aumenta il claim timeout del passaggio oppure scegli uno dei tuoi Runner.
 :::
 
 :::details L'esecuzione aspetta da ore

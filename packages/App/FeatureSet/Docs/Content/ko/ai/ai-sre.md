@@ -143,7 +143,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 
 AI 에이전트 페이지에서 에이전트 상태 옆의 **⋯** 메뉴에 있는 **연결 테스트** 는 에이전트를 통해 `kubectl version` 과 `kubectl auth can-i --list` 를 실행하고 결과를 보여 줍니다. 무엇에 닿을 수 있고 무엇을 할 수 있는지 알 수 있습니다. 페이지에 에이전트가 연결되지 않았다고 표시되면 `kubectl logs -n oneuptime-agent -l component=ai-agent --tail=100` 으로 로그를 읽으세요. **고정된 서비스 이름** 이 설정된 키로는 에이전트를 등록할 수 없으므로, 그것이 없는 키를 차트에 주세요. 서버가 등록을 거부하면 로그에 그 거부가 저절로 해소되는지(아직 보고 중인 이전 에이전트 파드, 또는 업그레이드 중 아직 종료 중인 이전 클러스터 내 Runner), 아니면 무엇을 바꿔야 하는지가 표시됩니다. 같은 메뉴의 **에이전트 재설정** 은 확인하면 서버가 에이전트의 키를 잊게 하며, 파드는 몇 분 안에 저절로 다시 연결됩니다.
 
-Kubernetes AI 에이전트는 Runner가 아니며 런북 → Runbook 에이전트 아래에 나타나지 않습니다. 항상 자신의 ServiceAccount만 사용하므로 OneUptime이 자격 증명을 넘겨주는 일이 없고, 런북의 Bash/SSH 호스트로 사용되지 않으며, AI 규칙의 명령 Runner로 받아들여지지도 않습니다.
+Kubernetes AI 에이전트는 Runner가 아니며 런북 → Runner 아래에 나타나지 않습니다. 항상 자신의 ServiceAccount만 사용하므로 OneUptime이 자격 증명을 넘겨주는 일이 없고, 런북의 Bash/SSH 호스트로 사용되지 않으며, AI 규칙의 명령 Runner로 받아들여지지도 않습니다.
 
 ### AI가 할 수 있는 작업 — 에이전트가 설정
 

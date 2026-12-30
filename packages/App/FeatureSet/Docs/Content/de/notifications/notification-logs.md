@@ -47,7 +47,7 @@ flowchart TB
 | **Fehler** | Sie wurde nicht gesendet, zum Beispiel weil SMS für das Projekt ausgeschaltet sind oder Twilio die Nummer abgelehnt hat. **Statusmeldung anzeigen** nennt den Grund. |
 | **Guthaben zu niedrig** | Sie wurde nicht gesendet: Das Guthaben des Projekts reichte dafür nicht aus. |
 | **Erfolg** | Sie wurde gesendet, bevor OneUptime die Zustellung verfolgte, und Twilio hat sie angenommen. |
-| **Zurückgehalten** | Die Person hatte das [Limit](/docs/on-call/policies#sms-und-anrufe-bei-einer-alarmflut-begrenzen) des Projekts erreicht, daher ging die Nachricht nicht einzeln hinaus. Statt aller zurückgehaltenen geht eine Zusammenfassung hinaus: **Statusmeldung anzeigen** sagt, wann. |
+| **Zurückgehalten** | Die Person hatte das [Limit](/docs/on-call/policies#sms-und-anrufe-bei-einer-flut-von-warnungen-begrenzen) des Projekts erreicht, daher ging die Nachricht nicht einzeln hinaus. Statt aller zurückgehaltenen geht eine Zusammenfassung hinaus: **Statusmeldung anzeigen** sagt, wann. |
 | **In Zusammenfassung gesendet** | Die Nachricht wurde zurückgehalten, und eine Zusammenfassung hat die Person über alle zurückgehaltenen informiert. **Statusmeldung anzeigen** sagt, wann. |
 | **Übersprungen** | Die Nachricht wurde zurückgehalten, und keine Zusammenfassung musste davon berichten: Niemand brauchte sie mehr, oder die Alarmierung selbst ging stattdessen hinaus. |
 
@@ -93,7 +93,7 @@ Ein Code, der nicht von Twilio stammt, etwa der HTTP-Status, mit dem Ihr SMS- un
 | **Mailbox** | Die Mailbox hat einen Bereitschaftsanruf angenommen. **Statusmeldung anzeigen** zeigt, ob eine Nachricht hinterlassen wurde. |
 | **Fehler** | Der Anruf konnte nicht getätigt oder verbunden werden. |
 | **Guthaben zu niedrig** | Er wurde nicht getätigt: Das Guthaben des Projekts reichte dafür nicht aus. |
-| **Zurückgehalten** | Die Person hatte das [Limit](/docs/on-call/policies#sms-und-anrufe-bei-einer-alarmflut-begrenzen) des Projekts erreicht, daher wurde der Anruf nicht einzeln getätigt. Statt aller zurückgehaltenen geht eine Zusammenfassung hinaus: **Statusmeldung anzeigen** sagt, wann. |
+| **Zurückgehalten** | Die Person hatte das [Limit](/docs/on-call/policies#sms-und-anrufe-bei-einer-flut-von-warnungen-begrenzen) des Projekts erreicht, daher wurde der Anruf nicht einzeln getätigt. Statt aller zurückgehaltenen geht eine Zusammenfassung hinaus: **Statusmeldung anzeigen** sagt, wann. |
 | **In Zusammenfassung gesendet** | Der Anruf wurde zurückgehalten, und eine Zusammenfassung hat die Person über alle zurückgehaltenen informiert. **Statusmeldung anzeigen** sagt, wann. |
 | **Übersprungen** | Der Anruf wurde zurückgehalten, und keine Zusammenfassung musste davon berichten: Niemand brauchte ihn mehr, oder die Alarmierung selbst ging stattdessen hinaus. |
 

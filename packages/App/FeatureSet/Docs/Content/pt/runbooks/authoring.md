@@ -159,7 +159,7 @@ fi
 
 Uma etapa roda como o usuário `node` (UID 1000) da imagem, cuja pasta pessoal é `/home/node`: monte as chaves e o kubeconfig que suas etapas usam em `/home/node/.ssh` e `/home/node/.kube`, legíveis para esse usuário. A imagem tem os comandos básicos do Debian, além de `bash`, `bzip2`, `curl`, `git`, `kubectl`, `node`, `npm`, `npx`, `openssl`, `pgrep`, `pkill`, `ps`, `scp`, `sftp`, `ssh`, `ssh-keygen`, `ssh-keyscan`, `top`, `unzip`, `wget` e `xz`.
 
-Se o Runner escolhido estiver offline quando a execução chegar a esta etapa, a etapa espera até o **claim timeout** (2 minutos por padrão) e depois falha por tempo esgotado. Adicione um agente em **Runbooks → Agentes de runbook** antes de contar com uma etapa Bash.
+Se o Runner escolhido estiver offline quando a execução chegar a esta etapa, a etapa espera até o **claim timeout** (2 minutos por padrão) e depois falha por tempo esgotado. Adicione um agente em **Runbooks → Runners** antes de contar com uma etapa Bash.
 
 > [!TIP]
 > Mantenha senhas e tokens fora do script. Guarde-os como [variáveis de runbook](/docs/runbooks/variables) secretas e escreva `{{global.variables.NAME}}` onde o valor deve ficar: o Runner recebe o script com o valor inserido, e a saída da etapa mostra `[REDACTED]` no lugar dele.

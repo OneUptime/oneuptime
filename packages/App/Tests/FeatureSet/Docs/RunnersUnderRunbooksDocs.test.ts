@@ -45,7 +45,7 @@ const ENGLISH_SETTINGS_PATH: RegExp =
 /*
  * What each locale's docs call Project Settings in a navigation path. A path
  * that starts with one of these and then names Runners, Runbook agents (the
- * page's translated title in most locales) or their credentials is the old
+ * page's title in most locales until #22161) or their credentials is the old
  * location. A Persian page points "←" from a step in Persian words (#7611).
  */
 const SETTINGS_WORDS: Record<string, Array<string>> = {
@@ -228,8 +228,8 @@ describe("the suite reads the docs it claims to", () => {
   );
 
   test.each([
-    ["de", "unter **Runbooks → Runbook-Agents**, ob"],
-    ["ja", "**Runbook → Runbook エージェント** に行き"],
+    ["de", "unter **Runbooks → Runner**, ob"],
+    ["ja", "**Runbook → Runner** に移動して"],
     ["ru", "**Настройки → ИИ → Агенты ИИ**"],
     ["en", "under **Runbooks → Runners**"],
     ["en", "Project Settings → AI → AI Features"],

@@ -6,15 +6,32 @@
 //! the image has no shell or curl, so it asks the gateway on this
 //! container's `PORT` for `/healthz` itself, and succeeds on a 2xx answer
 //! (a gateway whose registration has failed answers 503).
+//!
+//! With `--help` or `--version` it answers and starts no gateway.
 
 use std::process::ExitCode;
 use std::time::Duration;
 
 use ou_config::EnvSource;
 use ou_runtime::printing::{self, print_last, Printer};
-use ou_runtime::LogStream;
+use ou_runtime::{help_or_version, LogStream};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+
+/// What `oneuptime-sip-voice-gateway --help` says.
+const HELP: &str = "\
+OneUptime's SIP voice gateway: on-call phone calls over your own phone system. Its settings are
+environment variables: https://oneuptime.com/docs/self-hosted/air-gapped-sms-and-calls
+
+Usage: oneuptime-sip-voice-gateway [COMMAND]
+
+Commands:
+  healthcheck  Ask the gateway that runs in this container whether it is healthy
+
+Options:
+  -h, --help     Print help
+  -V, --version  Print version
+";
 
 /// How long the health check's answer may take (the image's `--timeout`).
 const HEALTHCHECK_TIMEOUT: Duration = Duration::from_secs(5);
@@ -29,6 +46,10 @@ fn main() -> ExitCode {
 }
 
 fn run_process(args: &[String], env: Result<EnvSource, String>) -> ExitCode {
+    if let Some(answer) = help_or_version("oneuptime-sip-voice-gateway", HELP, args) {
+        print_last(LogStream::Stdout, &answer);
+        return ExitCode::SUCCESS;
+    }
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()

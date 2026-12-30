@@ -221,6 +221,7 @@ const DashboardDataSourceGaugeComponentElement: FunctionComponent<
       setupMessage={setupMessage}
       title={props.component.arguments.gaugeTitle}
       rawUnit={props.component.arguments.unit || ""}
+      isUnitTyped={true}
       /*
        * External data has no OneUptime metric behind it, so there is no
        * name for ValueFormatter's name-based heuristics (fraction rescale,

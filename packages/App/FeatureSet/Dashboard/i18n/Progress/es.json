@@ -1,6 +1,6 @@
 {
   "baseline": {
-    "keys": 70549,
+    "keys": 70537,
     "untranslated": 2066
   },
   "sameAsEnglish": [
@@ -433,6 +433,7 @@
     "Runbooks ({{count}})",
     "Runbooks › Runners",
     "Runner",
+    "Runners",
     "SELECT COUNT(*) FROM orders WHERE status = 'CANCELLED'",
     "SELinux",
     "SHA",

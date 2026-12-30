@@ -13,6 +13,7 @@ import {
   LOCALE_FOLDERS,
   LocaleFolder,
   ONE_WORD_RULES,
+  RUNNER_OLD_NAMES,
   SentenceRule,
   foldersOf,
 } from "Common/Tests/Helpers/OneWordPerThingRules";
@@ -164,6 +165,67 @@ describe("the check of the sentences", () => {
     expect(traditionalChinese.dropped.test("Runner 和 AI 代理")).toBe(false);
     expect(traditionalChinese.dropped.test("Runbook 代理")).toBe(true);
     expect(traditionalChinese.dropped.test("執行器")).toBe(true);
+  });
+
+  test("knows a Runner's old name, runbook agent, in every language, and lets the AI agents be (#22161)", () => {
+    const calledARunbookAgent: Readonly<Record<string, string>> = {
+      da: "Version af runbook-agent",
+      de: "Prüfen Sie unter Runbooks → Runbook-Agents den Runbook-Agenten",
+      es: "Restablecer clave del agente de runbook",
+      fa: "عامل‌های رانبوک",
+      fr: "Les étapes qui ne choisissent aucun agent Runbook",
+      hi: "Runbook एजेंट विवरण",
+      it: "Dettagli dell'agente Runbook",
+      ja: "Runbook エージェント",
+      ko: "런북 에이전트 키 재설정",
+      nl: "Runbook-agentsleutel opnieuw instellen",
+      no: "Vis nøkkelen til denne runbook-agenten",
+      pt: "Detalhes do Agente de Runbook",
+      ru: "Статус агента сценария",
+      sv: "Runbook-agentens status ändrades",
+      "zh-CN": "没有运行手册代理。",
+      "zh-TW": "操作手冊代理程式",
+    };
+    // Things of their own, beside a Runner: AI agents, and the Kubernetes agent.
+    const anotherAgent: Readonly<Record<string, string>> = {
+      da: "Kubernetes-agenten og AI-agenter",
+      de: "der KI-Agent und der Kubernetes-Agent",
+      es: "Agentes de IA y runbooks",
+      fa: "عامل هوش مصنوعی و رانبوک‌ها",
+      fr: "Un agent IA exécute un runbook",
+      hi: "AI एजेंट और रनबुक",
+      it: "Agenti IA e runbook",
+      ja: "AI エージェントと Runbook",
+      ko: "AI 에이전트와 런북",
+      nl: "AI-agenten en runbooks",
+      no: "KI-agenter og runbooks",
+      pt: "Agentes de IA e runbooks",
+      ru: "Агенты ИИ и сборники инструкций",
+      sv: "AI-agenter och runbooks",
+      "zh-CN": "AI 代理和运行手册",
+      "zh-TW": "AI 代理和運行手冊",
+    };
+
+    expect(Object.keys(RUNNER_OLD_NAMES).sort()).toEqual(
+      Object.keys(calledARunbookAgent).sort(),
+    );
+
+    for (const [language, oldName] of Object.entries(RUNNER_OLD_NAMES)) {
+      expect({
+        language,
+        old: oldName.test(calledARunbookAgent[language]!),
+        another: oldName.test(anotherAgent[language]!),
+        now: oldName.test("Runner, Runners, Runner-ы"),
+      }).toEqual({ language, old: true, another: false, now: false });
+
+      // Every language that has an old name to drop is held to Runner.
+      const rule: SentenceRule = RULES.find((held: SentenceRule) => {
+        return held.language === language && held.thing === "Runners";
+      })!;
+
+      expect(rule.dropped.test(calledARunbookAgent[language]!)).toBe(true);
+      expect(rule.word.test("Runner")).toBe(true);
+    }
   });
 
   const ruleOf: (language: string, thing: string) => SentenceRule = (

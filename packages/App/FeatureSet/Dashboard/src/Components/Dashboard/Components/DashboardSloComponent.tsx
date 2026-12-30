@@ -17,9 +17,7 @@ import DashboardWidgetTimeRangeZoom, {
   DashboardWidgetTimeRangeZoomHandlers,
 } from "../Utils/DashboardWidgetTimeRangeZoom";
 import DashboardWidgetZoomHint from "./DashboardWidgetZoomHint";
-import DashboardWidgetLine, {
-  getWidgetPageLanguage,
-} from "./DashboardWidgetLine";
+import DashboardWidgetLine from "./DashboardWidgetLine";
 import { getNumberSpacingClassName } from "./DashboardWidgetDigits";
 import SloWidgetData from "../Utils/SloWidgetData";
 import ServiceLevelObjective from "Common/Models/DatabaseModels/ServiceLevelObjective";
@@ -178,7 +176,7 @@ const SloWidgetTitle: FunctionComponent<{
   sentence: SloWidgetTitleSentence | null;
   look: SloWidgetTitleLook;
 }): ReactElement => {
-  const language: string = getWidgetPageLanguage(useTranslator().language);
+  const language: string = useTranslator().language;
   const sentence: SloWidgetTitleSentence | null = props.sentence;
 
   if (!sentence || !getLineDirection(sentence.name, language)) {
@@ -231,6 +229,10 @@ type GetPlaceholderFunction = (data: {
   icon: IconProp;
   iconClassName: string;
   iconBackgroundClassName: string;
+  /*
+   * As it is written: the widget's own title, never looked up (#22102), or
+   * the product's words, translated by who hands them over.
+   */
   title?: string | undefined;
   // A title that holds the SLO's name, drawn as SloWidgetTitle draws it.
   titleElement?: ReactElement | undefined;
@@ -262,11 +264,9 @@ const getPlaceholder: GetPlaceholderFunction = (data: {
       ) : data.title ? (
         <DashboardWidgetLine
           as="p"
-          text={translateText(data.title) || data.title}
+          text={data.title}
           className="text-xs font-medium text-gray-500 truncate max-w-full"
-        >
-          {translateText(data.title)}
-        </DashboardWidgetLine>
+        />
       ) : (
         <></>
       )}
@@ -643,7 +643,9 @@ const DashboardSloComponentElement: FunctionComponent<ComponentProps> = (
       icon: IconProp.Percent,
       iconClassName: "text-emerald-300",
       iconBackgroundClassName: "bg-emerald-50",
-      title: props.component.arguments.widgetTitle || "SLO Widget",
+      title:
+        props.component.arguments.widgetTitle ||
+        translator.translateText("SLO Widget"),
       message: setupMessage,
       messageTestId: DASHBOARD_WIDGET_SETUP_LINE_TEST_ID,
     });
@@ -693,8 +695,8 @@ const DashboardSloComponentElement: FunctionComponent<ComponentProps> = (
       title: placeholderTitle,
       message:
         nameMatchCount !== null && nameMatchCount > 1
-          ? getSloWidgetAmbiguousText(sloName)
-          : getSloWidgetNotFoundText(sloName),
+          ? getSloWidgetAmbiguousText(sloName, translator)
+          : getSloWidgetNotFoundText(sloName, translator),
     });
   }
 

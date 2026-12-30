@@ -177,7 +177,9 @@
     <noscript>You need to enable JavaScript to run this app.</noscript>
     <div id="root"></div>
     <%# The card a page draws when its app cannot start (Partials/EntryLoadFailure.ejs) -%>
-    <%- include('../../../../Common/Views/Partials/EntryLoadFailure') -%>
+    <%- include('../../../../Common/Views/Partials/EntryLoadFailure', {
+      languageStorageKey: 'public-dashboard-language'
+    }) -%>
     <%# The entry its build named (entryScriptSrc, Common/Server/Utils/FrontendEntryScript.ts): a production build's Index-<HASH>.js, kept a year, or Index.js. -%>
     <script type="module" src="<%= typeof entryScriptSrc === 'string' && entryScriptSrc ? entryScriptSrc : '/public-dashboard/dist/Index.js' %>"></script>
     <%#

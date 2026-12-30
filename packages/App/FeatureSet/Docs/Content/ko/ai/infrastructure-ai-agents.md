@@ -47,7 +47,7 @@ Kubernetes 클러스터에는 자체 에이전트인 Kubernetes AI 에이전트�
 - **모든 리소스에 하나의 이미지.** `oneuptime/resource-ai-agent` 가 열세 종류의 리소스를 모두 담당하고, `ONEUPTIME_AI_AGENT_RESOURCE_TYPE` 이 에이전트가 담당하는 종류를 지정합니다. Helm 차트가 아니라 리소스의 수집기 옆에서 컨테이너 하나로 더 실행되거나, 담당하는 클라우드 계정 안에서 실행됩니다.
 - **쓰기 액세스는 환경 변수입니다.** 에이전트에 `ONEUPTIME_AI_ALLOW_WRITES=true` 가 있어야만 수정을 적용할 수 있고, `ONEUPTIME_AI_WRITE_TARGETS` 는 수정이 건드릴 수 있는 컨테이너, 서비스, VM, OSD, 세션, 유닛을 제한합니다. 클러스터에서는 차트의 RBAC와 `aiAgent.remediation.namespaces` 가 이 역할을 합니다.
 
-Kubernetes AI 에이전트와 마찬가지로 리소스 AI 에이전트는 Runner가 아닙니다. 런북 → Runbook 에이전트 아래에 나타나지 않으며, 런북의 Bash 또는 SSH 호스트로 사용되지도 않습니다.
+Kubernetes AI 에이전트와 마찬가지로 리소스 AI 에이전트는 Runner가 아닙니다. 런북 → Runner 아래에 나타나지 않으며, 런북의 Bash 또는 SSH 호스트로 사용되지도 않습니다.
 
 ## 지원되는 리소스
 

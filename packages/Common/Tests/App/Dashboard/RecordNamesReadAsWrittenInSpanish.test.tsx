@@ -292,7 +292,6 @@ describe("an incident's header", () => {
         stateList={data.stateList}
         states={STATES}
         identifier="INC-42"
-        title="Checkout is down"
         currentStateId={data.currentStateId}
         severity={{ name: data.severity, color: RED }}
         actions={getEventHeaderStateActions({

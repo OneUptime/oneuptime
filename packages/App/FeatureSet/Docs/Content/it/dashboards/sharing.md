@@ -55,6 +55,7 @@ Una dashboard pubblica:
 - Permette ai visitatori di [ordinare i suoi elenchi e le sue tabelle](/docs/dashboards/widgets#ordinare-elenchi-e-tabelle) facendo clic sull'intestazione di una colonna, come fa il tuo team. Il browser di ogni visitatore ricorda il suo ordinamento, e OneUptime ordina da sé l'intero elenco, sempre in base a una delle colonne del widget.
 - Usa il branding che imposti nella pagina **Branding** della dashboard: titolo della pagina, descrizione, logo, tema, favicon.
 - Permette a ogni visitatore di passare dalla dashboard chiara a quella scura, e viceversa, con un pulsante con il sole o la luna nella sua barra degli strumenti; [Tema](#tema) spiega come.
+- Parla la lingua di ogni visitatore: quella del suo browser, o quella che sceglie con il pulsante con il globo nella sua barra degli strumenti e che il suo browser ricorda. Dalla 19.1.0 la parlano anche i widget, con le loro date e i loro numeri. Ciò che hai scritto tu, come titoli, testi e unità tue, si legge come l'hai scritto.
 
 Tratta la condivisione di una dashboard come la pubblicazione di una pagina web. Ogni widget che contiene diventa leggibile da chiunque abbia il link. Guarda che cosa c'è sul canvas prima di condividerla.
 

@@ -179,7 +179,7 @@ Ya hay una ejecución de ese tipo activa en este issue o pull request. `@oneupti
 :::
 
 :::details Confirmó y luego se quedó callada mucho tiempo
-Comprueba que el Runner que elige el repositorio está en línea en **Runbooks → Agentes de runbook**. Un repositorio que no elige ninguno trabaja en un Runner global, y sus ajustes en Código indican si hay uno conectado. Sin un Runner en línea, la ejecución falla a los 30 minutos y se avisa en el hilo.
+Comprueba que el Runner que elige el repositorio está en línea en **Runbooks → Runners**. Un repositorio que no elige ninguno trabaja en un Runner global, y sus ajustes en Código indican si hay uno conectado. Sin un Runner en línea, la ejecución falla a los 30 minutos y se avisa en el hilo.
 :::
 
 :::details Dice que el pull request viene de un fork
@@ -191,5 +191,5 @@ Una revisión necesita una rama en este repositorio. Pide una reseña en su luga
 :::cards
 - [Código](/docs/ai/ai-agent): El mismo agente, al que se le pide algo en un repositorio o iniciado desde una excepción, una traza o una investigación.
 - [Integración con GitHub](/docs/self-hosted/github-integration): Crea y configura la GitHub App en una instancia autoalojada.
-- [Agentes de runbook](/docs/runbooks/agents): El worker que lleva a cabo cada ejecución.
+- [Runners](/docs/runbooks/agents): El worker que lleva a cabo cada ejecución.
 :::

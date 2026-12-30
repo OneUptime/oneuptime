@@ -1166,12 +1166,11 @@ test.describe("a honeycomb tile's tooltip", () => {
       : place.box.top - tile.bottom;
 
     /*
-     * 8px from the tile, as it is placed. It measures its own height once,
-     * when it opens, so a line that settles after that can move its far
-     * edge by a pixel or two - never by the card's distance from the window.
+     * 8px from the tile, as it is placed: a line that settles after the
+     * tooltip opened moves its far edge, never the one at the tile.
      */
-    expect(gap).toBeGreaterThanOrEqual(-1);
-    expect(gap).toBeLessThanOrEqual(16);
+    expect(gap).toBeGreaterThanOrEqual(7);
+    expect(gap).toBeLessThanOrEqual(9);
     expect(place.box.left).toBeLessThan(tile.right);
     expect(place.box.right).toBeGreaterThan(tile.left);
   };
@@ -2415,6 +2414,10 @@ test.describe("a list on a public dashboard", () => {
   }: {
     page: Page;
   }, testInfo: TestInfo) => {
+    // Its frames are counted after the tap (waitForFrames), so recorded.
+    await recordDrawnBoxes(page, {
+      selector: `[data-testid="dashboard-honeycomb-tooltip"]`,
+    });
     await page.goto(`${PUBLIC_PATH}?view=honeycomb`);
 
     const tiles: Locator = page.getByTestId("dashboard-honeycomb-tile");

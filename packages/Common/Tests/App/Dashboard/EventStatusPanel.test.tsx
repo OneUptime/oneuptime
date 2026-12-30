@@ -1,3 +1,4 @@
+// UX rule: Docs/ux/README.md#a-records-overview
 import EventStatusPanel, {
   ComponentProps,
   EventPanelAction,
@@ -10,6 +11,7 @@ import {
   EVENT_HEADER_FACT_EDITOR_ATTRIBUTE,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/EventView/EventHeaderLayout";
 import { EventStateKind } from "../../../../App/FeatureSet/Dashboard/src/Components/EventView/EventStateKinds";
+import { getEventStateTrackAcrossWidth } from "../../../../App/FeatureSet/Dashboard/src/Components/EventView/EventStateTrack";
 import { getEventHeaderStateActions } from "../../../../App/FeatureSet/Dashboard/src/Components/EventView/EventHeaderStateActions";
 import { ButtonStyleType } from "../../../UI/Components/Button/Button";
 import "@testing-library/jest-dom";
@@ -23,7 +25,7 @@ import {
 import React from "react";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import getJestMockFunction, { MockFunction } from "../../MockType";
-import { Black, Red500 } from "../../../Types/BrandColors";
+import { Red500 } from "../../../Types/BrandColors";
 import Color from "../../../Types/Color";
 import IconProp from "../../../Types/Icon/IconProp";
 import { createTranslator } from "../../../Types/Translator";
@@ -852,7 +854,7 @@ describe("EventStatusPanel action-group layout", () => {
     );
 
     const words: HTMLElement | null = button.querySelector("span");
-    expect(words).toHaveClass("line-clamp-2", "whitespace-normal");
+    expect(words).toHaveClass("line-clamp-3", "whitespace-normal");
     expect(words).not.toHaveClass("truncate");
   });
 
@@ -869,7 +871,7 @@ describe("EventStatusPanel action-group layout", () => {
   });
 
   test("draws the menu of states over the page, outside the header", () => {
-    renderPanel({ title: "Database connection failures" });
+    renderPanel();
 
     const menu: HTMLElement = openMenu();
 
@@ -883,7 +885,6 @@ describe("EventStatusPanel header layout, by its own width", () => {
     header: HTMLElement;
     top: HTMLElement;
     chips: HTMLElement;
-    title: HTMLElement | null;
     actions: HTMLElement | null;
   };
 
@@ -892,7 +893,6 @@ describe("EventStatusPanel header layout, by its own width", () => {
       header: screen.getByTestId("event-header"),
       top: screen.getByTestId("event-header-top"),
       chips: screen.getByTestId("event-header-chips"),
-      title: screen.queryByTestId("event-header-title"),
       actions: screen.queryByTestId("event-header-actions"),
     };
   };
@@ -908,10 +908,10 @@ describe("EventStatusPanel header layout, by its own width", () => {
     return Number((value || "").replace("rem", ""));
   };
 
-  test("is a size container, read in the order number and pills, title, actions", () => {
-    renderPanel({ title: "Database connection failures" });
+  test("is a size container, read in the order pills, actions", () => {
+    renderPanel();
 
-    const { header, top, chips, title, actions } = headerParts();
+    const { header, top, chips, actions } = headerParts();
 
     expect(header.tagName).toBe("SECTION");
     expect(header).toHaveClass(
@@ -923,54 +923,27 @@ describe("EventStatusPanel header layout, by its own width", () => {
       "shadow-sm",
       "[container-type:inline-size]",
     );
-    expect(Array.from(top.children)).toEqual([chips, title, actions]);
-    expect(title).toHaveTextContent("Database connection failures");
-    expect(title?.tagName).toBe("H2");
-    expect(chips).toContainElement(screen.getByTitle("Number"));
+    expect(Array.from(top.children)).toEqual([chips, actions]);
     expect(chips).toContainElement(screen.getByTestId("pill"));
   });
 
-  test("draws the number as a security case draws its own: a grey monospace chip named Number", () => {
-    renderPanel({ title: "Database connection failures" });
+  /*
+   * The record's name and number are the page's own title, right above the
+   * card (Page.recordTitle). Said again in it, the page named the record
+   * three times before it said anything about it (#22021).
+   */
+  test("says neither the record's number nor its name: the page's title does", () => {
+    renderPanel({ identifier: "INC-42" });
 
-    const identifier: HTMLElement = screen.getByTestId("event-header-number");
-
-    expect(identifier).toBe(screen.getByTitle("Number"));
-    expect(identifier).toHaveTextContent("INC-42");
-    expect(identifier).toHaveClass(
-      "rounded-md",
-      "bg-gray-100",
-      "font-mono",
-      "text-xs",
-      "font-semibold",
-      "text-gray-700",
-    );
+    expect(screen.queryByRole("heading")).not.toBeInTheDocument();
+    expect(screen.queryByTitle("Number")).not.toBeInTheDocument();
+    expect(screen.getByTestId("event-header")).not.toHaveTextContent("INC-42");
   });
 
-  test("keeps the whole title on lines of its own: wrapped, never cut short", () => {
-    renderPanel({
-      title:
-        "Payment webhook 5xx rate above 5% on the eu-west-1 checkout cluster for every region",
-    });
+  test("puts the actions beside the pills from the width the buttons need", () => {
+    renderPanel();
 
-    const title: HTMLElement = screen.getByRole("heading", { level: 2 });
-
-    expect(title).toHaveClass(
-      "basis-full",
-      "break-words",
-      "text-xl",
-      "font-semibold",
-      "[overflow-wrap:anywhere]",
-    );
-    expect(title).not.toHaveClass("truncate");
-    expect(title).not.toHaveClass("line-clamp-1");
-    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
-  });
-
-  test("puts the actions beside the pills from the width the buttons need, and the title under both", () => {
-    renderPanel({ title: "Database connection failures" });
-
-    const { top, chips, title, actions } = headerParts();
+    const { top, chips, actions } = headerParts();
     const width: number = besideWidth();
     const at: (classes: string) => Array<string> = (
       classes: string,
@@ -987,7 +960,6 @@ describe("EventStatusPanel header layout, by its own width", () => {
       ...at("grid grid-cols-[minmax(0,1fr)_auto]"),
     );
     expect(chips).toHaveClass(...at("col-start-1 row-start-1 pe-0"));
-    expect(title).toHaveClass(...at("col-span-2 row-start-2"));
     expect(actions).toHaveClass(
       "ms-auto",
       "w-full",
@@ -997,12 +969,11 @@ describe("EventStatusPanel header layout, by its own width", () => {
   });
 
   test("needs a wider header for a third button, and wider still for longer words", () => {
-    renderPanel({ title: "Checkout latency" });
+    renderPanel();
     const twoButtons: number = besideWidth();
     cleanup();
 
     renderPanel({
-      title: "Checkout latency",
       secondaryActions: [
         {
           id: "alert-declare-incident-btn",
@@ -1016,7 +987,6 @@ describe("EventStatusPanel header layout, by its own width", () => {
     cleanup();
 
     renderPanel({
-      title: "Checkout latency",
       actions: [
         {
           stateId: "acknowledged",
@@ -1039,12 +1009,11 @@ describe("EventStatusPanel header layout, by its own width", () => {
   });
 
   test("needs a wider header for the chevron, which is part of its button", () => {
-    renderPanel({ title: "Database connection failures" });
+    renderPanel();
     const withChevron: number = besideWidth();
     cleanup();
 
     renderPanel({
-      title: "Database connection failures",
       onStateSelect: undefined,
     });
 
@@ -1052,7 +1021,7 @@ describe("EventStatusPanel header layout, by its own width", () => {
   });
 
   test("lets the pills take the whole row: nothing sits in the header's corner", () => {
-    renderPanel({ title: "Database connection failures" });
+    renderPanel();
 
     expect(screen.queryByTestId("event-header-more-place")).toBeNull();
     expect(headerParts().chips).not.toHaveClass("pe-11");
@@ -1060,7 +1029,6 @@ describe("EventStatusPanel header layout, by its own width", () => {
 
   test("draws no actions group, and switches nothing, when there is nothing to do", () => {
     renderPanel({
-      title: "Database connection failures",
       currentStateId: "resolved",
       actions: [],
       onStateSelect: undefined,
@@ -1076,9 +1044,8 @@ describe("EventStatusPanel header layout, by its own width", () => {
     expect(top.className).not.toContain("@container");
   });
 
-  test("keeps the buttons under the title at every width when even the widest header cannot hold them", () => {
+  test("keeps the buttons under the pills at every width when even the widest header cannot hold them", () => {
     renderPanel({
-      title: "Database connection failures",
       secondaryActions: Array.from(
         { length: 9 },
         (_value: unknown, index: number) => {
@@ -1101,7 +1068,6 @@ describe("EventStatusPanel header layout, by its own width", () => {
 
   test("lays nothing out by the window's breakpoints", () => {
     renderPanel({
-      title: "Database connection failures",
       severity: { name: "Critical", color: Red500 },
       isPrivate: true,
       durationStartsAt: new Date("2026-08-07T10:00:00.000Z"),
@@ -1125,7 +1091,7 @@ describe("EventStatusPanel header layout, by its own width", () => {
   });
 
   test("names its sides by where a line starts and ends, so a right-to-left page mirrors it", () => {
-    renderPanel({ title: "Database connection failures" });
+    renderPanel();
 
     const physicalSide: RegExp = /(^|\s|:)-?(ml|mr|pl|pr|left|right)-/;
     const offenders: Array<string> = Array.from(
@@ -1160,17 +1126,114 @@ describe("EventStatusPanel header layout, by its own width", () => {
       backgroundColor: "#000000",
     });
   });
+});
 
-  test("without a title keeps its number, pills, actions, track and facts", () => {
-    renderPanel({ facts: [{ label: "Monitor", value: "checkout-api" }] });
+/*
+ * Where the record stands is said once (#22021): by the strip, wherever the
+ * header is wide enough to draw the states side by side, right under its
+ * first row. Narrower, the strip is a list under the buttons and the present
+ * state can stand far down it, so the first row says it in a pill.
+ */
+describe("EventStatusPanel where the state is said", () => {
+  const statePlace: () => HTMLElement = (): HTMLElement => {
+    return screen.getByTestId("event-header-state");
+  };
 
-    expect(screen.queryByRole("heading", { level: 2 })).not.toBeInTheDocument();
-    expect(screen.getByTitle("Number")).toHaveTextContent("INC-42");
-    expect(screen.getByTestId("pill")).toHaveTextContent("Created");
-    expect(getActionGroup()).toBeInTheDocument();
-    expect(screen.getByTestId("event-state-track")).toBeInTheDocument();
-    expect(screen.getByTestId("event-status-facts")).toHaveTextContent(
-      "checkout-api",
+  const statesNamed: (names: Array<string>) => Array<EventStateItem> = (
+    names: Array<string>,
+  ): Array<EventStateItem> => {
+    return names.map((name: string, index: number): EventStateItem => {
+      return { ...makeState(`state-${index}`, name), order: index + 1 };
+    });
+  };
+
+  test("in a pill, until the strip stands side by side", () => {
+    renderPanel({ currentStateId: "acknowledged" });
+
+    const across: number | null = getEventStateTrackAcrossWidth([
+      "Created",
+      "Acknowledged",
+      "Investigating",
+      "Resolved",
+    ]);
+
+    expect(across).not.toBeNull();
+    expect(statePlace()).toHaveTextContent("Acknowledged");
+    expect(statePlace()).toHaveClass(
+      `[@container(min-width:${across}rem)]:hidden`,
+    );
+    // The very width from which the strip is a row.
+    expect(screen.getByTestId("event-state-track")).toHaveClass(
+      `[@container(min-width:${across}rem)]:grid`,
+    );
+  });
+
+  test("in a pill at every width, where no header is wide enough for the strip", () => {
+    const names: Array<string> = Array.from(
+      { length: 12 },
+      (_value: unknown, index: number): string => {
+        return `Step ${index}`;
+      },
+    );
+
+    renderPanel({ states: statesNamed(names), currentStateId: "state-7" });
+
+    expect(getEventStateTrackAcrossWidth(names)).toBeNull();
+    expect(statePlace()).toHaveTextContent("Step 7");
+    expect(statePlace().className).not.toContain("hidden");
+  });
+
+  test("in a pill, for a project whose record has a single state and no strip", () => {
+    renderPanel({ states: [makeState("created", "Created")], actions: [] });
+
+    expect(screen.queryByTestId("event-state-track")).toBeNull();
+    expect(statePlace()).toHaveTextContent("Created");
+    expect(statePlace().className).not.toContain("hidden");
+  });
+
+  test("not at all, for a record in none of the project's states", () => {
+    renderPanel({ currentStateId: "removed-state" });
+
+    expect(screen.queryByTestId("event-header-state")).toBeNull();
+  });
+
+  test("the buttons do not make room for a pill that is not drawn", () => {
+    const besideFrom: (names: Array<string>) => number = (
+      names: Array<string>,
+    ): number => {
+      cleanup();
+      renderPanel({
+        states: statesNamed(names),
+        currentStateId: "state-0",
+        actions: [
+          {
+            stateId: "state-1",
+            label: "Acknowledge",
+            icon: IconProp.Check,
+            buttonStyle: ButtonStyleType.PRIMARY,
+          },
+        ],
+        onStateSelect: undefined,
+        severity: { name: "Critical", color: Red500 },
+        secondaryActions: [
+          { id: "declare", label: "Declare Incident", onClick: (): void => {} },
+        ],
+      });
+
+      return Number(
+        (
+          screen
+            .getByTestId("event-header")
+            .getAttribute("data-actions-beside-from") || ""
+        ).replace("rem", ""),
+      );
+    };
+
+    const LONG: string = "Waiting for the customer to confirm the fix";
+
+    // Side by side from the width of a tablet: the name's length is the strip's to hold.
+    expect(besideFrom([LONG, "Resolved"])).toBe(
+      besideFrom(["Open", "Resolved"]),
     );
   });
 });
@@ -1184,8 +1247,8 @@ describe("EventStatusPanel state track", () => {
     );
   };
 
-  test("draws every state as one track under the title, the current one the step", () => {
-    renderPanel({ title: "Checkout latency", currentStateId: "acknowledged" });
+  test("draws every state as one strip under the buttons, the current one the step", () => {
+    renderPanel({ currentStateId: "acknowledged" });
 
     const track: HTMLElement = screen.getByRole("list", {
       name: "State progress",
@@ -1194,7 +1257,7 @@ describe("EventStatusPanel state track", () => {
     expect(track.tagName).toBe("OL");
     expect(
       steps().map((step: HTMLElement): [string, string | null] => {
-        return [step.textContent || "", step.getAttribute("data-step")];
+        return [step.textContent || "", step.getAttribute("data-standing")];
       }),
     ).toEqual([
       ["Created", "reached"],
@@ -1204,57 +1267,54 @@ describe("EventStatusPanel state track", () => {
     ]);
     expect(steps()[1]).toHaveAttribute("aria-current", "step");
     expect(steps()[0]).not.toHaveAttribute("aria-current");
-    // Under the title, inside the header's top section.
-    const title: HTMLElement = screen.getByRole("heading", { level: 2 });
+    // Under the top row, inside the header's top section.
+    const top: HTMLElement = screen.getByTestId("event-header-top");
+    expect(top.parentElement).toContainElement(track);
     expect(
-      title.compareDocumentPosition(track) & Node.DOCUMENT_POSITION_FOLLOWING,
+      top.compareDocumentPosition(track) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
   });
 
-  test("fills the segments up to the current state in its colour, and greys the rest", () => {
-    renderPanel({ currentStateId: "acknowledged" });
-
-    const segments: Array<HTMLElement> = screen.getAllByTestId(
-      "event-state-track-segment",
-    );
-
-    expect(segments).toHaveLength(4);
-    expect(segments[0]).toHaveStyle({ backgroundColor: "#f59e0b" });
-    expect(segments[1]).toHaveStyle({ backgroundColor: "#f59e0b" });
-    expect(segments[2]).toHaveClass("bg-gray-200");
-    expect(segments[2]!.style.backgroundColor).toBe("");
-    expect(segments[3]).toHaveClass("bg-gray-200");
-    for (const segment of segments) {
-      expect(segment).toHaveAttribute("aria-hidden", "true");
-      // A 4px line, quieter than the header's main button.
-      expect(segment).toHaveClass("h-1", "rounded-full");
-      expect(segment).not.toHaveClass("h-1.5");
-    }
-  });
-
-  test("gives every state an equal share of the width - the current one at least its name's - cutting another long name whole under the pointer", () => {
+  test("says under each state what is known of the record's way there", () => {
     renderPanel({
-      states: [
-        makeState("created", "Created"),
-        makeState(
-          "verification",
-          "Waiting for the customer to verify the fix in production",
-        ),
-        makeState("resolved", "Resolved"),
-      ],
+      currentStateId: "resolved",
+      progress: {
+        startedAt: new Date("2026-08-07T10:00:00.000Z"),
+        openedBy: { user: { name: "Maya Chen" } },
+        startWords: "declared",
+        answeredStateIds: ["acknowledged", "investigating", "resolved"],
+        resolvedStateIds: ["resolved"],
+        entries: [
+          {
+            stateId: "created",
+            startsAt: new Date("2026-08-07T10:00:02.000Z"),
+          },
+          {
+            stateId: "acknowledged",
+            startsAt: new Date("2026-08-07T10:04:00.000Z"),
+          },
+          {
+            stateId: "resolved",
+            startsAt: new Date("2026-08-07T10:31:00.000Z"),
+          },
+        ],
+      },
     });
 
-    const track: HTMLElement = screen.getByTestId("event-state-track");
-    const longName: HTMLElement = screen.getByTitle(
-      "Waiting for the customer to verify the fix in production",
+    expect(
+      steps().map((step: HTMLElement): string | null => {
+        return step.getAttribute("data-standing");
+      }),
+    ).toEqual(["reached", "reached", "skipped", "current"]);
+    expect(steps()[0]).toHaveTextContent("Maya Chen");
+    // The record's own start, not when its first row was written.
+    expect(steps()[0]!.querySelector("time")).toHaveAttribute(
+      "datetime",
+      "2026-08-07T10:00:00.000Z",
     );
-
-    // jsdom does not read min-content, so the style is read as written.
-    expect(track.getAttribute("style")).toContain(
-      "grid-template-columns: minmax(min-content, 1fr) minmax(0, 1fr) minmax(0, 1fr)",
-    );
-    expect(longName).toHaveClass("truncate");
-    expect(longName).not.toHaveClass("max-w-[50cqw]");
+    expect(steps()[1]).toHaveTextContent("4 minutes after it was declared");
+    expect(steps()[2]!.querySelector("time")).toBeNull();
+    expect(steps()[3]).toHaveTextContent("31 minutes after it was declared");
   });
 
   test("marks nothing reached when the current state is not in the list", () => {
@@ -1262,7 +1322,7 @@ describe("EventStatusPanel state track", () => {
 
     expect(
       steps().map((step: HTMLElement): string | null => {
-        return step.getAttribute("data-step");
+        return step.getAttribute("data-standing");
       }),
     ).toEqual(["upcoming", "upcoming", "upcoming", "upcoming"]);
   });
@@ -1296,32 +1356,34 @@ describe("EventStatusPanel how long", () => {
   const STARTED_AT: Date = new Date("2026-08-07T10:00:00.000Z");
   const ENDED_AT: Date = new Date("2026-08-07T10:05:00.000Z");
 
-  test("is the first fact, labelled by its prefix over the duration", () => {
+  const howLong: () => HTMLElement = (): HTMLElement => {
+    return screen.getByTestId("event-header-duration");
+  };
+
+  // It stood in a card of its own, or among the facts: far from the state it is of.
+  test("stands beside the severity, in plain words after a clock", () => {
     renderPanel({
-      title: "Checkout latency",
+      severity: { name: "Critical", color: Red500 },
       durationPrefix: "Ongoing for",
       durationStartsAt: STARTED_AT,
       durationEndsAt: ENDED_AT,
       facts: [{ label: "Monitor", value: "checkout-api" }],
     });
 
-    const facts: HTMLElement = screen.getByTestId("event-status-facts");
-    const first: Element = facts.children[0]!;
+    const chips: HTMLElement = screen.getByTestId("event-header-chips");
 
-    expect(first.querySelector("dt")).toHaveTextContent("Ongoing for");
-    expect(first.querySelector("dd")).toHaveTextContent("5 minutes");
-    expect(first.querySelector("dd")).toContainElement(
-      screen.getByTestId("event-header-duration"),
-    );
-    expect(first.querySelector("dt svg")).not.toBeNull();
-    expect(facts.children[1]!.querySelector("dt")).toHaveTextContent("Monitor");
+    expect(chips.lastElementChild).toBe(howLong());
+    expect(howLong().previousElementSibling).toHaveTextContent("Critical");
+    expect(howLong().querySelector("svg")).not.toBeNull();
+    expect(howLong()).toHaveTextContent("Ongoing for5 minutes");
+    // No pill: the pills say what it is, this how long.
+    expect(howLong().querySelector('[data-testid="pill"]')).toBeNull();
+    expect(screen.getByTestId("event-status-facts").children).toHaveLength(1);
   });
 
   test("says Ongoing for when no prefix is given, and the caller's word when it is", () => {
     renderPanel({ durationStartsAt: STARTED_AT, durationEndsAt: ENDED_AT });
-    expect(
-      screen.getByTestId("event-status-facts").querySelector("dt"),
-    ).toHaveTextContent("Ongoing for");
+    expect(howLong()).toHaveTextContent("Ongoing for");
     cleanup();
 
     renderPanel({
@@ -1329,9 +1391,7 @@ describe("EventStatusPanel how long", () => {
       durationStartsAt: STARTED_AT,
       durationEndsAt: ENDED_AT,
     });
-    expect(
-      screen.getByTestId("event-status-facts").querySelector("dt"),
-    ).toHaveTextContent("Lasted");
+    expect(howLong()).toHaveTextContent("Lasted");
   });
 
   test("looks its label up in the reader's language", () => {
@@ -1341,27 +1401,30 @@ describe("EventStatusPanel how long", () => {
       durationEndsAt: ENDED_AT,
     });
 
-    expect(
-      screen.getByTestId("event-status-facts").querySelector("dt"),
-    ).toHaveTextContent("Résoudre");
+    expect(howLong()).toHaveTextContent("Résoudre");
   });
 
-  test("is left out without a start, and so are the facts when it was the only one", () => {
+  test("is left out without a start", () => {
     renderPanel({ durationPrefix: "Starts in" });
 
     expect(screen.queryByTestId("event-header-duration")).toBeNull();
-    expect(screen.queryByTestId("event-status-facts")).toBeNull();
+    expect(screen.queryByText("Starts in")).not.toBeInTheDocument();
   });
 
-  test("never sits among the pills", () => {
-    renderPanel({
-      severity: { name: "Critical", color: Red500 },
-      durationStartsAt: STARTED_AT,
-      durationEndsAt: ENDED_AT,
-    });
+  test("the buttons keep their place as it goes by", () => {
+    const besideFrom: (endsAt: Date) => string | null = (
+      endsAt: Date,
+    ): string | null => {
+      cleanup();
+      renderPanel({ durationStartsAt: STARTED_AT, durationEndsAt: endsAt });
 
-    expect(screen.getByTestId("event-header-chips")).not.toContainElement(
-      screen.getByTestId("event-header-duration"),
+      return screen
+        .getByTestId("event-header")
+        .getAttribute("data-actions-beside-from");
+    };
+
+    expect(besideFrom(ENDED_AT)).toBe(
+      besideFrom(new Date("2026-08-09T09:59:00.000Z")),
     );
   });
 });
@@ -1371,7 +1434,6 @@ describe("EventStatusPanel header notice", () => {
     render(
       <EventStatusPanel
         stateList={StateListType.IncidentState}
-        title="Database latency"
         identifier="INC-42"
         states={[]}
         actions={[]}
@@ -1399,8 +1461,6 @@ describe("EventStatusPanel header notice", () => {
     );
     // A band of the header, not a box inside it.
     expect(band).not.toHaveClass("rounded-lg", "shadow-sm", "border");
-    expect(screen.getByText("Database latency")).toBeInTheDocument();
-    expect(screen.getByText("INC-42")).toBeInTheDocument();
   });
 
   test.each([
@@ -1414,7 +1474,6 @@ describe("EventStatusPanel header notice", () => {
       render(
         <EventStatusPanel
           stateList={StateListType.IncidentState}
-          title="Database latency"
           states={[]}
           actions={[]}
           onActionClick={() => {}}
@@ -1434,7 +1493,6 @@ describe("EventStatusPanel header notice", () => {
     render(
       <EventStatusPanel
         stateList={StateListType.IncidentState}
-        title="Database latency"
         states={[]}
         actions={[]}
         onActionClick={() => {}}
@@ -1452,7 +1510,6 @@ describe("EventStatusPanel header notice", () => {
     render(
       <EventStatusPanel
         stateList={StateListType.IncidentState}
-        title="Database latency"
         states={[]}
         actions={[]}
         onActionClick={() => {}}
@@ -1468,7 +1525,6 @@ describe("EventStatusPanel header notice", () => {
     render(
       <EventStatusPanel
         stateList={StateListType.IncidentState}
-        title="Database latency"
         states={[
           { id: "created", name: "Created", color: CREATED_COLOR },
           {
@@ -1507,26 +1563,6 @@ describe("EventStatusPanel header notice", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Acknowledge" }));
     expect(onActionClick).toHaveBeenCalledWith("acknowledged");
-  });
-
-  test("draws the notice whether or not the header has a title", () => {
-    render(
-      <EventStatusPanel
-        stateList={StateListType.IncidentState}
-        identifier="#7"
-        states={[{ id: "created", name: "Created", color: Black }]}
-        currentStateId="created"
-        actions={[]}
-        onActionClick={() => {}}
-        headerNotice={
-          <div data-testid="header-notice">AI is investigating</div>
-        }
-      />,
-    );
-
-    expect(screen.getByText("#7")).toBeInTheDocument();
-    expect(screen.getByText("Created")).toBeInTheDocument();
-    expect(screen.getByTestId("header-notice")).toBeInTheDocument();
   });
 });
 
@@ -1707,7 +1743,6 @@ describe("EventStatusPanel header facts", () => {
 
   test("renders facts as a description list of label and value pairs", () => {
     renderPanel({
-      title: "Checkout latency",
       facts: [
         { label: "Declared", value: "Sep 14, 18:01" },
         { label: "Declared by", value: "Probe US East" },
@@ -1733,7 +1768,6 @@ describe("EventStatusPanel header facts", () => {
 
   test("keeps long values from overflowing their column", () => {
     renderPanel({
-      title: "Checkout latency",
       facts: [
         {
           label: "Monitor",
@@ -1754,7 +1788,6 @@ describe("EventStatusPanel header facts", () => {
 
   test("lays the facts on a grid that follows the header's width, in even rows, never with more columns than facts", () => {
     renderPanel({
-      title: "Checkout latency",
       facts: [
         { label: "Owners", value: "Checkout SRE" },
         { label: "Monitor", value: "checkout-api" },
@@ -1780,7 +1813,6 @@ describe("EventStatusPanel header facts", () => {
     cleanup();
 
     renderPanel({
-      title: "Checkout latency",
       facts: [
         { label: "Owners", value: "Checkout SRE" },
         { label: "Monitor", value: "checkout-api" },
@@ -1793,9 +1825,8 @@ describe("EventStatusPanel header facts", () => {
     expect(twoFacts.className).not.toContain("grid-cols-3");
   });
 
-  test("labels each fact as the stat tiles under it do: small capitals over the value", () => {
+  test("labels each fact as every other label on the page is: small capitals over the value", () => {
     renderPanel({
-      title: "Checkout latency",
       facts: [{ label: "Monitor", value: "checkout-api" }],
     });
 
@@ -1823,7 +1854,6 @@ describe("EventStatusPanel header facts", () => {
    */
   test("lays every fact's label and value on two rows the facts beside it share", () => {
     renderPanel({
-      title: "Checkout latency",
       facts: [
         { label: "Incident Commander", value: "Maya Chen" },
         { label: "Monitor", value: "checkout-api" },
@@ -1853,7 +1883,6 @@ describe("EventStatusPanel header facts", () => {
 
   test("renders an element value such as a link", () => {
     renderPanel({
-      title: "Checkout latency",
       facts: [
         {
           label: "Episode",
@@ -1872,7 +1901,6 @@ describe("EventStatusPanel header facts", () => {
 
   test("renders a decorative icon inside the term", () => {
     renderPanel({
-      title: "Checkout latency",
       facts: [
         { label: "Declared", value: "Sep 14", icon: IconProp.Calendar },
         { label: "Monitor", value: "checkout-api" },
@@ -1893,7 +1921,6 @@ describe("EventStatusPanel header facts", () => {
 
   test("sits below the pills and above the header notice", () => {
     renderPanel({
-      title: "Checkout latency",
       severity: { name: "Critical", color: Red500 },
       facts: [{ label: "Declared", value: "Sep 14" }],
       headerNotice: <div data-testid="header-notice">AI is investigating</div>,
@@ -1920,7 +1947,6 @@ describe("EventStatusPanel header facts", () => {
     render(
       <EventStatusPanel
         stateList={StateListType.IncidentState}
-        title="Database latency"
         states={[]}
         actions={[]}
         onActionClick={() => {}}
@@ -1937,7 +1963,6 @@ describe("EventStatusPanel header facts", () => {
     const { container, rerender } = render(
       <EventStatusPanel
         stateList={StateListType.IncidentState}
-        title="Database latency"
         states={[]}
         actions={[]}
         onActionClick={() => {}}
@@ -1949,7 +1974,6 @@ describe("EventStatusPanel header facts", () => {
     rerender(
       <EventStatusPanel
         stateList={StateListType.IncidentState}
-        title="Database latency"
         states={[]}
         actions={[]}
         onActionClick={() => {}}
@@ -1965,7 +1989,6 @@ describe("EventStatusPanel header facts", () => {
 
   test("skips facts with an empty value so callers can pass optional ones", () => {
     renderPanel({
-      title: "Checkout latency",
       facts: [
         { label: "Declared", value: "Sep 14" },
         { label: "Declared by", value: "" },
@@ -1985,7 +2008,6 @@ describe("EventStatusPanel header facts", () => {
     const { container } = render(
       <EventStatusPanel
         stateList={StateListType.IncidentState}
-        title="Database latency"
         states={[]}
         actions={[]}
         onActionClick={() => {}}
@@ -1996,20 +2018,8 @@ describe("EventStatusPanel header facts", () => {
     expect(container.querySelector("dl")).toBeNull();
   });
 
-  test("draws the facts whether or not the header has a title", () => {
-    renderPanel({
-      facts: [{ label: "Declared", value: "Sep 14" }],
-    });
-
-    expect(factPairs(getFacts() as HTMLElement)).toEqual([
-      ["Declared", "Sep 14"],
-    ]);
-    expect(screen.getByTitle("Number")).toHaveTextContent("INC-42");
-  });
-
   test("translates fact labels but never the values", () => {
     renderPanel({
-      title: "Checkout latency",
       facts: [
         { label: "Resolve translation key", value: "Resolve translation key" },
       ],
@@ -2020,9 +2030,8 @@ describe("EventStatusPanel header facts", () => {
     ]);
   });
 
-  test("leaves the actions, pills and step rail intact beside the facts", () => {
+  test("leaves the actions, pills and the strip intact beside the facts", () => {
     const rendered: RenderedPanel = renderPanel({
-      title: "Checkout latency",
       facts: [{ label: "Declared", value: "Sep 14" }],
     });
 
@@ -2036,11 +2045,13 @@ describe("EventStatusPanel header facts", () => {
 });
 
 /*
- * Secondary actions are the header's non-state buttons - "Declare Incident"
- * on an alert is the first. They share the state buttons' row and size but
- * never their primary look, never reach onActionClick (which would open a
- * state-change modal for a state that does not exist), never change what the
- * main button's menu offers, and stay on screen when no state action is left.
+ * Secondary actions are what a reader can do here besides moving the record -
+ * "Declare Incident" on an alert, "Add Note", "Post Update". What moves the
+ * record is a button; everything else is quiet, gray words after an icon,
+ * after the buttons, and on a phone in a row of its own (#22021). They never
+ * reach onActionClick (which would open a state-change modal for a state
+ * that does not exist), never change what the main button's menu offers, and
+ * stay on screen when no state action is left.
  * A locked one explains itself through a hoverable, focusable wrapper,
  * because a disabled <button> cannot trigger a tooltip.
  */
@@ -2183,11 +2194,36 @@ describe("EventStatusPanel secondary actions", () => {
       resolve,
       declare,
     ]);
-    // Beside the state buttons, in the same place - not nested further.
-    expect(declare.parentElement).toBe(resolve.parentElement);
-    expect(declare.parentElement).toBe(
-      screen.getByTestId("event-header-buttons"),
+    // In a place of their own, the last of the buttons' row.
+    const quiet: HTMLElement = screen.getByTestId("event-header-quiet-actions");
+
+    expect(declare.parentElement).toBe(quiet);
+    expect(screen.getByTestId("event-header-buttons").lastElementChild).toBe(
+      quiet,
     );
+    expect(resolve.nextElementSibling).toBe(quiet);
+  });
+
+  test("on a phone they are a row of their own, under the buttons and from their edge", () => {
+    renderPanel({ secondaryActions: [makeSecondaryAction()] });
+
+    // A whole line, begun before the edge by the room its words have around them.
+    expect(screen.getByTestId("event-header-quiet-actions")).toHaveClass(
+      "flex",
+      "flex-wrap",
+      "grow",
+      "basis-full",
+      "-ms-2.5",
+      "[@container(min-width:36rem)]:ms-0",
+      "[@container(min-width:36rem)]:flex-none",
+    );
+    expect(getButton(DECLARE_LABEL)).toHaveClass("px-2.5");
+  });
+
+  test("there is no row for them when there are none", () => {
+    renderPanel();
+
+    expect(screen.queryByTestId("event-header-quiet-actions")).toBeNull();
   });
 
   test("is a native button with its id and label as title", () => {
@@ -2205,7 +2241,7 @@ describe("EventStatusPanel secondary actions", () => {
     expect(declare.querySelector("span")).toHaveTextContent(DECLARE_LABEL);
   });
 
-  test("uses the state buttons' base classes with the neutral, never the indigo, look", () => {
+  test("is quiet: gray words after an icon, never drawn as a button", () => {
     // Without other states to pick, the main button has no chevron joined to it.
     renderPanel({
       onStateSelect: undefined,
@@ -2213,43 +2249,26 @@ describe("EventStatusPanel secondary actions", () => {
     });
 
     const acknowledge: HTMLElement = getButton("Acknowledge");
-    // DANGER renders neutral, so Resolve is the neutral reference.
     const resolve: HTMLElement = getButton("Resolve");
     const declare: HTMLElement = getButton(DECLARE_LABEL);
 
-    const primaryVariantClasses: Array<string> = [
-      "border-indigo-600",
-      "bg-indigo-600",
-      "text-white",
-      "hover:border-indigo-700",
-      "hover:bg-indigo-700",
-    ];
-    const baseClasses: Array<string> = acknowledge.className
-      .split(/\s+/)
-      .filter((className: string): boolean => {
-        return (
-          className.length > 0 && !primaryVariantClasses.includes(className)
-        );
-      });
+    expect(declare).toHaveClass("text-gray-600", "hover:bg-gray-100");
+    // As tall as the buttons it stands beside, and no wider than its words.
+    expect(declare).toHaveClass("min-h-9");
+    expect(declare).not.toHaveClass("min-w-[7rem]");
+    expect(declare).not.toHaveClass("flex-auto");
 
-    expect(baseClasses).toEqual(
-      expect.arrayContaining(["inline-flex", "min-h-9", "min-w-[7rem]"]),
-    );
-    expect(declare).toHaveClass(...baseClasses);
-    expect(declare.className).toBe(resolve.className);
-    expect(declare).toHaveClass(
+    for (const boxClassName of [
+      "border",
       "border-gray-300",
       "bg-white",
-      "text-gray-700",
-      "hover:bg-gray-50",
-    );
-    expect(declare).not.toHaveClass(
-      "bg-indigo-600",
-      "border-indigo-600",
-      "text-white",
-      "pointer-events-none",
-      "w-full",
-    );
+      "shadow-sm",
+      "font-semibold",
+    ]) {
+      expect(resolve).toHaveClass(boxClassName);
+      expect(declare).not.toHaveClass(boxClassName);
+    }
+
     expect(declare).not.toHaveAttribute("style");
 
     // The state action stays the one primary button in the row.
@@ -2260,6 +2279,40 @@ describe("EventStatusPanel secondary actions", () => {
       });
 
     expect(primaryButtons).toEqual([acknowledge]);
+  });
+
+  test("a link among them, and a menu of channels, are as quiet as the others", () => {
+    renderPanel({
+      secondaryActions: [
+        makeSecondaryAction({
+          id: "open-slack",
+          label: "Open in Slack",
+          href: "https://acme.slack.com/archives/C1",
+        }),
+        makeSecondaryAction({
+          id: "open-channel",
+          label: "Open channel",
+          menuItems: [
+            { id: "a", label: "#incident-42", onClick: (): void => {} },
+            { id: "b", label: "#checkout", onClick: (): void => {} },
+          ],
+        }),
+      ],
+    });
+
+    const link: HTMLElement = screen.getByRole("link", {
+      name: "Open in Slack",
+    });
+    const menu: HTMLElement = getButton("Open channel");
+
+    for (const action of [link, menu]) {
+      expect(screen.getByTestId("event-header-quiet-actions")).toContainElement(
+        action,
+      );
+      expect(action).toHaveClass("text-gray-600", "hover:bg-gray-100");
+      expect(action).not.toHaveClass("border-gray-300");
+      expect(action).not.toHaveClass("shadow-sm");
+    }
   });
 
   test("translates its label like the state labels", () => {
@@ -2427,7 +2480,6 @@ describe("EventStatusPanel secondary actions", () => {
     render(
       <EventStatusPanel
         stateList={StateListType.IncidentState}
-        title="Database latency"
         states={[]}
         actions={[]}
         onActionClick={() => {}}
@@ -2521,7 +2573,7 @@ describe("EventStatusPanel secondary actions", () => {
       expect(declare).toHaveAttribute("title", DECLARE_LABEL);
       expect(declare).not.toHaveClass("pointer-events-none", "w-full");
       expect(declare.parentElement).toBe(
-        screen.getByTestId("event-header-buttons"),
+        screen.getByTestId("event-header-quiet-actions"),
       );
       expect(screen.queryByTestId(`${DECLARE_ID}-disabled-wrapper`)).toBeNull();
 
@@ -2555,29 +2607,22 @@ describe("EventStatusPanel secondary actions", () => {
     expect(wrapper.tagName).toBe("SPAN");
     expect(wrapper).toHaveAttribute("tabindex", "0");
     expect(wrapper.tabIndex).toBe(0);
-    expect(wrapper).toHaveClass(
-      "inline-flex",
-      "min-w-[7rem]",
-      "max-w-full",
-      "flex-auto",
-      "rounded-md",
-      "[@container(min-width:36rem)]:max-w-80",
-      "[@container(min-width:36rem)]:flex-none",
-    );
+    expect(wrapper).toHaveClass("inline-flex", "max-w-full", "rounded-md");
     expect(declare.parentElement).toBe(wrapper);
     expect(wrapper.parentElement).toBe(
-      screen.getByTestId("event-header-buttons"),
+      screen.getByTestId("event-header-quiet-actions"),
     );
     expect(group).toContainElement(wrapper);
 
     // Taken out of hit-testing so the wrapper receives the hover.
-    expect(declare).toHaveClass("pointer-events-none", "w-full");
+    expect(declare).toHaveClass("pointer-events-none");
     // The tooltip carries the message; a native title would compete with it.
     expect(declare).not.toHaveAttribute("title");
     expect(declare).toBeDisabled();
     expect(declare).toHaveAttribute("aria-disabled", "true");
-    // Still the neutral look.
-    expect(declare).toHaveClass("border-gray-300", "bg-white", "text-gray-700");
+    // Still the quiet look, faded as every locked button is.
+    expect(declare).toHaveClass("text-gray-600", "cursor-not-allowed");
+    expect(declare).not.toHaveClass("hover:bg-gray-100");
     expect(declare).not.toHaveClass("bg-indigo-600");
 
     // Still after the state buttons.
@@ -2664,21 +2709,17 @@ describe("EventStatusPanel secondary actions", () => {
 
     expect(screen.queryByTestId(`${DECLARE_ID}-disabled-wrapper`)).toBeNull();
     expect(declare.parentElement).toBe(
-      screen.getByTestId("event-header-buttons"),
+      screen.getByTestId("event-header-quiet-actions"),
     );
     expect(declare).toBeEnabled();
     expect(declare).toHaveAttribute("title", DECLARE_LABEL);
     expect(declare).not.toHaveClass("pointer-events-none");
   });
 
-  test.each([
-    ["titled", "Database latency"],
-    ["compact", undefined],
-  ])("works in the %s layout", (_layout: string, title: string | undefined) => {
+  test("a locked one beside a working one locks only itself", () => {
     const onDeclare: MockFunction = getJestMockFunction();
 
     renderPanel({
-      title: title,
       secondaryActions: [
         makeSecondaryAction({ onClick: onDeclare }),
         makeSecondaryAction({
@@ -2689,16 +2730,6 @@ describe("EventStatusPanel secondary actions", () => {
         }),
       ],
     });
-
-    if (title) {
-      expect(
-        screen.getByRole("heading", { level: 2, name: title }),
-      ).toBeInTheDocument();
-    } else {
-      expect(
-        screen.queryByRole("heading", { level: 2 }),
-      ).not.toBeInTheDocument();
-    }
 
     const group: HTMLElement = getActionGroup();
     const declare: HTMLElement = getButton(DECLARE_LABEL);

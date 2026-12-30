@@ -179,7 +179,7 @@ En körning av det slaget är redan aktiv på den här issuen eller pull request
 :::
 
 :::details Den bekräftade och blev sedan tyst länge
-Kontrollera att den Runner som repositoryt väljer är online under **Runbooks → Runbook-agenter**. Ett repository som inte väljer någon arbetar på en global Runner, och dess inställningar i Kod visar om en är ansluten. Utan en Runner online fallerar körningen efter 30 minuter, och tråden får veta det.
+Kontrollera att den Runner som repositoryt väljer är online under **Runbooks → Runners**. Ett repository som inte väljer någon arbetar på en global Runner, och dess inställningar i Kod visar om en är ansluten. Utan en Runner online fallerar körningen efter 30 minuter, och tråden får veta det.
 :::
 
 :::details Den säger att pull requesten kommer från en fork
@@ -191,5 +191,5 @@ En revidering behöver en branch i det här repositoriet. Be om en granskning i 
 :::cards
 - [Kod](/docs/ai/ai-agent): Samma agent, tillfrågad i ett repositorium eller startad från ett undantag, ett spår eller en utredning.
 - [GitHub-integration](/docs/self-hosted/github-integration): Skapa och konfigurera GitHub App på en självhostad instans.
-- [Runbook-agenter](/docs/runbooks/agents): Workern som utför varje körning.
+- [Runners](/docs/runbooks/agents): Workern som utför varje körning.
 :::

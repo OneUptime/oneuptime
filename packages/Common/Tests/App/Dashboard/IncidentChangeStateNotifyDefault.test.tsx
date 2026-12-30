@@ -265,7 +265,6 @@ const renderHeader: (
     <ChangeIncidentState
       incidentId={new ObjectID(INCIDENT_ID)}
       eventNumber="INC-42"
-      title="Checkout latency above 2s"
       eventStartsAt={START}
       onActionComplete={jest.fn<() => void>()}
       notifyStatusPageSubscribersByDefault={
@@ -277,10 +276,7 @@ const renderHeader: (
 
 const waitForHeader: () => Promise<HTMLElement> =
   async (): Promise<HTMLElement> => {
-    return screen.findByRole("heading", {
-      level: 2,
-      name: "Checkout latency above 2s",
-    });
+    return screen.findByTestId("event-header");
   };
 
 const lastModalProps: () => StateChangeModalProps =
@@ -781,7 +777,6 @@ describe("ChangeIncidentState: the default follows the page", () => {
       <ChangeIncidentState
         incidentId={new ObjectID(INCIDENT_ID)}
         eventNumber="INC-42"
-        title="Checkout latency above 2s"
         eventStartsAt={START}
         onActionComplete={jest.fn<() => void>()}
         notifyStatusPageSubscribersByDefault={false}
@@ -829,7 +824,6 @@ describe("ChangeIncidentState on a private incident", () => {
       <ChangeIncidentState
         incidentId={new ObjectID(INCIDENT_ID)}
         eventNumber="INC-42"
-        title="Checkout latency above 2s"
         eventStartsAt={START}
         onActionComplete={jest.fn<() => void>()}
         isPrivate={isPrivate}
@@ -1004,7 +998,6 @@ describe("ChangeIncidentState on a private incident", () => {
       <ChangeIncidentState
         incidentId={new ObjectID(INCIDENT_ID)}
         eventNumber="INC-42"
-        title="Checkout latency above 2s"
         eventStartsAt={START}
         onActionComplete={jest.fn<() => void>()}
         isPrivate={true}

@@ -204,7 +204,7 @@ Det, en sonde viser for at registrere sig som en global sonde. Sonder, der aller
 
 ### Sonde- og Runner-nøgler
 
-De medfølgende globale sonder og Runneren viser `GLOBAL_PROBE_1_KEY`, `GLOBAL_PROBE_2_KEY` og `GLOBAL_RUNNER_KEY` og registrerer sig igen med dem ved hver start: sæt en ny værdi i `config.env`, og kør `npm start`, uden huller i overvågningen. En sonde eller Runner, der er tilføjet til et projekt, har en nøgle, som OneUptime har lavet: knappen **Nulstil sondenøgle** på sondens side, eller knappen **Nulstil runbook-agentnøgle** på Runnerens side, laver en ny, som du derefter giver sonden eller Runneren. En rotation af `ENCRYPTION_SECRET` lader hver af disse nøgler blive ved med at virke.
+De medfølgende globale sonder og Runneren viser `GLOBAL_PROBE_1_KEY`, `GLOBAL_PROBE_2_KEY` og `GLOBAL_RUNNER_KEY` og registrerer sig igen med dem ved hver start: sæt en ny værdi i `config.env`, og kør `npm start`, uden huller i overvågningen. En sonde eller Runner, der er tilføjet til et projekt, har en nøgle, som OneUptime har lavet: knappen **Nulstil sondenøgle** på sondens side, eller knappen **Nulstil Runner-nøgle** på Runnerens side, laver en ny, som du derefter giver sonden eller Runneren. En rotation af `ENCRYPTION_SECRET` lader hver af disse nøgler blive ved med at virke.
 
 ### Adgangskoder til datalagre
 

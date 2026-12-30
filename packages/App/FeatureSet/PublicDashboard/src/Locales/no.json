@@ -168,5 +168,6 @@
   "No options available": "Ingen tilgjengelige alternativer",
   "Search values": "Søk i verdier",
   "{{count}} selected": "{{count}} valgt",
-  "{{count}} selected_one": "{{count}} valgt"
+  "{{count}} selected_one": "{{count}} valgt",
+  "Powered by {{product}}": "Drevet av {{product}}"
 }

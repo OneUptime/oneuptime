@@ -56,7 +56,7 @@ Si una variable es un secreto no se puede cambiar después. En su lugar, elimín
 
 ## Los valores secretos son de solo escritura
 
-El valor de un secreto se cifra en reposo y la API **nunca lo devuelve**: ni al panel, ni a un flujo de trabajo, ni a una exportación. La lista muestra **Secreto** donde una variable simple muestra su valor, y su columna **Agentes de runbook** dice qué Runners reciben cada secreto. Para cambiarlo, haz clic en **Reemplazar valor** en su fila: el valor nuevo se cifra, el anterior desaparece para siempre y los pasos reciben el nuevo la próxima vez que se ejecutan.
+El valor de un secreto se cifra en reposo y la API **nunca lo devuelve**: ni al panel, ni a un flujo de trabajo, ni a una exportación. La lista muestra **Secreto** donde una variable simple muestra su valor, y su columna **Runners** dice qué Runners reciben cada secreto. Para cambiarlo, haz clic en **Reemplazar valor** en su fila: el valor nuevo se cifra, el anterior desaparece para siempre y los pasos reciben el nuevo la próxima vez que se ejecutan.
 
 Cuando un paso imprime un secreto que recibió, el Runner lo reemplaza por `[REDACTED]` antes de que la salida salga de su host, y OneUptime lo vuelve a hacer antes de guardar la salida. Una línea de una clave privada, o el token de un kubeconfig, también se oculta. Un secreto de menos de 4 caracteres no se busca.
 

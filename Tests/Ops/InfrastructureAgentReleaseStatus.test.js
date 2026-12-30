@@ -55,6 +55,17 @@ const ASSETS = [
   `${PACKAGE}-arm64.msi`,
 ];
 
+// What an agent does that is asked for its help, and whether the checks of an
+// installed one call it one that runs. Those of 19.0 said their help on
+// standard error and ended with 1 (#22168).
+const USAGE = `Usage: ${PACKAGE} [OPTIONS] [COMMAND]`;
+const ANSWERS_TO_HELP = [
+  ["19.1.0", `echo '${USAGE}'`, true],
+  ["19.0.0", `echo '${USAGE}' >&2; exit 1`, true],
+  ["19.0.0", "echo 'cannot start the runtime' >&2; exit 1", false],
+  ["19.1.0", `echo '${USAGE}' >&2; exit 1`, false],
+];
+
 function read(relativePath) {
   return fs.readFileSync(path.join(REPO_ROOT, relativePath), "utf8");
 }
@@ -1129,6 +1140,46 @@ process.exit(result.status);
     expect(inside).toContain("umask 077");
   });
 
+  test.each(ANSWERS_TO_HELP)(
+    'an agent of %s that answers help with "%s" is one that runs: %s',
+    (version, answer, runs) => {
+      install({ "debian:12": { output: VERSION, status: 0 } });
+      const asks = fs
+        .readFileSync(path.join(seen, "install.sh"), "utf8")
+        .split("\n")
+        .find((line) => {
+          return line.includes(`${PACKAGE} help`);
+        });
+      const programs = fs.mkdtempSync(path.join(work, "asked-"));
+      fs.writeFileSync(path.join(programs, PACKAGE), `#!/bin/sh\n${answer}\n`, {
+        mode: 0o755,
+      });
+      const result = run(
+        "bash",
+        [
+          "-euo",
+          "pipefail",
+          "-c",
+          `expected="$1"\n${asks}\necho "it runs"`,
+          "install.sh",
+          version,
+        ],
+        {
+          env: {
+            ...process.env,
+            PATH: `${programs}${path.delimiter}${process.env.PATH}`,
+          },
+        },
+      );
+
+      expect(result.status).toBe(runs ? 0 : 1);
+      // Of one that does not run, the log says what it said.
+      expect(result.stdout + result.stderr).toContain(
+        runs ? "it runs" : answer.split("'")[1],
+      );
+    },
+  );
+
   test("passes when every image installed the version, and fails naming each one that did not", () => {
     const passing = install({
       "debian:12": { output: VERSION, status: 0 },
@@ -1172,8 +1223,8 @@ process.exit(result.status);
 // ─── InstallFromHomebrew.sh ──────────────────────────────────────────────
 
 describe(`${SCRIPTS}/InstallFromHomebrew.sh`, () => {
-  // brew, as far as the script uses it. install puts a program that runs
-  // under <prefix>/bin and prints FAKE_BREW_INSTALL_OUTPUT.
+  // brew, as far as the script uses it. install puts a program that does
+  // FAKE_BREW_PROGRAM under <prefix>/bin and prints FAKE_BREW_INSTALL_OUTPUT.
   const FAKE_BREW = `#!/usr/bin/env node
 "use strict";
 const fs = require("fs");
@@ -1190,7 +1241,7 @@ switch (args[0]) {
     break;
   case "install":
     fs.mkdirSync(path.dirname(program), { recursive: true });
-    fs.writeFileSync(program, "#!/bin/sh\\nexit 0\\n", { mode: 0o755 });
+    fs.writeFileSync(program, "#!/bin/sh\\n" + process.env.FAKE_BREW_PROGRAM + "\\n", { mode: 0o755 });
     console.log(process.env.FAKE_BREW_INSTALL_OUTPUT);
     break;
   case "list":
@@ -1218,15 +1269,17 @@ switch (args[0]) {
   });
 
   function install({
+    version = VERSION,
     output = "==> Installing Cask oneuptime-infrastructure-agent",
-    installed = `${PACKAGE} ${VERSION}`,
+    installed = `${PACKAGE} ${version}`,
+    program = "exit 0",
   } = {}) {
     calls += 1;
     const log = path.join(work, `brew-${calls}.log`);
     fs.writeFileSync(log, "");
     const result = run(
       "bash",
-      [path.join(REPO_ROOT, SCRIPTS, "InstallFromHomebrew.sh"), VERSION],
+      [path.join(REPO_ROOT, SCRIPTS, "InstallFromHomebrew.sh"), version],
       {
         cwd: REPO_ROOT,
         env: {
@@ -1236,6 +1289,7 @@ switch (args[0]) {
           FAKE_BREW_LOG: log,
           FAKE_BREW_INSTALL_OUTPUT: output,
           FAKE_BREW_INSTALLED: installed,
+          FAKE_BREW_PROGRAM: program,
           GITHUB_ACTIONS: "",
           GITHUB_STEP_SUMMARY: "",
         },
@@ -1266,6 +1320,18 @@ switch (args[0]) {
       "| Warnings | ✅ brew called nothing in the cask deprecated |",
     );
   });
+
+  test.each(ANSWERS_TO_HELP)(
+    'an agent of %s that answers help with "%s" is one that runs: %s',
+    (version, answer, runs) => {
+      const result = install({ version, program: answer });
+
+      expect(result.status).toBe(runs ? 0 : 1);
+      expect(result.stdout).toMatch(
+        runs ? "| Program | ✅ runs |" : /\| Program \| ❌ \S+ help failed \|/,
+      );
+    },
+  );
 
   test("fails on anything brew calls deprecated while it reads the cask", () => {
     const warning =

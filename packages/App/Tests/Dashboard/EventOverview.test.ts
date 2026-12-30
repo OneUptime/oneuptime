@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
-import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import OneUptimeDate from "Common/Types/Date";
 import { StateListType } from "Common/Utils/StateOrder";
 import Timezone from "Common/Types/Timezone";
@@ -7,25 +6,20 @@ import { EventStateTimelineDate } from "../../FeatureSet/Dashboard/src/Utils/Eve
 import {
   ACKNOWLEDGED_AFTER_PAGING_TEMPLATE,
   EventResponseTimes,
+  EventTimeParts,
   VisibleItems,
-  EVENT_STARTED_AUTOMATICALLY,
-  EVENT_STARTED_BY_TEMPLATE,
   IMPACT_BEFORE_START_TEMPLATE,
   NON_BREAKING_SPACE,
   getAcknowledgedAfterPagingParts,
   getAcknowledgedAfterPagingText,
   getEarliestTimelineDate,
-  getEventCreatorName,
   getEventResponseTimes,
-  getEventStartTileParts,
-  getEventStartTileText,
-  getEventStartedByText,
+  getEventTimeParts,
   getImpactBeforeStartParts,
   getImpactBeforeStartText,
-  getKnownEventCreatorName,
   getFirstTimelineDateForState,
   getFirstTimelineDateForStates,
-  getTimeToStateText,
+  getNotYetInStateText,
   splitVisibleItems,
 } from "../../FeatureSet/Dashboard/src/Utils/EventOverview";
 import {
@@ -34,9 +28,9 @@ import {
 } from "Common/UI/Utils/TranslateTemplate";
 
 /*
- * The incident and alert overview pages both read their stat bar from these
- * helpers. They used to compute time-to-acknowledge from the LAST
- * acknowledgement and time-to-resolve from the FIRST resolution, so a
+ * What the incident and alert overview pages, and a record's postmortem, say
+ * about its times. The pages used to compute time-to-acknowledge from the
+ * LAST acknowledgement and time-to-resolve from the FIRST resolution, so a
  * reopened event showed an acknowledge time later than its resolve time.
  */
 
@@ -359,146 +353,25 @@ describe("getEventResponseTimes", () => {
   });
 });
 
-describe("getTimeToStateText", () => {
-  test("formats the time from the start to the state", () => {
-    expect(
-      getTimeToStateText({
-        stateList: StateListType.IncidentState,
-        startedAt: START,
-        reachedAt: minutesAfterStart(65),
-        fallbackStateName: "acknowledged",
-      }),
-    ).toBe("1\u00A0hour, 5\u00A0minutes");
-  });
-
-  test("says less than a minute for an immediate response", () => {
-    expect(
-      getTimeToStateText({
-        stateList: StateListType.IncidentState,
-        startedAt: START,
-        reachedAt: new Date(START.getTime() + 20 * 1000),
-        fallbackStateName: "acknowledged",
-      }),
-    ).toBe("less than a minute");
-  });
-
-  test("never reports a gap for a state entry stamped before the start", () => {
-    expect(
-      getTimeToStateText({
-        stateList: StateListType.IncidentState,
-        startedAt: START,
-        reachedAt: minutesAfterStart(-90),
-        fallbackStateName: "resolved",
-      }),
-    ).toBe("less than a minute");
-  });
-
-  /*
-   * A name the project gave its state is its own and reads as written
-   * (Common/Utils/DefaultRecordNames, #8064); only OneUptime's own names
-   * are cased for the middle of the sentence.
-   */
-  test("uses the project's own state name, as written, before the state is reached", () => {
-    expect(
-      getTimeToStateText({
-        stateList: StateListType.IncidentState,
-        startedAt: START,
-        stateName: "Mitigated",
-        fallbackStateName: "resolved",
-      }),
-    ).toBe("Not yet Mitigated");
+/*
+ * A name the project gave its state is its own and reads as written
+ * (Common/Utils/DefaultRecordNames, #8064); only OneUptime's own names are
+ * cased for the middle of the sentence.
+ */
+describe("a state that was not reached yet", () => {
+  test("is named as the project wrote it", () => {
+    expect(getNotYetInStateText(StateListType.IncidentState, "Mitigated")).toBe(
+      "Not yet Mitigated",
+    );
   });
 
   test("a default name is OneUptime's word, cased for the middle of the sentence", () => {
     expect(
-      getTimeToStateText({
-        stateList: StateListType.IncidentState,
-        startedAt: START,
-        stateName: "Acknowledged",
-        fallbackStateName: "Acknowledged",
-      }),
+      getNotYetInStateText(StateListType.IncidentState, "Acknowledged"),
     ).toBe("Not yet acknowledged");
-    expect(
-      getTimeToStateText({
-        stateList: StateListType.AlertState,
-        stateName: " Resolved ",
-        fallbackStateName: "Resolved",
-      }),
-    ).toBe("Not yet resolved");
-  });
-
-  test("falls back to the default name when the project has no such state", () => {
-    expect(
-      getTimeToStateText({
-        stateList: StateListType.IncidentState,
-        startedAt: START,
-        stateName: "   ",
-        fallbackStateName: "acknowledged",
-      }),
-    ).toBe("Not yet acknowledged");
-    expect(
-      getTimeToStateText({
-        stateList: StateListType.IncidentState,
-        fallbackStateName: "resolved",
-      }),
-    ).toBe("Not yet resolved");
-  });
-
-  test("shows a dash when the state was reached but there is no start to count from", () => {
-    expect(
-      getTimeToStateText({
-        stateList: StateListType.IncidentState,
-        reachedAt: START,
-        fallbackStateName: "resolved",
-      }),
-    ).toBe(EMPTY_VALUE_MARK);
-  });
-});
-
-describe("getEventCreatorName", () => {
-  test("prefers the probe that raised the event", () => {
-    expect(
-      getEventCreatorName({
-        probe: { name: "Probe US" },
-        user: { name: "Ada Lovelace", email: "ada@example.com" },
-      }),
-    ).toBe("Probe US");
-  });
-
-  test("uses the user's name, then their email", () => {
-    expect(
-      getEventCreatorName({
-        user: { name: "Ada Lovelace", email: "ada@example.com" },
-      }),
-    ).toBe("Ada Lovelace");
-    expect(
-      getEventCreatorName({
-        probe: { name: "  " },
-        user: { name: "", email: "ada@example.com" },
-      }),
-    ).toBe("ada@example.com");
-  });
-
-  test("accepts value objects that stringify (Name, Email)", () => {
-    expect(
-      getEventCreatorName({
-        user: {
-          name: {
-            toString: (): string => {
-              return "Grace Hopper";
-            },
-          },
-        },
-      }),
-    ).toBe("Grace Hopper");
-  });
-
-  test("says Unknown when nobody is recorded", () => {
-    expect(getEventCreatorName({})).toBe("Unknown");
-    expect(getEventCreatorName({ probe: null, user: null })).toBe("Unknown");
-    expect(
-      getEventCreatorName({ probe: {}, user: { name: null, email: null } }),
-    ).toBe("Unknown");
+    expect(getNotYetInStateText(StateListType.AlertState, " Resolved ")).toBe(
+      "Not yet resolved",
+    );
   });
 });
 
@@ -543,9 +416,10 @@ describe("splitVisibleItems", () => {
 });
 
 /*
- * "Acknowledged in" counts from when the record started, so an alert raised
- * at night and paged in the morning reads as hours. The tile keeps that
- * number and adds how long the people paged took: "4 minutes after paging".
+ * A record's times are counted from when it started, so an alert raised at
+ * night and paged in the morning reads as hours. The state that answered it
+ * keeps that number and adds how long the people paged took: "4 minutes
+ * after paging".
  */
 describe("the time to acknowledge after paging", () => {
   const ENGLISH: Translator = createTranslator(undefined, "en");
@@ -569,16 +443,7 @@ describe("the time to acknowledge after paging", () => {
     resolvedStateIds: [RESOLVED],
   });
 
-  test("keeps the time from the start, and adds the time from the first page", () => {
-    expect(
-      getTimeToStateText({
-        stateList: StateListType.IncidentState,
-        startedAt: pagedInTheMorning.startedAt,
-        reachedAt: pagedInTheMorning.acknowledgedAt,
-        fallbackStateName: "acknowledged",
-      }),
-    ).toBe("10\u00A0hours, 4\u00A0minutes");
-
+  test("counts from the first page, not from the start", () => {
     expect(
       getAcknowledgedAfterPagingText(
         {
@@ -628,7 +493,7 @@ describe("the time to acknowledge after paging", () => {
     ).toBeUndefined();
   });
 
-  test("counts a resolve that came first as the acknowledgement, by the same rule as the tile", () => {
+  test("counts a resolve that came first as the acknowledgement", () => {
     const resolvedFirst: EventResponseTimes = getEventResponseTimes({
       timelines: [entry(CREATED, 0), entry(RESOLVED, 75)],
       startedAt: START,
@@ -727,86 +592,10 @@ describe("the time to acknowledge after paging", () => {
 });
 
 /*
- * The first tile of an incident's (or alert's, or episode's) stat bar: when
- * it was declared, who or what declared it, and - when somebody recorded
- * when customer impact began - how long impact had already gone on (the
- * time to detect). The header says how long it has lasted; the strip reads
- * the response left to right from here.
+ * What the state a record started in adds when somebody recorded when
+ * customer impact began: how long impact had already gone on (the time to
+ * detect).
  */
-describe("who or what started a record", () => {
-  test("names the probe that raised it first, then the person", () => {
-    expect(
-      getKnownEventCreatorName({
-        probe: { name: "eu-west-1 probe" },
-        user: { name: "Maya Chen" },
-      }),
-    ).toBe("eu-west-1 probe");
-    expect(getKnownEventCreatorName({ user: { name: " Maya Chen " } })).toBe(
-      "Maya Chen",
-    );
-    expect(
-      getKnownEventCreatorName({
-        user: { name: "", email: "sam@acme-commerce.example" },
-      }),
-    ).toBe("sam@acme-commerce.example");
-  });
-
-  test("knows nobody when nobody is recorded, where the old name says Unknown", () => {
-    expect(getKnownEventCreatorName({})).toBeUndefined();
-    expect(getKnownEventCreatorName({ probe: { name: "  " } })).toBeUndefined();
-    expect(getEventCreatorName({})).toBe("Unknown");
-  });
-
-  const ENGLISH: Translator = createTranslator(undefined, "en");
-
-  test("says by whom under the start, in the reader's words", () => {
-    expect(
-      getEventStartedByText({ probe: { name: "eu-west-1 probe" } }, ENGLISH),
-    ).toBe("By eu-west-1 probe");
-    expect(
-      getEventStartedByText({ user: { name: "Maya Chen" } }, ENGLISH),
-    ).toBe("By Maya Chen");
-    // Its own key: "by {{name}}" belongs to other sentences in other languages.
-    expect(EVENT_STARTED_BY_TEMPLATE).toBe("By {{name}}");
-
-    const german: Translator = createTranslator((text: string) => {
-      return (
-        {
-          [EVENT_STARTED_BY_TEMPLATE]: "Von {{name}}",
-          [EVENT_STARTED_AUTOMATICALLY]: "Automatisch",
-        } as Record<string, string>
-      )[text];
-    }, "de");
-
-    expect(getEventStartedByText({ user: { name: "Maya Chen" } }, german)).toBe(
-      "Von Maya Chen",
-    );
-    expect(
-      getEventStartedByText({ isCreatedAutomatically: true }, german),
-    ).toBe("Automatisch");
-  });
-
-  test("says Automatically for one OneUptime opened with nobody on record", () => {
-    expect(
-      getEventStartedByText({ isCreatedAutomatically: true }, ENGLISH),
-    ).toBe("Automatically");
-    // A probe on record wins: it says where it came from.
-    expect(
-      getEventStartedByText(
-        { isCreatedAutomatically: true, probe: { name: "eu-west-1 probe" } },
-        ENGLISH,
-      ),
-    ).toBe("By eu-west-1 probe");
-  });
-
-  test("says nothing, rather than By Unknown, when nothing is on record", () => {
-    expect(getEventStartedByText({}, ENGLISH)).toBeUndefined();
-    expect(
-      getEventStartedByText({ isCreatedAutomatically: false }, ENGLISH),
-    ).toBeUndefined();
-  });
-});
-
 describe("how long impact had gone on when the record started", () => {
   const ENGLISH: Translator = createTranslator(undefined, "en");
 
@@ -899,8 +688,18 @@ describe("how long impact had gone on when the record started", () => {
   });
 });
 
-describe("the start tile's time", () => {
+describe("a time under a state's name", () => {
   const NBSP: string = NON_BREAKING_SPACE;
+
+  // The day and the time, and the zone where there is one to name.
+  const wholeText: (at: Date, now: Date) => string = (
+    at: Date,
+    now: Date,
+  ): string => {
+    const parts: EventTimeParts = getEventTimeParts(at, now);
+
+    return [parts.dateTime, parts.zone].filter(Boolean).join(" ");
+  };
 
   afterEach(() => {
     OneUptimeDate.setUserTimezone(null);
@@ -914,25 +713,29 @@ describe("the start tile's time", () => {
       .mockReturnValue(true);
 
     expect(
-      getEventStartTileText(
+      wholeText(
         new Date("2026-09-14T18:01:00.000Z"),
         new Date("2026-09-14T18:20:00.000Z"),
       ),
     ).toBe(`Sep${NBSP}14, 6:01${NBSP}PM UTC`);
   });
 
-  test("gives the tile the date and time, and the zone it draws smaller after them", () => {
+  test("hands on the date with the time, the time alone, and the zone it draws quieter after them", () => {
     OneUptimeDate.setUserTimezone("UTC" as Timezone);
     jest
       .spyOn(OneUptimeDate, "getUserPrefers12HourFormat")
       .mockReturnValue(true);
 
     expect(
-      getEventStartTileParts(
+      getEventTimeParts(
         new Date("2026-09-14T18:01:00.000Z"),
         new Date("2026-09-14T18:20:00.000Z"),
       ),
-    ).toEqual({ dateTime: `Sep${NBSP}14, 6:01${NBSP}PM`, zone: "UTC" });
+    ).toEqual({
+      dateTime: `Sep${NBSP}14, 6:01${NBSP}PM`,
+      time: `6:01${NBSP}PM`,
+      zone: "UTC",
+    });
   });
 
   test("adds the year for a record from another year", () => {
@@ -942,7 +745,7 @@ describe("the start tile's time", () => {
       .mockReturnValue(true);
 
     expect(
-      getEventStartTileText(
+      wholeText(
         new Date("2025-12-31T23:30:00.000Z"),
         new Date("2026-01-01T00:10:00.000Z"),
       ),
@@ -956,14 +759,14 @@ describe("the start tile's time", () => {
       .mockReturnValue(false);
 
     expect(
-      getEventStartTileText(
+      wholeText(
         new Date("2026-09-14T18:01:00.000Z"),
         new Date("2026-09-14T18:20:00.000Z"),
       ),
     ).toBe(`Sep${NBSP}14, 20:01 CEST`);
     // In January the same zone is an hour ahead of UTC, not two.
     expect(
-      getEventStartTileText(
+      wholeText(
         new Date("2026-01-14T18:01:00.000Z"),
         new Date("2026-01-14T18:20:00.000Z"),
       ),
@@ -978,7 +781,7 @@ describe("the start tile's time", () => {
 
     // 31 Dec 2025 in UTC, already 1 Jan 2026 in Auckland: this year there.
     expect(
-      getEventStartTileText(
+      wholeText(
         new Date("2025-12-31T12:00:00.000Z"),
         new Date("2025-12-31T13:00:00.000Z"),
       ),
@@ -991,7 +794,7 @@ describe("the start tile's time", () => {
       .spyOn(OneUptimeDate, "getUserPrefers12HourFormat")
       .mockReturnValue(true);
 
-    const text: string = getEventStartTileText(
+    const text: string = wholeText(
       new Date("2026-09-14T18:01:00.000Z"),
       new Date("2026-09-14T18:20:00.000Z"),
     );
@@ -1010,7 +813,7 @@ describe("the start tile's time", () => {
       .mockReturnValue("GMT+5 30");
 
     expect(
-      getEventStartTileParts(
+      getEventTimeParts(
         new Date("2026-09-14T18:01:00.000Z"),
         new Date("2026-09-14T18:20:00.000Z"),
       ).zone,
@@ -1027,10 +830,11 @@ describe("the start tile's time", () => {
     const startedAt: Date = new Date("2026-09-14T18:01:00.000Z");
     const now: Date = new Date("2026-09-14T18:20:00.000Z");
 
-    expect(getEventStartTileParts(startedAt, now)).toEqual({
+    expect(getEventTimeParts(startedAt, now)).toEqual({
       dateTime: `Sep${NBSP}14, 18:01`,
+      time: "18:01",
       zone: "",
     });
-    expect(getEventStartTileText(startedAt, now)).toBe(`Sep${NBSP}14, 18:01`);
+    expect(wholeText(startedAt, now)).toBe(`Sep${NBSP}14, 18:01`);
   });
 });

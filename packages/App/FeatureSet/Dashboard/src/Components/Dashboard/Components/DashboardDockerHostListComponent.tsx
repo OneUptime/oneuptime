@@ -281,13 +281,17 @@ const DashboardDockerHostListComponentElement: FunctionComponent<
           </span>
         </td>
         <td className="px-3 py-2 text-xs text-gray-600 tabular-nums">
-          <span className="text-emerald-600 font-medium">{running}</span>
+          <span className="text-emerald-600 font-medium">
+            {translator.formatNumber(running)}
+          </span>
           <span className="text-gray-300 mx-1">/</span>
-          <span>{stopped}</span>
+          <span>{translator.formatNumber(stopped)}</span>
           {paused > 0 ? (
             <>
               <span className="text-gray-300 mx-1">/</span>
-              <span className="text-amber-600">{paused}</span>
+              <span className="text-amber-600">
+                {translator.formatNumber(paused)}
+              </span>
             </>
           ) : null}
         </td>

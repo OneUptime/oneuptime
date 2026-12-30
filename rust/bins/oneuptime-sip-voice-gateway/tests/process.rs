@@ -138,6 +138,33 @@ fn healthcheck(port: u16) -> Result<bool, Box<dyn std::error::Error>> {
         .success())
 }
 
+/// Asked for its help or its version it answers, and starts no gateway (#22168): one that did
+/// would refuse the port.
+#[test]
+fn help_and_version_are_answers() -> TestResult {
+    for (asked, said) in [
+        ("--help", "Usage: oneuptime-sip-voice-gateway [COMMAND]"),
+        (
+            "--version",
+            concat!(
+                "oneuptime-sip-voice-gateway ",
+                env!("CARGO_PKG_VERSION"),
+                "\n"
+            ),
+        ),
+    ] {
+        let answer = command_with_clean_env()
+            .arg(asked)
+            .env("PORT", "3500.5")
+            .output()?;
+        assert_eq!(answer.status.code(), Some(0), "{asked}: {answer:?}");
+        assert!(answer.stderr.is_empty(), "{asked}: {answer:?}");
+        let printed = String::from_utf8(answer.stdout)?;
+        assert!(printed.contains(said), "{asked} says {printed}");
+    }
+    Ok(())
+}
+
 /// An installation on which no certificate is checked is told so at each start (#17957).
 #[test]
 fn it_says_that_it_checks_no_certificate() -> TestResult {

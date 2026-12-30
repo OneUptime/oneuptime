@@ -216,7 +216,7 @@ Un dépôt dit comment il se compile et se teste dans un `AGENTS.md` à sa racin
 | Où l'IA travaille | Ce qu'elle fait du build et des tests du dépôt |
 | --- | --- |
 | L'un de vos Runners | Compile et teste sa modification avant l'ouverture de la pull request, corrige ce qui échoue et vérifie à nouveau, et indique dans son résumé les vérifications qu'elle a lancées. Chaque commande qu'elle lance dispose de 2 minutes, ou de 10 au plus pour une installation, un build ou une suite de tests lents, sans les identifiants propres du Runner dans son environnement. **Limite de temps par commande (minutes)**, dans les **Limites par exécution** du projet, permet à une commande de durer jusqu'à 120 minutes, jamais au-delà de la limite de temps de l'exécution. |
-| **Agent Runbook global** | Ne lance aucune commande : l'IA écrit la modification et ouvre la pull request, et la CI de votre dépôt la vérifie. |
+| **Runner global** | Ne lance aucune commande : l'IA écrit la modification et ouvre la pull request, et la CI de votre dépôt la vérifie. |
 
 Rien de ce qui vient d'une pull request issue d'un fork n'est jamais lu comme les instructions du dépôt : une révision refuse une telle pull request, et une relecture lit la branche de base.
 
@@ -270,7 +270,7 @@ Un serveur Git n'a pas d'API par laquelle lire les fichiers d'un dépôt : OneUp
 
 ### Un serveur Git sur un réseau privé
 
-OneUptime Cloud n'atteint que les serveurs Git sur Internet, jamais une adresse privée, de bouclage ou locale au lien. Connectez un serveur que seul votre réseau atteint comme **Tout serveur Git** : Code indique qu'il ne peut pas l'atteindre, et **Connecter quand même** le connecte pour l'un de vos propres Runners sur ce réseau. Choisissez ce Runner sur la carte **Agent Runbook** du dépôt (voir [Choisir le Runner du dépôt](#choisir-le-runner-du-dépôt)). Un Runner global n'y travaille jamais, et OneUptime n'en lit rien sur le serveur : le choix de la branche ne propose donc que sa branche principale. Un OneUptime auto-hébergé, et son Runner global, atteignent les serveurs Git de son propre réseau.
+OneUptime Cloud n'atteint que les serveurs Git sur Internet, jamais une adresse privée, de bouclage ou locale au lien. Connectez un serveur que seul votre réseau atteint comme **Tout serveur Git** : Code indique qu'il ne peut pas l'atteindre, et **Connecter quand même** le connecte pour l'un de vos propres Runners sur ce réseau. Choisissez ce Runner sur la carte **Runner** du dépôt (voir [Choisir le Runner du dépôt](#choisir-le-runner-du-dépôt)). Un Runner global n'y travaille jamais, et OneUptime n'en lit rien sur le serveur : le choix de la branche ne propose donc que sa branche principale. Un OneUptime auto-hébergé, et son Runner global, atteignent les serveurs Git de son propre réseau.
 
 ## Avant de commencer
 
@@ -299,14 +299,14 @@ Vous n'associez pas de dépôts à des services. Quand une tâche démarre, OneU
 
 ### Choisir le Runner du dépôt
 
-Chaque dépôt choisit le Runner sur lequel l'IA y travaille : sur sa page **Paramètres** dans Code, ouvrez **Plus de paramètres**, cliquez sur **Modifier** sur la carte **Agent Runbook** et choisissez-en un. Un dépôt qui n'en choisit aucun travaille sur le [Runner par défaut](/docs/runbooks/agents#lagent-runbook-par-défaut-du-projet) du projet, le premier choix, marqué **Par défaut du projet**, et le suit quand un autre Runner devient celui par défaut. Dans un projet sans Runner par défaut, il travaille sur **Agent Runbook global**, que OneUptime fait tourner pour chaque projet. Pour garder un dépôt sur **Agent Runbook global** alors que le projet a un Runner par défaut, choisissez-le. Le choisir demande les mêmes rôles que définir les commandes du dépôt (Propriétaire du projet, Administrateur du projet ou Administrateur des runbooks, ou **Modifier : Runbook**), car le Runner exécute ces commandes et celles de l'IA ; pour toute autre personne, la modification de la carte est verrouillée et indique qui le peut.
+Chaque dépôt choisit le Runner sur lequel l'IA y travaille : sur sa page **Paramètres** dans Code, ouvrez **Plus de paramètres**, cliquez sur **Modifier** sur la carte **Runner** et choisissez-en un. Un dépôt qui n'en choisit aucun travaille sur le [Runner par défaut](/docs/runbooks/agents#lagent-runbook-par-défaut-du-projet) du projet, le premier choix, marqué **Par défaut du projet**, et le suit quand un autre Runner devient celui par défaut. Dans un projet sans Runner par défaut, il travaille sur **Runner global**, que OneUptime fait tourner pour chaque projet. Pour garder un dépôt sur **Runner global** alors que le projet a un Runner par défaut, choisissez-le. Le choisir demande les mêmes rôles que définir les commandes du dépôt (Propriétaire du projet, Administrateur du projet ou Administrateur des runbooks, ou **Modifier : Runbook**), car le Runner exécute ces commandes et celles de l'IA ; pour toute autre personne, la modification de la carte est verrouillée et indique qui le peut.
 
 | Runner | Ce qu'il fait d'une tâche |
 | --- | --- |
-| **Agent Runbook global** | Écrit la modification et ouvre la pull request sans la compiler ni la tester : la CI de votre dépôt vérifie la modification. |
+| **Runner global** | Écrit la modification et ouvre la pull request sans la compiler ni la tester : la CI de votre dépôt vérifie la modification. |
 | L'un de vos Runners | Compile et teste aussi la modification comme le dit le `AGENTS.md` du dépôt, sur un hôte que vous contrôlez. |
 
-Seul le Runner sur lequel un dépôt travaille reçoit ses tâches et un jeton pour lui. OneUptime ouvre lui-même la pull request de chaque tâche : le jeton qu'un Runner reçoit pour un dépôt GitHub n'atteint donc que ce seul dépôt et y pousse, mais n'ouvre aucune pull request, et celui qu'il reçoit pour un dépôt GitLab, là où GitLab laisse OneUptime le créer, est un jeton d'accès de projet créé pour cette tâche : il n'atteint que ce seul projet, pousse sans appeler aucune API, expire de lui-même au plus tard à la fin du lendemain en UTC et est révoqué à la fin de la tâche. Le jeton d'un dépôt Forgejo, Gitea ou Git est celui de sa connexion. Dans un projet qui désactive **Utiliser les agents Runbook globaux** sous **Runbooks → Agents de runbook**, chaque dépôt a besoin de l'un des Runners du projet : celui qu'il choisit, ou le Runner par défaut du projet. La page d'un Runner liste les dépôts qui travaillent sur lui.
+Seul le Runner sur lequel un dépôt travaille reçoit ses tâches et un jeton pour lui. OneUptime ouvre lui-même la pull request de chaque tâche : le jeton qu'un Runner reçoit pour un dépôt GitHub n'atteint donc que ce seul dépôt et y pousse, mais n'ouvre aucune pull request, et celui qu'il reçoit pour un dépôt GitLab, là où GitLab laisse OneUptime le créer, est un jeton d'accès de projet créé pour cette tâche : il n'atteint que ce seul projet, pousse sans appeler aucune API, expire de lui-même au plus tard à la fin du lendemain en UTC et est révoqué à la fin de la tâche. Le jeton d'un dépôt Forgejo, Gitea ou Git est celui de sa connexion. Dans un projet qui désactive **Utiliser les Runners globaux** sous **Runbooks → Runners**, chaque dépôt a besoin de l'un des Runners du projet : celui qu'il choisit, ou le Runner par défaut du projet. La page d'un Runner liste les dépôts qui travaillent sur lui.
 
 ### Faire tourner votre propre Runner
 
@@ -315,7 +315,7 @@ Pour faire tourner un Runner ailleurs, par exemple sur une machine proche de vos
 :::steps
 ### Créer le Runner
 
-Créez un Runner sous **Runbooks → Agents de runbook** et cliquez sur **Afficher les instructions de configuration** sur sa ligne. La commande contient la clé secrète du Runner, que seul un Propriétaire du projet, un Administrateur du projet ou un Administrateur des runbooks peut lire. Elle ressemble à ceci :
+Créez un Runner sous **Runbooks → Runners** et cliquez sur **Afficher les instructions de configuration** sur sa ligne. La commande contient la clé secrète du Runner, que seul un Propriétaire du projet, un Administrateur du projet ou un Administrateur des runbooks peut lire. Elle ressemble à ceci :
 
 ```bash
 docker run --name oneuptime-runner --restart unless-stopped \
@@ -327,11 +327,11 @@ docker run --name oneuptime-runner --restart unless-stopped \
 
 ### Le choisir pour le dépôt
 
-Sur la page **Paramètres** du dépôt dans Code, ouvrez **Plus de paramètres**, cliquez sur **Modifier** sur la carte **Agent Runbook** et choisissez le Runner. Le Runner prend en compte le changement à son prochain heartbeat, en une minute environ ; il n'y a rien à redémarrer.
+Sur la page **Paramètres** du dépôt dans Code, ouvrez **Plus de paramètres**, cliquez sur **Modifier** sur la carte **Runner** et choisissez le Runner. Le Runner prend en compte le changement à son prochain heartbeat, en une minute environ ; il n'y a rien à redémarrer.
 
 ### Vérifier qu'il se connecte
 
-Le Runner apparaît comme connecté sur la page **Runbooks → Agents de runbook** en une minute ou deux. Sinon, lisez le log du conteneur (`docker logs oneuptime-runner`) à la recherche d'une erreur d'identifiants ou de réseau.
+Le Runner apparaît comme connecté sur la page **Runbooks → Runners** en une minute ou deux. Sinon, lisez le log du conteneur (`docker logs oneuptime-runner`) à la recherche d'une erreur d'identifiants ou de réseau.
 :::
 
 Toute façon de faire tourner le conteneur convient (Docker Compose, Kubernetes, etc.), du moment qu'il a ces variables et peut joindre votre instance OneUptime en HTTPS :
@@ -393,5 +393,5 @@ Hébergez vous-même OneUptime, le Runner et le modèle (avec Ollama, par exempl
 :::cards
 - [GitHub App](/docs/ai/github-app): Demandez une modification, une révision ou une relecture depuis GitHub même.
 - [AI SRE](/docs/ai/ai-sre): Les investigations dont les analyses peuvent devenir des pull requests grâce aux tâches de correction.
-- [Agents de runbook](/docs/runbooks/agents): Le worker qui mène chaque exécution de correction.
+- [Runners](/docs/runbooks/agents): Le worker qui mène chaque exécution de correction.
 :::

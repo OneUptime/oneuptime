@@ -41,6 +41,32 @@ fn sidecar(args: &[&str], env: &[(&str, &str)]) -> Command {
     command
 }
 
+/// Asked for its help or its version it answers, and copies no certificate (#22168).
+#[test]
+fn help_and_version_are_answers() -> TestResult {
+    for (asked, said) in [
+        (
+            &["--help"][..],
+            "Usage: oneuptime-ingress [--once | --from-database]",
+        ),
+        (
+            &["host-certificate", "-h"],
+            "host-certificate --check | --install",
+        ),
+        (
+            &["--version"],
+            concat!("oneuptime-ingress ", env!("CARGO_PKG_VERSION"), "\n"),
+        ),
+    ] {
+        let answer = sidecar(asked, &[]).output()?;
+        assert_eq!(answer.status.code(), Some(0), "{asked:?}: {answer:?}");
+        assert!(answer.stderr.is_empty(), "{asked:?}: {answer:?}");
+        let printed = String::from_utf8(answer.stdout)?;
+        assert!(printed.contains(said), "{asked:?} says {printed}");
+    }
+    Ok(())
+}
+
 #[test]
 fn anything_but_check_or_install_is_a_usage_error() -> TestResult {
     let out = sidecar(&["host-certificate"], &[]).output()?;

@@ -144,7 +144,7 @@ A mensagem começa com "This step names variables it cannot use, so it was not r
 :::
 
 :::details Uma etapa falhou porque nenhum agente de runbook a assumiu
-A mensagem diz "No runbook agent picked up this step before the wait window expired." O Runner da etapa não assumiu o trabalho dentro do seu claim timeout. Verifique em **Runbooks → Agentes de runbook** se o Runner está **Conectado** e se **Executa runbooks** está ligado. Consulte [Agentes de runbook](/docs/runbooks/agents#solução-de-problemas). Uma etapa em um Runner global diz, em vez disso, "No global Runner picked up this step before the wait window expired.": execute o runbook de novo, aumente o claim timeout da etapa ou escolha um dos seus próprios Runners.
+A mensagem diz "No runbook agent picked up this step before the wait window expired." O Runner da etapa não assumiu o trabalho dentro do seu claim timeout. Verifique em **Runbooks → Runners** se o Runner está **Conectado** e se **Executa runbooks** está ligado. Consulte [Agentes de runbook](/docs/runbooks/agents#solução-de-problemas). Uma etapa em um Runner global diz, em vez disso, "No global Runner picked up this step before the wait window expired.": execute o runbook de novo, aumente o claim timeout da etapa ou escolha um dos seus próprios Runners.
 :::
 
 :::details A execução está esperando há horas

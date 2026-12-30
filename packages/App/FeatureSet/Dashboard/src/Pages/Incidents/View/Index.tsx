@@ -17,7 +17,11 @@ import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { Black } from "Common/Types/BrandColors";
 import Color from "Common/Types/Color";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
-import OneUptimeDate from "Common/Types/Date";
+import useIsBelowWidth from "Common/UI/Utils/UseIsBelowWidth";
+import {
+  EVENT_STATE_ROW_AUTHOR_SELECT,
+  EventOpenedBy,
+} from "../../../Utils/EventStateSteps";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
@@ -103,9 +107,6 @@ import {
 } from "../../../Utils/EventRoleAssignment";
 import { OwnersChange } from "../../../Components/Owners/AddOwners";
 import { PeoplePickerOption } from "Common/UI/Components/PeoplePicker/PeoplePickerTypes";
-import EventStatTile from "../../../Components/EventView/EventStatTile";
-import EventStatBar from "../../../Components/EventView/EventStatBar";
-import AppLink from "../../../Components/AppLink/AppLink";
 import EventOverviewSkeleton from "../../../Components/EventView/EventOverviewSkeleton";
 import {
   EventPanelAction,
@@ -155,19 +156,13 @@ import {
   getEventEndDateForCurrentState,
   getEventStanding,
 } from "../../../Utils/EventDuration";
-import {
-  EventResponseTimes,
-  EventStartedByInput,
-  getAcknowledgedAfterPagingText,
-  getEventResponseTimes,
-  getEventStartedByText,
-  getImpactBeforeStartText,
-  getTimeToStateText,
-} from "../../../Utils/EventOverview";
-import EventStartTileValue from "../../../Components/EventView/EventStartTileValue";
+import { getEarliestTimelineDate } from "../../../Utils/EventOverview";
 import EventFactLinks, {
+  EVENT_FACT_LINK_CLASS_NAME,
   EventFactLinkItem,
 } from "../../../Components/EventView/EventFactLinks";
+import { EVENT_PAGE_TWO_COLUMNS_FROM_PX } from "../../../Components/EventView/EventHeaderLayout";
+import AppLink from "../../../Components/AppLink/AppLink";
 import EventWhatHappenedCard from "../../../Components/EventView/EventWhatHappenedCard";
 import {
   getCommanderFact,
@@ -201,7 +196,6 @@ import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import Route from "Common/Types/API/Route";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
-import { recordNameInSentence } from "Common/Utils/DefaultRecordNames";
 import ErrorSentence from "Common/UI/Components/ErrorMessage/ErrorSentence";
 import EmptyValue from "Common/UI/Components/Detail/EmptyValue";
 
@@ -368,9 +362,6 @@ const IncidentView: FunctionComponent<
     setNotifyStatusPageSubscribersByDefault,
   ] = useState<boolean>(true);
   const [eventNumber, setEventNumber] = useState<string | undefined>(undefined);
-  const [incidentTitle, setIncidentTitle] = useState<string | undefined>(
-    undefined,
-  );
   const [incidentStartedAt, setIncidentStartedAt] = useState<Date | undefined>(
     undefined,
   );
@@ -400,9 +391,9 @@ const IncidentView: FunctionComponent<
   const [incidentImpactStartedAt, setIncidentImpactStartedAt] = useState<
     Date | undefined
   >(undefined);
-  // Who or what declared it, for "By eu-west-1 probe" under the Declared tile.
+  // Who or what declared it, as the header's first state says.
   const [incidentDeclaredBy, setIncidentDeclaredBy] = useState<
-    EventStartedByInput | undefined
+    EventOpenedBy | undefined
   >(undefined);
   // When somebody was first paged about the incident, if anybody was.
   const [incidentFirstPagedAt, setIncidentFirstPagedAt] = useState<
@@ -454,6 +445,7 @@ const IncidentView: FunctionComponent<
   const [rolesRefreshToken, setRolesRefreshToken] = useState<number>(0);
   const [affectedMonitorsState, setAffectedMonitorsState] =
     useState<SubjectValue<Array<Monitor>> | null>(null);
+  const isOneColumn: boolean = useIsBelowWidth(EVENT_PAGE_TWO_COLUMNS_FROM_PX);
   const affectedMonitors: Array<Monitor> | undefined =
     affectedMonitorsState?.subjectId === modelIdString
       ? affectedMonitorsState.value
@@ -766,12 +758,9 @@ const IncidentView: FunctionComponent<
           select: {
             _id: true,
             startsAt: true,
-            createdByUser: {
-              name: true,
-              email: true,
-              profilePictureId: true,
-            },
             incidentStateId: true,
+            // Who moved it there: the header's strip of states says it.
+            ...EVENT_STATE_ROW_AUTHOR_SELECT,
           },
           sort: {
             startsAt: SortOrder.Ascending,
@@ -795,13 +784,12 @@ const IncidentView: FunctionComponent<
             seriesLabels: true,
             isPrivate: true,
             shouldStatusPageSubscribersBeNotifiedOnIncidentCreated: true,
-            title: true,
             declaredAt: true,
             // Who Was Told's pace (#12435).
             createdAt: true,
-            // "Acknowledged in" also says how long after paging.
+            // How long after paging it was answered.
             firstPagedAt: true,
-            // The Declared tile: how long impact had gone on, and by whom.
+            // How long impact had gone on when it was declared, and by whom.
             impactStartedAt: true,
             isCreatedAutomatically: true,
             createdByProbe: {
@@ -810,6 +798,7 @@ const IncidentView: FunctionComponent<
             createdByUser: {
               name: true,
               email: true,
+              profilePictureId: true,
             },
             // The What happened card.
             description: true,
@@ -895,7 +884,6 @@ const IncidentView: FunctionComponent<
         ),
       );
 
-      setIncidentTitle(incident?.title || undefined);
       setIncidentStartedAt(incident?.declaredAt || undefined);
       setIncidentCreatedAt(incident?.createdAt || undefined);
       setIncidentFirstPagedAt(incident?.firstPagedAt || undefined);
@@ -1098,33 +1086,18 @@ const IncidentView: FunctionComponent<
   }, [modelIdString]);
 
   if (loadedModelId !== modelIdString) {
-    return (
-      <EventOverviewSkeleton statCount={3} loadingText="Loading incident" />
-    );
+    return <EventOverviewSkeleton loadingText="Loading incident" />;
   }
 
   if (error) {
     return <ErrorMessage message={error} onRefreshClick={retryFirstLoad} />;
   }
 
-  type GetIncidentStateFunction = () => IncidentState | undefined;
-
   /*
-   * The project's acknowledged state, by name, and every state that counts
-   * as acknowledged short of resolved: it and any state placed after it, up
-   * to the resolved one (Common/Utils/AcknowledgedState).
+   * Every state that counts as acknowledged short of resolved: the project's
+   * acknowledged state and any state placed after it, up to the resolved one
+   * (Common/Utils/AcknowledgedState).
    */
-  const getAcknowledgeState: GetIncidentStateFunction = ():
-    | IncidentState
-    | undefined => {
-    return (
-      AcknowledgedStateUtil.getAcknowledgedState({
-        list: StateListType.IncidentState,
-        states: incidentStates,
-      }) || undefined
-    );
-  };
-
   const acknowledgedStateIds: Array<string> =
     AcknowledgedStateUtil.getAcknowledgedUnresolvedStateIds({
       list: StateListType.IncidentState,
@@ -1134,20 +1107,9 @@ const IncidentView: FunctionComponent<
     });
 
   /*
-   * The project's resolved state, by name, and every state that counts as
-   * resolved: it and any state placed after it (Common/Utils/ResolvedState).
+   * Every state that counts as resolved: the project's resolved state and any
+   * state placed after it (Common/Utils/ResolvedState).
    */
-  const getResolvedState: GetIncidentStateFunction = ():
-    | IncidentState
-    | undefined => {
-    return (
-      ResolvedStateUtil.getResolvedState({
-        list: StateListType.IncidentState,
-        states: incidentStates,
-      }) || undefined
-    );
-  };
-
   const resolvedStateIds: Array<string> = ResolvedStateUtil.getResolvedStateIds(
     {
       list: StateListType.IncidentState,
@@ -1156,9 +1118,6 @@ const IncidentView: FunctionComponent<
   ).map((stateId: ObjectID) => {
     return stateId.toString();
   });
-
-  const acknowledgeState: IncidentState | undefined = getAcknowledgeState();
-  const resolvedState: IncidentState | undefined = getResolvedState();
 
   const timelineDates: Array<EventStateTimelineDate> =
     incidentStateTimeline.map(
@@ -1171,19 +1130,11 @@ const IncidentView: FunctionComponent<
     );
 
   /*
-   * One consistent reading of the timeline for all three numbers: time to
-   * acknowledge and time to resolve both count to the FIRST such entry (a
-   * later reopen does not rewrite them), and the duration runs to the current
-   * resolution, or keeps ticking while the incident is open.
+   * How long it has gone on: from when it was declared to its current
+   * resolution, or ticking while it is open.
    */
-  const responseTimes: EventResponseTimes = getEventResponseTimes({
-    timelines: timelineDates,
-    startedAt: incidentStartedAt,
-    acknowledgedStateIds: acknowledgedStateIds,
-    resolvedStateIds: resolvedStateIds,
-  });
-
-  const durationStartDate: Date | undefined = responseTimes.startedAt;
+  const durationStartDate: Date | undefined =
+    incidentStartedAt || getEarliestTimelineDate(timelineDates);
   const durationEndDate: Date | undefined = getEventEndDateForCurrentState(
     timelineDates,
     resolvedStateIds,
@@ -1211,16 +1162,6 @@ const IncidentView: FunctionComponent<
     ModelAction.Create,
     privateRecordOptions,
   ).isAllowed;
-
-  type FormatDateFunction = (date: Date | undefined) => string | undefined;
-
-  const formatDate: FormatDateFunction = (
-    date: Date | undefined,
-  ): string | undefined => {
-    return date
-      ? OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(date)
-      : undefined;
-  };
 
   // The monitors it is about, each a link to its page, one under another.
   const getMonitorLinks: (monitors: Array<Monitor>) => ReactElement = (
@@ -1382,11 +1323,36 @@ const IncidentView: FunctionComponent<
     headerFacts.push(ownersFact);
   }
 
-  if (affectedMonitors && affectedMonitors.length > 0) {
+  /*
+   * The monitors it is about: Affected Resources lists them first, beside the
+   * feed. Where that card is far down the page the header names them too.
+   */
+  if (isOneColumn && affectedMonitors && affectedMonitors.length > 0) {
     headerFacts.push({
       label: affectedMonitors.length === 1 ? "Monitor" : "Monitors",
       icon: IconProp.AltGlobe,
       value: getMonitorLinks(affectedMonitors),
+    });
+  }
+
+  if (linkedAlertCount > 0) {
+    headerFacts.push({
+      label: "Linked Alerts",
+      icon: IconProp.Link,
+      value: (
+        <AppLink
+          className={EVENT_FACT_LINK_CLASS_NAME}
+          to={RouteUtil.populateRouteParams(
+            RouteMap[PageMap.INCIDENT_VIEW_ALERTS] as Route,
+            { modelId: modelId },
+          )}
+        >
+          {translator.translatePlural(
+            { one: "{{count}} alert", other: "{{count}} alerts" },
+            linkedAlertCount,
+          )}
+        </AppLink>
+      ),
     });
   }
 
@@ -1438,8 +1404,10 @@ const IncidentView: FunctionComponent<
           incidentId={modelId}
           linkedAlertCount={linkedAlertCount}
           eventNumber={eventNumber}
-          title={incidentTitle}
           eventStartsAt={durationStartDate}
+          openedBy={incidentDeclaredBy}
+          impactStartedAt={incidentImpactStartedAt}
+          firstPagedAt={incidentFirstPagedAt}
           severity={severity}
           isPrivate={isPrivate}
           notifyStatusPageSubscribersByDefault={
@@ -1479,108 +1447,6 @@ const IncidentView: FunctionComponent<
         />
         {passOn.dialog}
       </div>
-
-      <EventStatBar
-        columns={linkedAlertCount > 0 ? 4 : 3}
-        ariaLabel="Incident response times"
-        className="mb-5"
-      >
-        {/*
-         * The response as a line from left to right: when it was declared
-         * (and how long impact had gone on, when somebody recorded it), then
-         * how long until it was acknowledged and resolved. How long it has
-         * lasted is the header's, beside its state: said once.
-         */}
-        <EventStatTile
-          variant="segment"
-          label="Declared"
-          icon={IconProp.Calendar}
-          value={
-            incidentStartedAt ? (
-              <EventStartTileValue startedAt={incidentStartedAt} />
-            ) : undefined
-          }
-          note={getImpactBeforeStartText(
-            {
-              impactStartedAt: incidentImpactStartedAt,
-              startedAt: incidentStartedAt,
-            },
-            translator,
-          )}
-          description={getEventStartedByText(
-            incidentDeclaredBy || {},
-            translator,
-          )}
-        />
-        <EventStatTile
-          variant="segment"
-          label={translator.translateTemplate("{{stateName}} in", {
-            stateName: recordNameInSentence(
-              StateListType.IncidentState,
-              acknowledgeState?.name || "Acknowledged",
-            ),
-          })}
-          icon={IconProp.Check}
-          value={getTimeToStateText(
-            {
-              stateList: StateListType.IncidentState,
-              startedAt: responseTimes.startedAt,
-              reachedAt: responseTimes.acknowledgedAt,
-              stateName: acknowledgeState?.name,
-              fallbackStateName: "Acknowledged",
-            },
-            translator,
-          )}
-          note={getAcknowledgedAfterPagingText(
-            {
-              firstPagedAt: incidentFirstPagedAt,
-              acknowledgedAt: responseTimes.acknowledgedAt,
-            },
-            translator,
-          )}
-          description={formatDate(responseTimes.acknowledgedAt)}
-        />
-        <EventStatTile
-          variant="segment"
-          label={translator.translateTemplate("{{stateName}} in", {
-            stateName: recordNameInSentence(
-              StateListType.IncidentState,
-              resolvedState?.name || "Resolved",
-            ),
-          })}
-          icon={IconProp.CheckCircle}
-          value={getTimeToStateText(
-            {
-              stateList: StateListType.IncidentState,
-              startedAt: responseTimes.startedAt,
-              reachedAt: responseTimes.resolvedAt,
-              stateName: resolvedState?.name,
-              fallbackStateName: "Resolved",
-            },
-            translator,
-          )}
-          description={formatDate(responseTimes.resolvedAt)}
-        />
-        {linkedAlertCount > 0 && (
-          <EventStatTile
-            variant="segment"
-            label="Linked Alerts"
-            icon={IconProp.Link}
-            value={linkedAlertCount.toString()}
-            note={
-              <AppLink
-                className="text-indigo-600 hover:underline"
-                to={RouteUtil.populateRouteParams(
-                  RouteMap[PageMap.INCIDENT_VIEW_ALERTS] as Route,
-                  { modelId: modelId },
-                )}
-              >
-                <span>{translator.translateText("View linked alerts")}</span>
-              </AppLink>
-            }
-          />
-        )}
-      </EventStatBar>
 
       {isResolved ? (
         <IncidentPostmortemPromptCard
@@ -1943,7 +1809,7 @@ const IncidentView: FunctionComponent<
                     editButtonText="Edit"
                     refresher={detailsRefresher}
                     onSaveSuccess={() => {
-                      // refresh page-level state (title/severity pills) shown in the header above.
+                      // Its severity and whether it is private stand in the header above.
                       refreshData();
                       refreshFeed();
                     }}
@@ -1991,8 +1857,8 @@ const IncidentView: FunctionComponent<
                       modelType: Incident,
                       id: "model-detail-incidents",
                       /*
-                       * When it was declared, and by whom, is the stat bar's
-                       * Declared tile: said once, beside how long the response took.
+                       * When it was declared, and by whom, is said once, in the
+                       * header, under the state it began in.
                        */
                       fields: [
                         {
@@ -2320,7 +2186,7 @@ const IncidentView: FunctionComponent<
                       seriesLabels={seriesLabels}
                       subject={EventMetricSubject.Incident}
                       eventId={modelIdString}
-                      startedAt={responseTimes.startedAt}
+                      startedAt={durationStartDate}
                       endedAt={durationEndDate}
                       impactStartedAt={incidentImpactStartedAt}
                       stateTimeline={timelineDates}
@@ -2344,7 +2210,7 @@ const IncidentView: FunctionComponent<
                       seriesSummary={seriesSummary}
                       eventNoun="incident"
                       subject={EventMetricSubject.Incident}
-                      startedAt={responseTimes.startedAt}
+                      startedAt={durationStartDate}
                       endedAt={durationEndDate}
                     />
                   )}

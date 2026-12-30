@@ -55,6 +55,7 @@ Un panel público:
 - Permite a los visitantes [ordenar sus listas y tablas](/docs/dashboards/widgets#ordenar-listas-y-tablas) haciendo clic en el encabezado de una columna, como lo hace tu equipo. El navegador de cada visitante recuerda su propio orden, y OneUptime ordena por sí mismo la lista entera, siempre por una de las columnas del propio widget.
 - Usa la marca que defines en la página **Marca** del panel: título de la página, descripción, logotipo, tema y favicon.
 - Permite a cada visitante cambiar entre el panel claro y el oscuro con un botón de sol o de luna en su barra de herramientas; [Tema](#tema) explica cómo.
+- Habla el idioma de cada visitante: el de su navegador, o el que elige con el botón del globo terráqueo en su barra de herramientas y que su navegador recuerda. Desde la 19.1.0, los widgets también lo hablan, con sus fechas y sus números. Lo que tú has escrito, como títulos, textos y unidades propias, se lee tal como lo escribiste.
 
 Trata el compartir un panel como publicar una página web. Cada widget que contiene pasa a ser legible por cualquiera que tenga el enlace. Mira lo que hay en el lienzo antes de compartirlo.
 

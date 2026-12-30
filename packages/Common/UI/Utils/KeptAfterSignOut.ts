@@ -1,7 +1,10 @@
 import { MORE_WAYS_TO_SIGN_IN_OPEN_KEY } from "../../Types/Accounts/MoreWaysToSignIn";
 import { REMEMBERED_SSO_PROVIDER_KEY } from "../../Types/Accounts/RememberedSsoProvider";
 import { COOKIE_CONSENT_STORAGE_KEY } from "../../Types/Analytics/CookieConsent";
-import { DASHBOARD_LANGUAGE_STORAGE_KEY } from "../../Types/Dashboard/DashboardLanguage";
+import {
+  DASHBOARD_LANGUAGE_STORAGE_KEY,
+  PUBLIC_DASHBOARD_LANGUAGE_STORAGE_KEY,
+} from "../../Types/Dashboard/DashboardLanguage";
 import { DASHBOARD_VISITOR_THEME_STORAGE_KEY } from "../../Types/Dashboard/DashboardTheme";
 import {
   STATUS_PAGE_LANGUAGE_STORAGE_KEY,
@@ -71,6 +74,7 @@ export const KEYS_KEPT_AFTER_SIGN_OUT: ReadonlyArray<string> = [
   STATUS_PAGE_LANGUAGE_STORAGE_KEY,
   STATUS_PAGE_LANGUAGE_USER_CHOICE_KEY,
   DASHBOARD_VISITOR_THEME_STORAGE_KEY,
+  PUBLIC_DASHBOARD_LANGUAGE_STORAGE_KEY,
 
   // The docs and the API reference.
   DOCS_THEME_STORAGE_KEY,

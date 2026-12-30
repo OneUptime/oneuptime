@@ -372,7 +372,7 @@ const DashboardNetworkMapComponentElement: FunctionComponent<ComponentProps> = (
         </tr>
       );
     });
-  }, [sites]);
+  }, [sites, translator.language]);
 
   /*
    * The list view is the same resource-list chrome every other inventory

@@ -53,7 +53,7 @@ Med Runners körs de stegen på en värd som du styr, och du bestämmer vad den 
 
 ## Globala Runners
 
-Globala Runners är de Runners som OneUptime kör för alla projekt. Ett JavaScript-steg som inte väljer en egen Runner körs på en av dem, om inte projektet har en [standard-Runner](#projektets-standard-runner), så du kan skriva det innan du installerar något alls. **Runbooks → Runbook-agenter** listar dem under **Globala Runners**, ovanför dina egna Runners, och rullgardinsmenyn **Runner** i ett JavaScript-steg erbjuder **Global Runner** först, eller direkt efter projektets standard-Runner. Rullgardinsmenyn i ett Bash-, SSH- eller kubectl-steg visar den sist, nedtonad, med **Kör bara JavaScript-steg.** De stegen körs på en egen Runner, inne i ditt nätverk, aldrig på en som alla projekt delar.
+Globala Runners är de Runners som OneUptime kör för alla projekt. Ett JavaScript-steg som inte väljer en egen Runner körs på en av dem, om inte projektet har en [standard-Runner](#projektets-standard-runner), så du kan skriva det innan du installerar något alls. **Runbooks → Runners** listar dem under **Globala Runners**, ovanför dina egna Runners, och rullgardinsmenyn **Runner** i ett JavaScript-steg erbjuder **Global Runner** först, eller direkt efter projektets standard-Runner. Rullgardinsmenyn i ett Bash-, SSH- eller kubectl-steg visar den sist, nedtonad, med **Kör bara JavaScript-steg.** De stegen körs på en egen Runner, inne i ditt nätverk, aldrig på en som alla projekt delar.
 
 | | Global Runner | Din egen Runner |
 | --- | --- | --- |
@@ -77,7 +77,7 @@ En global Runner som är äldre än 14.0.94, eller som startats med `ONEUPTIME_R
 
 En huvudadministratör kan hålla en global Runner helt borta från kodkorrigeringar: dess reglage **Kör AI-kodkorrigeringar**, under **Fler fält** på sidan **Globala Runners** i administratörsdashboarden, är på som standard. Avstängd ger OneUptime den Runnern ingen kodkorrigering och lämnar den inget repositorys token, så den kör bara JavaScript-steg. På OneUptime Cloud arbetar globala Runners bara i GitHub- och GitLab-repositories, med den token som skapas för varje korrigering: ett Forgejo-, Gitea- eller Git-repository nås med anslutningens egen token, så dess kodkorrigeringar körs på en av dina egna Runners, och så gör ett GitLab-repositorys när GitLab inte låter OneUptime skapa den token. GitLab skapar en bara för token från någon med rollen Maintainer och omfånget `api`, på självförvaltad GitLab eller GitLab.com Premium eller Ultimate. En självhostad installation som betjänar flera hyresgäster vars kod måste hållas åtskild kan slå på samma regel med `GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY=true`; en installation med en enda hyresgäst är oförändrad.
 
-Välj en av dina egna Runners för ett steg som måste nå ditt nätverk, eller för att hålla steget på värdar som du styr. För att hålla varje steg på dina egna Runners stänger du av **Använd globala Runners** längst ned på **Runbooks → Runbook-agenter**. Ett JavaScript-steg som inte väljer någon Runner körs då på projektets standard-Runner eller misslyckas, om ingen är angiven, och säger det, tills det väljer en av dina; ett steg som väljer en av dina Runners behåller den i vilket fall som helst. Ett kodrepository som inte väljer någon Runner i sina inställningar i Kod arbetar också på projektets standard-Runner eller, om ingen är angiven, på en global Runner, och behöver en av dina medan reglaget är avstängt; se [Kod](/docs/ai/ai-agent#välj-repositoryts-runner).
+Välj en av dina egna Runners för ett steg som måste nå ditt nätverk, eller för att hålla steget på värdar som du styr. För att hålla varje steg på dina egna Runners stänger du av **Använd globala Runners** längst ned på **Runbooks → Runners**. Ett JavaScript-steg som inte väljer någon Runner körs då på projektets standard-Runner eller misslyckas, om ingen är angiven, och säger det, tills det väljer en av dina; ett steg som väljer en av dina Runners behåller den i vilket fall som helst. Ett kodrepository som inte väljer någon Runner i sina inställningar i Kod arbetar också på projektets standard-Runner eller, om ingen är angiven, på en global Runner, och behöver en av dina medan reglaget är avstängt; se [Kod](/docs/ai/ai-agent#välj-repositoryts-runner).
 
 ### Var globala Runners kommer ifrån
 
@@ -85,7 +85,7 @@ I OneUptime Cloud kör OneUptime dem. En egenhostad installation kör som standa
 
 En huvudadministratör kan lägga till fler för att köra steg och kodkorrigeringar från andra värdar: öppna **Inställningar** och sedan **Globala Runners** i administratörspanelen, skapa en och kör det kommando som dess **Visa ID och nyckel** ger på en värd som når internet. Behåll standardinställningarna för den containern: en container som startas med `no-new-privileges`, eller utan förmågorna `SETUID` och `SETGID`, kan inte köra varje steg som en egen användare, så dess steg körs som Runnerns egen användare, fortfarande vart och ett i en egen process, och dess logg säger det.
 
-För att stänga av den medföljande anger du `GLOBAL_RUNNER_REPLICAS=0` i Docker Composes `config.env`, eller `globalRunner.enabled` till `false` i Helm-diagrammet. Helt utan global Runner listar **Runbooks → Runbook-agenter** bara dina egna Runners, och varje JavaScript-steg och varje kodrepository väljer en av dem.
+För att stänga av den medföljande anger du `GLOBAL_RUNNER_REPLICAS=0` i Docker Composes `config.env`, eller `globalRunner.enabled` till `false` i Helm-diagrammet. Helt utan global Runner listar **Runbooks → Runners** bara dina egna Runners, och varje JavaScript-steg och varje kodrepository väljer en av dem.
 
 ### När en global Runner slutar skicka heartbeats
 
@@ -110,7 +110,7 @@ Sidan **Globala Runners** visar också varje Runners version under dess status, 
 
 ### 1. Skapa agentposten
 
-Gå till **Runbooks → Runbook-agenter** och skapa en ny agent. Klicka på **Skapa Runner** och fyll i dess fält, alla på en sida:
+Gå till **Runbooks → Runners** och skapa en ny agent. Klicka på **Skapa Runner** och fyll i dess fält, alla på en sida:
 
 | Fält | Var | Anteckningar |
 | --- | --- | --- |
@@ -123,9 +123,9 @@ En Runner hämtar en ändring av sina funktioner vid nästa heartbeat; den behö
 
 ### 2. Kopiera installationskommandot
 
-Klicka på **Visa installationsinstruktioner** på Runnerns rad. Dialogen **Konfiguration av Runbook-agent** visar ett `docker run`-kommando som redan innehåller den här Runnerns ID och nyckel. Samma kommando finns på Runnerns egen sida under **Installationsinstruktioner**.
+Klicka på **Visa installationsinstruktioner** på Runnerns rad. Dialogen **Konfiguration av Runner** visar ett `docker run`-kommando som redan innehåller den här Runnerns ID och nyckel. Samma kommando finns på Runnerns egen sida under **Installationsinstruktioner**.
 
-Bara en Projektägare, Projektadministratör eller Runbook-administratör kan läsa nyckeln. Alla andra ser "Du har inte behörighet att visa nyckeln för den här runbook-agenten" i stället för kommandot.
+Bara en Projektägare, Projektadministratör eller Runbook-administratör kan läsa nyckeln. Alla andra ser "Du har inte behörighet att visa nyckeln för den här Runnern" i stället för kommandot.
 
 ### 3. Kör det på en värd i din infrastruktur
 
@@ -154,11 +154,11 @@ ONEUPTIME_URL=https://oneuptime.yourdomain.com \
 
 ### 4. Kontrollera att agenten är ansluten
 
-Gå tillbaka till **Runbooks → Runbook-agenter**. Inom en minut efter att containern har startat bör Runnerns **Status** visa **Ansluten** med en färsk **Senast sedd**. På Runnerns egen sida visar kortet **Status för Runbook-agent** dess **Version av Runbook-agent** och **Värd**. Om den fortsätter att visa **Aldrig ansluten** eller **Frånkopplad**, se [Felsökning](#felsökning).
+Gå tillbaka till **Runbooks → Runners**. Inom en minut efter att containern har startat bör Runnerns **Status** visa **Ansluten** med en färsk **Senast sedd**. På Runnerns egen sida visar kortet **Status för Runner** dess **Version av Runner** och **Värd**. Om den fortsätter att visa **Aldrig ansluten** eller **Frånkopplad**, se [Felsökning](#felsökning).
 
 ### 5. Håll agenten uppdaterad
 
-När en agent kör en äldre version än din OneUptime visas en varningssymbol bredvid dess **Version av Runbook-agent** på dess sida. Välj den för att se hur du uppgraderar: hämta den nya imagen, ta bort containern och kör sedan installationskommandot från steg 2 igen. En agent som Kubernetes-agentens chart installerade uppgraderas i stället med chartet.
+När en agent kör en äldre version än din OneUptime visas en varningssymbol bredvid dess **Version av Runner** på dess sida. Välj den för att se hur du uppgraderar: hämta den nya imagen, ta bort containern och kör sedan installationskommandot från steg 2 igen. En agent som Kubernetes-agentens chart installerade uppgraderas i stället med chartet.
 
 ```bash
 docker pull oneuptime/runner:{{RUNNER_IMAGE_TAG}}
@@ -189,7 +189,7 @@ Behöver du mer än en Runner? Skapa dem och peka varje steg mot rätt Runner. F
 
 Ett projekt kan göra en av sina egna Runners till sin standard, på samma sätt som det gör en Twilio-konfiguration till sin standard. Varje runbook-steg som inte väljer någon Runner körs då på den: Bash-, SSH- och kubectl-steg, och JavaScript-steg, som annars skulle köras på en global Runner. Detsamma gäller AI i varje kodrepository som inte väljer någon Runner i sina inställningar i Kod.
 
-För att göra en Runner till standard går du till **Runbooks → Runbook-agenter**, öppnar menyn **⋯** på Runnerns rad, klickar på **Ange som projektstandard** och bekräftar med **Gör till projektstandard**. Eller öppna Runnern och slå på **Använd som projektstandard** på dess kort **Projektstandard**. Listan markerar standarden med **Projektstandard**, bredvid dess namn, och det gör även ett stegs rullgardinsmeny **Runner**, på dess första val. Ett projekt har en standard-Runner: att göra en annan Runner till standard ersätter den. **Sluta använda som projektstandard**, i samma meny, eller reglaget på Runnerns sida, slutar använda den.
+För att göra en Runner till standard går du till **Runbooks → Runners**, öppnar menyn **⋯** på Runnerns rad, klickar på **Ange som projektstandard** och bekräftar med **Gör till projektstandard**. Eller öppna Runnern och slå på **Använd som projektstandard** på dess kort **Projektstandard**. Listan markerar standarden med **Projektstandard**, bredvid dess namn, och det gör även ett stegs rullgardinsmeny **Runner**, på dess första val. Ett projekt har en standard-Runner: att göra en annan Runner till standard ersätter den. **Sluta använda som projektstandard**, i samma meny, eller reglaget på Runnerns sida, slutar använda den.
 
 Var ett steg som inte väljer någon Runner körs:
 
@@ -256,9 +256,9 @@ Det enda detta inte kan berätta är hur långt ett skript kom innan Workern fö
 
 ### Ingen agent online
 
-Om den valda Runnern är offline när steget körs väntar jobbet som `Pending` tills claim timeout har gått, och sedan misslyckas steget med "No runbook agent picked up this step before the wait window expired." Sidan **Runbook-agenter** är där du kontrollerar täckningen innan du kör ett runbook på riktigt. Ett steg på en global Runner misslyckas i stället med "No global Runner picked up this step before the wait window expired."
+Om den valda Runnern är offline när steget körs väntar jobbet som `Pending` tills claim timeout har gått, och sedan misslyckas steget med "No runbook agent picked up this step before the wait window expired." Sidan **Runners** är där du kontrollerar täckningen innan du kör ett runbook på riktigt. Ett steg på en global Runner misslyckas i stället med "No global Runner picked up this step before the wait window expired."
 
-För att du ska få veta det innan ett runbook gör det får en Runners ägare, på dess sida, veta en gång när den går offline, efter 5 minuter utan heartbeat, och en gång när den är tillbaka. En Runner utan ägare meddelar Projektägarna. Varje person väljer hur hen får veta det med **Runbook-agentens status ändrades**, under **Användarinställningar → Aviseringsinställningar**: den är påslagen för e-post från början.
+För att du ska få veta det innan ett runbook gör det får en Runners ägare, på dess sida, veta en gång när den går offline, efter 5 minuter utan heartbeat, och en gång när den är tillbaka. En Runner utan ägare meddelar Projektägarna. Varje person väljer hur hen får veta det med **Runnerns status ändrades**, under **Användarinställningar → Aviseringsinställningar**: den är påslagen för e-post från början.
 
 ### Gräns för output
 
@@ -296,7 +296,7 @@ Om en nyckel läcker återställer du den. Den gamla nyckeln slutar fungera dire
 :::steps
 ### Återställ nyckeln
 
-Öppna Runnern från **Runbooks → Runbook-agenter**, klicka på **Återställ Runbook-agentnyckel** och bekräfta. Runnern slutar ansluta tills den har den nya nyckeln.
+Öppna Runnern från **Runbooks → Runners**, klicka på **Återställ Runner-nyckel** och bekräfta. Runnern slutar ansluta tills den har den nya nyckeln.
 
 ### Kör containern med den nya nyckeln
 
@@ -308,7 +308,7 @@ docker rm -f oneuptime-runner
 
 ### Kontrollera att den ansluter igen
 
-Under **Runbooks → Runbook-agenter** går Runnerns **Status** tillbaka till **Ansluten** inom en minut.
+Under **Runbooks → Runners** går Runnerns **Status** tillbaka till **Ansluten** inom en minut.
 :::
 
 ## Behörigheter
