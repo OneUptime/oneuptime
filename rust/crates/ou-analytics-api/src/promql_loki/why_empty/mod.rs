@@ -13,10 +13,12 @@
 //! theirs as if they were not there. A public dashboard is served by its own routes, which answer
 //! nothing of this.
 
+mod clauses;
 mod closeness;
 mod reads;
 mod wording;
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use futures::{StreamExt, TryStreamExt};
@@ -35,6 +37,7 @@ use super::*;
 use crate::promql_check::{apply_grafana_interval_macros, default_step_in_seconds};
 use crate::scope::CallerContext;
 use crate::telemetry_api::parse_opt_body_datetime;
+use clauses::{labels_not_there, Picked};
 use closeness::closest;
 use reads::{names_of, Named, Points};
 use wording::{
@@ -89,7 +92,8 @@ enum Reason {
         #[serde(skip_serializing_if = "Option::is_none")]
         earlier_by: Option<String>,
     },
-    /// The query asks for a value of labels that no series of the metric has.
+    /// The query names labels that no series of the metric has: it asks for a value of them, groups
+    /// by them, or joins on them.
     MissingLabels {
         metric: String,
         missing: Vec<String>,
@@ -136,8 +140,11 @@ impl Reason {
 enum Verdict {
     /// Why it picks nothing.
     Nothing(Reason),
-    /// It picks something.
-    Picks,
+    /// It picks something of `metric`, whose series have `labels`, where all of them are known.
+    Picks {
+        metric: String,
+        labels: Option<BTreeSet<String>>,
+    },
     /// It names no metric, or it was not found out.
     NotKnown,
 }
@@ -283,9 +290,20 @@ impl Asker<'_> {
             .buffered(SELECTORS_AT_ONCE)
             .try_collect()
             .await?;
-        let picks = |verdict: &Verdict| matches!(verdict, Verdict::Picks);
-        if is_all_looked_at && verdicts.iter().all(picks) {
-            return Ok(vec![self.reason_beyond(expr, &looks).await?]);
+        let picked: Vec<Picked<'_>> = looks
+            .iter()
+            .zip(&verdicts)
+            .filter_map(|(look, verdict)| match verdict {
+                Verdict::Picks { metric, labels } => Some(Picked {
+                    selector: look.selector,
+                    metric,
+                    labels: labels.as_ref(),
+                }),
+                _ => None,
+            })
+            .collect();
+        if is_all_looked_at && picked.len() == looks.len() {
+            return self.reasons_beyond(expr, &looks, &picked).await;
         }
         let mut reasons: Vec<Reason> = Vec::new();
         for verdict in verdicts {
@@ -326,7 +344,10 @@ impl Asker<'_> {
         if lacking.is_none() || !named.is_complete {
             let picked = self.has_picked(&names, &test, look.window).await?;
             if !picked.entries.is_empty() {
-                return Ok(Verdict::Picks);
+                return Ok(Verdict::Picks {
+                    metric: metric.to_string(),
+                    labels: named.is_complete.then_some(named.labels),
+                });
             }
             if lacking.is_none() && !picked.is_complete {
                 return Ok(Verdict::NotKnown);
@@ -478,21 +499,31 @@ impl Asker<'_> {
         Ok(suggestions)
     }
 
-    /// Why `expr` answers nothing though each of its selectors picks something.
-    async fn reason_beyond(
+    /// Why `expr` answers nothing though each of its selectors picks something, `picked`. First
+    /// what surely leaves nothing, then the labels it names that are not there.
+    async fn reasons_beyond(
         &self,
         expr: &RichPromExpr,
         looks: &[Look<'_>],
-    ) -> Result<Reason, PromEvalError> {
+        picked: &[Picked<'_>],
+    ) -> Result<Vec<Reason>, PromEvalError> {
+        let mut reasons: Vec<Reason> = Vec::new();
         if has_quantile_of_no_buckets(expr) {
-            return Ok(Reason::NoBucketLabel);
-        }
-        for look in looks {
-            if let Some(reason) = self.short_range(look).await? {
-                return Ok(reason);
+            reasons.push(Reason::NoBucketLabel);
+        } else {
+            for look in looks {
+                reasons.extend(self.short_range(look).await?);
+                if !reasons.is_empty() {
+                    break;
+                }
             }
         }
-        Ok(Reason::NothingMatched)
+        reasons.extend(labels_not_there(expr, picked));
+        if reasons.is_empty() {
+            reasons.push(Reason::NothingMatched);
+        }
+        reasons.truncate(MOST_REASONS);
+        Ok(reasons)
     }
 
     /// The reason if a function that needs two samples of each range is given ranges in which the
