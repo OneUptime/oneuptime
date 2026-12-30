@@ -1,7 +1,7 @@
 //! Field, retention, Twilio/provider, telemetry budget, session length, and gateway URL
 //! validation for `GlobalConfigHooks`.
 
-use super::hooks::touches_any;
+use super::hooks::{touches_any, turns_on};
 use super::overridden::assert_not_set_by_environment;
 use super::*;
 use crate::js;
@@ -910,6 +910,20 @@ pub(super) fn validate_smtp_port(data: &mut PgRow) -> Result<(), DbError> {
     Ok(())
 }
 
+/// Refuses adding people without an invitation on OneUptime Cloud, where the projects on a
+/// server have nothing to do with each other.
+pub(super) fn validate_adding_without_invitation(
+    data: &PgRow,
+    is_billing_enabled: bool,
+) -> Result<(), DbError> {
+    if is_billing_enabled && turns_on(data, ADD_WITHOUT_INVITATION_COLUMN) {
+        return Err(DbError::BadData(
+            ADD_WITHOUT_INVITATION_NOT_ON_CLOUD_MESSAGE.to_string(),
+        ));
+    }
+    Ok(())
+}
+
 pub(super) async fn validate_config_write(
     ctx: HookContext<'_>,
     data: &mut PgRow,
@@ -923,6 +937,7 @@ pub(super) async fn validate_config_write(
     validate_gateway_url(data)?;
     validate_choice_log_retentions(data)?;
     validate_twilio_and_provider_settings(data, ctx.service.rbac().is_billing_enabled)?;
+    validate_adding_without_invitation(data, ctx.service.rbac().is_billing_enabled)?;
     validate_global_telemetry_budgets(data)?;
 
     if let Some(raw_secret) = data.get("callAndSmsGatewaySecret").cloned() {

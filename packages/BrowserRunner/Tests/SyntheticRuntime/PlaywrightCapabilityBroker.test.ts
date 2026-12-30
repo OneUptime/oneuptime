@@ -147,12 +147,14 @@ describe("SyntheticRuntime PlaywrightCapabilityBroker", () => {
     "constructor",
     "exposeBinding",
     "exposeFunction",
+    "getByRef",
     "launch",
     "launchPersistentContext",
     "launchServer",
     "newCDPSession",
     "route",
     "routeFromHAR",
+    "webmcp",
   ])(
     "rejects denied or private method %s host-side",
     async (method: string) => {
@@ -163,6 +165,18 @@ describe("SyntheticRuntime PlaywrightCapabilityBroker", () => {
       expect(response.error).toMatch(/not available|invalid/);
     },
   );
+
+  test("rejects a locator chain with a method that is not on its list", async () => {
+    const response: PlaywrightRpcResponse = await broker.dispatch({
+      ...request("count"),
+      locatorChain: [
+        { method: "locator", args: ["a"] },
+        { method: "within", args: ["body"] },
+      ],
+    });
+    expect(response.ok).toBe(false);
+    expect(response.error).toBe("Invalid Playwright locator chain operation.");
+  });
 
   test("allows page.setDefaultTimeout and setDefaultNavigationTimeout", async () => {
     const timeoutResponse: PlaywrightRpcResponse = await broker.dispatch(

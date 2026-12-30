@@ -46,6 +46,8 @@ What the check reads depends on what the SLO measures:
 - A [Metric SLO](/docs/slo/request-slos#slos-from-a-metric) is judged from its metric's events in the window, counted as its SLI counts them, so `minimumRequestCount`, `goodRequestCount` and `totalRequestCount` are events. With `serviceVersion`, only the metric's points with that `service.version` resource attribute count: an OpenTelemetry SDK sets it on its metrics as it does on its spans.
 - A monitor uptime SLO is judged from its monitors' status timelines over the window. `minimumRequestCount` does not apply to it, and a check with `serviceVersion` is refused: monitors have no versions.
 
+A release check reads its window around the clock, whatever the SLO's [service hours](/docs/slo/introduction#service-hours): a release that goes out at night is judged too.
+
 ## Before you begin
 
 You need an SLO that measures what the release affects. A request SLO of the service you release judges a canary best, because it reads that service's own requests.

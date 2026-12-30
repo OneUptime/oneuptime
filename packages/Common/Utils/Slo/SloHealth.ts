@@ -197,6 +197,11 @@ export interface SloNoticeData {
    * measuring no time (#9089). Unknown counts as no.
    */
   isWaitingForFirstCheck?: boolean | undefined | null;
+  /*
+   * Whether it waits for its service hours instead
+   * (SloMonitorsFirstCheck.isSloWaitingForServiceHours, #1599).
+   */
+  isWaitingForServiceHours?: boolean | undefined | null;
   targetPercentage?: number | undefined | null;
   lastEvaluatedAt?: Date | string | undefined | null;
 }
@@ -262,6 +267,24 @@ const getWaitingForFirstCheckNotice: GetWaitingForFirstCheckNoticeFunction =
       },
     };
   };
+
+/*
+ * An SLO whose monitors or services were only measured outside its service
+ * hours so far (#1599): set up right, and measured from the next ones.
+ */
+const getWaitingForServiceHoursNotice: () => SloNotice = (): SloNotice => {
+  return {
+    type: SloNoticeType.Info,
+    title: translationKey("Waiting for service hours"),
+    body: translationKey(
+      "Nothing has been measured during this SLO's service hours yet. It is measured from the next ones.",
+    ),
+    action: {
+      label: translationKey("Open Settings"),
+      target: SloNoticeActionTarget.Settings,
+    },
+  };
+};
 
 type GetNoServicesNoticeFunction = (
   sliType: SliType | undefined | null,
@@ -491,6 +514,8 @@ const getRequestSetupNotice: GetRequestSetupNoticeFunction = (
  *                           said as "Waiting for the first check" (and so is
  *                           an SLO stored as Misconfigured for that reason
  *                           before Waiting existed, until its next evaluation)
+ *   no time measured in its service hours yet -> Waiting, said as
+ *                           "Waiting for service hours"
  *   all monitors disabled -> Paused
  */
 export type GetSloNoticeFunction = (data: SloNoticeData) => SloNotice | null;
@@ -537,7 +562,9 @@ export const getSloNotice: GetSloNoticeFunction = (
    * Misconfigured for that reason, before that status existed, gets below.
    */
   if (data.sloStatus === SloStatus.Waiting) {
-    return getWaitingForFirstCheckNotice();
+    return data.isWaitingForServiceHours === true
+      ? getWaitingForServiceHoursNotice()
+      : getWaitingForFirstCheckNotice();
   }
 
   if (data.sloStatus === SloStatus.Misconfigured) {
@@ -721,7 +748,7 @@ export const getSloNotice: GetSloNoticeFunction = (
  * doc promise the dashboard flags this as "window not yet full"; this is
  * the detection behind that flag.
  *
- * Two cases are excluded on purpose:
+ * Three cases are excluded on purpose:
  *
  * - Calendar-month windows: their budget is fixed at the FULL period from
  *   day one (never prorated), so the concept does not apply.
@@ -733,6 +760,9 @@ export const getSloNotice: GetSloNoticeFunction = (
  *   week of data would carry 35 monitor-days against a 30-day yardstick
  *   and read as mature. Rather than guess at a monitor count the caller
  *   may not have loaded, say nothing — a missing hint beats a wrong one.
+ *
+ * - Service hours (#1599): only they add to the budget, and how many the
+ *   window holds depends on its weekends and holidays.
  *
  * The 1% tolerance absorbs the gap between "now" and the worker's last
  * evaluation — without it, a fully mature SLO would flicker the flag on
@@ -746,6 +776,7 @@ export type IsRollingWindowNotYetFullFunction = (data: {
   targetPercentage?: number | undefined | null;
   errorBudgetTotalSeconds?: number | undefined | null;
   multiMonitorMode?: SloMultiMonitorMode | undefined | null;
+  hasServiceHours?: boolean | undefined;
 }) => boolean;
 
 export const isRollingWindowNotYetFull: IsRollingWindowNotYetFullFunction =
@@ -755,12 +786,17 @@ export const isRollingWindowNotYetFull: IsRollingWindowNotYetFullFunction =
     targetPercentage?: number | undefined | null;
     errorBudgetTotalSeconds?: number | undefined | null;
     multiMonitorMode?: SloMultiMonitorMode | undefined | null;
+    hasServiceHours?: boolean | undefined;
   }): boolean => {
     if (data.windowType === SloWindowType.CalendarMonth) {
       return false;
     }
 
     if (data.multiMonitorMode === SloMultiMonitorMode.MonitorSecondsAverage) {
+      return false;
+    }
+
+    if (data.hasServiceHours) {
       return false;
     }
 

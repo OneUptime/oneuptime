@@ -2,7 +2,7 @@ import Dropdown, {
   DropdownOption,
 } from "../../../../UI/Components/Dropdown/Dropdown";
 import "@testing-library/jest-dom";
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import React from "react";
 import { afterEach, describe, expect, test } from "@jest/globals";
 
@@ -89,4 +89,33 @@ describe("a locked dropdown's look", () => {
       document.querySelector(".ou-select__single-value"),
     ).toHaveTextContent("Never");
   });
+
+  test.each([
+    [true, 0],
+    [false, 2],
+  ])(
+    "locked: %s, the chips of several values offer %d ways to take one out",
+    (isLocked: boolean, buttons: number) => {
+      render(
+        <Dropdown
+          options={options}
+          value={options}
+          isMultiSelect={true}
+          disabled={isLocked}
+          onChange={() => {}}
+        />,
+      );
+
+      expect(
+        Array.from(document.querySelectorAll(".ou-select__multi-value")).map(
+          (chip: Element): string => {
+            return (chip.textContent || "").split(WHITESPACE).join(" ");
+          },
+        ),
+      ).toEqual(["30 days", "Never"]);
+      expect(
+        screen.queryAllByRole("button", { name: /^Remove / }),
+      ).toHaveLength(buttons);
+    },
+  );
 });

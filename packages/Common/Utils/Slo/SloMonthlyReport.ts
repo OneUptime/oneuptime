@@ -7,6 +7,10 @@ import ObjectID from "../../Types/ObjectID";
 import SliType from "../../Types/ServiceLevelObjective/SliType";
 import SloMultiMonitorMode from "../../Types/ServiceLevelObjective/SloMultiMonitorMode";
 import {
+  ServiceHoursOfRecord,
+  isMeasuredInServiceHours,
+} from "../ServiceHours";
+import {
   SloEventSliResult,
   SloRequestCounts,
   computeEventSli,
@@ -224,6 +228,8 @@ export interface SloMonthlyReport {
   targetPercentage: number | null;
   // The zone the months are cut in.
   timezone: string;
+  // The hours every figure is measured over (#1599); null around the clock.
+  serviceHours: ServiceHoursOfRecord | null;
   period: SloMonthlyReportPeriod;
   generatedAt: Date;
   // Set when the SLO measures nothing to report: the months are then empty.
@@ -927,6 +933,8 @@ export const buildSloMonthlyReport: (data: {
     unit: unit,
     targetPercentage: data.targetPercentage,
     timezone: data.timezone,
+    // What is worked out here is around the clock.
+    serviceHours: null,
     period: data.period,
     generatedAt: data.now,
     unavailableReason: null,
@@ -968,6 +976,8 @@ export const buildUnavailableSloMonthlyReport: (data: {
       ? data.targetPercentage
       : null,
     timezone: data.timezone,
+    // What is worked out here is around the clock.
+    serviceHours: null,
     period: data.period,
     generatedAt: data.now,
     unavailableReason: data.reason,
@@ -1198,6 +1208,21 @@ const parseFigures: ParseFiguresFunction = (
   };
 };
 
+const parseServiceHours: (json: JSONObject) => ServiceHoursOfRecord | null = (
+  json: JSONObject,
+): ServiceHoursOfRecord | null => {
+  const serviceHours: ServiceHoursOfRecord = {
+    serviceHours: asObject(json["serviceHours"]),
+    serviceHoursTimezone:
+      typeof json["serviceHoursTimezone"] === "string"
+        ? json["serviceHoursTimezone"]
+        : null,
+    serviceHoursExceptHolidays: json["serviceHoursExceptHolidays"] === true,
+  };
+
+  return isMeasuredInServiceHours(serviceHours) ? serviceHours : null;
+};
+
 /*
  * A report read back from the API's answer, or null when the answer is not
  * one. Lenient with each figure - a month the page cannot read is a month
@@ -1283,6 +1308,7 @@ export const parseSloMonthlyReport: (
       typeof json["timezone"] === "string" && json["timezone"]
         ? json["timezone"]
         : SLO_MONTHLY_REPORT_DEFAULT_TIMEZONE,
+    serviceHours: parseServiceHours(json),
     period: period,
     generatedAt: asDate(json["generatedAt"]) || new Date(),
     unavailableReason: asEnum(
@@ -1359,11 +1385,16 @@ const fixed: FixedFunction = (
  * The report as a CSV file, one row per month and the total last. Written
  * for a spreadsheet, not a page: English headers, months as YYYY-MM in the
  * report's timezone, figures with a dot and no unit, so a sum or a chart can
- * be made of them in any language. A Monitor Uptime SLO with several
- * monitors adds each monitor's SLI as a column.
+ * be made of them in any language. A report of service hours names them in
+ * every row (serviceHoursText, in English), and a Monitor Uptime SLO with
+ * several monitors adds each monitor's SLI as a column.
  */
-export const buildSloMonthlyReportCsv: (report: SloMonthlyReport) => string = (
+export const buildSloMonthlyReportCsv: (
   report: SloMonthlyReport,
+  serviceHoursText?: string | null | undefined,
+) => string = (
+  report: SloMonthlyReport,
+  serviceHoursText?: string | null | undefined,
 ): string => {
   const countedHeaders: Record<SloMonthlyReportUnit, [string, string]> = {
     [SloMonthlyReportUnit.Seconds]: [
@@ -1382,6 +1413,7 @@ export const buildSloMonthlyReportCsv: (report: SloMonthlyReport) => string = (
     ...countedHeaders[report.unit],
     "Error budget used (%)",
     "Result",
+    ...(serviceHoursText ? ["Service hours"] : []),
   ];
 
   const monitorColumns: Array<SloMonthlyReportMonitor> =
@@ -1403,6 +1435,7 @@ export const buildSloMonthlyReportCsv: (report: SloMonthlyReport) => string = (
       fixed(figures.bad, 0),
       fixed(figures.errorBudgetUsedPercentage, 2),
       VERDICT_CSV_WORDS[figures.verdict],
+      ...(serviceHoursText ? [serviceHoursText] : []),
     ];
   };
 

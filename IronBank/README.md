@@ -36,9 +36,9 @@ repositories through its proxy.
 
 So nothing is built from source here. Each manifest pins its image of a
 OneUptime release (linux/amd64, on Docker Hub) by digest. Each Dockerfile
-copies what that image adds onto an Iron Bank base image of the same
-distribution. It then installs the same Alpine or Debian packages and sets the
-release's environment, user, entrypoint and start command again. Because the
+copies what that image adds onto an Iron Bank base image of the distribution it
+was compiled on. It then installs the same Alpine or Debian packages and sets
+the release's environment, user, entrypoint and start command again. Because the
 distributions match, what the release compiled runs unchanged: the App's, the
 runner's and the probe's Rust binaries, built for Debian 12's C library, and
 the ingress's certificate sidecar, a static binary. No Iron Bank image has
@@ -80,14 +80,14 @@ sets, those suites say what to change here.
   its health check `/usr/local/bin/oneuptime-healthcheck`,
   `/usr/local/bin/oneuptime-network-rights`, which starts the probe, `fping`,
   which the release builds from its source, and the release's CA certificates. It
-  installs the Debian packages the release keeps: the network tools (`dnsutils`,
-  `iputils-ping`, `tcpdump`, `traceroute`) and Kerberos (`krb5-user`,
-  `libgssapi-krb5-2`) for SQL Server monitors that sign in with Windows
-  Integrated Authentication. It has no browser and no ODBC driver: synthetic
-  browser checks run in `oneuptime/browser-runner` (see below), and the probe
-  reads SQL Server without one. `oneuptime-network-rights` keeps `cap_net_raw`
-  and `cap_net_bind_service` and hands them on to the probe, which runs as 65532
-  as its release does.
+  installs the Debian packages with what the release, which is on distroless,
+  starts and loads: the network tools (`iputils-ping`, `tcpdump`, `traceroute`)
+  and Kerberos (`libgssapi-krb5-2`) for SQL Server monitors that sign in with
+  Windows Integrated Authentication. It has no browser and no ODBC driver:
+  synthetic browser checks run in `oneuptime/browser-runner` (see below), and
+  the probe reads SQL Server without one. `oneuptime-network-rights` keeps
+  `cap_net_raw` and `cap_net_bind_service` and hands them on to the probe, which
+  runs as 65532 as its release does.
 
 ### Running as root
 

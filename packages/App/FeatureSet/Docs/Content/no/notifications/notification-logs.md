@@ -17,10 +17,10 @@ Hver status er et merke der fargen viser hvor meldingen er:
 
 | Farge | Hvor meldingen er |
 | --- | --- |
-| Grå | Overlevert, og ingenting har kommet tilbake ennå, som **Sender**. |
+| Grå | Overlevert, eller holdt tilbake til en oppsummering, og ingenting har kommet tilbake ennå, som **Sender**. |
 | Blå | Leverandøren har den og skal ennå si hvordan det endte, som **Sendt** for en SMS eller **Ringer** for et anrop. |
 | Grønn | Den nådde personen, som **Levert**, eller dette er den siste statusen den får. |
-| Gul | Den nådde telefonen og ingen svarte, som **Tapt anrop**, eller den gikk ut med en advarsel. |
+| Gul | Den nådde telefonen og ingen svarte, som **Tapt anrop**, den gikk ut med en advarsel, eller den ble holdt tilbake og var så ikke lenger nødvendig. |
 | Rød | Den nådde ikke personen, som **Ikke levert**, **Mislyktes**, **Feil** eller **For lav saldo**. |
 
 Pek på en status, trykk på den, eller gå til den med Tab-tasten, så sier den hva den betyr og hva som kommer etterpå. **Vis statusmelding** i radens meny viser hva leverandøren svarte, som meldingens ID eller hvorfor den mislyktes. Filteret **Status** på hver fane viser hver status fanen kan vise, i den rekkefølgen en melding går gjennom dem. Fanene for SMS, anrop, WhatsApp, Telegram og webhooks kan også vise kolonnen **Forsøk**: hvor mange forsøk det tok å levere meldingen fra seg. Et forsøk som aldri nådde leverandøren, fordi navnet ikke kunne slås opp eller leverandøren avviste tilkoblingen, gjøres på nytt et sekund eller to senere. Et forsøk som kan ha nådd den, gjøres aldri på nytt, så ingen melding sendes to ganger.
@@ -47,6 +47,9 @@ flowchart TB
 | **Feil** | Den ble ikke sendt, for eksempel fordi SMS er slått av for prosjektet, eller fordi Twilio avviste nummeret. **Vis statusmelding** forteller hvorfor. |
 | **For lav saldo** | Den ble ikke sendt: Prosjektets saldo var for lav til å betale for den. |
 | **Suksess** | Den ble sendt før OneUptime fulgte leveringen, og Twilio godtok den. |
+| **Holdt tilbake** | Personen hadde nådd prosjektets [grense](/docs/on-call/policies#begrens-sms-er-og-anrop-i-en-storm-av-varsler), så meldingen ble ikke sendt for seg selv. Én oppsummering sendes i stedet for alle som holdes tilbake: **Vis statusmelding** forteller når. |
+| **Sendt i oppsummering** | Meldingen ble holdt tilbake, og én oppsummering fortalte personen om alle som ble det. **Vis statusmelding** forteller når. |
+| **Hoppet over** | Meldingen ble holdt tilbake, og ingen oppsummering trengte å fortelle om den: Ingen trengte den lenger, eller selve tilkallingen ble sendt i stedet. |
 
 En SMS som serverens egen SMS- og anropsgateway tok imot, blir stående på **Sendt**, i grønt: Gatewayen melder ikke om levering, så det er dens siste status.
 
@@ -90,6 +93,9 @@ En kode som ikke er Twilios, som HTTP-statusen SMS- og anropsgatewayen din svart
 | **Talepost** | Talepost svarte på et vaktanrop. **Vis statusmelding** forteller om det ble lagt igjen en beskjed. |
 | **Feil** | Anropet kunne ikke utføres eller kobles til. |
 | **For lav saldo** | Det ble ikke utført: Prosjektets saldo var for lav til å betale for det. |
+| **Holdt tilbake** | Personen hadde nådd prosjektets [grense](/docs/on-call/policies#begrens-sms-er-og-anrop-i-en-storm-av-varsler), så anropet ble ikke utført for seg selv. Én oppsummering sendes i stedet for alle som holdes tilbake: **Vis statusmelding** forteller når. |
+| **Sendt i oppsummering** | Anropet ble holdt tilbake, og én oppsummering fortalte personen om alle som ble det. **Vis statusmelding** forteller når. |
+| **Hoppet over** | Anropet ble holdt tilbake, og ingen oppsummering trengte å fortelle om det: Ingen trengte det lenger, eller selve tilkallingen ble sendt i stedet. |
 
 ## WhatsApp og Telegram
 

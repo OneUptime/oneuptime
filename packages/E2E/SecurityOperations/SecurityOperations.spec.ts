@@ -21,6 +21,7 @@ import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 import { NO_BREAK_SPACE, withUnit } from "../SuiteHelpers/NoBreakSpaces";
 import { boxesInOneFrame } from "../SuiteHelpers/Frames";
+import { sideMenuEntry } from "../SuiteHelpers/SideMenuEntry";
 
 /*
  * The Security Events SOC pages - the overview, the case queue's pages, a
@@ -543,9 +544,9 @@ function sideMenu(page: Page): Locator {
   return page.locator('aside[role="navigation"]');
 }
 
-// An entry of the side menu, by the page it names (its count is not part of the name).
+// An entry of the side menu, by the page it names, whatever it counts.
 function menuEntry(page: Page, title: string): Locator {
-  return sideMenu(page).getByRole("link", { name: title, exact: true });
+  return sideMenuEntry(sideMenu(page), title);
 }
 
 // A section of the side menu, by its title: the button that folds it.

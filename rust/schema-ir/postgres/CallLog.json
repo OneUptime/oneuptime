@@ -960,7 +960,10 @@
         "Low Balance",
         "Missed Call",
         "Busy",
-        "Voicemail"
+        "Voicemail",
+        "Held",
+        "Sent in Summary",
+        "Skipped"
       ],
       "example": "Success"
     },

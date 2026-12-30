@@ -7,7 +7,9 @@ use super::setup::Span;
 use crate::pg_store::{failed, ids_of};
 use crate::state::{MonitorTimelineEntry, SloRecord};
 use crate::PlatformError;
+use chrono::{DateTime, Utc};
 use ou_domain_core::monitor_uptime::{self, read_status_periods};
+use ou_model_hooks::service_hours::CountedTime;
 use sqlx::PgPool;
 use std::borrow::Cow;
 use uuid::Uuid;
@@ -49,13 +51,80 @@ pub(super) async fn monitored_time<'a>(
     Ok(Cow::Owned(read.map_err(failed)?))
 }
 
+/// What of `timelines` counts: each status for as long as it lasted in `service_time`.
+pub(crate) fn what_counts(
+    timelines: Vec<MonitorTimelineEntry>,
+    service_time: &CountedTime,
+) -> Vec<MonitorTimelineEntry> {
+    if service_time.is_around_the_clock() {
+        return timelines;
+    }
+    let mut counted = Vec::with_capacity(timelines.len());
+    for entry in timelines {
+        let lasts_until = entry.ends_at.unwrap_or(DateTime::<Utc>::MAX_UTC);
+        let parts = service_time.parts_of((entry.starts_at, lasts_until));
+        counted.extend(parts.map(|(starts_at, ends_at)| MonitorTimelineEntry {
+            starts_at,
+            ends_at: Some(ends_at),
+            ..entry.clone()
+        }));
+    }
+    counted
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testing::ensure_project;
-    use chrono::{DateTime, Duration, Utc};
+    use chrono::Duration;
+    use ou_model_hooks::service_hours::testing::{hours, OFFICE};
 
-    type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+    /// A status counts for as long as it lasted in service hours, in as many parts as they cut it
+    /// into; one that lasted while the service was closed is gone.
+    #[test]
+    fn a_status_counts_while_the_service_is_open() -> TestResult {
+        let at = |text: &str| format!("2026-06-{text}:00Z").parse::<DateTime<Utc>>();
+        let entry = |status: &str, starts_at: &str, ends_at: Option<&str>| -> TestResult<_> {
+            Ok(MonitorTimelineEntry {
+                monitor_id: "checkout".to_string(),
+                status_id: status.to_string(),
+                starts_at: at(starts_at)?,
+                ends_at: ends_at.map(at).transpose()?,
+                is_monitoring_off: false,
+            })
+        };
+        // From Monday morning to Tuesday evening.
+        let period = (at("01T00:00")?, at("03T00:00")?);
+        let timelines = vec![
+            entry("up", "01T00:00", Some("01T16:30"))?,
+            entry("down", "01T16:30", Some("01T18:00"))?,
+            entry("up", "01T18:00", Some("01T23:00"))?,
+            entry("down", "01T23:00", None)?,
+        ];
+
+        let all_time = what_counts(timelines.clone(), &CountedTime::AROUND_THE_CLOCK);
+        assert_eq!(all_time.len(), timelines.len());
+        assert_eq!(all_time[3].ends_at, None);
+
+        let office = hours("UTC", &OFFICE)?;
+        let service_time = CountedTime::in_period(Some(&office), period);
+        let counted: Vec<_> = what_counts(timelines, &service_time)
+            .into_iter()
+            .map(|entry| (entry.status_id, entry.starts_at, entry.ends_at))
+            .collect();
+        let expected = [
+            ("up", "01T09:00", "01T16:30"),
+            ("down", "01T16:30", "01T17:00"),
+            ("down", "02T09:00", "02T17:00"),
+        ];
+        assert_eq!(counted.len(), expected.len(), "{counted:?}");
+        for (counted, (status, from, to)) in counted.into_iter().zip(expected) {
+            assert_eq!(counted, (status.to_string(), at(from)?, Some(at(to)?)));
+        }
+        Ok(())
+    }
 
     /// What lies in the time asked for is read, cut at both its ends, and a status nobody ended
     /// lasts until the next one. PostgreSQL keeps microseconds: the time is cut no later than it

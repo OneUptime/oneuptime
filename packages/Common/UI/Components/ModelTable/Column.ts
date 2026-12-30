@@ -38,6 +38,15 @@ export default interface Columns<
   // Start hidden. The viewer can still switch it on from the picker.
   isHiddenByDefault?: boolean | undefined;
   /*
+   * Read this column's fields only while it is shown (#22020). Every other
+   * column is read whether it is shown or not, as a cell may draw another
+   * column's field. Set it on a column the shared table adds to every list,
+   * so a list that does not show it asks the server for nothing more: its
+   * fields are its own, and switching it on reads the rows again
+   * (ColumnsReadOnDemand).
+   */
+  isReadOnDemand?: boolean | undefined;
+  /*
    * This column exists only because the viewer added it, so the picker offers
    * to take it away again rather than only switching it off. Set it on columns
    * generated from viewer-chosen keys (see AttributeColumns) - a table that
@@ -111,6 +120,12 @@ export default interface Columns<
    */
   foldsFirst?: boolean | undefined;
   /*
+   * With foldInto: folds rather than have the header's names broken after
+   * any character to make room for it. Spread through to the table as is
+   * (see the Table Column of the same name).
+   */
+  foldsBeforeNamesBreak?: boolean | undefined;
+  /*
    * Folded under another column's value, this one's says its column's name
    * before it - for a value that does not say what it is by itself, as a
    * time among times does not ("Last match 2 hours ago"). Asked of each row
@@ -118,6 +133,11 @@ export default interface Columns<
    * name).
    */
   showTitleWhenFolded?: boolean | ((item: TEntity) => boolean) | undefined;
+  /*
+   * Folded under another column's value, this one says what it is in its
+   * own words (see the Table Column of the same name).
+   */
+  isTitleInFoldedValue?: boolean | undefined;
   /*
    * Its header has no edge to drag (see the Table Column of the same name).
    * Spread through to the table as is.

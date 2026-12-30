@@ -102,7 +102,7 @@ vCenter は収集間隔 (デフォルトは 2 分) ごとに 1 回読み取ら�
 | データストア | `vcenter.datacenter.name`、`vcenter.datastore.name` |
 | リソースプール | `vcenter.datacenter.name`、`vcenter.resource_pool.name`、`vcenter.resource_pool.inventory_path` (+ `vcenter.cluster.name` または `vcenter.host.name`) |
 
-モニターのフィルターとグループ化のキーでは、リソース属性は `resource.` で始まり (`resource.vcenter.host.name`)、データポイントの属性はそうではありません (`disk_state`、`power_state`、`status`、`effective`、`direction`、`object`、`type`)。ブール値の `effective` 属性はテキストの `"true"` または `"false"` として保存されるため、テキストでフィルターしてください。1 つのオブジェクトを対象にするには識別属性でフィルターし、各オブジェクトを個別に判定するには識別属性でグループ化します。
+モニターのフィルターとグループ化のキーでは、リソース属性は `resource.` で始まり (`resource.vcenter.host.name`)、データポイントの属性はそうではありません (`disk_state`、`power_state`、`status`、`effective`、`direction`、`object`、`type`、`vcenter.alarm.state`、`vcenter.problem.name`)。ブール値の `effective` 属性はテキストの `"true"` または `"false"` として保存されるため、テキストでフィルターしてください。1 つのオブジェクトを対象にするには識別属性でフィルターし、各オブジェクトを個別に判定するには識別属性でグループ化します。
 
 ## 組み込みのアラートテンプレート
 
@@ -156,13 +156,13 @@ VM Memory Swapping と Resource Pool Memory Swapped は、以前はスワップ�
 
 ## 収集されるメトリクス
 
-以下のメトリクスは、モニターのフォームが提示するカタログです。レシーバーの `vcenter.*` 系列と、OneUptime が `oneuptime.vmware.*` として書き込むスワップの速度です。単位はレシーバー自身のもので、`MHz`、`%`、`MiBy` (メビバイト)、`By` (バイト)、`KiBy`、`ms`、`us` (マイクロ秒)、`{KiBy/s}`、`By/s`、そして件数です。_デフォルトでオフ_ と記載されたメトリクスは、エージェントの `otel-collector-config.yaml` でオンにするまで収集されません。同梱の設定では、すでに `vcenter.host.memory.capacity` がオンになっています。
+以下のメトリクスは、モニターのフォームが提示するカタログです。レシーバーの `vcenter.*` 系列と、OneUptime が `oneuptime.vmware.*` として書き込むスワップの速度です。単位はレシーバー自身のもので、`MHz`、`%`、`MiBy` (メビバイト)、`By` (バイト)、`KiBy`、`ms`、`us` (マイクロ秒)、`{KiBy/s}`、`By/s`、そして件数です。_デフォルトでオフ_ と記載されたメトリクスは、エージェントの `otel-collector-config.yaml` でオンにするまで収集されません。同梱の設定では、すでに `vcenter.host.memory.capacity`、`vcenter.host.alarm.count`、`vcenter.datastore.alarm.count` がオンになっています。
 
 ### データセンター
 
 | メトリクス | 単位 | 説明 |
 | --- | --- | --- |
-| `vcenter.datacenter.cluster.count` | `{clusters}` | データセンター内のクラスター。`status` (`red` / `yellow` / `green` / `gray`) ごとに分かれます。合計すると総数になります。`status = red` で絞り込むと、重大なアラームのあるクラスターがわかります |
+| `vcenter.datacenter.cluster.count` | `{clusters}` | データセンター内のクラスター。`status` (`red` / `yellow` / `green` / `gray`) ごとに分かれます。合計すると総数になります。`status = red` で絞り込むと、重大な問題のあるクラスターがわかります |
 | `vcenter.datacenter.cpu.limit` | `MHz` | すべての ESXi ホストにわたって、データセンターで利用できる CPU の合計 |
 | `vcenter.datacenter.datastore.count` | `{datastores}` | データセンター内のデータストア |
 | `vcenter.datacenter.disk.space` | `By` | データセンター全体のデータストアの容量。`disk_state` (`used` / `available`) ごとに分かれます。used ÷ (used + available) がデータセンター全体のストレージ使用率です |
@@ -181,6 +181,7 @@ VM Memory Swapping と Resource Pool Memory Swapped は、以前はスワップ�
 | `vcenter.cluster.memory.limit` | `By` | クラスター内のすべての ESXi ホストの物理メモリの合計 |
 | `vcenter.cluster.vm.count` | `{virtual_machines}` | クラスター内の仮想マシン。`power_state` ごとに分かれます。合計すると総数になります。`power_state = on` で絞り込むと、実行中の VM がわかります |
 | `vcenter.cluster.vm_template.count` | `{virtual_machine_templates}` | クラスター内の仮想マシンのテンプレート |
+| `vcenter.cluster.problem` | `{problems}` | vCenter がオブジェクトについて報告する問題 (発生中のアラームまたは構成の問題) ごとに 1 です。どの問題かは、データポイント属性 `vcenter.problem.name`、`vcenter.problem.type` (`alarm` / `configuration-issue`)、`vcenter.problem.severity` (`critical` / `warning`) が示します。問題がない間は何も送信されません。プローブで収集される vCenter にのみあります |
 
 ### ホスト (ESXi)
 
@@ -206,6 +207,8 @@ VM Memory Swapping と Resource Pool Memory Swapped は、以前はスワップ�
 | `vcenter.host.network.usage` | `{KiBy/s}` | ホストの NIC 全体での送信と受信を合わせたレート (`object` ごと) |
 | `vcenter.host.memory.swap_in.rate` | `By/s` | ホストがスワップファイルからスワップされたメモリを読み戻す速度。vSphere の `mem.swapinRate` を前回の収集以降で平均したもの。プローブのみが送信し、エージェントのレシーバーは読み取りません |
 | `vcenter.host.memory.swap_out.rate` | `By/s` | ホストがメモリをスワップファイルへスワップアウトする速度。vSphere の `mem.swapoutRate` を前回の収集以降で平均したもの。プローブのみが送信します |
+| `vcenter.host.alarm.count` | `{alarms}` | vCenter で ESXi ホストに発生しているアラームの数で、データポイント属性 `vcenter.alarm.state` (`red` = 重大、`yellow` = 警告) ごとに分かれます。発生していない間は 0 です。アップストリームではデフォルトでオフですが、OneUptime のエージェント設定ではバージョン 0.167.2 から有効です |
+| `vcenter.host.problem` | `{problems}` | vCenter がオブジェクトについて報告する問題 (発生中のアラームまたは構成の問題) ごとに 1 です。どの問題かは、データポイント属性 `vcenter.problem.name`、`vcenter.problem.type` (`alarm` / `configuration-issue`)、`vcenter.problem.severity` (`critical` / `warning`) が示します。問題がない間は何も送信されません。プローブで収集される vCenter にのみあります |
 
 ### 仮想マシン
 
@@ -234,6 +237,7 @@ VM Memory Swapping と Resource Pool Memory Swapped は、以前はスワップ�
 | `vcenter.vm.network.usage` | `{KiBy/s}` | VM の送信と受信を合わせたレート (`object` ごと) |
 | `oneuptime.vmware.vm.memory.swap_out.rate` | `By/s` | ホストが今 VM のメモリをディスクへスワップアウトしている速度。プローブが vCenter を収集する場合は vSphere の `mem.swapoutRate`、それ以外は 2 回の報告の間の `vcenter.vm.memory.swapped` の増加から算出。OneUptime が書き込み、`source` 属性 (`vsphere` または `derived`) を持ちます |
 | `oneuptime.vmware.vm.memory.swap_in.rate` | `By/s` | VM がスワップされたメモリを読み戻す速度。vSphere の `mem.swapinRate`、それ以外はスワップされたメモリの減少から算出。OneUptime が書き込み、`source` 属性を持ちます |
+| `vcenter.vm.problem` | `{problems}` | vCenter がオブジェクトについて報告する問題 (発生中のアラームまたは構成の問題) ごとに 1 です。どの問題かは、データポイント属性 `vcenter.problem.name`、`vcenter.problem.type` (`alarm` / `configuration-issue`)、`vcenter.problem.severity` (`critical` / `warning`) が示します。問題がない間は何も送信されません。プローブで収集される vCenter にのみあります |
 
 ### データストア
 
@@ -241,6 +245,8 @@ VM Memory Swapping と Resource Pool Memory Swapped は、以前はスワップ�
 | --- | --- | --- |
 | `vcenter.datastore.disk.usage` | `By` | データストアの容量。`disk_state` (`used` / `available`) ごとに分かれます。used + available がデータストアの容量です |
 | `vcenter.datastore.disk.utilization` | `%` | データストアの容量のうち使用中の割合 (0–100)。いっぱいになったデータストアは、そこに書き込むすべての VM を一時停止させるため、100% になるずっと前にアラートを出してください |
+| `vcenter.datastore.alarm.count` | `{alarms}` | vCenter でデータストアに発生しているアラームの数で、データポイント属性 `vcenter.alarm.state` (`red` = 重大、`yellow` = 警告) ごとに分かれます。発生していない間は 0 です。アップストリームではデフォルトでオフですが、OneUptime のエージェント設定ではバージョン 0.167.2 から有効です |
+| `vcenter.datastore.problem` | `{problems}` | vCenter がオブジェクトについて報告する問題 (発生中のアラームまたは構成の問題) ごとに 1 です。どの問題かは、データポイント属性 `vcenter.problem.name`、`vcenter.problem.type` (`alarm` / `configuration-issue`)、`vcenter.problem.severity` (`critical` / `warning`) が示します。問題がない間は何も送信されません。プローブで収集される vCenter にのみあります |
 
 ### リソースプール
 

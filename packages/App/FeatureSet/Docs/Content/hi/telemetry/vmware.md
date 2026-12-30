@@ -217,10 +217,10 @@ AI एजेंट की अपनी सेटिंग्स [AI एजें
 | --- | --- | --- |
 | डेटासेंटर | `vcenter.datacenter.name` | `vcenter.datacenter.cluster.count`, `vcenter.datacenter.host.count`, `vcenter.datacenter.vm.count`, `vcenter.datacenter.datastore.count`, `vcenter.datacenter.disk.space`, `vcenter.datacenter.cpu.limit`, `vcenter.datacenter.memory.limit` |
 | क्लस्टर | + `vcenter.cluster.name` | `vcenter.cluster.cpu.effective`, `vcenter.cluster.cpu.limit`, `vcenter.cluster.memory.effective`, `vcenter.cluster.memory.limit`, `vcenter.cluster.host.count`, `vcenter.cluster.vm.count`, `vcenter.cluster.vm_template.count`, `vcenter.cluster.vsan.*` (थ्रूपुट, ऑपरेशन, लेटेंसी, कंजेशन) |
-| ESXi होस्ट | + `vcenter.host.name` (और `vcenter.cluster.name` जब होस्ट किसी क्लस्टर में हो) | `vcenter.host.cpu.usage` / `.capacity` / `.utilization` / `.reserved`, `vcenter.host.memory.usage` / `.utilization` / `.capacity`, `vcenter.host.disk.latency.avg` / `.latency.max` / `.throughput`, `vcenter.host.network.usage` / `.throughput` / `.packet.rate` / `.packet.drop.rate` / `.packet.error.rate`, `vcenter.host.vsan.*` |
+| ESXi होस्ट | + `vcenter.host.name` (और `vcenter.cluster.name` जब होस्ट किसी क्लस्टर में हो) | `vcenter.host.cpu.usage` / `.capacity` / `.utilization` / `.reserved`, `vcenter.host.memory.usage` / `.utilization` / `.capacity`, `vcenter.host.disk.latency.avg` / `.latency.max` / `.throughput`, `vcenter.host.network.usage` / `.throughput` / `.packet.rate` / `.packet.drop.rate` / `.packet.error.rate`, `vcenter.host.vsan.*`, `vcenter.host.alarm.count` |
 | वर्चुअल मशीन | + `vcenter.host.name`, `vcenter.vm.name`, `vcenter.vm.id` (इंस्टेंस UUID); `vcenter.resource_pool.*` या `vcenter.virtual_app.*` | `vcenter.vm.disk.usage`, `vcenter.vm.disk.utilization`, `vcenter.vm.memory.usage` / `.utilization` / `.ballooned` / `.swapped` / `.swapped_ssd`; केवल चालू VM: `vcenter.vm.cpu.usage`, `vcenter.vm.cpu.readiness`, `vcenter.vm.cpu.utilization`, `vcenter.vm.disk.latency.avg` / `.latency.max` / `.throughput`, `vcenter.vm.network.*`, `vcenter.vm.vsan.*` |
 | VM टेम्पलेट | `vcenter.vm_template.name`, `vcenter.vm_template.id` | केवल `vcenter.vm.disk.usage` |
-| डेटास्टोर | + `vcenter.datastore.name` | `vcenter.datastore.disk.usage`, `vcenter.datastore.disk.utilization` |
+| डेटास्टोर | + `vcenter.datastore.name` | `vcenter.datastore.disk.usage`, `vcenter.datastore.disk.utilization`, `vcenter.datastore.alarm.count` |
 | रिसोर्स पूल | + `vcenter.resource_pool.name`, `vcenter.resource_pool.inventory_path` | `vcenter.resource_pool.cpu.usage` / `.cpu.shares`, `vcenter.resource_pool.memory.usage` / `.memory.shares` / `.memory.ballooned` / `.memory.swapped` / `.memory.granted` |
 
 गिनती और क्षमता वाले मेट्रिक्स **डेटापॉइंट एट्रिब्यूट** पर बँटते हैं, और ठीक इन्हीं से आप मॉनिटर मानदंडों में फ़िल्टर और समूह बनाते हैं:
@@ -230,6 +230,7 @@ AI एजेंट की अपनी सेटिंग्स [AI एजें
 | `direction` | डिस्क के लिए `read` / `write`, नेटवर्क के लिए `transmitted` / `received` | डिस्क लेटेंसी और थ्रूपुट, नेटवर्क थ्रूपुट और पैकेट दरें |
 | `disk_state` | `available` / `used` | `vcenter.datastore.disk.usage`, `vcenter.vm.disk.usage`, `vcenter.datacenter.disk.space` |
 | `status` | `red` / `yellow` / `green` / `gray` (vSphere में ऑब्जेक्ट की समग्र स्थिति) | `vcenter.datacenter.cluster.count` / `.host.count` / `.vm.count` |
+| `vcenter.alarm.state` | `red` / `yellow` | `vcenter.host.alarm.count`, `vcenter.datastore.alarm.count` |
 | `power_state` | होस्ट: `on` / `off` / `standby` / `unknown`; VM: `on` / `off` / `suspended` / `unknown` | `vcenter.datacenter.host.count` / `.vm.count`, `vcenter.cluster.vm.count` |
 | `effective` | `true` / `false` (स्ट्रिंग के रूप में संग्रहीत) | `vcenter.cluster.host.count` |
 | `object` | NIC, डिस्क या vCPU इंस्टेंस (जैसे `vmnic0`) | होस्ट और VM की हर डिवाइस की डिस्क और नेटवर्क सीरीज़ |
@@ -240,7 +241,7 @@ AI एजेंट की अपनी सेटिंग्स [AI एजें
 
 OneUptime वे स्वैप दरें भी लिखता है जिनसे वह हर VM और रिसोर्स पूल को आँकता है, `oneuptime.vmware.vm.memory.swap_out.rate` / `.swap_in.rate` और `oneuptime.vmware.resource_pool.memory.swap_out.rate` / `.swap_in.rate`, उस डेटा से जो रिसीवर भेजता है: देखें [स्वैप की गई मेमोरी का मतलब स्वैपिंग नहीं है](#स्वैप-की-गई-मेमोरी-का-मतलब-स्वैपिंग-नहीं-है)।
 
-`vcenter.host.memory.capacity` अपस्ट्रीम में डिफ़ॉल्ट रूप से बंद है; साथ आने वाला कॉन्फ़िगरेशन इसे चालू करता है, क्योंकि OneUptime होस्ट मेमोरी उपयोग दर के लिए इससे भाग देता है। `otel-collector-config.yaml` में एक टिप्पणी बाकी वैकल्पिक मेट्रिक्स की सूची देती है (`vcenter.vm.cpu.time`, `vcenter.vm.memory.granted`, `vcenter.host.memory.active`, `vcenter.host.memory.ballooned`, `vcenter.host.memory.granted`, `vcenter.vm.network.broadcast.packet.rate`, `vcenter.vm.network.multicast.packet.rate`): इनमें से किसी को भी इसी तरह चालू करें।
+`vcenter.host.memory.capacity`, `vcenter.host.alarm.count` और `vcenter.datastore.alarm.count` अपस्ट्रीम में डिफ़ॉल्ट रूप से बंद हैं; साथ आने वाला कॉन्फ़िगरेशन इन्हें चालू करता है। OneUptime होस्ट मेमोरी उपयोग दर के लिए पहले से भाग देता है, और बाकी दोनों बताते हैं कि vCenter में किन होस्ट और डेटास्टोर पर अलार्म है: ये एजेंट के संस्करण 0.167.2 के साथ आए, और उससे पुराना एजेंट OneUptime को सिर्फ़ यह बताता है कि डेटा सेंटर के कितने होस्ट में समस्या है। `otel-collector-config.yaml` में एक टिप्पणी बाकी वैकल्पिक मेट्रिक्स की सूची देती है (`vcenter.vm.cpu.time`, `vcenter.vm.memory.granted`, `vcenter.host.memory.active`, `vcenter.host.memory.ballooned`, `vcenter.host.memory.granted`, `vcenter.vm.network.broadcast.packet.rate`, `vcenter.vm.network.multicast.packet.rate`): इनमें से किसी को भी इसी तरह चालू करें।
 
 ### VM की पावर स्थिति
 
@@ -252,7 +253,7 @@ OneUptime वे स्वैप दरें भी लिखता है ज�
 
 **अवलोकन** पेज सबसे पहले इस सवाल का जवाब देता है कि "क्या यह vCenter स्वस्थ है"। इसका हेडर बताता है कि डेटा आ रहा है या नहीं और vCenter की हालत कैसी है: **स्वस्थ**, जब तक किसी चीज़ पर नज़र डालनी हो तब तक **प्रदर्शन में गिरावट**, जब तक किसी चीज़ को अभी किसी की ज़रूरत हो तब तक **अस्वस्थ**, या vCenter के डिस्कनेक्ट रहने तक **स्वास्थ्य: अज्ञात**, क्योंकि तब उसकी आख़िरी रिपोर्ट सच नहीं रहती। इसके चिप डेटा सेंटर, क्लस्टर, कुल में से वे ESXi होस्ट जिन तक vCenter पहुँच पाता है, कुल में से चालू VM, टेम्पलेट और डेटास्टोर गिनते हैं, और डेटा सेंटर को छोड़कर हर चिप अपनी सूची खोलता है।
 
-इसके बाद **ध्यान देने की ज़रूरत** आता है: हर वह चीज़ जिसे किसी की ज़रूरत है, सबसे ज़रूरी पहले, हर एक अपनी वजह के साथ और अपने पेज से एक कदम दूर। ऐसा ESXi होस्ट जिस तक vCenter नहीं पहुँच पाता, 90% से ज़्यादा भरा डेटास्टोर, और ऐसा VM जिसकी मेमोरी उसका होस्ट अभी स्वैप आउट कर रहा है, गंभीर हैं। 90% से ज़्यादा व्यस्त होस्ट, 80% से ज़्यादा भरा डेटास्टोर, ऐसा VM जो खाली CPU का इंतज़ार करता है, जिसकी मेमोरी होस्ट वापस ले लेता है, या जो स्वैप की गई मेमोरी वापस पढ़ता है या उसमें से 1 GiB से ज़्यादा रखे रहता है, ऐसा क्लस्टर जिसमें ऐसे होस्ट हैं जो प्रभावी नहीं हैं या जिसके पास एक होस्ट खोने लायक मेमोरी नहीं है, और वे अलार्म जो vCenter हर डेटा सेंटर में गिनता है, इन सब पर नज़र डालनी होती है। हर सीमा ऐसी है जिसे आपका प्रोजेक्ट बदल या बंद कर सकता है: देखें [स्वास्थ्य नियम](#स्वास्थ्य-नियम)। जब किसी चीज़ पर ध्यान देने की ज़रूरत नहीं होती, तो कोई कार्ड नहीं दिखता।
+इसके बाद **ध्यान देने की ज़रूरत** आता है: हर वह चीज़ जिसे किसी की ज़रूरत है, सबसे ज़रूरी पहले, हर एक अपनी वजह के साथ और अपने पेज से एक कदम दूर। ऐसा ESXi होस्ट जिस तक vCenter नहीं पहुँच पाता, 90% से ज़्यादा भरा डेटास्टोर, और ऐसा VM जिसकी मेमोरी उसका होस्ट अभी स्वैप आउट कर रहा है, गंभीर हैं। 90% से ज़्यादा व्यस्त होस्ट, 80% से ज़्यादा भरा डेटास्टोर, ऐसा VM जो खाली CPU का इंतज़ार करता है, जिसकी मेमोरी होस्ट वापस ले लेता है, या जो स्वैप की गई मेमोरी वापस पढ़ता है या उसमें से 1 GiB से ज़्यादा रखे रहता है, और ऐसा क्लस्टर जिसमें ऐसे होस्ट हैं जो प्रभावी नहीं हैं या जिसके पास एक होस्ट खोने लायक मेमोरी नहीं है, इन सब पर नज़र डालनी होती है। vCenter खुद किसी ऑब्जेक्ट के बारे में जो बताता है, वह भी यहीं दिखता है: देखें [vCenter की बताई समस्याएँ](#vcenter-की-बताई-समस्याएँ)। हर सीमा ऐसी है जिसे आपका प्रोजेक्ट बदल या बंद कर सकता है: देखें [स्वास्थ्य नियम](#स्वास्थ्य-नियम)। जब किसी चीज़ पर ध्यान देने की ज़रूरत नहीं होती, तो कोई कार्ड नहीं दिखता।
 
 इसके नीचे प्रभावी होस्ट, क्षमता के अनुसार भारित होस्ट CPU और मेमोरी, सबसे भरा डेटास्टोर और किसी VM का सबसे खराब CPU रेडी समय उनके चार्ट के साथ हैं; फिर **ESXi होस्ट**, हर होस्ट की स्थिति और लोड, उसके पेज से एक कदम दूर; और सबसे ज़्यादा संसाधन लेने वाले।
 
@@ -262,13 +263,27 @@ vCenter किसी होस्ट का CPU और मेमोरी उप
 
 | स्थिति | कब |
 | --- | --- |
-| **कनेक्टेड** | vCenter उस तक पहुँचता है और वह अपना उपयोग रिपोर्ट करता है। जब तक उसका CPU या मेमोरी 90% से ज़्यादा व्यस्त है, उस पर नज़र डालनी होती है। |
+| **कनेक्टेड** | vCenter उस तक पहुँचता है और वह अपना उपयोग रिपोर्ट करता है। जब तक उसका CPU या मेमोरी 90% से ज़्यादा व्यस्त है या vCenter उस पर कोई समस्या बताता है, उस पर नज़र डालनी होती है। |
 | **जवाब नहीं दे रहा** | vCenter का उससे संपर्क टूट गया है: वह क्रैश हुआ, उसकी बिजली या प्रबंधन नेटवर्क चला गया, या उसे डिस्कनेक्ट किया गया। गंभीर: उसके VM **डिस्कनेक्टेड** दिखते हैं और बंद पड़े हैं, जब तक vSphere HA ने उन्हें कहीं और फिर से शुरू न किया हो। |
 | **बंद** | किसी ने उसे vCenter से बंद किया। अपने आप में कोई समस्या नहीं। |
 | **स्टैंडबाय में** | vSphere DPM ने बिजली बचाने के लिए उसे स्टैंडबाय में रखा है, और क्लस्टर को ज़रूरत होने पर उसे जगा देता है। अपने आप में कोई समस्या नहीं। |
 | **बंद या स्टैंडबाय में** | वह कोई उपयोग रिपोर्ट नहीं करता, और उसके डेटा सेंटर में बंद होस्ट भी हैं और स्टैंडबाय वाले भी। |
 | **उपयोग की कोई रिपोर्ट नहीं** | वह कोई उपयोग रिपोर्ट नहीं करता, और उसका डेटा सेंटर जो गिनता है उससे वजह पता नहीं चलती। उस पर नज़र डालनी होती है। |
 | **रिपोर्ट नहीं कर रहा** | vCenter ने 15 मिनट से ज़्यादा समय से उसकी रिपोर्ट नहीं दी है। |
+
+### vCenter की बताई समस्याएँ
+
+vCenter होस्ट, VM, क्लस्टर और डेटास्टोर पर अलार्म उठाता है और कॉन्फ़िगरेशन समस्याओं की सूची देता है, जैसे चालू छोड़ दिया गया SSH या ऐसा क्लस्टर जो फ़ेलओवर नहीं कर सकता। **ध्यान देने की ज़रूरत** ऑब्जेक्ट और समस्या का नाम बताता है, उसकी सूची यह ऑब्जेक्ट की स्थिति के नीचे बताती है और प्रभावित ऑब्जेक्ट पहले दिखाती है, और ऑब्जेक्ट का पेज सबको **vCenter में समस्याएँ** के नीचे दिखाता है। कितना बताया जा सकता है, यह इस पर निर्भर है कि vCenter को कौन इकट्ठा करता है:
+
+| कौन इकट्ठा करता है | OneUptime क्या बताता है |
+| --- | --- |
+| प्रोब, संस्करण 19.1.0 से | हर समस्या का नाम, वह अलार्म है या कॉन्फ़िगरेशन समस्या, गंभीर है या चेतावनी, कब से है, और क्या किसी ने उसे vCenter में स्वीकार किया है |
+| VMware एजेंट, संस्करण 0.167.2 से | हर होस्ट और हर डेटास्टोर पर कितने गंभीर और चेतावनी अलार्म हैं; VM और क्लस्टर के लिए सिर्फ़ यह कि डेटा सेंटर में कितनों में गंभीर समस्या है |
+| पुराना एजेंट या प्रोब | डेटा सेंटर में कितने होस्ट, VM और क्लस्टर में समस्या है |
+
+जहाँ OneUptime को नहीं पता कि कौन से हैं, वहाँ सूची और ऑब्जेक्ट का पेज बताते हैं कि यह कैसे पता करें: एजेंट अपग्रेड करें, [vCenter को किसी प्रोब से इकट्ठा कराएँ](/docs/telemetry/vmware-agentless), या vSphere Client में _Monitor → Issues and Alarms_ में देखें। इन सबके लिए Read-Only भूमिका काफ़ी है।
+
+जो OneUptime पहले ही बताता है, वह दो बार नहीं बताया जाता: जिस होस्ट तक vCenter नहीं पहुँच पाता उसके अलार्म, व्यस्त होस्ट के CPU और मेमोरी अलार्म, और भरे डेटास्टोर का उपयोग अलार्म सिर्फ़ **vCenter में समस्याएँ** के नीचे दिखते हैं, और VM की चेतावनियाँ भी। OneUptime अलार्म सिर्फ़ पढ़ता है: उन्हें vCenter में ही स्वीकार या रीसेट करें।
 
 ### स्वैप की गई मेमोरी का मतलब स्वैपिंग नहीं है
 
@@ -289,7 +304,7 @@ OneUptime जिस दर से आँकता है, उसे अपने
 
 ### स्वास्थ्य नियम
 
-ऊपर की हर सीमा एक नियम है जिसे आपका प्रोजेक्ट बदल सकता है: **उत्पाद → बुनियादी ढांचा → VMware** खोलें, फिर **सेटिंग्स → स्वास्थ्य नियम**। ये नियम प्रोजेक्ट के हर vCenter पर लागू होते हैं, जब तक किसी के [अपने नियम](#किसी-एक-vcenter-क्लस्टर-होस्ट-या-vm-के-नियम) न हों: **ध्यान देने की ज़रूरत**, हर ऑब्जेक्ट का पेज, सूचियों का स्थिति कॉलम और बार, और टोपोलॉजी। अवलोकन की वे टाइल जो होस्ट या VM का औसत लेती हैं, अपनी अलग सीमाएँ रखती हैं। किसी सीमा का नियम बंद करने के लिए उसे खाली छोड़ें। जिसकी कोई सीमा नहीं है, वह हमेशा दिखता है: ऐसा होस्ट जिस तक vCenter नहीं पहुँच पाता, ऐसा क्लस्टर जिसके पास एक होस्ट खोने लायक मेमोरी नहीं है, और वे अलार्म जो vCenter गिनता है।
+ऊपर की हर सीमा एक नियम है जिसे आपका प्रोजेक्ट बदल सकता है: **उत्पाद → बुनियादी ढांचा → VMware** खोलें, फिर **सेटिंग्स → स्वास्थ्य नियम**। ये नियम प्रोजेक्ट के हर vCenter पर लागू होते हैं, जब तक किसी के [अपने नियम](#किसी-एक-vcenter-क्लस्टर-होस्ट-या-vm-के-नियम) न हों: **ध्यान देने की ज़रूरत**, हर ऑब्जेक्ट का पेज, सूचियों का स्थिति कॉलम और बार, और टोपोलॉजी। अवलोकन की वे टाइल जो होस्ट या VM का औसत लेती हैं, अपनी अलग सीमाएँ रखती हैं। किसी सीमा का नियम बंद करने के लिए उसे खाली छोड़ें। जिसकी कोई सीमा नहीं है, वह हमेशा दिखता है: ऐसा होस्ट जिस तक vCenter नहीं पहुँच पाता, ऐसा क्लस्टर जिसके पास एक होस्ट खोने लायक मेमोरी नहीं है, और वे समस्याएँ जो vCenter बताता है।
 
 | कार्ड | नियम | डिफ़ॉल्ट |
 | --- | --- | --- |

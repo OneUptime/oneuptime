@@ -1,12 +1,19 @@
 # syntax=docker/dockerfile:1.7
-# Multi-arch distroless image for the unified `oneuptime-agent` Rust binary (<30 MB target).
-# Includes pinned, sha256-verified `kubectl` (needed by `--collector=k8s-ai`)
-# and runs as numeric nonroot 65532:65532 for Kubernetes Pod Security `restricted`.
-ARG RUST_IMAGE=mirror.gcr.io/library/rust:1.100-bookworm
-ARG DISTROLESS_IMAGE=gcr.io/distroless/cc-debian12:nonroot
+# Multi-arch image for the unified `oneuptime-agent` Rust binary: one static
+# program, compiled against Alpine's musl as the one in the Linux packages is,
+# on distroless "static". That has certificates, time zones and users, but no
+# C library, OpenSSL or shell for a scanner to find something in (#22069).
+# Includes pinned, sha256-verified `kubectl` (needed by `--collector=k8s-ai`),
+# a static program too, and runs as numeric nonroot 65532:65532 for Kubernetes
+# Pod Security `restricted`. Tests/Ops/AgentImageRuntime.test.js starts it as
+# the Kubernetes agent's chart does.
+ARG RUST_IMAGE=mirror.gcr.io/library/rust:1.100-alpine
+ARG DISTROLESS_IMAGE=gcr.io/distroless/static-debian13:nonroot
 
 FROM ${RUST_IMAGE} AS builder
+RUN apk add --no-cache musl-dev gcc g++ cmake make perl linux-headers
 WORKDIR /src
+COPY .cargo/ ./.cargo/
 COPY rust/ ./rust/
 WORKDIR /src/rust
 RUN cargo build --release -p oneuptime-agent
@@ -14,6 +21,7 @@ RUN cargo build --release -p oneuptime-agent
 # Pinned kubectl matching rust/Dockerfile.runner (version + per-arch sha256).
 # Downloaded and verified in a build stage so curl/sh never ship in distroless.
 FROM ${RUST_IMAGE} AS kubectl
+RUN apk add --no-cache curl
 ARG TARGETARCH
 ARG KUBECTL_VERSION=v1.38.0
 ARG KUBECTL_SHA256_AMD64=1926169e7cc6b4db41157ea544fb523ef2bf610602d2685839e5628fea9c6cdd

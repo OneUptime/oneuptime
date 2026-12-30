@@ -177,6 +177,49 @@ const buildSingleValue: BuildValueFunction = (state: EntityState): unknown => {
   }
 };
 
+/*
+ * A filter that takes several values of a column that holds one
+ * (Filter.isMultiSelect): "is" is any of them, "is not" none of them.
+ */
+const detectSeveralState: DetectStateFunction = (
+  rawValue: unknown,
+): EntityState => {
+  const isNoneOf: boolean =
+    rawValue instanceof IncludesNoneOrNull || rawValue instanceof IncludesNone;
+
+  if (
+    !isNoneOf &&
+    !(rawValue instanceof Includes) &&
+    !Array.isArray(rawValue)
+  ) {
+    return detectSingleState(rawValue);
+  }
+
+  const values: Array<unknown> = Array.isArray(rawValue)
+    ? rawValue
+    : (rawValue as Includes).values;
+
+  return {
+    operator: isNoneOf ? FilterOperator.IsNot : FilterOperator.Is,
+    values: values.map((value: unknown): string => {
+      return String(value);
+    }),
+  };
+};
+
+const buildSeveralValue: BuildValueFunction = (state: EntityState): unknown => {
+  if (state.operator === FilterOperator.Is && state.values.length > 0) {
+    return state.values;
+  }
+
+  if (state.operator === FilterOperator.IsNot && state.values.length > 0) {
+    return new IncludesNoneOrNull(state.values);
+  }
+
+  // Nothing picked, or "is empty": as with a single value.
+  return buildSingleValue(state);
+};
+
 type ToFilterValuesFunction = (
   value: DropdownValue | Array<DropdownValue> | null,
 ) => Array<string>;
@@ -227,9 +270,19 @@ const EntityFilterControls: EntityFilterControlsFunction = <
   const isArray: boolean =
     filter.type === FieldType.EntityArray ||
     filter.type === FieldType.MultiSelectDropdown;
-  const detectedState: EntityState = isArray
-    ? detectArrayState(props.filterData[filter.key])
-    : detectSingleState(props.filterData[filter.key]);
+  // Several values, of a column that holds one.
+  const isSeveral: boolean = !isArray && Boolean(filter.isMultiSelect);
+  const detectState: DetectStateFunction = isArray
+    ? detectArrayState
+    : isSeveral
+      ? detectSeveralState
+      : detectSingleState;
+  const buildValue: BuildValueFunction = isArray
+    ? buildArrayValue
+    : isSeveral
+      ? buildSeveralValue
+      : buildSingleValue;
+  const detectedState: EntityState = detectState(props.filterData[filter.key]);
 
   /*
    * Hold the operator locally so the user's choice persists even when no
@@ -294,9 +347,7 @@ const EntityFilterControls: EntityFilterControlsFunction = <
     }
     setLocalOperator(nextState.operator);
     const next: FilterData<T> = { ...props.filterData };
-    const built: unknown = isArray
-      ? buildArrayValue(nextState)
-      : buildSingleValue(nextState);
+    const built: unknown = buildValue(nextState);
     if (built === undefined) {
       delete next[filter.key];
     } else {
@@ -310,7 +361,10 @@ const EntityFilterControls: EntityFilterControlsFunction = <
       {hasOperators && (
         <OperatorSelector
           value={operator}
-          options={isArray ? ENTITY_ARRAY_OPERATORS : ENTITY_OPERATORS}
+          options={
+            filter.operators ||
+            (isArray ? ENTITY_ARRAY_OPERATORS : ENTITY_OPERATORS)
+          }
           onChange={(nextOperator: FilterOperator) => {
             apply({ ...state, operator: nextOperator });
           }}
@@ -323,6 +377,7 @@ const EntityFilterControls: EntityFilterControlsFunction = <
             modelAPI={search.modelAPI}
             labelField={search.labelField}
             valueField={search.valueField}
+            descriptionField={search.descriptionField}
             query={search.query}
             notFoundLabel={search.notFoundLabel}
             /*
@@ -336,7 +391,7 @@ const EntityFilterControls: EntityFilterControlsFunction = <
             onChange={(value: DropdownValue | Array<DropdownValue> | null) => {
               apply({ ...state, values: toFilterValues(value) });
             }}
-            isMultiSelect={isArray}
+            isMultiSelect={isArray || isSeveral}
             ariaLabel={getFilterPlaceholder(translator, filter.title)}
             placeholder={getFilterPlaceholder(translator, filter.title)}
             // "Filter by {{field}}", in the reader's words here.
@@ -353,7 +408,7 @@ const EntityFilterControls: EntityFilterControlsFunction = <
               apply({ ...state, values: toFilterValues(value) });
             }}
             value={dropdownValues}
-            isMultiSelect={isArray}
+            isMultiSelect={isArray || isSeveral}
             placeholder={getFilterPlaceholder(translator, filter.title)}
             // "Filter by {{field}}", in the reader's words here.
             isPlaceholderTranslated={true}

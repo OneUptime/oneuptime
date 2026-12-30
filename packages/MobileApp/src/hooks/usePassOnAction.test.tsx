@@ -428,9 +428,9 @@ describe("pressing it", () => {
     });
 
     await waitFor(() => {
-      return expect(lastAlert().title).toBe("Error");
+      return expect(lastAlert().title).toBe("Could not escalate");
     });
-    expect(lastAlert().message).toBe("Could not escalate. Please try again.");
+    expect(lastAlert().message).toBe("Network Error");
     expect(mockErrorFeedback).toHaveBeenCalledTimes(1);
     // Still paged, so the button is still there to try again.
     expect(rendered.result.current.action).not.toBeNull();

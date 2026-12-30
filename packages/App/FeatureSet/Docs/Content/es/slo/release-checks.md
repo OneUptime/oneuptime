@@ -46,6 +46,8 @@ Lo que lee la comprobación depende de lo que mide el SLO:
 - Un [SLO de métrica](/docs/slo/request-slos#slo-a-partir-de-una-métrica) se juzga por los eventos de su métrica en la ventana, contados como los cuenta su SLI, así que `minimumRequestCount`, `goodRequestCount` y `totalRequestCount` son eventos. Con `serviceVersion`, solo cuentan los puntos de la métrica cuyo atributo de recurso `service.version` tenga ese valor: un SDK de OpenTelemetry lo fija en sus métricas igual que en sus spans.
 - Un SLO de disponibilidad de monitores se juzga por las líneas de tiempo de estado de sus monitores en la ventana. `minimumRequestCount` no se le aplica, y una comprobación con `serviceVersion` se rechaza: los monitores no tienen versiones.
 
+Una comprobación de lanzamiento lee su ventana las 24 horas, sea cual sea el [horario de servicio](/docs/slo/introduction#horario-de-servicio) del SLO: un lanzamiento que sale de noche también se juzga.
+
 ## Antes de empezar
 
 Necesitas un SLO que mida lo que afecta el lanzamiento. Un SLO de solicitudes del servicio que lanzas es el que mejor juzga un canary, porque lee las propias solicitudes de ese servicio.

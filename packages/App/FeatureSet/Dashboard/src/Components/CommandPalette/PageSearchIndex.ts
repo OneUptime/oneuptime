@@ -1418,7 +1418,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           {
             page: PageMap.UNRESOLVED_INCIDENT_EPISODES,
             title: "Active Episodes",
-            icon: IconProp.Alert,
+            icon: IconProp.BellAlert,
           },
         ],
       },
@@ -1686,7 +1686,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           {
             page: PageMap.UNRESOLVED_ALERT_EPISODES,
             title: "Active Episodes",
-            icon: IconProp.ExclaimationCircle,
+            icon: IconProp.BellAlert,
           },
         ],
       },
@@ -2013,6 +2013,24 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           customFields(PageMap.ON_CALL_DUTY_SETTINGS_CUSTOM_FIELDS),
           labelRules(PageMap.ON_CALL_DUTY_SETTINGS_LABEL_RULES),
           ownerRules(PageMap.ON_CALL_DUTY_SETTINGS_OWNER_RULES),
+          {
+            page: PageMap.ON_CALL_DUTY_SETTINGS_MESSAGE_LIMITS,
+            title: "SMS & Call Limits",
+            icon: IconProp.Gauge,
+            keywords: [
+              "alert storm",
+              "too many sms",
+              "too many calls",
+              "rate limit",
+              "throttle",
+              "flood",
+              "summary",
+            ],
+            settings: [
+              "Limit SMS and calls per person",
+              "Severities that always get through",
+            ],
+          },
         ],
       },
     ],

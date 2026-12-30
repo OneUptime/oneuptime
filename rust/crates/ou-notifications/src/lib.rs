@@ -49,6 +49,7 @@ pub mod email_templates;
 pub mod email_words;
 pub mod emails_to_all_users;
 pub mod handlebars;
+pub mod held_messages;
 pub(crate) mod installation_brand;
 pub mod matrix_markdown;
 pub mod mattermost_record_forms;
@@ -122,6 +123,7 @@ pub mod telegram_updates;
 pub mod telephony_config;
 #[cfg(any(test, feature = "testkit"))]
 pub mod test_mail;
+pub mod test_send_limit;
 pub mod tries;
 pub mod twilio_errors;
 pub mod twilio_numbers;

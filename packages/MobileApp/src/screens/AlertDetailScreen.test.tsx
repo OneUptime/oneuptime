@@ -878,8 +878,8 @@ describe("Acknowledging and resolving", () => {
 
     await waitFor(() => {
       expect(alertSpy).toHaveBeenCalledWith(
-        "Error",
-        "Failed to change state to Acknowledged.",
+        "Could not change the state to Acknowledged",
+        "Request failed with status code 500",
       );
     });
     expect(client.getQueryData<AlertItem>(ALERT_QUERY_KEY)).toEqual(
@@ -1030,7 +1030,10 @@ describe("Adding a note", () => {
     await fireEvent.press(screen.getByRole("button", { name: "Submit" }));
 
     await waitFor(() => {
-      expect(alertSpy).toHaveBeenCalledWith("Error", "Failed to add note.");
+      expect(alertSpy).toHaveBeenCalledWith(
+        "Could not add the note",
+        "Network request failed",
+      );
     });
     expect(screen.getByPlaceholderText(NOTE_PLACEHOLDER).props.value).toBe(
       "Restarted the log rotation job.",

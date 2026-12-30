@@ -153,6 +153,15 @@ impl TestProject {
             ..InteractionProps::default()
         }
     }
+
+    /// The reader in this project alone, as a page of it asks.
+    pub(super) fn reader_here(&self, permission: &str) -> InteractionProps {
+        InteractionProps {
+            tenant_id: Some(self.id.to_string()),
+            is_multi_tenant_request: false,
+            ..self.reader(permission)
+        }
+    }
 }
 
 async fn insert(pool: &PgPool, table: &str, values: &[(&str, String)]) -> TestResult<Uuid> {

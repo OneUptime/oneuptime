@@ -173,11 +173,7 @@ fn seed(store: &InMemoryBaseModelStore) {
         let item = json!({
             "title": title, "description": "Before the next sale.", "status": status,
             "priority": "High", "dueDate": "2027-01-14T23:00:00.000Z", "link": link,
-            "ownerUser": author, "incidentId": uid(INCIDENT.resolved),
-            "incident": {
-                "_id": uid(INCIDENT.resolved), "title": "Checkout is down",
-                "incidentNumberWithPrefix": "INC-12"
-            }
+            "ownerUser": author, "incidentId": uid(INCIDENT.resolved)
         });
         seed(ACTION_ITEMS, &uid(id), item);
     }
@@ -675,8 +671,8 @@ async fn an_action_item_and_its_jira_issue_are_joined_by_the_items_link() -> Fal
     let [about, back] = [0_usize, 1].map(|n| &fields["description"]["content"][n]["content"][0]);
     assert_eq!(
         about["text"],
-        "Action item from the postmortem of INC-12: Checkout is down.\nPriority: High\n\
-         Owner: Ann Fox\nDue: 2027-01-15\n\nBefore the next sale."
+        "Action item from the postmortem of INC-12: [OpenStack] Compute Service Down on db-1.\n\
+         Priority: High\nOwner: Ann Fox\nDue: 2027-01-15\n\nBefore the next sale."
     );
     let postmortem = format!(
         "https://oneuptime.com/dashboard/{PROJECT}/incidents/{}/postmortem",

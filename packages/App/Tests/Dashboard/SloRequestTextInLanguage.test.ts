@@ -251,6 +251,7 @@ describe("a request SLO's budget, as the seconds its runway is projected from", 
       lastAccumulatedBucketEndAt: COUNTED_UNTIL,
       targetPercentage: 99.9,
       errorBudgetRemainingPercentage: 60,
+      shareOfTimeCounted: 1,
       ...overrides,
     });
   };
@@ -267,6 +268,14 @@ describe("a request SLO's budget, as the seconds its runway is projected from", 
         ),
       }),
     ).toBeCloseTo(0.6 * 0.001 * 6 * 86400, 6);
+  });
+
+  // #1599: 40 of a week's 168 hours, for an SLO that counts only those.
+  test("only the service hours among them, as a time SLO's budget is", () => {
+    expect(equivalent({ shareOfTimeCounted: 40 / 168 })).toBeCloseTo(
+      0.6 * 0.001 * 30 * 86400 * (40 / 168),
+      6,
+    );
   });
 
   test("an overspent budget is negative seconds, as a time SLO's is", () => {

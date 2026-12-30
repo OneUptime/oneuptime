@@ -131,7 +131,7 @@ På varje helgdag, från dagens början till dess slut enligt schemats klocka, h
 - Den som går med i lagret senare är ledig på helgdagarna direkt, utan att något behöver läggas till för hen.
 - Lagrets kort nämner kalendern, och lagret, det slutliga schemat, **Tidslinje för jourscheman** och kalenderflödena utelämnar helgdagarna.
 
-Ett lager med jour måndag till fredag från 08:00 till 16:00 i Europe/Copenhagen, som är ledigt på helgdagarna i en kalender med 25 december, har till exempel ingen med jour fredag den 25 december 2026 och har jour igen från 08:00 måndag den 28 december. En jourregel som bara larmar under arbetstid kan utelämna samma helgdagar: se [Larmregler och inställningar](/docs/alerts/settings) och [Incidentinställningar och automatisering](/docs/incidents/settings).
+Ett lager med jour måndag till fredag från 08:00 till 16:00 i Europe/Copenhagen, som är ledigt på helgdagarna i en kalender med 25 december, har till exempel ingen med jour fredag den 25 december 2026 och har jour igen från 08:00 måndag den 28 december. En jourregel som bara larmar under arbetstid kan utelämna samma helgdagar: se [Larmregler och inställningar](/docs/alerts/settings) och [Incidentinställningar och automatisering](/docs/incidents/settings). Det kan även [servicetiden](/docs/slo/introduction#servicetid) för ett SLO eller en statussida.
 
 ## Jourtider
 

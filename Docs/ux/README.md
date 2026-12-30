@@ -145,6 +145,14 @@ and phone summary: change the suite in the same pull request as the menu.
   [RarelyUsedMenuSectionsCollapsed](../../packages/Common/Tests/App/RarelyUsedMenuSectionsCollapsed.test.tsx)
   and
   [AdvancedMenuSectionsCollapsed](../../packages/Common/Tests/App/AdvancedMenuSectionsCollapsed.test.tsx).
+- **A collapsed side menu still shows its pages.** Collapsed, it is a rail of icons: the entries the
+  open menu shows without unfolding anything, in its order, each lit on its own page, with its name
+  and its count beside it on hover and on keyboard focus, and in its name for a screen reader. It was
+  an empty strip with a button, so whoever wanted the width for a table gave up the menu (#22018).
+  There an icon is all that tells one entry from the next: every entry has one, and no two that start
+  in sight have the same. Active Incidents and Active Episodes did, a host's Collector and Processes,
+  and a cluster's Resource Usage and Metrics, by two names for one drawing. Enforced by
+  [SideMenuIconsGuard](../../packages/Common/Tests/App/SideMenuIconsGuard.test.tsx).
 - **A menu shows what the project uses.** Slack, Microsoft Teams and Mattermost entries come from
   `useWorkspaceSideMenuSection`, which lists only the workspaces the project has connected. Enforced by
   [WorkspaceConnectionsGuards](../../packages/Common/Tests/App/Dashboard/WorkspaceConnectionsGuards.test.ts).
@@ -491,11 +499,13 @@ work out, starts from a default for everything else, and folds what most people 
   and scrolling, where neither side has it all, and slid along inside the window's sides. A busy
   day's "+N more" list opened past a short window's top until it was drawn there too (#9911). Tab
   goes through a popup as if it sat after its control, Escape closes it and is spent there, and a
-  press outside closes it. A field's popup, such as a search's suggestions, is drawn there with
-  `isFieldPopup`, which leaves Tab, Escape and a press to the field. The popup's own classes are
-  its look only, never a place: no `absolute`, `top-full` or margin under its control. The popups
-  still drawn in place are listed with why each is not cut off today, and the list only shrinks
-  (#10162). Enforced by
+  press outside closes it. A list's filters, drawn in place, opened with the keyboard and did not
+  close with it (#22133). A popup opened from a control in another one, such as the calendar in a
+  date filter, is part of that one, and Escape closes the one on top first. A field's popup, such
+  as a search's suggestions, is drawn there with `isFieldPopup`, which leaves Tab, Escape and a
+  press to the field. The popup's own classes are its look only, never a place: no `absolute`,
+  `top-full` or margin under its control. The popups still drawn in place are listed with why each
+  is not cut off today, and the list only shrinks (#10162). Enforced by
   [HandRolledPopupsGuard](../../packages/Common/Tests/UI/Components/HandRolledPopupsGuard.test.ts).
 - **Nothing is pressed with a mouse alone.** Anything that does something on a click is a
   `<button type="button">` or a link, which Tab reaches, Enter and Space press, and which shows the
@@ -741,6 +751,16 @@ work out, starts from a default for everything else, and folds what most people 
   others (`foldsFirst`), so the list keeps every column it had: who acknowledged an alert goes under
   its state while its severity, duration, labels and owners stay side by side (#21627). Enforced by
   [TableFoldIntoGuard](../../packages/App/Tests/Dashboard/TableFoldIntoGuard.test.ts).
+- **Every list of records can say who created each one, and when** (#22020). The shared table offers
+  Created By and Created in the column picker, switched off, and a Created By filter in the Filter
+  dialog, so a page declares none of them. A list that names the creator in a cell of its own keeps
+  that one, and a list whose rows are not its records says so (`disableRecordCreator`). Switched on,
+  the two never make a list scroll sideways: where there is no room they are one small line under the
+  record's name, "Created Oct 14 by Ada Lovelace". Who created a record is for whoever may read the
+  record. Enforced by
+  [BaseModelTableRecordCreator](../../packages/Common/Tests/UI/Components/ModelTable/BaseModelTableRecordCreator.test.tsx)
+  and
+  [CreatorsReadLikeTheirRecords](../../packages/Common/Tests/Models/DatabaseModels/CreatorsReadLikeTheirRecords.test.ts).
 - **A phone's card keeps what the list is read for.** A phone draws each row as a card and leaves
   out the columns marked `hideOnMobile`: labels, owners, a second date. Never the fact people open
   the list for: an incident's card had no severity, beside an alert's that has one, and a maintenance
@@ -843,6 +863,18 @@ work out, starts from a default for everything else, and folds what most people 
   column headers draws a no-data row in the same gray (`DASHBOARD_WIDGET_EMPTY_ROW_CLASS_NAME`).
   Enforced by
   [WidgetEmptyLineGuard](../../packages/Common/Tests/App/Dashboard/WidgetEmptyLineGuard.test.ts).
+- **A PromQL query over the project's metrics that finds nothing says why.** A metric's name typed
+  wrong, a label the metric does not have and a quiet hour all read "No data", and a monitor on a
+  name that does not exist looked like one with nothing to alert on (#22007). In a widget the reason
+  stands under the line that says there is no data: one, the most serious, in the same gray, as
+  nothing failed. A tile with no room for both says the reason alone, in all of its room, so that it
+  is not cut in a language longer than English. Where the query is written - a widget's settings, the
+  Metrics page, a monitor's form - every reason stands under it (`EmptyPromQLReasons`), and a metric
+  it suggests is a button that puts the name into the query. The server is asked only about a query
+  that came back empty, and never by a public dashboard: which metrics and labels a project has is
+  for its people. Enforced by
+  [WhyAWidgetIsEmpty](../../packages/Common/Tests/App/Dashboard/WhyAWidgetIsEmpty.test.tsx) and
+  [EmptyPromQLReasons](../../packages/Common/Tests/App/Dashboard/EmptyPromQLReasons.test.tsx).
 - **A suggestion shows only when it applies,** decided by one helper per kind in
   `Common/Utils/Suggestions`, never in a page. Enforced by
   [SuggestionRulesGuard](../../packages/Common/Tests/App/Dashboard/SuggestionRulesGuard.test.ts).
@@ -1042,6 +1074,13 @@ what was further down.
   the quiet empty-value dash. The guard reads every app, and a class held in a const of the same
   file (#9192). Enforced by
   [ReadableTextContrastGuard](../../packages/Common/Tests/UI/ReadableTextContrastGuard.test.ts).
+- **A colour made for a dot is not for words.** A status, a state and a severity have a colour someone
+  picked, made for a dot, a tile or a bar: a new project's yellow is 1.6:1 on a white card and its
+  green 2.6:1. So a list on a dashboard draws the dot in that colour and the name beside it in gray,
+  and a severity as the `Pill` its own page draws. "Degraded" and "Minor Incident" were written in
+  the yellow, 10px small (#22104). A state the product itself names, as a pod's phase, may take the
+  theme's shade for text (`var(--ou-success-text)`), which reads on both themes. Enforced by
+  [DashboardListWidgetStates](../../packages/Common/Tests/App/Dashboard/DashboardListWidgetStates.test.tsx).
 - **Banners are for exceptions the person must act on,** never for the default state. Enforced by
   [NoAlwaysOnInfoBannersGuard](../../packages/App/Tests/Dashboard/NoAlwaysOnInfoBannersGuard.test.ts).
 - **A button that cannot be pressed looks it,** the same way everywhere: faded, with the not-allowed
@@ -1572,7 +1611,8 @@ then `npm run i18n:validate` from the root.
   [PhoneNumberTextGuard](../../packages/Common/Tests/UI/PhoneNumberTextGuard.test.ts).
 - **A right-to-left page reads right to left.** Use start and end, never an inline left or right; a
   canvas's panels are mirrored once, by the page; a name in a table reads the way its words do; a
-  sentence in a flex row is one item of it. Enforced by
+  sentence in a flex row is one item of it; a key or a code, which reads from the left on every
+  page, keeps its gap on the side of the words it stands beside. Enforced by
   [ReadingDirectionGuard](../../packages/Common/Tests/UI/ReadingDirectionGuard.test.ts),
   [CanvasPanelsMirroredOnceGuard](../../packages/Common/Tests/UI/CanvasPanelsMirroredOnceGuard.test.ts),
   [TableNameColumnsLineTextGuard](../../packages/Common/Tests/UI/Components/Table/TableNameColumnsLineTextGuard.test.ts),

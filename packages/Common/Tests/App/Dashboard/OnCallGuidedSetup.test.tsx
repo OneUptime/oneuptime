@@ -580,6 +580,7 @@ import {
   OnCallTestPageStatus,
 } from "../../../Types/OnCallDutyPolicy/OnCallTestPage";
 import { OnCallPageChannel } from "../../../Types/OnCallDutyPolicy/OnCallPageChannel";
+import { JOIN_WITHOUT_INVITATION_COPY } from "../../../UI/Components/InvitationLink/JoinWithoutInvitation";
 import {
   ServerSendingChannel,
   ServerSendingState,
@@ -593,6 +594,7 @@ import {
   DASHBOARD_LANGUAGES,
   readDashboardLocale,
 } from "../../Helpers/DashboardLocales";
+import { standInForGlobalConfig } from "../../Helpers/GlobalConfigStandIn";
 import { withoutIsolateMarks } from "../../Helpers/IsolateMarks";
 import {
   guidedSetupRunServer,
@@ -783,6 +785,8 @@ beforeEach(() => {
   canSendEmail = true;
   sendingStatus = null;
   projectCanSend = null;
+  // People are invited, unless a test says that they join at once (#14611).
+  standInForGlobalConfig();
   jest
     .spyOn(ProjectUtil, "getCurrentProjectId")
     .mockReturnValue(new ObjectID(PROJECT_ID));
@@ -2247,6 +2251,52 @@ describe("invite by email (#7150)", () => {
     await press("invitation-link-done");
 
     expect(screen.queryByTestId("invitation-link-dialog")).toBeNull();
+  });
+
+  /*
+   * Where the server's master admin has people added without an invitation
+   * (#14611): the form says that they join and its button adds them. They
+   * still set up how they are reached, so the step stays open on them.
+   */
+  test("where people join without an invitation, says that they join, adds them and never speaks of accepting", async () => {
+    standInForGlobalConfig({ addTeamMembersWithoutInvitation: true });
+    await reachDone();
+    await press("on-call-setup-invite-open");
+
+    expect(
+      screen.getByTestId("on-call-setup-invite-description"),
+    ).toHaveTextContent(
+      "They join this project at once, get an email that says so, and are added here. A page reaches them once they set up how they are reached.",
+    );
+    expect(screen.getByTestId("on-call-setup-invite-send")).toHaveTextContent(
+      /^Add$/,
+    );
+
+    fireEvent.change(screen.getByTestId("on-call-setup-invite-email"), {
+      target: { value: "cara@acme.example" },
+    });
+    await press("on-call-setup-invite-send");
+
+    expect(api["inviteByEmail"]).toHaveBeenCalledWith("cara@acme.example");
+    expect(screen.getByTestId("on-call-setup-people-picked")).toHaveTextContent(
+      JSON.stringify({ user: [USER_ID, "user-cara"] }),
+    );
+    expect(screen.getByTestId("on-call-setup-invited")).toHaveTextContent(
+      "cara@acme.example joined the project and is added here.",
+    );
+  });
+
+  test("where they join on a server that cannot send email, says that they get no email about it", async () => {
+    standInForGlobalConfig({ addTeamMembersWithoutInvitation: true });
+    canSendEmail = false;
+    await reachDone();
+    await press("on-call-setup-invite-open");
+
+    expect(
+      screen.getByTestId("on-call-setup-invite-description"),
+    ).toHaveTextContent(
+      JOIN_WITHOUT_INVITATION_COPY.joinWithoutEmailDescription,
+    );
   });
 
   test("Cancel closes the form and sends nothing", async () => {

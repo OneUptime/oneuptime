@@ -81,6 +81,7 @@ De velden onder **Meer velden**:
 | **Type venster** | **Voortschrijdend**: de laatste N dagen, die herstellen naarmate oude downtime uit het venster valt. **Kalendermaand**: elke maand op zichzelf, teruggezet op de 1e. | **Voortschrijdend** |
 | **Venster (dagen)** | Alleen voortschrijdende vensters: hoeveel dagen terug te kijken, van 1 tot 366. Gebruikelijk is 28 of 30. | 30 |
 | **Tijdzone** | Alleen kalendermaanden: de tijdzone waarin elke maand begint en eindigt. | UTC |
+| **Servicetijden** | Welke uren tellen: **De klok rond**, of **Alleen tijdens servicetijden**, zoals maandag tot en met vrijdag van 09:00 tot 17:00. Zie [Servicetijden](#servicetijden). | **De klok rond** |
 | **Labels** | Labels om SLO's te ordenen en te filteren. | Geen |
 
 Alles wat bepaalt hoe de SLO meet, begint met een standaardwaarde die u later wijzigt:
@@ -101,6 +102,7 @@ Alles wat bepaalt hoe de SLO meet, begint met een standaardwaarde die u later wi
 | Monitoren of services | Waar de SLI vandaan komt: monitoren, met de hand of met monitorregels gekoppeld (zie [Monitoren en monitorregels](/docs/slo/monitor-rules)), of de services waarvan een SLO voor aanvragen de aanvragen telt. |
 | Doel | Het deel goede tijd dat de SLO belooft, groter dan 0 en hoogstens 99,999. |
 | Compliancevenster | De periode waarover de SLI en het budget worden gemeten: een voortschrijdend venster van 1 tot 366 dagen, of een kalendermaand. |
+| Servicetijden | Welke uren van die periode tellen: allemaal, of alleen de uren waarin u er voor uw klanten bent. |
 | Risicodrempel | Het deel van het resterende budget waarbij de SLO naar **Risico** gaat. |
 | Downtime-statussen | Welke monitorstatussen als downtime tellen. |
 | Modus voor meerdere monitoren | Hoe de downtime van meerdere monitoren wordt gecombineerd. |
@@ -118,6 +120,21 @@ Elke SLO heeft een eigen lijst monitorstatussen die als downtime tellen. Een nie
 | --- | --- |
 | **Voortschrijdend** | Kijkt vanaf nu een vast aantal dagen terug. Oude downtime valt uit het venster, dus het budget komt geleidelijk terug. |
 | **Kalendermaand** | Meet vanaf de eerste van de maand, in de tijdzone van de SLO (standaard UTC). Het hele budget komt aan het begin van elke maand terug. |
+
+### Servicetijden
+
+Een SLO telt elk uur van elke dag, tenzij u hem servicetijden geeft: de uren waarin u uw klanten belooft dat de service werkt, zoals maandag tot en met zaterdag van 08:00 tot 20:00 en zondag van 09:00 tot 19:00. Een storing 's nachts kost dan niets van het foutbudget, en een rustige nacht maakt een storing om twaalf uur 's middags niet goed.
+
+Kies **Alleen tijdens servicetijden** onder **Servicetijden**, in **Meer velden** wanneer u de SLO aanmaakt, of later in **Instellingen** → **Servicetijden**. De tijden beginnen als maandag tot en met vrijdag van 09:00 tot 17:00 in uw eigen tijdzone. Wijzig de dagen en de tijden, klik op **Meer tijden toevoegen** voor dagen met andere tijden, en kies onder **Feestdagen** een feestdagenkalender zodat de feestdagen ervan niet tellen: zie [Feestdagen](/docs/on-call/schedules#feestdagen).
+
+- **Servicetijden meten, ze dempen nooit.** Controles, incidenten, waarschuwingen en bereikbaarheidsdienst gaan de klok rond door.
+- **Elk getal gaat over de servicetijden**: de SLI, het foutbudget, de verbruikssnelheid, de grafieken en het [Maandrapport](#het-maandrapport). Een regel ernaast zegt over welke tijden ze gaan.
+- **Het venster houdt zijn lengte.** Een voortschrijdend venster van 30 dagen is nog steeds de laatste 30 dagen, en het budget is een deel van de servicetijden daarin: zie [Het budget van servicetijden](/docs/slo/error-budget#het-budget-van-servicetijden).
+- **Erbuiten staat de SLO stil.** Zijn getallen, zijn status en zijn open waarschuwingen voor verbruikssnelheid blijven zoals ze waren toen de servicetijden eindigden, en gaan verder met de volgende.
+- **U kunt ze op elk moment wijzigen.** De SLO en zijn rapport worden opnieuw gemeten over de nieuwe tijden. Punten die al in zijn geschiedenisgrafieken staan, blijven.
+- **Een [releasecontrole](/docs/slo/release-checks) houdt er geen rekening mee**, omdat een release ook 's nachts mis kan gaan.
+
+Via de API of Terraform zijn de tijden `serviceHours`, in dezelfde vorm als de werktijden van een bereikbaarheidsregel, met `serviceHoursTimezone` en `serviceHoursHolidayCalendarId`: zie [Waarden die als JSON worden geschreven](/docs/api-reference/api-reference#waarden-die-als-json-worden-geschreven).
 
 ### Meerdere monitoren in één SLO
 
@@ -139,7 +156,7 @@ OneUptime geeft elke geëvalueerde SLO een status:
 | **Gezond** | Er is meer budget over dan de risicodrempel. |
 | **Risico** | Het resterende budget is gedaald tot de risicodrempel of lager: standaard 20%. |
 | **Budget uitgeput** | Het budget is helemaal op, of overschreden. |
-| **Wachten** | Nog niets heeft zijn monitoren gecontroleerd: een monitor die een minuut geleden is aangemaakt, of een zelfgehoste sonde die niet verbonden is. Hij wordt gemeten vanaf hun eerste controle. |
+| **Wachten** | Nog niets heeft zijn monitoren gecontroleerd: een monitor die een minuut geleden is aangemaakt, of een zelfgehoste sonde die niet verbonden is. Hij wordt gemeten vanaf hun eerste controle. Een SLO die alleen buiten zijn [servicetijden](#servicetijden) is gemeten, wacht op de volgende. |
 | **Verkeerd geconfigureerd** | De SLO kan niet worden gemeten: hij heeft geen monitoren, zijn monitoren bestaan niet meer of hebben in zijn venster nog geen status geregistreerd, of zijn doel valt buiten het bereik. Een SLO voor aanvragen is verkeerd geconfigureerd zonder services, zonder latentiedrempel, of zolang zijn services in zijn venster nog geen aanvraag hebben afgehandeld. |
 | **Gepauzeerd** | Alle monitoren die hij meet, zijn gearchiveerd of hebben actieve bewaking uitgeschakeld, met de hand, door een handmatig incident of door gepland onderhoud. Hij gaat vanzelf verder zodra een van die monitoren weer wordt bewaakt. |
 
@@ -172,7 +189,7 @@ Open een SLO om zijn pagina's in het zijmenu te zien:
 | **Verbruikssnelheidsregels** | De regels die waarschuwingen geven en incidenten melden als het budget te snel opraakt. |
 | **Foutbudgetbeleid** | Wat het team heeft afgesproken te doen terwijl het foutbudget opraakt, en de waarschuwingen en incidenten die elk niveau van het beleid geeft. Zie [Foutbudgetbeleid](/docs/slo/error-budget-policy). |
 | **Eigenaren** | De gebruikers en teams die over zijn statuswijzigingen horen. |
-| **Instellingen** | Wat hij meet, het doel, de complianceperiode, de downtimeberekening, de evaluatieschakelaar en de archiefkaart. |
+| **Instellingen** | Wat hij meet, het doel, de complianceperiode, de servicetijden, de downtimeberekening, de evaluatieschakelaar en de archiefkaart. |
 | **Auditlogboeken** | Wie de SLO, zijn regels en zijn eigenaren heeft gewijzigd, en wanneer. |
 | **SLO verwijderen** | Verwijdert de SLO definitief en lost de open waarschuwingen en incidenten voor verbruikssnelheid op. |
 
@@ -209,11 +226,12 @@ De pagina **Instellingen** brengt samen hoe een SLO meet, één kaart per onderd
 | **Wat het meet** | **Wat het meet**, **Services**, **Latentiedrempel (ms)**, **Aanvraagfilter** en **Metriek**, met **Bewerken wat het meet**. | Een SLO voor aanvragen telt zijn aanvragen na een wijziging opnieuw vanaf het begin. |
 | **Doelstelling** | **Doel (%)** en **Risicodrempel (%)**, met **Doelstelling bewerken**. | Toont de downtime die het doel toestaat, bijvoorbeeld "43 min, 12 sec downtime per venster van 30 dagen". |
 | **Nalevingsperiode** | **Type venster**, **Venster (dagen)** en **Tijdzone**, met **Periode bewerken**. | Regels voor verbruikssnelheid houden hun drempels als het venster verandert, dus controleer ze daarna. |
+| **Servicetijden** | Welke uren tellen, de **Tijdzone van de servicetijden** en de **Feestdagen** die niet tellen, met **Servicetijden bewerken**. | De klok rond totdat u het wijzigt. Zie [Servicetijden](#servicetijden). |
 | **Downtimeberekening** | **Modus voor meerdere monitoren** en **Downtime-monitorstatussen**, met **Downtimeberekening bewerken**. | Alleen SLO's voor monitorbeschikbaarheid. Zonder statussen tellen alle niet-operationele statussen, ook statussen die later worden toegevoegd. |
 | **Evaluatie** | De schakelaar **Dit SLO evalueren**, die opslaat zodra u hem omzet. | Uitzetten vraagt om bevestiging, omdat het ook de open waarschuwingen en incidenten voor verbruikssnelheid van de SLO oplost. |
 | **SLO archiveren** | **Archiveren** of **Uit het archief halen**. | Zie [Een SLO archiveren](#een-slo-archiveren). |
 
-Na een wijziging van wat hij meet, het doel, de periode of de downtimeberekening evalueert OneUptime de SLO opnieuw bij de volgende uitvoering.
+Na een wijziging van wat hij meet, het doel, de periode, de servicetijden of de downtimeberekening evalueert OneUptime de SLO opnieuw bij de volgende uitvoering.
 
 ### Het maandrapport
 
@@ -229,7 +247,7 @@ Het **Maandrapport** toont hoe de SLO het deed in elke kalendermaand van de afge
 
 De rij **Totaal** meet de hele periode als één geheel. Een SLO met meerdere monitoren krijgt ook een tabel **Per monitor**: de eigen SLI van elke monitor in elke maand, met eerst de monitor die de SLO het meest kostte. **CSV downloaden** slaat het rapport op als bestand voor een spreadsheet.
 
-Voor het rapport wordt niets extra opgeslagen. Elke maand wordt bij het openen berekend uit de statusgeschiedenis van de monitoren, met de monitoren, uitvaltijdstatussen en het doel van de SLO zoals ze nu zijn, zodat het rapport teruggaat tot vóór het aanmaken van de SLO. De maanden van een aanvraag-SLO komen uit de aanvragen die OneUptime ervoor telde, die van een metriek-SLO uit de gebeurtenissen van zijn metriek; OneUptime bewaart ze 400 dagen. De maanden volgen de tijdzone van de SLO, of UTC als die er geen heeft.
+Voor het rapport wordt niets extra opgeslagen. Elke maand wordt bij het openen berekend uit de statusgeschiedenis van de monitoren, met de monitoren, uitvaltijdstatussen en het doel van de SLO zoals ze nu zijn, zodat het rapport teruggaat tot vóór het aanmaken van de SLO. De maanden van een aanvraag-SLO komen uit de aanvragen die OneUptime ervoor telde, die van een metriek-SLO uit de gebeurtenissen van zijn metriek; OneUptime bewaart ze 400 dagen. De maanden volgen de tijdzone van de SLO, of UTC als die er geen heeft. Bij een SLO met [servicetijden](#servicetijden) tellen in elke maand alleen die, en de pagina en het bestand zeggen welke tijden dat zijn.
 
 De API antwoordt met hetzelfde rapport:
 
@@ -238,7 +256,7 @@ curl -sS "https://oneuptime.com/api/service-level-objective/<slo-id>/monthly-rep
   -H "ApiKey: $ONEUPTIME_API_KEY"
 ```
 
-Vraag met `months` 1 tot 24 maanden op die eindigen met de huidige maand, of een kalenderjaar met `year`, zoals `year=2025`.
+Vraag met `months` 1 tot 24 maanden op die eindigen met de huidige maand, of een kalenderjaar met `year`, zoals `year=2025`. Bij een SLO met servicetijden zegt het antwoord dat ook, met `serviceHours` en `serviceHoursTimezone`, en `serviceHoursExceptHolidays` wanneer feestdagen worden weggelaten.
 
 ## Een SLO archiveren
 
@@ -277,7 +295,7 @@ Het zijmenu van een monitor heeft ook een pagina **SLOs**: de SLO's die die moni
 
 Een SLO met een voortschrijdend venster die jonger is dan zijn venster, wordt gemeten over de gegevens die er tot nu toe zijn: een SLO van 30 dagen die gisteren is aangemaakt, heeft één dag aan gegevens. Zijn foutbudget begint klein en groeit naarmate het venster zich vult, dus zijn eerste cijfers schommelen meer dan later.
 
-Zolang dat zo is, zegt het **Overzicht** het: de samenvatting toont een indicator **Venster 23% gevuld** (**Venster minder dan 1% gevuld** op de eerste dag), en de tegel **Foutbudget over** herhaalt het onder zijn getal. Beide verdwijnen als het venster vol is. SLO's met een kalendermaand tonen ze nooit, omdat hun budget vanaf de eerste dag de hele maand dekt, en SLO's in de modus **Gemiddelde monitorseconden** ook niet, omdat hun budget over de monitoren heen wordt geteld. Een SLO voor aanvragen toont ze zolang OneUptime de oudere aanvragen van zijn services nog telt: zie [SLO's voor aanvragen en latentie](/docs/slo/request-slos#hoe-aanvragen-worden-geteld).
+Zolang dat zo is, zegt het **Overzicht** het: de samenvatting toont een indicator **Venster 23% gevuld** (**Venster minder dan 1% gevuld** op de eerste dag), en de tegel **Foutbudget over** herhaalt het onder zijn getal. Beide verdwijnen als het venster vol is. SLO's met een kalendermaand tonen ze nooit, omdat hun budget vanaf de eerste dag de hele maand dekt, en SLO's in de modus **Gemiddelde monitorseconden** ook niet, omdat hun budget over de monitoren heen wordt geteld. Een SLO voor aanvragen toont ze zolang OneUptime de oudere aanvragen van zijn services nog telt: zie [SLO's voor aanvragen en latentie](/docs/slo/request-slos#hoe-aanvragen-worden-geteld). Een SLO met [servicetijden](#servicetijden) toont geen van beide.
 
 ## Problemen oplossen
 
@@ -288,6 +306,7 @@ Een banner bovenaan de pagina's van de SLO zegt wat hem verhindert te meten:
 | **Geen monitoren gekoppeld** | De SLO heeft geen monitoren, dus er valt niets te meten. | Koppel monitoren of maak een monitorregel. |
 | **Wachten op de SLO-evaluatie** | Er zijn monitoren gekoppeld, maar de laatste evaluatie had geen statusgegevens van ze. | Controleer of de monitoren worden gecontroleerd. De cijfers verschijnen na de volgende evaluatie met gegevens. |
 | **Wachten op de eerste controle** | Er zijn monitoren gekoppeld, maar nog niets heeft ze gecontroleerd: een monitor die een minuut geleden is aangemaakt, of een zelfgehoste sonde die niet verbonden is. | Niets: de SLO wordt gemeten vanaf hun eerste controle. Blijft die uit, open dan de monitoren om te zien waarom. |
+| **Wachten op de servicetijden** | Tijdens de [servicetijden](#servicetijden) van de SLO is nog niets gemeten: hij is bijvoorbeeld aangemaakt nadat ze voor die dag waren afgelopen. | Niets: hij wordt gemeten vanaf de volgende. |
 | **De meting is gepauzeerd** | Alle monitoren die hij meet, zijn gearchiveerd of hebben actieve bewaking uitgeschakeld. | Zet de bewaking van minstens één monitor weer aan, of wacht tot het onderhoud voorbij is. |
 | **Het doel valt buiten het bereik** | Het doel is niet groter dan 0 en kleiner dan 100. | Stel een doel zoals 99,9 in onder **Instellingen** → **Doelstelling**. |
 | **Deze SLO is uitgeschakeld** | De evaluatie staat uit. | Klik op **Evaluatie aanzetten**. |

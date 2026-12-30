@@ -62,6 +62,10 @@ import "./Tooltip.css";
  *     - or in a tooltip drawn from something in it - is the menu's own, and
  *     a component around the control that closes on a press outside still
  *     counts it as inside (isInsideComponent);
+ *   - one opened from a control in another - the calendar of a date filter's
+ *     field, from the filter's popover - is part of that one, wherever it is
+ *     drawn: the focus or a press in it leaves both open, Tab comes back out
+ *     of it into the other, and Escape closes the one on top first (#22133);
  *   - React's events still go up its tree to the control's component, so a
  *     click on an item does not also open the row the control sits in.
  *
@@ -128,11 +132,21 @@ interface LayeredPopoverPlacementProps {
   dataTestId?: string | undefined;
 }
 
+/*
+ * What asks a menu to close. Most owners just close it. One that holds what
+ * is not applied yet - a filter's typed value - takes Escape for "never
+ * mind", and leaving it for the rest of the page for "done".
+ */
+export type LayeredPopoverCloseReason =
+  | "escape"
+  | "press-outside"
+  | "focus-left";
+
 // A menu or a panel a press opens: Tab, Escape and a press outside are its.
 export interface LayeredMenuProps extends LayeredPopoverPlacementProps {
   isFieldPopup?: false | undefined;
   // Asked to close: Escape, a press outside, the focus leaving it.
-  onClose: () => void;
+  onClose: (reason: LayeredPopoverCloseReason) => void;
 }
 
 /*
@@ -781,6 +795,17 @@ const KEEP_VISIBLE_WHILE_POPPER_IN_VIEWPORT_MODIFIER: PopperModifier = {
   },
 };
 
+// Whether another menu of this layer is open from a control in this one.
+const hasMenuOpenFromInside: (popper: HTMLElement) => boolean = (
+  popper: HTMLElement,
+): boolean => {
+  return Array.from(
+    popper.ownerDocument.getElementsByClassName(LAYERED_POPOVER_CLASS_NAME),
+  ).some((other: Element): boolean => {
+    return other !== popper && isInsideComponent(popper, other);
+  });
+};
+
 const LayeredPopover: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement | null => {
@@ -800,8 +825,8 @@ const LayeredPopover: FunctionComponent<ComponentProps> = (
 
   const instanceRef: React.MutableRefObject<Instance | null> =
     useRef<Instance | null>(null);
-  const onCloseRef: React.MutableRefObject<(() => void) | undefined> = useRef<
-    (() => void) | undefined
+  const onCloseRef: React.MutableRefObject<ComponentProps["onClose"]> = useRef<
+    ComponentProps["onClose"]
   >(props.onClose);
   onCloseRef.current = props.onClose;
 
@@ -819,14 +844,16 @@ const LayeredPopover: FunctionComponent<ComponentProps> = (
    */
   const hasAskedToCloseRef: React.MutableRefObject<boolean> =
     useRef<boolean>(false);
-  const closeRef: React.MutableRefObject<() => void> = useRef<() => void>(
-    (): void => {
+  const closeRef: React.MutableRefObject<
+    (reason: LayeredPopoverCloseReason) => void
+  > = useRef<(reason: LayeredPopoverCloseReason) => void>(
+    (reason: LayeredPopoverCloseReason): void => {
       if (hasAskedToCloseRef.current) {
         return;
       }
 
       hasAskedToCloseRef.current = true;
-      onCloseRef.current?.();
+      onCloseRef.current?.(reason);
     },
   );
 
@@ -972,7 +999,7 @@ const LayeredPopover: FunctionComponent<ComponentProps> = (
       plugins: isFieldPopup ? [] : [keepTabOrder],
       onHide: (): void => {
         if (!isLettingGo) {
-          closeRef.current();
+          closeRef.current("focus-left");
         }
       },
     });
@@ -1105,11 +1132,15 @@ const LayeredPopover: FunctionComponent<ComponentProps> = (
 
       const target: EventTarget | null = event.target;
 
-      // Something open inside it - a picker's list - closes first, itself.
+      /*
+       * Something open inside it closes first, itself: a picker's list, or
+       * another menu opened from a control in it.
+       */
       if (
-        target instanceof Element &&
-        popper.contains(target) &&
-        target.getAttribute("aria-expanded") === "true"
+        (target instanceof Element &&
+          popper.contains(target) &&
+          target.getAttribute("aria-expanded") === "true") ||
+        hasMenuOpenFromInside(popper)
       ) {
         return;
       }
@@ -1132,7 +1163,7 @@ const LayeredPopover: FunctionComponent<ComponentProps> = (
         anchor.focus({ preventScroll: true });
       }
 
-      closeRef.current();
+      closeRef.current("escape");
     };
 
     /*
@@ -1174,7 +1205,7 @@ const LayeredPopover: FunctionComponent<ComponentProps> = (
 
       // Spent on the menu: not also a press on a dialog's backdrop behind it.
       consumePressForAnchoredPopup(event);
-      closeRef.current();
+      closeRef.current("press-outside");
     };
 
     document.addEventListener("mousedown", onPress, true);

@@ -300,6 +300,10 @@ export function getOnCallDutyBreadcrumbs(
         "View Incoming Call Policy Rule",
       ],
     ),
+    ...BuildBreadcrumbLinksByTitles(
+      PageMap.ON_CALL_DUTY_SETTINGS_MESSAGE_LIMITS,
+      ["Project", "On-Call", "Settings", "SMS & Call Limits"],
+    ),
 
     // Incoming Call Policies
     ...BuildBreadcrumbLinksByTitles(

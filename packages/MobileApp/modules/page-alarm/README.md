@@ -71,10 +71,28 @@ Silencing the phone while a page rings does not end it, and a volume key does so
 on Android 17 but not on 8 and 10. Nothing tells the phone that somebody else
 has answered the page. A Samsung phone on Vibrate or Mute stays silent here too.
 
-Android 8 goes on ringing for a page that is only updated to be silent, so
+Android goes on ringing for a page that is only updated to be silent, so
 `PageRinger` takes the page away and posts it again without a sound. The app's
 other notifications are posted silently while a page rings, since their sound
-would end the ringing.
+would end the ringing. Android does not tell the app that opening the shade has
+ended it, so they stay silent until somebody answers the page or its 10 minutes
+are over.
+
+Android ends a sound and a vibration with the notification they belong to, and a
+notification of another app can take them over from a page while they go on:
+
+- **the sound**, when it arrives during a phone call, and before Android 10 on a
+  phone on Mute or Vibrate as well;
+- **the vibration**, before Android 16.
+
+Answering the page would then end neither, and only the notification shade
+would. So a second after a page has gone quiet, `PageRinger.endLeftovers()` ends
+what is left of it. It replaces the vibration with one of its own that does not
+move, and stops that. If an alarm still plays, it shows the page once more for a
+second, with its sound: the sound belongs to that notification then, and ends
+with it. An app cannot tell whose alarm it meets: another app's notification that
+plays as an alarm at that moment goes quiet too, and before Android 16 an alarm
+clock stops vibrating, but rings on.
 
 ## Rules to keep
 
@@ -171,4 +189,6 @@ test notification from User Settings > Notification Methods):
    until you pick up the phone and swipe it away, tap it or press Acknowledge,
    and by itself for 10 minutes. After that it is still in the shade. Page
    yourself twice: one alarm, and answering a page ends it. With the app open,
-   Send Test Page rings until you tap the page or touch the app.
+   Send Test Page rings until you tap the page or touch the app. On Vibrate,
+   have another app notify you while a page rings, and once more during a phone
+   call: answering the page still ends the vibration and the sound.

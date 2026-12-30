@@ -17,10 +17,10 @@ Cada estado es una etiqueta cuyo color dice dónde está el mensaje:
 
 | Color | Dónde está el mensaje |
 | --- | --- |
-| Gris | Entregado al proveedor, y todavía no ha vuelto nada, como **Enviando**. |
+| Gris | Entregado al proveedor, o retenido para un resumen, y todavía no ha vuelto nada, como **Enviando**. |
 | Azul | El proveedor lo tiene, y aún tiene que decir cómo terminó, como **Enviado** en un SMS o **Llamando** en una llamada. |
 | Verde | Llegó a la persona, como **Entregados**, o este es el último estado que tendrá. |
-| Amarillo | Llegó al teléfono y nadie contestó, como **Llamada perdida**, o salió con una advertencia. |
+| Amarillo | Llegó al teléfono y nadie contestó, como **Llamada perdida**, salió con una advertencia, o se retuvo y después no hizo falta. |
 | Rojo | No llegó a la persona, como **No entregado**, **Fallido**, **Error** o **Saldo insuficiente**. |
 
 Señala un estado, tócalo o llega a él con la tecla Tab, y dirá qué significa y qué viene después. **Ver mensaje de estado**, en el menú de la fila, muestra lo que respondió el proveedor, como el ID del mensaje o por qué falló. El filtro **Estado** de cada pestaña lista todos los estados que puede mostrar la pestaña, en el orden en que un mensaje pasa por ellos. Las pestañas de SMS, llamadas, WhatsApp, Telegram y webhooks también pueden mostrar una columna **Intentos**: cuántos intentos hicieron falta para entregar el mensaje. Un intento que nunca llegó al proveedor, porque su nombre no se resolvió o porque rechazó la conexión, se repite uno o dos segundos después. Un intento que puede haber llegado no se repite nunca, así que ningún mensaje se envía dos veces.
@@ -47,6 +47,9 @@ flowchart TB
 | **Error** | No se envió, por ejemplo porque los SMS están desactivados en el proyecto, o Twilio rechazó el número. **Ver mensaje de estado** indica por qué. |
 | **Saldo insuficiente** | No se envió: el saldo del proyecto no alcanzaba para pagarlo. |
 | **Éxito** | Se envió antes de que OneUptime hiciera seguimiento de la entrega, y Twilio lo aceptó. |
+| **Retenido** | La persona había alcanzado el [límite](/docs/on-call/policies#limitar-los-sms-y-las-llamadas-en-una-tormenta-de-alertas) del proyecto, así que no se envió por separado. En lugar de todos los retenidos sale un solo resumen: **Ver mensaje de estado** indica cuándo. |
+| **Enviado en un resumen** | Se retuvo, y un solo resumen informó a la persona de todos los retenidos. **Ver mensaje de estado** indica cuándo. |
+| **Omitido** | Se retuvo, y ningún resumen tuvo que informar de ello: ya nadie lo necesitaba, o en su lugar salió el propio aviso. |
 
 Un SMS que aceptó la pasarela de SMS y llamadas del propio servidor se queda en **Enviado**, en verde: la pasarela no informa de la entrega, así que ese es su último estado.
 
@@ -90,6 +93,9 @@ Un código que no es de Twilio, como el estado HTTP con el que respondió tu pas
 | **Buzón de voz** | El buzón de voz contestó una llamada de guardia. **Ver mensaje de estado** indica si se dejó un mensaje. |
 | **Error** | No se pudo hacer ni conectar la llamada. |
 | **Saldo insuficiente** | No se hizo: el saldo del proyecto no alcanzaba para pagarla. |
+| **Retenido** | La persona había alcanzado el [límite](/docs/on-call/policies#limitar-los-sms-y-las-llamadas-en-una-tormenta-de-alertas) del proyecto, así que la llamada no se hizo por separado. En lugar de todas las retenidas sale un solo resumen: **Ver mensaje de estado** indica cuándo. |
+| **Enviado en un resumen** | Se retuvo, y un solo resumen informó a la persona de todas las retenidas. **Ver mensaje de estado** indica cuándo. |
+| **Omitido** | Se retuvo, y ningún resumen tuvo que informar de ella: ya nadie la necesitaba, o en su lugar salió el propio aviso. |
 
 ## WhatsApp y Telegram
 

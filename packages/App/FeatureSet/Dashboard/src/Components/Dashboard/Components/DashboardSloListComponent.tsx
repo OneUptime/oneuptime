@@ -1,4 +1,4 @@
-import { getStatusTextProps } from "Common/UI/Utils/StatusColorStyle";
+import ServiceHoursNote from "Common/UI/Components/ServiceHours/ServiceHoursNote";
 import { getValueOrQuietDash } from "Common/UI/Components/Table/TableEmptyValue";
 import React, {
   FunctionComponent,
@@ -86,6 +86,9 @@ export const SLO_LIST_WIDGET_SELECT: Select<ServiceLevelObjective> = {
   // A request SLO's budget line is in requests (#8441).
   sliType: true,
   errorBudgetRemainingEvents: true,
+  // The hours its numbers are measured over (#1599).
+  serviceHours: true,
+  serviceHoursTimezone: true,
 };
 
 const COLUMNS: Array<ResourceListColumn> = [
@@ -423,6 +426,11 @@ const DashboardSloListComponentElement: FunctionComponent<ComponentProps> = (
             ) : (
               <span title={name}>{name}</span>
             )}
+            <ServiceHoursNote
+              record={slo}
+              isBrief={true}
+              className="truncate"
+            />
           </ResourceListNameCell>
           <td className="px-3 py-2">
             <span className="inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap">
@@ -430,11 +438,7 @@ const DashboardSloListComponentElement: FunctionComponent<ComponentProps> = (
                 className="inline-block w-2 h-2 rounded-full flex-shrink-0"
                 style={{ backgroundColor: statusColor }}
               ></span>
-              {/*
-               * The status's colour, and on the dark theme the nearest
-               * lighter shade of it that reads on the dark card.
-               */}
-              <span {...getStatusTextProps(statusColor)}>
+              <span className="text-gray-600">
                 {translator.translateText(display.statusText)}
               </span>
             </span>

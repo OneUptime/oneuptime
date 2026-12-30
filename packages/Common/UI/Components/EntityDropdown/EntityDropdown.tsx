@@ -2638,36 +2638,51 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
                           />
                         )}
                         {/*
-                         * The name comes first: it takes the row, and the
-                         * line beside it never more than half of it. Both
-                         * shrinking alike cut a short name ("infra") to
-                         * "in..." beside a long description on a phone.
+                         * The name comes first, and whole. The line beside
+                         * it - a path, a person's email - stands at the
+                         * row's end where both fit, and under the name where
+                         * they do not. It took up to half the row on a
+                         * phone: "Ada Lovelace" went on to a second line
+                         * beside "ada@acm...".
                          */}
-                        {sharedNameMark ? (
-                          /*
-                           * One of records that share a name (#10064): the
-                           * pill its list draws beside the name, and under
-                           * it what sets this one apart.
-                           */
-                          <span className="min-w-0 flex-1">
-                            <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-                              <OptionName text={getOptionText(opt)} />
-                              <SharedNamePill mark={sharedNameMark} />
+                        <span className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-2">
+                          {sharedNameMark ? (
+                            /*
+                             * One of records that share a name (#10064): the
+                             * pill its list draws beside the name, and under
+                             * it what sets this one apart.
+                             */
+                            <span className="min-w-0">
+                              <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                                <OptionName text={getOptionText(opt)} />
+                                <SharedNamePill mark={sharedNameMark} />
+                              </span>
+                              <SharedNameDetail
+                                mark={sharedNameMark}
+                                className={`block truncate text-xs ${
+                                  isHighlighted
+                                    ? "text-indigo-100"
+                                    : "text-gray-500"
+                                }`}
+                              />
                             </span>
-                            <SharedNameDetail
-                              mark={sharedNameMark}
-                              className={`block truncate text-xs ${
+                          ) : (
+                            <span className="min-w-0">
+                              <OptionName text={getOptionText(opt)} />
+                            </span>
+                          )}
+                          {opt.description && (
+                            <span
+                              className={`max-w-full truncate text-xs ${
                                 isHighlighted
                                   ? "text-indigo-100"
                                   : "text-gray-500"
                               }`}
-                            />
-                          </span>
-                        ) : (
-                          <span className="min-w-0 flex-1">
-                            <OptionName text={getOptionText(opt)} />
-                          </span>
-                        )}
+                            >
+                              {opt.description}
+                            </span>
+                          )}
+                        </span>
                         {/*
                          * An archived value a list's filter offers
                          * (listsArchivedValues), marked as one.
@@ -2677,17 +2692,6 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
                             isCompact={true}
                             dataTestId="entity-dropdown-option-archived-tag"
                           />
-                        )}
-                        {opt.description && (
-                          <span
-                            className={`max-w-[50%] flex-none truncate text-xs ${
-                              isHighlighted
-                                ? "text-indigo-100"
-                                : "text-gray-500"
-                            }`}
-                          >
-                            {opt.description}
-                          </span>
                         )}
                         {/*
                          * Trailing check for the current single-select value

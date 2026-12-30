@@ -46,6 +46,8 @@ sequenceDiagram
 - [메트릭 SLO](/docs/slo/request-slos#메트릭-기반-slo)는 기간 동안 메트릭의 이벤트로 판정하며, 이벤트는 SLI와 같은 방식으로 셉니다. 따라서 `minimumRequestCount`, `goodRequestCount`, `totalRequestCount` 는 이벤트 수입니다. `serviceVersion` 을 추가하면 `service.version` 리소스 속성이 그 값인 메트릭 포인트만 셉니다. OpenTelemetry SDK는 이 속성을 스팬과 마찬가지로 메트릭에도 설정합니다.
 - 모니터 가동률 SLO는 기간 동안 모니터의 상태 타임라인으로 판정합니다. `minimumRequestCount` 는 적용되지 않으며, `serviceVersion` 이 있는 검사는 거부됩니다. 모니터에는 버전이 없기 때문입니다.
 
+릴리스 검사는 SLO의 [서비스 제공 시간](/docs/slo/introduction#서비스-제공-시간)과 관계없이 기간을 24시간 읽습니다. 밤에 나가는 릴리스도 판정합니다.
+
 ## 시작하기 전에
 
 릴리스가 영향을 주는 대상을 측정하는 SLO가 필요합니다. 카나리를 가장 잘 판정하는 것은 릴리스하는 서비스의 요청 SLO입니다. 그 서비스 자체의 요청을 읽기 때문입니다.

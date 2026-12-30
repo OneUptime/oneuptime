@@ -14,6 +14,9 @@
 //!      (Counter good/total or Histogram threshold), writes `good.count`/`total.count`
 //!      to `SloHistoryLocal`, and computes event SLI.
 //! - Honors `windowType` (`Rolling` vs `Calendar Month` + `timezone`).
+//! - Honors `serviceHours`: only they count, so the SLO's clock stands still outside them. Its
+//!   windows end where the last of them did, a burn rate's reaches back over as much service time
+//!   as it is long, and a calendar month's budget is that of the month's service hours.
 //! - Updates `ServiceLevelObjective`, then persists the `SloHistory` series the SLO's
 //!   charts, burn-down and dashboard widget read (`sli.percent`,
 //!   `error.budget.remaining.percent`, `burn.rate`, Node's `SloHistoryMetricName`; and
@@ -42,7 +45,7 @@ use crate::security_arrivals::iso;
 use crate::slo::{
     calendar_month_window, compute_error_budget, compute_event_sli, compute_slo_policy_tier,
     compute_slo_status, compute_time_sli, evaluate_deploy_gate, metric_problem,
-    rolling_compliance_window, settled_request_step_end, TimeSliInput,
+    rolling_compliance_window, settled_request_step_end, what_counts, TimeSliInput,
 };
 use crate::slo_feed::{
     is_unmeasured_status, js_round, post_slo_feed_item, slo_feed_chat_markdown, slo_markdown_link,
@@ -68,6 +71,7 @@ use futures::stream::{self, StreamExt};
 use ou_config::EnvSource;
 use ou_db_pg::writes_with_record::WritesWithRecord;
 use ou_markdown::MarkdownText;
+use ou_model_hooks::service_hours::{CountedTime, Period, ServiceHours};
 use ou_model_hooks::DashboardUrl;
 use ou_monitor::probe_store::ACTIVE_SUBSCRIPTION_STATUSES;
 use ou_runtime::job_failures::one_failed;
@@ -93,6 +97,14 @@ pub(super) const DEFAULT_AT_RISK_THRESHOLD_PERCENTAGE: f64 = 20.0;
 /// The trailing window the current burn rate is read over, in minutes
 /// (`SLO_CURRENT_BURN_RATE_WINDOW_MINUTES`).
 pub const SLO_CURRENT_BURN_RATE_WINDOW_MINUTES: i64 = 60;
+
+/// How far back service hours are looked up, in days. A window made of them alone reaches back
+/// further than it is long: one of three days about ten weeks, at an hour a day.
+const SERVICE_HOURS_BACK_DAYS: i64 = 2 * 365;
+/// How far ahead they are looked up, in days: to the end of any calendar month.
+const SERVICE_HOURS_AHEAD_DAYS: i64 = 32;
+/// Why an SLO waits that was measured outside its service hours alone, if at all.
+const NOT_IN_SERVICE_HOURS_YET: &str = "Nothing has been measured during this SLO's service hours yet. It is measured automatically from the next ones.";
 
 /// `SloHistory.metricName` of the SLI, in percent (`SloHistoryMetricName.SliPercent`).
 pub const SLO_HISTORY_SLI_PERCENT: &str = "sli.percent";
@@ -294,6 +306,8 @@ struct LoadedSloRow {
     last_accumulated: Option<DateTime<Utc>>,
     first_accumulated: Option<DateTime<Utc>>,
     stored_fingerprint: Option<String>,
+    /// The hours it is measured over; `None` around the clock.
+    service_hours: Option<ServiceHours>,
 }
 
 async fn load_active_slo_row(
@@ -310,7 +324,8 @@ async fn load_active_slo_row(
                   "deploymentsAllowed", "deploymentsFrozenAt", "statusChangeNotificationSentAt",
                   "latencyThresholdInMilliseconds"::float8 AS "latencyThresholdInMilliseconds",
                   "requestFilter", "lastAccumulatedBucketEndAt", "firstAccumulatedBucketStartAt",
-                  "eventAccumulationFingerprint", "isEnabled", "isArchived"
+                  "eventAccumulationFingerprint", "isEnabled", "isArchived",
+                  "serviceHours", "serviceHoursTimezone", "serviceHoursHolidayCalendarId"
            FROM "ServiceLevelObjective"
            WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
     )
@@ -348,6 +363,9 @@ async fn load_active_slo_row(
     let multi_mode_raw: String = row
         .try_get("multiMonitorMode")
         .unwrap_or_else(|_| "Any Down".to_string());
+    let service_hours = ServiceHours::of_row(pool, &row)
+        .await
+        .map_err(|err| format!("Failed to load the service hours of SLO {slo_id}: {err}"))?;
 
     Ok(Some(LoadedSloRow {
         name: row
@@ -405,6 +423,7 @@ async fn load_active_slo_row(
         last_accumulated: row.try_get("lastAccumulatedBucketEndAt").unwrap_or(None),
         first_accumulated: row.try_get("firstAccumulatedBucketStartAt").unwrap_or(None),
         stored_fingerprint: row.try_get("eventAccumulationFingerprint").unwrap_or(None),
+        service_hours,
     }))
 }
 
@@ -413,17 +432,27 @@ struct SloEvalTarget<'a> {
     project_id: Uuid,
     slo_id: Uuid,
     slo: &'a LoadedSloRow,
+    /// The time that counts for it.
+    service_time: &'a CountedTime,
     now: DateTime<Utc>,
 }
 
-/// How far back the burn rates of an SLO with `rules` reach: over the longest window of a rule,
-/// and at least over that of the current burn rate.
-fn longest_lookback(rules: &[FullBurnRateRule]) -> Duration {
-    let minutes = rules
-        .iter()
-        .map(|rule| i64::from(rule.long_window_minutes))
-        .fold(SLO_CURRENT_BURN_RATE_WINDOW_MINUTES, i64::max);
-    Duration::minutes(minutes)
+impl SloEvalTarget<'_> {
+    /// From when the burn rates of the SLO read, over windows that end at `windows_end`: from the
+    /// start of the longest one of `rules`, and at least of that of the current burn rate.
+    fn burn_rates_from(
+        &self,
+        rules: &[FullBurnRateRule],
+        windows_end: DateTime<Utc>,
+    ) -> DateTime<Utc> {
+        rules
+            .iter()
+            .map(|rule| i64::from(rule.long_window_minutes))
+            .chain([SLO_CURRENT_BURN_RATE_WINDOW_MINUTES])
+            .map(Duration::minutes)
+            .filter_map(|length| self.service_time.back_from(windows_end, length))
+            .fold(windows_end, Ord::min)
+    }
 }
 
 async fn measure_monitor_uptime_sli(
@@ -440,11 +469,15 @@ async fn measure_monitor_uptime_sli(
         project_id,
         slo_id,
         slo,
+        service_time,
         now,
     } = target;
     // On a calendar month's first days the burn rates reach back past its start.
-    let needed = (window_start.min(now - longest_lookback(rules)), now);
-    let m_ctx = load_monitor_uptime_context(&deps.pool, project_id, slo_id, needed).await?;
+    let needed_from = window_start.min(target.burn_rates_from(rules, window_end));
+    let mut m_ctx =
+        load_monitor_uptime_context(&deps.pool, project_id, slo_id, (needed_from, now)).await?;
+    let was_monitored = !m_ctx.timelines.is_empty();
+    m_ctx.timelines = what_counts(m_ctx.timelines, service_time);
     let reason = if slo.sli_type_raw != "Monitor Uptime" {
         Some("This SLO's SLI type is not one OneUptime measures. Choose Monitor Uptime, Request Success, Request Latency or Metric.")
     } else if m_ctx.attached_monitor_count == 0 {
@@ -481,22 +514,17 @@ async fn measure_monitor_uptime_sli(
     });
     if res.total_seconds <= 0.0 {
         // No time measured is no measurement, never a healthy 100%: Waiting while
-        // nothing has checked the monitors yet, Misconfigured when they recorded no
-        // status in the window.
-        let waiting = m_ctx.is_waiting_for_first_check();
-        if !waiting {
+        // nothing has checked the monitors yet, or only outside the SLO's service hours,
+        // Misconfigured when they recorded no status in the window.
+        let (status, reason) = if m_ctx.is_waiting_for_first_check() {
+            (WAITING, "Nothing has checked the monitors attached to this SLO yet, so it has no time to measure. It is measured automatically from their first check.")
+        } else if was_monitored && slo.service_hours.is_some() {
+            (WAITING, NOT_IN_SERVICE_HOURS_YET)
+        } else {
             summary.misconfigured += 1;
-        }
-        guard
-            .apply(
-                if waiting { WAITING } else { MISCONFIGURED },
-                if waiting {
-                    "Nothing has checked the monitors attached to this SLO yet, so it has no time to measure. It is measured automatically from their first check."
-                } else {
-                    "The monitors attached to this SLO have not recorded any status in its window yet. It is measured automatically once they do."
-                },
-            )
-            .await?;
+            (MISCONFIGURED, "The monitors attached to this SLO have not recorded any status in its window yet. It is measured automatically once they do.")
+        };
+        guard.apply(status, reason).await?;
         return Ok(None);
     }
     // A4-T3-19 (`EvaluateSlos.ts:703-706,806-813,1332-1350`): for Calendar Month monitor
@@ -532,7 +560,8 @@ async fn measure_monitor_uptime_sli(
         monitor_ctx: Some(m_ctx),
         event_buckets: Vec::new(),
         earliest_data,
-        windows_end: now,
+        service_time: service_time.clone(),
+        windows_end: window_end,
     }))
 }
 
@@ -548,6 +577,7 @@ async fn measure_event_sli(
         project_id,
         slo_id,
         slo,
+        service_time,
         now,
     } = target;
     let is_metric = slo.sli_type == SliType::Metric;
@@ -622,8 +652,13 @@ async fn measure_event_sli(
     // closes (a hair before it, so during the first minutes of a new month before its
     // first settled step arrives, the evaluation keeps measuring the closing month
     // instead of producing an empty window that marks the SLO Misconfigured and closes
-    // open burn rate alerts; #21734).
-    let counted_until = settled_request_step_end(now);
+    // open burn rate alerts; #21734). Outside the SLO's service hours they end where the
+    // last of them did.
+    let settled_until = settled_request_step_end(now);
+    let Some(counted_until) = service_time.counted_until(settled_until) else {
+        guard.apply(WAITING, NOT_IN_SERVICE_HOURS_YET).await?;
+        return Ok(None);
+    };
     let (window_start, window_end) = match slo.window_type {
         SloWindowType::Rolling => rolling_compliance_window(slo.window_days, counted_until),
         SloWindowType::CalendarMonth => {
@@ -637,7 +672,7 @@ async fn measure_event_sli(
     };
     // The oldest time this evaluation needs counts for: the window's start, or the
     // longest burn rate rule's lookback when that is older.
-    let needed_from = window_start.min(counted_until - longest_lookback(rules));
+    let needed_from = window_start.min(target.burn_rates_from(rules, counted_until));
     let counted = match deps.clickhouse.as_ref() {
         Some(ch) => {
             let counted = measure_events(
@@ -677,12 +712,19 @@ async fn measure_event_sli(
         None => None,
     };
     let read_from = counted.map_or(window_start, |counted| needed_from.max(counted.first));
-    let buckets = if let Some(ch) = deps.clickhouse.as_ref() {
-        load_slo_event_buckets_from_ch(ch, project_id, slo_id, read_from, window_end).await?
+    let mut buckets = if let Some(ch) = deps.clickhouse.as_ref() {
+        load_slo_event_buckets_from_ch(ch, project_id, slo_id, read_from, settled_until).await?
     } else {
         Vec::new()
     };
+    let has_events = buckets.iter().any(|bucket| bucket.total_count > 0);
+    // The steps are counted around the clock, so other service hours need no other counts.
+    buckets.retain(|bucket| service_time.holds(bucket.bucket_start));
     let ev_res = compute_event_sli(&buckets, window_start, window_end, None);
+    if ev_res.total_count == 0 && has_events && slo.service_hours.is_some() {
+        guard.apply(WAITING, NOT_IN_SERVICE_HOURS_YET).await?;
+        return Ok(None);
+    }
     if ev_res.total_count == 0 {
         summary.misconfigured += 1;
         let uncounted = match (deps.clickhouse.as_ref(), metric_cfg.as_ref()) {
@@ -733,6 +775,7 @@ async fn measure_event_sli(
         monitor_ctx: None,
         event_buckets: buckets,
         earliest_data,
+        service_time: service_time.clone(),
         windows_end: counted_until,
     }))
 }
@@ -766,6 +809,7 @@ async fn persist_and_notify_slo_evaluation(
         slo_id,
         slo,
         now,
+        ..
     } = target;
     let active_tier_uuid = outcome
         .active_tier_id_opt
@@ -965,6 +1009,7 @@ async fn evaluate_slo_rules_and_tiers(
         slo_id,
         slo,
         now,
+        ..
     } = target;
     let current_tier = outcome
         .active_tier_id_opt
@@ -990,6 +1035,7 @@ async fn evaluate_slo_rules_and_tiers(
             is_calendar_month: slo.window_type == SloWindowType::CalendarMonth,
             window_days: slo.window_days,
             timezone: slo.timezone.as_deref(),
+            service_hours_timezone: slo.service_hours.as_ref().map(ServiceHours::timezone),
             policy_tier: current_tier.map(template_policy_tier),
         },
         now,
@@ -1097,17 +1143,43 @@ async fn evaluate_slo(
     };
     let target_is_valid = slo.target_percentage > 0.0 && slo.target_percentage < 100.0;
 
+    // The time that counts. Outside its service hours the SLO's clock stands still: its windows
+    // end where the last of them did, and go on with the next.
+    let service_time = CountedTime::in_period(
+        slo.service_hours.as_ref(),
+        (
+            now - Duration::days(SERVICE_HOURS_BACK_DAYS),
+            now + Duration::days(SERVICE_HOURS_AHEAD_DAYS),
+        ),
+    );
+    let Some(windows_end) = service_time.counted_until(now) else {
+        guard.apply(WAITING, NOT_IN_SERVICE_HOURS_YET).await?;
+        return Ok(summary);
+    };
+
     // 1. Compute compliance window honoring Calendar Month + timezone vs Rolling days
     let (window_start, window_end, calendar_period) = match slo.window_type {
-        SloWindowType::CalendarMonth => match calendar_month_window(slo.timezone.as_deref(), now) {
+        SloWindowType::CalendarMonth => match calendar_month_window(
+            slo.timezone.as_deref(),
+            // A month begins with its first service hour: until then the last one is measured.
+            if service_time.is_around_the_clock() {
+                now
+            } else {
+                windows_end - Duration::milliseconds(1)
+            },
+        ) {
             Ok(cw) => {
-                let clipped_end = cw.end_date.min(now);
-                let seconds_left =
-                    (cw.end_date - clipped_end).num_milliseconds().max(0) as f64 / 1000.0;
+                let clipped_end = cw.end_date.min(windows_end);
+                let seconds_of = |period: Period| {
+                    service_time.of(period).num_milliseconds().max(0) as f64 / 1000.0
+                };
                 (
                     cw.start_date,
                     clipped_end,
-                    Some((cw.total_seconds_in_full_period, seconds_left)),
+                    Some((
+                        seconds_of((cw.start_date, cw.end_date)),
+                        seconds_of((clipped_end, cw.end_date)),
+                    )),
                 )
             }
             Err(err) => {
@@ -1123,7 +1195,7 @@ async fn evaluate_slo(
             }
         },
         SloWindowType::Rolling => {
-            let (s, e) = rolling_compliance_window(slo.window_days, now);
+            let (s, e) = rolling_compliance_window(slo.window_days, windows_end);
             (s, e, None)
         }
     };
@@ -1138,6 +1210,7 @@ async fn evaluate_slo(
         project_id,
         slo_id,
         slo: &slo,
+        service_time: &service_time,
         now,
     };
     let maybe_measurement = if !is_event_sli {
@@ -1158,15 +1231,19 @@ async fn evaluate_slo(
         return Ok(summary);
     };
 
-    measurement.burn_rate = measure_subwindow_burn_rate(
-        slo.sli_type,
-        &measurement,
-        slo.multi_mode,
-        slo.target_percentage,
-        measurement.windows_end - Duration::minutes(SLO_CURRENT_BURN_RATE_WINDOW_MINUTES),
-        measurement.windows_end,
-    )?
-    .0;
+    measurement.burn_rate = match measurement.last(SLO_CURRENT_BURN_RATE_WINDOW_MINUTES) {
+        Some(window) => {
+            measure_subwindow_burn_rate(
+                slo.sli_type,
+                &measurement,
+                slo.multi_mode,
+                slo.target_percentage,
+                window,
+            )?
+            .0
+        }
+        None => 0.0,
+    };
 
     let request_budget = is_event_sli.then(|| SloFeedRequestBudget {
         sli_type: slo.sli_type_raw.clone(),

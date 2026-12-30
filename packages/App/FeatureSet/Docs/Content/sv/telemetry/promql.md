@@ -58,6 +58,24 @@ topk(5, system_memory_usage)
 
 Redigeraren visar vad som gick fel med en fråga som inte går att köra, och var: `rate(http_requests_total)` säger till exempel att funktionen behöver ett intervall som `[5m]`.
 
+## När en fråga inte hittar något
+
+Prometheus svarar likadant på ett felskrivet mätvärdesnamn och på en lugn timme: med ingenting. OneUptime säger vilket av de två det är. Orsaken står under frågan på fliken **PromQL**, i inställningarna för en [widget på en instrumentpanel](/docs/dashboards/data-sources) och i en [metrikövervakning](/docs/monitor/metrics-monitor), och i själva widgeten, under raden som säger att det inte finns några data.
+
+| Vad det står | Vad du kan göra |
+| --- | --- |
+| Det finns inget mätvärde som heter `http_requsts_total`. Menade du `http_requests_total`? | Klicka på det föreslagna namnet, så ersätter det ditt i frågan. Om inget föreslås kontrollerar du att mätvärdet skickas. |
+| `http_requests_total` har inte etiketten `staus_code`. Mätvärdet har `status_code`, `method`. | Använd en etikett som mätvärdet har. De som mest liknar din står först. |
+| `http_requests_total` har data i det här tidsintervallet, men inga med `method="PUT"`. | Kontrollera värdet: mätvärdet har etiketten, men aldrig med det här värdet. |
+| `http_requests_total` finns, men har inga data i det här tidsintervallet. | Titta på ett längre tidsintervall, eller kontrollera vad som skickar mätvärdet. |
+| `rate()` behöver minst två datapunkter i sitt intervall, och `http_requests_total` har färre i `[1m]`. Prova `[5m]`. | Använd det längre intervallet. OpenTelemetry skickar ett mätvärde en gång i minuten om inget annat anges, så `[1m]` innehåller ofta bara en enda punkt. |
+| `histogram_quantile()` behöver etiketten `le`, och den här frågan utelämnar den. | Behåll etiketten när du aggregerar buckets: `sum by (le) (...)`. |
+| Mätvärdena och etiketterna i den här frågan finns, men den ger inget resultat i det här tidsintervallet. | Namnen är rätt. Titta på resten av frågan: en jämförelse som `> 0.5` kanske inte gäller för någon serie. |
+
+- **Bara det du får läsa sägs.** Ett mätvärde från en tjänst som du inte får läsa finns inte för dig.
+- **En [offentlig instrumentpanel](/docs/dashboards/sharing) säger bara att det inte finns några data.** Besökarna får inte veta vilka mätvärden och etiketter ditt projekt har.
+- **Grafana visar inte orsaken.** API:et besvarar ett tomt resultat på samma sätt som Prometheus. Kör frågan på fliken **PromQL** för att läsa orsaken.
+
 ## Så namnges mätvärden
 
 OneUptime lagrar mätvärden på OpenTelemetrys sätt. PromQL läser dem med de namn som Prometheus eget stöd för OpenTelemetry ger dem, så en fråga som är skriven för Prometheus fungerar även här:

@@ -154,7 +154,8 @@ names and two resources off the grid, `?as=viewer` signs in as Grace, a
 Project Viewer who may create nothing,
 `?as=member` signs in as Grace, `?as=admin` signs Ada in as the master admin of a
 self-hosted server with no Twilio, `?email=off` makes it a server that cannot send email
-yet, `?test=unanswered` leaves a test page paging with nobody acknowledging it,
+yet, `?join=on` one whose master admin has people added to a team join at once, without an
+invitation, `?test=unanswered` leaves a test page paging with nobody acknowledging it,
 `?billing=on` draws OneUptime Cloud and `?theme=dark` the dark theme. A new monitor is checked at once by both probes
 (each answering 200 in 312 ms), and a test page to yourself is acknowledged at once. A
 policy's test page preview lists its first level's people by the methods they verified,

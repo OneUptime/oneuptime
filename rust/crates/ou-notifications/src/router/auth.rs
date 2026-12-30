@@ -5,6 +5,7 @@
 
 use axum::http::HeaderMap;
 use axum::response::Response;
+use chrono::Utc;
 use ou_base_api::{resolve_user_middleware, AuthRefusal, AuthRequestInput, RefusedBy};
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::{
@@ -25,6 +26,7 @@ use super::admin_email::{
 };
 use super::answers;
 use super::NotificationRouterState;
+use crate::test_send_limit::{count_tests, TESTS_CANNOT_BE_COUNTED};
 
 /// Default refusal message when a user lacks permission in a project.
 pub const PROJECT_PERMISSION_REFUSAL_MESSAGE: &str =
@@ -399,6 +401,26 @@ pub(crate) async fn require_subscriber_preview_caller(
             ..props
         },
     })
+}
+
+/// Lets one more test SMS or call of `person` through, counted with every other test they send
+/// (`crate::test_send_limit`). Past what one person may send in an hour it is refused with when to
+/// try again, and so is one that cannot be counted. Asked last, so that only what goes out counts.
+pub(crate) async fn require_a_test_left(
+    state: &NotificationRouterState,
+    person: &str,
+    request_id: &str,
+) -> Result<(), Response> {
+    let refused = match count_tests(state.test_send_counts.as_ref(), person, 1, Utc::now()).await {
+        Ok(None) => return Ok(()),
+        Ok(Some(too_many)) => too_many,
+        Err(error) => {
+            tracing::error!(%error, "Could not read how often tests are sent");
+            TESTS_CANNOT_BE_COUNTED.to_owned()
+        }
+    };
+    let code = ExceptionCode::TooManyRequestsException;
+    Err(answers::exception_answer(code, &refused, request_id))
 }
 
 /// Resolves and authorizes a signed-in project member (or master admin acting in a project)

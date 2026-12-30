@@ -15,14 +15,17 @@ import i18next from "i18next";
 import { initReactI18next } from "react-i18next";
 
 /*
- * ISSUE #6859: A LIST'S NAMES, TILES AND SITES IN THE WIDGET SETTINGS'
- * LIVE PREVIEW.
+ * A LIST'S NAMES, TILES AND SITES WHERE THEY OPEN NOTHING: IN THE WIDGET
+ * SETTINGS' LIVE PREVIEW (ISSUE #6859) AND ON A PUBLIC DASHBOARD (#22101).
  *
  * The widget settings dialog draws the widget as a reader sees it, out of
  * edit mode, but it only opens while the board is edited - and nothing
  * asks before leaving a board with widgets not saved yet. A click on a
  * list's name, a honeycomb's tile or a map's site in the preview went to
  * that page, and the unsaved widgets went with it.
+ *
+ * On a public dashboard the same click led into the project, where a
+ * visitor without an account finds nothing.
  *
  * Every list widget is opened here in the settings dialog, as a list and
  * as a honeycomb, and the network map as its map:
@@ -31,6 +34,8 @@ import { initReactI18next } from "react-i18next";
  *     link and nothing a click does; a tile and a site are no buttons, a
  *     click on one opens nothing and the tile's card says no "Click to
  *     open";
+ *   - on a public dashboard it is the same, but the keyboard still reaches
+ *     a tile and a site, which only their card names;
  *   - the same widget on the board, out of edit mode, keeps every link: a
  *     name's click goes to its page, a tile's and a site's open theirs.
  *
@@ -125,14 +130,21 @@ jest.mock(
 );
 
 import { HONEYCOMB_TILE_TEST_ID } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardResourceHoneycomb";
+import {
+  PublicDashboardContext,
+  setPublicDashboardContext,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Utils/PublicDashboardContext";
+import URL from "../../../Types/API/URL";
 import DashboardBaseComponent from "../../../Types/Dashboard/DashboardComponents/DashboardBaseComponent";
 import DashboardComponentType from "../../../Types/Dashboard/DashboardComponentType";
+import { isPublicDashboardUndrawnWidgetType } from "../../../Types/Dashboard/PublicDashboardServedSettings";
 import { ObjectType } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import Navigation from "../../../UI/Utils/Navigation";
 import { readDashboardLocale } from "../../Helpers/DashboardLocales";
 import {
   BOARD_PATH,
+  PREVIEW_DASHBOARD_ID,
   PREVIEW_WIDGET_ID,
   PreviewResizeObserver,
   boardCard,
@@ -309,6 +321,29 @@ const HONEYCOMB_WIDGETS: Array<ListWidgetCase> = LIST_WIDGETS.filter(
   },
 );
 
+// Of some of them, the ones a public dashboard draws: it serves no rows of the rest.
+function onPublicDashboards(
+  listWidgets: Array<ListWidgetCase>,
+): Array<ListWidgetCase> {
+  return listWidgets.filter((listWidget: ListWidgetCase): boolean => {
+    return !isPublicDashboardUndrawnWidgetType(listWidget.type);
+  });
+}
+
+/*
+ * What the public dashboard's page registers while it is shown. Its lists
+ * read their rows through ModelAPI as the app's do, from an address of
+ * their own.
+ */
+const PUBLIC_DASHBOARD: PublicDashboardContext = {
+  dashboardId: new ObjectID(PREVIEW_DASHBOARD_ID),
+  apiUrl: URL.fromString("https://status.example.com/public-dashboard-api"),
+  postJSON: async () => {
+    throw new Error("No list asks by itself.");
+  },
+  apiClient: {} as unknown as PublicDashboardContext["apiClient"],
+};
+
 function componentOf(
   type: DashboardComponentType,
   viewMode: "list" | "honeycomb" | "map",
@@ -428,6 +463,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  setPublicDashboardContext(null);
   jest.restoreAllMocks();
   window.localStorage.clear();
 });
@@ -449,31 +485,52 @@ test("every list widget is opened here, as a list and as a honeycomb", () => {
   ).toBe(38);
   expect(LINKED_LIST_WIDGETS).toHaveLength(30);
   expect(HONEYCOMB_WIDGETS).toHaveLength(36);
+  // A public dashboard draws every one that links, and all but the security events.
+  expect(onPublicDashboards(LINKED_LIST_WIDGETS)).toHaveLength(30);
+  expect(onPublicDashboards(LIST_WIDGETS)).toHaveLength(37);
 });
 
 describe("a list's names", () => {
+  // Drawn as the board draws it, less what says "click me", and a click stays.
+  async function expectNameIsWords(
+    listWidget: ListWidgetCase,
+    within: () => HTMLElement,
+  ): Promise<void> {
+    await waitForName(within);
+
+    expect(linksIn(within())).toEqual([]);
+    expect(roleButtonsIn(within())).toEqual([]);
+
+    const name: HTMLElement = nameIn(within());
+
+    expect(name.closest("a")).toBeNull();
+    expect(interactiveClassesOf(name)).toEqual([]);
+    if (listWidget.hasLinks) {
+      expect(name.closest(".text-gray-700")).not.toBeNull();
+    }
+
+    fireEvent.click(name);
+
+    expect(currentPath()).toBe(BOARD_PATH);
+    expect(navigateSpy).not.toHaveBeenCalled();
+  }
+
   test.each(casesOf(LIST_WIDGETS))(
     "%s: in the settings' preview a name is its words, and a click on it stays on the board",
     async (_type: string, listWidget: ListWidgetCase) => {
       openWidgetSettings(componentOf(listWidget.type, "list"));
-      await waitForName(previewBox);
 
-      expect(linksIn(previewBox())).toEqual([]);
-      expect(roleButtonsIn(previewBox())).toEqual([]);
+      await expectNameIsWords(listWidget, previewBox);
+    },
+  );
 
-      const name: HTMLElement = nameIn(previewBox());
+  test.each(casesOf(onPublicDashboards(LIST_WIDGETS)))(
+    "%s: on a public dashboard a name is its words, and a click on it stays on the board",
+    async (_type: string, listWidget: ListWidgetCase) => {
+      setPublicDashboardContext(PUBLIC_DASHBOARD);
+      drawWidgetOnBoard(componentOf(listWidget.type, "list"));
 
-      // Drawn as the board draws it, less what says "click me".
-      expect(name.closest("a")).toBeNull();
-      expect(interactiveClassesOf(name)).toEqual([]);
-      if (listWidget.hasLinks) {
-        expect(name.closest(".text-gray-700")).not.toBeNull();
-      }
-
-      fireEvent.click(name);
-
-      expect(currentPath()).toBe(BOARD_PATH);
-      expect(navigateSpy).not.toHaveBeenCalled();
+      await expectNameIsWords(listWidget, boardCard);
     },
   );
 
@@ -503,34 +560,67 @@ describe("a list's names", () => {
 });
 
 describe("a list's honeycomb", () => {
+  async function expectTilesOpenNothing(
+    within: () => HTMLElement,
+  ): Promise<void> {
+    await waitForTiles(within);
+
+    expect(roleButtonsIn(within())).toEqual([]);
+    expect(linksIn(within())).toEqual([]);
+
+    for (const tile of tilesIn(within())) {
+      expect(tile).toHaveClass("cursor-default");
+      expect(tile).not.toHaveClass("cursor-pointer");
+
+      fireEvent.click(tile);
+      fireEvent.keyDown(tile, { key: "Enter" });
+      fireEvent.mouseEnter(tile);
+
+      // The tile's card names it, and no click.
+      expect(document.body.textContent || "").toContain("Status");
+      expect(screen.queryByText("Click to open")).toBeNull();
+
+      fireEvent.mouseLeave(tile);
+    }
+
+    expect(navigateSpy).not.toHaveBeenCalled();
+    expect(currentPath()).toBe(BOARD_PATH);
+  }
+
   test.each(casesOf(HONEYCOMB_WIDGETS))(
     "%s: in the settings' preview a tile opens nothing and says nothing of opening",
     async (_type: string, listWidget: ListWidgetCase) => {
       openWidgetSettings(componentOf(listWidget.type, "honeycomb"));
-      await waitForTiles(previewBox);
 
-      expect(roleButtonsIn(previewBox())).toEqual([]);
-      expect(linksIn(previewBox())).toEqual([]);
+      await expectTilesOpenNothing(previewBox);
 
+      // No stop for the keyboard on the way to the settings.
       for (const tile of tilesIn(previewBox())) {
         expect(tile).not.toHaveAttribute("role");
         expect(tile).not.toHaveAttribute("tabindex");
-        expect(tile).toHaveClass("cursor-default");
-        expect(tile).not.toHaveClass("cursor-pointer");
-
-        fireEvent.click(tile);
-        fireEvent.keyDown(tile, { key: "Enter" });
-        fireEvent.mouseEnter(tile);
-
-        // The tile's card names it, and no click.
-        expect(document.body.textContent || "").toContain("Status");
-        expect(screen.queryByText("Click to open")).toBeNull();
-
-        fireEvent.mouseLeave(tile);
       }
+    },
+  );
 
-      expect(navigateSpy).not.toHaveBeenCalled();
-      expect(currentPath()).toBe(BOARD_PATH);
+  test.each(casesOf(onPublicDashboards(HONEYCOMB_WIDGETS)))(
+    "%s: on a public dashboard a tile opens nothing, and the keyboard reads what it is",
+    async (_type: string, listWidget: ListWidgetCase) => {
+      setPublicDashboardContext(PUBLIC_DASHBOARD);
+      drawWidgetOnBoard(componentOf(listWidget.type, "honeycomb"));
+
+      await expectTilesOpenNothing(boardCard);
+
+      const tile: HTMLElement = tilesIn(boardCard())[0]!;
+
+      expect(tile).toHaveAttribute("role", "img");
+      expect(tile).toHaveAttribute("tabindex", "0");
+      expect(tile).toHaveAccessibleName(new RegExp(NAME));
+
+      fireEvent.focus(tile);
+
+      // Its card, which describes it, says its status and nothing of opening.
+      expect(tile).toHaveAccessibleDescription(/Status/);
+      expect(tile).not.toHaveAccessibleDescription(/open/i);
     },
   );
 
@@ -588,6 +678,27 @@ describe("the network map's sites", () => {
       fireEvent.click(marker);
       fireEvent.keyDown(marker, { key: "Enter" });
     }
+
+    expect(navigateSpy).not.toHaveBeenCalled();
+    expect(currentPath()).toBe(BOARD_PATH);
+  });
+
+  test("on a public dashboard a site's marker opens nothing, and the keyboard reads what it is", async () => {
+    setPublicDashboardContext(PUBLIC_DASHBOARD);
+    drawWidgetOnBoard(componentOf(DashboardComponentType.NetworkMap, "map"));
+
+    await waitFor(() => {
+      expect(markersIn(boardCard()).length).toBeGreaterThan(0);
+    });
+
+    const marker: HTMLElement = markersIn(boardCard())[0]!;
+
+    expect(marker).toHaveAttribute("role", "img");
+    expect(marker).toHaveAttribute("tabindex", "0");
+    expect(marker.getAttribute("aria-label") || "").toContain(NAME);
+
+    fireEvent.click(marker);
+    fireEvent.keyDown(marker, { key: "Enter" });
 
     expect(navigateSpy).not.toHaveBeenCalled();
     expect(currentPath()).toBe(BOARD_PATH);

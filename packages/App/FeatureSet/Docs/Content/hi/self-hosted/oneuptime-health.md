@@ -919,7 +919,7 @@ timedatectl status
 प्रोब के पॉड अपने नोड की घड़ी का उपयोग करते हैं। प्रोब की घड़ी की तुलना ऐप की घड़ी से करें:
 
 ```bash
-kubectl exec deploy/my-oneuptime-probe-one -- date -u
+kubectl exec deploy/my-oneuptime-probe-one -- oneuptime in-container date
 kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 ```
 

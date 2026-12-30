@@ -14,6 +14,7 @@ import {
 } from "./UptimeDayEventTone";
 import MaintenanceWindow from "./MaintenanceWindow";
 import UptimeDaySummary, { StatusDuration } from "./UptimeDaySummary";
+import { formatReaderNumber } from "../../../Types/DateLanguage";
 import UptimeHistoryLabels, {
   DefaultUptimeHistoryLabels,
 } from "../../../Types/Monitor/UptimeHistoryLabels";
@@ -80,6 +81,8 @@ export interface ComponentProps {
   // Of it, what a pause left out, and what paused the monitor (#11433).
   pausedSeconds?: number | undefined;
   pausedBy?: MonitorPausedBy | null | undefined;
+  // Whether the day has no service hours in it (#1599).
+  isOutsideServiceHours?: boolean | undefined;
   incidents: Array<UptimeBarTooltipIncident>;
   onIncidentClick?: ((incidentId: string) => void) | undefined;
   /*
@@ -186,6 +189,7 @@ const UptimeBarTooltip: FunctionComponent<ComponentProps> = (
         monitoringOffSeconds={props.monitoringOffSeconds}
         pausedSeconds={props.pausedSeconds}
         pausedBy={props.pausedBy}
+        isOutsideServiceHours={props.isOutsideServiceHours}
         hasFollowingContent={hasIncidents || hasMaintenance}
         labels={props.labels}
       />
@@ -562,7 +566,7 @@ const UptimeBarTooltip: FunctionComponent<ComponentProps> = (
               }}
             >
               {DayUptimeGraphUtil.fillLabel(labels.moreMaintenance, {
-                total: String(maintenanceEvents.length - 3),
+                total: formatReaderNumber(maintenanceEvents.length - 3),
               })}
             </div>
           )}

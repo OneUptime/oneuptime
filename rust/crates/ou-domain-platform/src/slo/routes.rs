@@ -31,6 +31,7 @@ use chrono::{
 use ou_config::js::json_number;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{find_table, DatabaseRequestType, DbError};
+use ou_model_hooks::service_hours::CountedTime;
 use ou_tz::Tz;
 use ou_wire::ExceptionCode;
 use serde_json::{json, Map, Value};
@@ -183,6 +184,9 @@ pub(super) async fn release_check_handler(
 /// What `slo` did in a window that ends now (`SloReleaseCheckMeasurement.measure`): its requests
 /// as they are counted at this moment, those of `service_version` alone when it names one, or the
 /// time its monitors were down. An SLO that cannot be measured is refused with what to fix.
+///
+/// Its service hours are left out of it: what a release breaks shows in the minutes after it,
+/// whatever the hour, and releases are often made while the service is closed.
 pub(crate) async fn measure_until_now(
     (pool, clickhouse): (Option<&PgPool>, Option<&ClickHouseClient>),
     slo: &SloRecord,
@@ -614,16 +618,27 @@ pub(super) async fn monthly_report_handler(
     if let Some(reason) = &source.no_report {
         return Ok(Json(with_nothing_to_report(report, reason)));
     }
-    let months = report_months(period, tz, now);
+    let months: Vec<Span> = report_months(period, tz, now)
+        .into_iter()
+        .map(|(start, end)| (start.with_timezone(&Utc), end.with_timezone(&Utc)))
+        .collect();
+    let reported_from = months.first().map_or(now, |month| month.0);
+    let reported_until = months.last().map_or(now, |month| month.1);
+    // What of the months counts, what is left of this one included.
+    let service_time = CountedTime::in_period(
+        source.service_hours.as_ref(),
+        (reported_from, reported_until),
+    );
+    if let Some((report, hours)) = report.as_object_mut().zip(source.service_hours.as_ref()) {
+        report.extend(hours.told());
+    }
 
     let month_windows: Vec<(DateTime<Utc>, DateTime<Utc>, bool, f64)> = months
-        .into_iter()
-        .map(|(start, end)| {
-            let start_utc = start.with_timezone(&Utc);
-            let end_utc = end.with_timezone(&Utc);
+        .iter()
+        .map(|&(start_utc, end_utc)| {
             let is_mtd = start_utc <= now && now < end_utc;
             let seconds_left = if is_mtd {
-                (end_utc - now).num_milliseconds().max(0) as f64 / 1000.0
+                service_time.of((now, end_utc)).num_milliseconds() as f64 / 1000.0
             } else {
                 0.0
             };
@@ -637,14 +652,12 @@ pub(super) async fn monthly_report_handler(
         .find(|(_, _, is_mtd, _)| *is_mtd)
         .map_or(0.0, |(_, _, _, left)| *left);
 
-    let reported_from = month_windows.first().map_or(now, |(start, ..)| *start);
     let timelines = monitored_time(databases.0, &slo, (reported_from, now)).await?;
+    let timelines = what_counts(timelines.into_owned(), &service_time);
     let aggregate_figures: Vec<MonthlyFigures> = if slo.sli_type.is_event_sli() {
-        let spans: Vec<Span> = month_windows
-            .iter()
-            .map(|&(start_utc, end_utc, _, _)| (start_utc, end_utc))
-            .collect();
-        let counted = source.months(databases, &slo, &spans).await?;
+        let counted = source
+            .months(databases, &slo, &months, &service_time)
+            .await?;
         counted.into_iter().map(MonthlyFigures::from).collect()
     } else {
         month_windows

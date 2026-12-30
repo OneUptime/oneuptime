@@ -91,7 +91,7 @@ Ett projekts första policy kan göra det redan när den skapas: låt **Utlös d
 | **Avancerad** | **Exekveringsloggar** och **Arkiverade policyer** |
 | **Rapporter** | **Användarens jourtid**: hur länge varje person hade jour |
 | **Arbetsyta** | **Slack**, **Microsoft Teams**, **Mattermost** och **Matrix**: regler som publicerar jourhändelser i en kanal |
-| **Inställningar** | **Anpassade fält**, **Etikettregler** och **Ägarregler** |
+| **Inställningar** | **Anpassade fält**, **Etikettregler**, **Ägarregler** och **Sms- och samtalsgränser**: hur många sms och samtal en larmstorm skickar till en person |
 | **Utvecklare** | **Terraform**, **Crossplane**, **API**, **CLI** och **AI-assistenter**: jour konfigurerad från kod |
 
 **Policyer** och **Scheman** är öppna; de andra avsnitten börjar ihopfällda, och ett avsnitt öppnas av sig självt när du är på någon av dess sidor. **Arbetsyta** visar chattverktygen som projektet har anslutit, eller **Anslut en arbetsyta** när det inte har några.

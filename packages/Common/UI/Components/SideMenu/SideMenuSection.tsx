@@ -12,10 +12,12 @@ import {
   SIDE_MENU_LONG_WORDS,
 } from "./SideMenuEntryState";
 import HyphenatedWords from "../HyphenatedWords/HyphenatedWords";
+import SideMenuIconsOnlyContext from "./SideMenuIconsOnly";
 import React, {
   FunctionComponent,
   ReactElement,
   RefObject,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -76,6 +78,13 @@ export interface ComponentProps {
 }
 
 /*
+ * A section of the collapsed menu, which shows its icons only: a hairline
+ * after the section before it, where the open menu has a heading.
+ */
+const ICON_GROUP_CLASS_NAME: string =
+  "border-gray-200 [[data-side-menu-icon-group]~&]:mt-2 [[data-side-menu-icon-group]~&]:border-t [[data-side-menu-icon-group]~&]:pt-2";
+
+/*
  * A titled group of menu rows.
  *
  * The collapsed body keeps its children mounted and animates a max-height,
@@ -96,6 +105,7 @@ const SideMenuSection: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ) => {
   const { translateString, language } = useTranslateValue();
+  const isIconsOnly: boolean = useContext(SideMenuIconsOnlyContext);
   const [isCollapsed, setIsCollapsed] = useState<boolean>(() => {
     return startsCollapsed({
       title: props.title,
@@ -160,7 +170,7 @@ const SideMenuSection: FunctionComponent<ComponentProps> = (
       setIsOpenedForPage(true);
       setIsCollapsed(false);
     }
-  }, [props.currentPath]);
+  }, [props.currentPath, isIconsOnly]);
 
   /*
    * Only a toggle by hand is remembered: the section opening by itself for
@@ -222,8 +232,29 @@ const SideMenuSection: FunctionComponent<ComponentProps> = (
   const headerClassName: string =
     "w-full flex items-start justify-between px-3 pt-2 pb-1 rounded-md";
 
+  /*
+   * In the collapsed menu a section is its entries' icons. Folded, it is not
+   * there: the icons are the pages in sight in the open menu. Its name, which
+   * the heading says otherwise, is the group's.
+   */
+  const iconGroupProps: React.HTMLAttributes<HTMLDivElement> & {
+    "data-side-menu-icon-group"?: string;
+  } = isIconsOnly
+    ? {
+        role: "group",
+        "aria-label": translatedTitle,
+        ...(effectiveCollapsed ? {} : { "data-side-menu-icon-group": "" }),
+      }
+    : {};
+  const groupClassName: string = effectiveCollapsed
+    ? "hidden"
+    : ICON_GROUP_CLASS_NAME;
+
   return (
-    <div className="mb-2 first:mt-0 mt-1">
+    <div
+      className={isIconsOnly ? groupClassName : "mb-2 first:mt-0 mt-1"}
+      {...iconGroupProps}
+    >
       {/*
        * Section Header.
        *
@@ -234,7 +265,9 @@ const SideMenuSection: FunctionComponent<ComponentProps> = (
        * were being offered the phantom: a tab stop announcing an expand
        * control that does nothing when activated.
        */}
-      {isCollapsible ? (
+      {isIconsOnly ? (
+        <></>
+      ) : isCollapsible ? (
         <button
           type="button"
           onClick={handleToggle}
@@ -274,15 +307,21 @@ const SideMenuSection: FunctionComponent<ComponentProps> = (
       <div
         id={bodyId}
         ref={bodyRef}
-        className={`overflow-hidden duration-200 ease-in-out ${
-          effectiveCollapsed
-            ? "max-h-0 opacity-0 invisible transition-all"
-            : isOpenedForPage || props.forceExpanded
-              ? "opacity-100 transition-none"
-              : "opacity-100 transition-opacity"
-        }`}
+        className={
+          isIconsOnly
+            ? undefined
+            : `overflow-hidden duration-200 ease-in-out ${
+                effectiveCollapsed
+                  ? "max-h-0 opacity-0 invisible transition-all"
+                  : isOpenedForPage || props.forceExpanded
+                    ? "opacity-100 transition-none"
+                    : "opacity-100 transition-opacity"
+              }`
+        }
       >
-        <div className="mt-0.5 space-y-0.5">{props.children}</div>
+        <div className={`space-y-0.5 ${isIconsOnly ? "" : "mt-0.5"}`}>
+          {props.children}
+        </div>
       </div>
     </div>
   );

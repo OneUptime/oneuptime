@@ -11,6 +11,8 @@ import {
 } from "../../Slo/SloFormFields";
 // The Metric SLO fields' controls, for the create form.
 import "../../Slo/SloMetricQueryFieldElements";
+// Draws the service hours in the create form.
+import "../../../Components/ServiceHours/ServiceHoursPicker";
 import useSloBulkActions, {
   SLO_OWNER_RESOURCE_ID_FIELD,
   SloBulkActionsResult,

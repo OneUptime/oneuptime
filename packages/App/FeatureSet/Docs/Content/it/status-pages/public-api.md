@@ -87,7 +87,7 @@ Gli endpoint seguono le impostazioni della pagina stessa, nella scheda **Cosa mo
 
 La panoramica è una sola richiesta per l'intera pagina. Sono gli stessi dati che disegna la pagina di stato, e hanno al massimo 15 secondi.
 
-I giorni delle barre di disponibilità sono giorni UTC, a meno che non indichiate un fuso orario: aggiungete `?timezone=Asia/Shanghai` a una `GET`, oppure inviate `{"timezone": "Asia/Shanghai"}` come corpo di una `POST`, e `uptimeDailyAggregate` e `monitorGroupUptimeDailyAggregate` vengono divisi nei giorni di quel fuso, come la pagina di stato chiede per ogni visitatore. Un fuso che il server non conosce vale UTC, ed entrambi dicono nel loro `timezone` in quale fuso sono stati divisi.
+I giorni delle barre di disponibilità sono giorni UTC, a meno che non indichiate un fuso orario: aggiungete `?timezone=Asia/Shanghai` a una `GET`, oppure inviate `{"timezone": "Asia/Shanghai"}` come corpo di una `POST`, e `uptimeDailyAggregate` e `monitorGroupUptimeDailyAggregate` vengono divisi nei giorni di quel fuso, come la pagina di stato chiede per ogni visitatore. Un fuso che il server non conosce vale UTC, ed entrambi dicono nel loro `timezone` in quale fuso sono stati divisi. Su una pagina con [orario di servizio](/docs/status-pages/resources-and-groups#percentuali-di-tempo-di-attività-e-grafici-della-cronologia) sono sempre i giorni del fuso orario di quell'orario.
 
 `monitorStatusTimelines` contiene i cambi di stato dei monitor della pagina nel periodo delle barre di disponibilità, i più recenti per primi, al massimo 10.000: su una pagina i cui monitor oscillano, la maggior parte della risposta. La pagina di stato non ne disegna nulla e chiede la panoramica senza di essi, e potete farlo anche voi: aggiungete `?monitorStatusTimelines=false` a una `GET`, oppure inviate `{"monitorStatusTimelines": false}` come corpo di una `POST`. Le barre e le percentuali di disponibilità vengono lette da `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate` e `monitorGroupMergedDowntime`, che il server misura a partire da ogni cambio di stato.
 
@@ -145,14 +145,14 @@ Lo stato complessivo è il peggior stato attuale dei monitor e dei gruppi di mon
 | Chiave | Cosa contiene |
 | --- | ------------- |
 | `overallStatus` | Lo stato complessivo della pagina, uno stato di monitor come quello sopra. Una pagina che non contiene nulla riceve lo stato del progetto con la priorità più bassa, e una pagina che mostra tutte le sue risorse come **Non monitorato** riceve `null`. |
-| `statusPage` | Le impostazioni pubbliche della pagina: titolo, descrizione, branding e ciò che mostra. |
+| `statusPage` | Le impostazioni pubbliche della pagina: titolo, descrizione, branding e ciò che mostra. Su una pagina con [orario di servizio](/docs/status-pages/resources-and-groups#percentuali-di-tempo-di-attività-e-grafici-della-cronologia), anche `serviceHours` e `serviceHoursTimezone`, e `serviceHoursExceptHolidays` quando le festività sono escluse. |
 | `statusPageResources` | Ogni risorsa: il nome visualizzato, la descrizione, il gruppo, il monitor o gruppo di monitor e le opzioni di visualizzazione. |
 | `resourceGroups` | I gruppi, con `parentStatusPageGroupId` per i gruppi annidati. |
 | `monitorStatuses` | Ogni stato di monitor del progetto, dalla priorità più bassa alla più alta. |
 | `monitorGroupCurrentStatuses`, `monitorsInGroup` | Lo stato attuale di ogni gruppo di monitor della pagina, e i monitor che contiene. |
 | `notMonitoredResourceIds` | Gli ID delle risorse che la pagina mostra come **Non monitorato**: un monitor con il monitoraggio disattivato, o un gruppo di monitor i cui monitor lo hanno tutti disattivato. Include anche le risorse di `notMonitoredYetResourceIds`. Non decidono alcuno stato, e un gruppo così non ha voce in `monitorGroupCurrentStatuses`. |
 | `notMonitoredYetResourceIds` | Gli ID delle risorse che la pagina mostra come **Non ancora monitorato**: un monitor che niente ha ancora controllato, ancora nello stato operativo in cui parte ogni monitor, o un gruppo di monitor in cui nessun monitor è stato ancora controllato. |
-| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Ciò da cui vengono disegnate le barre di disponibilità, e le regole di colore delle barre della pagina. |
+| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Ciò da cui vengono disegnate le barre di disponibilità, e le regole di colore delle barre della pagina. Su una pagina con orario di servizio, ogni giorno dice in `serviceSeconds` quanti dei suoi secondi copre: `0` in un giorno di chiusura. |
 | `monitorStatusTimelines` | I cambi di stato dei monitor della pagina nel periodo delle barre di disponibilità, i più recenti per primi, al massimo 10.000. Assenti quando chiedete la panoramica senza di essi. |
 | `activeIncidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates` | Gli incidenti non risolti che la pagina mostra, le loro note pubbliche e i cambi di stato, e gli stati degli incidenti del progetto. |
 | `timelineIncidents` | Gli incidenti nella finestra delle barre di disponibilità, compresi quelli risolti, per i tooltip delle barre. |
@@ -353,7 +353,7 @@ La risposta:
 | `currentStatus` | `null` quando la risorsa o il gruppo non mostra il suo stato attuale. |
 | `isMonitored` | `false` quando la pagina mostra la risorsa come **Non monitorato**, e per un gruppo quando lo sono tutte le risorse sotto di esso. Il suo `currentStatus` è allora `null`. |
 
-Il tempo conta come inattività quando il suo stato di monitor è uno degli stati **Conta come inattività** della pagina.
+Il tempo conta come inattività quando il suo stato di monitor è uno degli stati **Conta come inattività** della pagina. Su una pagina con orario di servizio conta solo il tempo al suo interno, e la risposta lo indica con le stesse chiavi dello `statusPage` della panoramica.
 
 ## Incidenti, episodi, manutenzione e annunci
 

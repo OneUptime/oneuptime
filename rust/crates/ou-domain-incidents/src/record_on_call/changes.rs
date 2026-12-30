@@ -1,6 +1,7 @@
 //! What a change of a record sets off: the pages of policies that its on-call rules page only now,
-//! and of runs that waited until now (#17704), the video calls that a rule asks for only now, the
-//! new times of an incident's SLA, and those of its reminders (#17757).
+//! of runs that waited until now (#17704), and those that are held though its severity always gets
+//! through now, the video calls that a rule asks for only now, the new times of an incident's SLA,
+//! and those of its reminders (#17757).
 //!
 //! The server that writes the change does it at once. In one write with the change it queues a job
 //! that does the same, and takes it back when all of it is done. Where the database does not answer
@@ -13,7 +14,9 @@ use super::{
 };
 use crate::escalation::TriggeredRecordKind;
 use crate::hooks::{enqueue_follow_up_job, follow_up_job};
+use crate::live_notifications::let_held_pages_through;
 use crate::paging_feed::PagingFeedDeps;
+use crate::pg::pg_err;
 use crate::policy_runs::execute_pending::{
     read_record_lifecycle_state, PendingRecordKind, RecordLifecycleState,
 };
@@ -171,6 +174,7 @@ impl RecordChange {
                 self.record_id,
             );
             done = self.start(pool, run_starter, waiting.await).await;
+            done = self.let_held_pages_through(pool).await.and(done);
             if kind == TriggeredRecordKind::Incident && !self.state_recorded_by_update {
                 done = self.ask_for_video_calls(pool).await.and(done);
             }
@@ -222,6 +226,17 @@ impl RecordChange {
         }
         run_starter.start_in_background(runs);
         Ok(())
+    }
+
+    /// Has the pages go out that are held, where the record's severity always gets through now. An
+    /// episode's changes do not say whether its severity is among them.
+    async fn let_held_pages_through(&self, pool: &PgPool) -> Result<(), DomainError> {
+        let Some(kind) = PendingRecordKind::of(self.kind) else {
+            return Ok(());
+        };
+        let_held_pages_through(pool, (self.project_id, kind, self.record_id))
+            .await
+            .map_err(pg_err("held_pages"))
     }
 
     /// Has the video calls started that rules ask for on an ongoing incident as it is now

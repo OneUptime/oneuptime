@@ -22,8 +22,9 @@
  * folded More fields line (FoldedSection), a side menu section, the
  * breadcrumbs, the product bar (NavBar: Home and Products, and a product
  * that is open), pagination, arrows and an escalation step's Pills (one
- * whose Forward arrow turns round), a keyboard shortcut, code, dates, and Korean
- * words in a box too narrow for them.
+ * whose Forward arrow turns round), a keyboard shortcut, buttons with the
+ * key that presses them, code, dates, and Korean words in a box too narrow
+ * for them.
  *
  * And what a page says back and what it cuts short: a field's error and a
  * form's (Input, Alert) with an English answer from the server; a table of
@@ -67,7 +68,8 @@ import FieldLabelElement from "Common/UI/Components/Forms/Fields/FieldLabel";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import Breadcrumbs from "Common/UI/Components/Breadcrumbs/Breadcrumbs";
-import { ButtonStyleType } from "Common/UI/Components/Button/Button";
+import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
+import ShortcutKey from "Common/UI/Components/ShortcutKey/ShortcutKey";
 import Card from "Common/UI/Components/Card/Card";
 import Detail from "Common/UI/Components/Detail/Detail";
 import Input, { InputType } from "Common/UI/Components/Input/Input";
@@ -534,7 +536,7 @@ const KEY_SIGNS = [
 const QUOTED_STATES = [
   {
     id: "quoted-state-vm",
-    text: "Running, Powered off or Template, inferred from whether the VM sent CPU data in the latest collection. Running turns amber or red, with why under it, while the host swaps, balloons or makes the VM wait for a CPU.",
+    text: "Running, Powered off or Template, inferred from whether the VM sent CPU data in the latest collection. Running turns amber or red, with why under it, while the host swaps, balloons or makes the VM wait for a CPU, or vCenter reports a critical problem on it.",
   },
   {
     id: "quoted-state-health",
@@ -1129,6 +1131,25 @@ function Page() {
 
       <Section name="shortcut">
         <KeyboardShortcut keys={[KeyboardKey.Control, "K"]} />
+      </Section>
+
+      {/* A dialog's button with the key that presses it, and a plain one. */}
+      <Section name="button-keys">
+        <div className="flex gap-4">
+          <Button
+            title={language === "fa" ? "ساخت قاعده" : "Create Rule"}
+            buttonStyle={ButtonStyleType.PRIMARY}
+            shortcutHint="Ctrl↵"
+            isShortcutHintVisualOnly={true}
+            dataTestId="button-with-hint"
+          />
+          <Button
+            title={language === "fa" ? "جدید" : "New"}
+            buttonStyle={ButtonStyleType.NORMAL}
+            shortcutKey={ShortcutKey.New}
+            dataTestId="button-with-key"
+          />
+        </div>
       </Section>
 
       <Section name="arrows">

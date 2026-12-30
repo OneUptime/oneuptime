@@ -14,10 +14,10 @@ use ou_db_pg::{
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
-/// Whether a write turns the master API key on (`turnsMasterApiKeyOn`): anything but off or
-/// unset counts, so a value the database would read as true is never let through unasked.
-pub(super) fn turns_master_api_key_on(data: &PgRow) -> bool {
-    data.get("isMasterApiKeyEnabled")
+/// Whether a write turns the setting `column` on: anything but off or unset counts, so a value
+/// the database would read as true is never let through unasked.
+pub(super) fn turns_on(data: &PgRow, column: &str) -> bool {
+    data.get(column)
         .is_some_and(|value| !matches!(value, Value::Null | Value::Bool(false)))
 }
 
@@ -26,6 +26,14 @@ pub(super) fn turns_master_api_key_on(data: &PgRow) -> bool {
 pub(super) fn turns_master_admin_two_factor_off(data: &PgRow) -> bool {
     data.get("requireTwoFactorAuthForMasterAdmins")
         .is_some_and(|value| value != &Value::Bool(true))
+}
+
+/// Whether a write waits for its person's confirmation ([`GlobalConfigHooks::confirmed_when`]).
+pub(super) fn needs_a_confirmation(data: &PgRow) -> bool {
+    touches_any(data, EMAIL_SETTINGS_COLUMNS)
+        || turns_on(data, "isMasterApiKeyEnabled")
+        || turns_on(data, ADD_WITHOUT_INVITATION_COLUMN)
+        || turns_master_admin_two_factor_off(data)
 }
 
 pub(super) fn saved_sending_health_channels(data: &PgRow) -> Vec<&'static str> {
@@ -97,14 +105,8 @@ impl ModelHooks for GlobalConfigHooks {
         let props = create_by.props.clone();
         validate_config_write(ctx, &mut create_by.data, &props, None).await?;
         settle(&PgRow::new(), &mut create_by.data, &self.webhook_addresses).await?;
-        self.confirmed_when(
-            ctx,
-            touches_any(&create_by.data, EMAIL_SETTINGS_COLUMNS)
-                || turns_master_api_key_on(&create_by.data)
-                || turns_master_admin_two_factor_off(&create_by.data),
-            &props,
-        )
-        .await?;
+        self.confirmed_when(ctx, needs_a_confirmation(&create_by.data), &props)
+            .await?;
         Ok(OnCreate::new(create_by))
     }
 
@@ -133,14 +135,8 @@ impl ModelHooks for GlobalConfigHooks {
         settle_update(ctx, &mut update_by, &self.webhook_addresses).await?;
         // After what refuses the write whoever asks, so nobody confirms for a change that
         // cannot happen.
-        self.confirmed_when(
-            ctx,
-            touches_any(&update_by.data, EMAIL_SETTINGS_COLUMNS)
-                || turns_master_api_key_on(&update_by.data)
-                || turns_master_admin_two_factor_off(&update_by.data),
-            &props,
-        )
-        .await?;
+        self.confirmed_when(ctx, needs_a_confirmation(&update_by.data), &props)
+            .await?;
         // The settings a master admin saves, as they are before the save, so
         // OneUptime Health records the names of those it changes and who
         // changed them, never their values.

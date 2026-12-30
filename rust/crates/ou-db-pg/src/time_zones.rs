@@ -16,7 +16,9 @@ use serde_json::{Map, Value};
 /// in words of their own.
 const ZONE_COLUMNS: &[(&str, &str)] = &[
     ("OnCallDutyPolicySchedule", "timezone"),
+    ("ServiceLevelObjective", "serviceHoursTimezone"),
     ("StatusPage", "reportTimezone"),
+    ("StatusPage", "serviceHoursTimezone"),
     ("StatusPage", "subscriberTimezones"),
     ("User", "timezone"),
 ];

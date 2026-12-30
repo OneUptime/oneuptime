@@ -5,6 +5,7 @@ Inventaret er én liste over alt, hvad OneUptime ved om dit miljø: tjenester, v
 :::cards
 - [Sådan kommer elementer ind i inventaret](#sådan-kommer-elementer-ind-i-inventaret): Fundet, spejlet eller tilføjet af dig.
 - [Find rundt](#find-rundt): Inventarets sider og hvert elements egne sider.
+- [Se alle agenter på én liste](#se-alle-agenter-på-én-liste): Hvad der ikke længere sender noget, hvad der er forældet, og hvordan du får besked.
 - [Importer enheder fra Esper](#importer-enheder-fra-esper): Alle Android- og Apple-enheder, som din Esper-lejer tilmelder, holdt ajour.
 - [Importer enheder fra Microsoft Intune](#importer-enheder-fra-microsoft-intune): Alle Windows-pc'er, Mac'er, iPhones, iPads og Android-enheder, som Intune administrerer, holdt ajour.
 - [Importer enheder fra Workspace ONE UEM](#importer-enheder-fra-workspace-one-uem): Alle telefoner, tablets og computere, som Workspace ONE administrerer, holdt ajour.
@@ -62,7 +63,7 @@ En relation, som OneUptime har fundet, fjernes, når den ikke er set igen i 30 d
 | --- | --- |
 | **Oversigt** | Hvor mange elementer du har, hvad de er, hvor mange der er blevet stille, og hvad der senest er tilføjet. |
 | **Alle elementer** | Alle elementer. Søg efter navn, beskrivelse eller identitetsnøgle, afgræns listen efter type, kilde, status, hvor et element befinder sig, eller brugerdefineret felt, og tilføj et element manuelt. |
-| **Flåde** | Hver forbundet agent, collector, brugerdefineret sonde, Runner samt cloud-, sikkerheds- eller dataforbindelse i én visning med helbred, versionsstatus og hurtig opgraderings- eller fejlfindingshjælp. |
+| **Flåde** | Hver agent, collector, brugerdefineret sonde, Runner og forbindelse, du har sat op, med status og version: [Se alle agenter på én liste](#se-alle-agenter-på-én-liste). |
 | **Administrerede enheder** | Dine MDM-forbindelser – Esper, Microsoft Intune, Workspace ONE UEM og SOTI MobiControl – og alle de enheder, de importerer, med deres status, gruppe, model og operativsystem. |
 | **Topologi** | Hvordan elementerne hænger sammen: tjenester, hvad de kalder, og de værter, pods og enheder, de kører på. |
 | **Blevet stille** | De elementer, der ikke er hørt fra i mere end et døgn: fundne elementer, der ikke har sendt telemetri, og enheder, der er holdt op med at tjekke ind hos deres MDM. |
@@ -104,6 +105,35 @@ De samme oplysninger er kolonner i listen **Alle elementer**, skjult indtil du s
 ### Forbindelser
 
 Et elements side **Forbindelser** viser dets naboer i begge retninger, grupperet i **Kald**, **Kaldt af**, **Kører på** og **Relateret**. Hver gruppe viser sit samlede antal (en gruppe med mere end 100.000 forbindelser viser "100.000+"), og **Vis mere** bladrer gennem resten, så en travl klynge, et travlt navnerum eller en travl node viser hver forbindelse i stedet for kun de første. Siden er ikke begrænset til et tidsinterval: den indeholder relationer, der er tilføjet manuelt via API'et, og naboer, der er arkiveret. En nabo, der ikke længere er i inventaret, vises med sin nøgle.
+
+## Se alle agenter på én liste
+
+**Flåde** viser alt, hvad du har installeret eller forbundet, for at data kan nå OneUptime: agenter og collectors, det en sonde læser uden agent, brugerdefinerede sonder, Runners samt cloud-, sikkerheds- og dataforbindelser. Det, der kræver handling, står først: det, der er holdt op med at sende, og det, der melder en fejl. En server med to agenter, for eksempel værts-collectoren og Docker-agenten, har en række til hver, fordi hver af dem kan stoppe for sig.
+
+- **Find én blandt tusinder.** Afgræns listen efter status og type, eller søg efter navn, type eller version. Sidens adresse husker, hvad du valgte, så du kan gemme den som bogmærke eller sende den til nogen.
+- **Hold versionerne opdateret.** **Opdatering tilgængelig** viser det, der kører en ældre version end den nyeste, OneUptime kender. **Opgrader** viser trinnene, og du udfører dem, hvor agenten kører.
+- **Find ud af, hvorfor en er tavs.** **Fejlfind** viser, hvornår den sidst blev set, dens seneste fejl, og hvad du skal tjekke.
+
+### Få besked, når en agent holder op med at sende
+
+Én monitor er nok til alle agenter af en slags. For dine værter:
+
+1. Åbn en hvilken som helst vært under **Produkter → Infrastruktur → Værter**, og gå til **Anbefalinger**.
+2. Vælg **Flådedækkende (Alle værter)**, så én monitor dækker hver vært, også dem du tilføjer senere.
+3. Vælg **Host Stopped Reporting**, vælg, hvem der skal kaldes, og opret den.
+
+Hver vært, der ikke sender noget i 10 minutter, åbner så sin egen hændelse eller advarsel, som løses, når dens data er tilbage. Det samme virker for Kubernetes-, Proxmox-, Ceph- og Docker Swarm-klynger, Docker- og Podman-værter, vCentre, OpenStack-clouds, lagerarrays, XCP-ng-pools (**Pool Disconnected**) og databaser (**Engine Metrics Stopped**).
+
+Resten overvåges på andre måder:
+
+| Hvad der er stoppet | Hvem der får besked |
+| --- | --- |
+| En brugerdefineret sonde | Dens ejere, efter cirka 3 minutter, og igen, når den er tilbage. For at blive kaldt ud skal du tilføje en [sondestatusmonitor](/docs/monitor/probe-status-monitor). |
+| En Runner | Dens ejere, efter 5 minutter, og igen, når den er tilbage. |
+| Infrastrukturagenten | Den, som dens [server- / VM-monitor](/docs/monitor/server-monitor) kalder ud, efter 3 minutter. |
+| En cloud-, sikkerheds- eller dataforbindelse | Ingen. Flåde viser den først, og [Opsætningens tilstand](/docs/introduction/home#opsætningens-tilstand) har den på sin liste. |
+
+En sonde eller en Runner uden ejere giver Projektejerne besked.
 
 ## Importer enheder fra Esper
 

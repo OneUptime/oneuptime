@@ -107,6 +107,14 @@ export default interface Column<T extends GenericObject> {
    */
   foldsFirst?: boolean | undefined;
   /*
+   * With hideBelowLargeScreen and foldInto: this column folds rather than
+   * have the header's names broken after any character to make room for it,
+   * as Japanese and Chinese ones may be: they have no spaces to break at
+   * (TableLayout's getTableHeaderUnspacedNameClassName). For a column
+   * someone adds to a list, whose other columns keep looking as they did.
+   */
+  foldsBeforeNamesBreak?: boolean | undefined;
+  /*
    * Folded under another column's value, this one's says its column's name
    * before it - for a value that does not say what it is by itself, as a
    * time among times does not ("Last match 2 hours ago"). Asked of each row
@@ -114,6 +122,12 @@ export default interface Column<T extends GenericObject> {
    * acknowledged it, and under "Resolved" it is not who resolved it.
    */
   showTitleWhenFolded?: boolean | ((item: T) => boolean) | undefined;
+  /*
+   * Folded under another column's value, this one says what it is in its
+   * own words, as a sentence does ("Created Oct 14 by Ada Lovelace"): its
+   * column's name is neither shown nor heard before it.
+   */
+  isTitleInFoldedValue?: boolean | undefined;
   /*
    * A phone's card draws this column's value without its name above it.
    * For the one field a card is about, which says what it is by itself -

@@ -212,7 +212,7 @@ async fn after_sources_write(
 }
 
 /// What an SLO's numbers and status are worked out from (`isEvaluationConfigUpdated`).
-const COLUMNS_A_RESULT_DEPENDS_ON: [&str; 13] = [
+const COLUMNS_A_RESULT_DEPENDS_ON: [&str; 17] = [
     "atRiskThresholdPercentage",
     "downtimeMonitorStatuses",
     "latencyThresholdInMilliseconds",
@@ -220,6 +220,10 @@ const COLUMNS_A_RESULT_DEPENDS_ON: [&str; 13] = [
     "monitors",
     "multiMonitorMode",
     "requestFilter",
+    "serviceHours",
+    "serviceHoursHolidayCalendar",
+    "serviceHoursHolidayCalendarId",
+    "serviceHoursTimezone",
     "services",
     "sliType",
     "targetPercentage",

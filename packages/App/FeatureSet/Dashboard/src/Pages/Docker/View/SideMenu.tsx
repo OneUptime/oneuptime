@@ -224,7 +224,7 @@ const DockerHostSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.ChartBar}
+          icon={IconProp.Heartbeat}
         />
         <SideMenuItem
           link={{

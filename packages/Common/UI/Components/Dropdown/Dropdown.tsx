@@ -1128,6 +1128,11 @@ const Dropdown: FunctionComponent<ComponentProps> = (
         GroupBase<DropdownOption>
       >,
     ): ReactElement => {
+      // Nothing can be taken out of a locked field, so its chips offer no way to.
+      if (removeProps.selectProps.isDisabled) {
+        return <></>;
+      }
+
       const optionLabel: string = getDropdownOptionText(
         removeProps.data,
         translateStringRef.current,

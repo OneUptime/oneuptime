@@ -131,7 +131,7 @@ Op elke feestdag heeft niemand in de laag dienst, van het begin van de dag tot h
 - Wie later bij de laag komt, is meteen vrij op de feestdagen, zonder dat er iets voor diegene hoeft te worden toegevoegd.
 - De kaart van de laag noemt de agenda, en de laag, het uiteindelijke schema, de **Tijdlijn van bereikbaarheidsschema's** en de agendafeeds laten de feestdagen weg.
 
-Een voorbeeld: een laag die van maandag tot en met vrijdag van 08:00 tot 16:00 in Europe/Copenhagen dienst heeft en vrij is op de feestdagen van een agenda met 25 december erin, heeft op vrijdag 25 december 2026 niemand van dienst en heeft vanaf 08:00 op maandag 28 december weer dienst. Een bereikbaarheidsregel die alleen tijdens werktijden oproept, kan dezelfde feestdagen weglaten: zie [Waarschuwingsregels en instellingen](/docs/alerts/settings) en [Incidentinstellingen en automatisering](/docs/incidents/settings).
+Een voorbeeld: een laag die van maandag tot en met vrijdag van 08:00 tot 16:00 in Europe/Copenhagen dienst heeft en vrij is op de feestdagen van een agenda met 25 december erin, heeft op vrijdag 25 december 2026 niemand van dienst en heeft vanaf 08:00 op maandag 28 december weer dienst. Een bereikbaarheidsregel die alleen tijdens werktijden oproept, kan dezelfde feestdagen weglaten: zie [Waarschuwingsregels en instellingen](/docs/alerts/settings) en [Incidentinstellingen en automatisering](/docs/incidents/settings). Dat kunnen ook de [servicetijden](/docs/slo/introduction#servicetijden) van een SLO of een statuspagina.
 
 ## Bereikbaarheidsuren
 

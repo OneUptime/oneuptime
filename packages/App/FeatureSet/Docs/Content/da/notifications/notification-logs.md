@@ -17,10 +17,10 @@ Hver status er et mærke, hvis farve viser, hvor beskeden er:
 
 | Farve | Hvor beskeden er |
 | --- | --- |
-| Grå | Givet videre, og intet er kommet tilbage endnu, som **Sender**. |
+| Grå | Givet videre eller holdt tilbage til en opsummering, og intet er kommet tilbage endnu, som **Sender**. |
 | Blå | Udbyderen har den og mangler at sige, hvordan det endte, som **Sendt** for en SMS eller **Ringer op** for et opkald. |
 | Grøn | Den nåede personen, som **Leveret**, eller dette er den sidste status, den får. |
-| Gul | Den nåede telefonen, og ingen svarede, som **Ubesvaret opkald**, eller den gik ud med en advarsel. |
+| Gul | Den nåede telefonen, og ingen svarede, som **Ubesvaret opkald**, den gik ud med en advarsel, eller den blev holdt tilbage og var så ikke længere nødvendig. |
 | Rød | Den nåede ikke personen, som **Ikke leveret**, **Mislykkedes**, **Fejl** eller **For lav saldo**. |
 
 Peg på en status, tryk på den, eller gå til den med Tab-tasten, så siger den, hvad den betyder, og hvad der kommer bagefter. **Vis statusbesked** i rækkens menu viser, hvad udbyderen svarede, som beskedens ID eller hvorfor den mislykkedes. Filteret **Status** på hver fane viser hver status, fanen kan vise, i den rækkefølge en besked går igennem dem. Fanerne for SMS, opkald, WhatsApp, Telegram og webhooks kan også vise kolonnen **Forsøg**: hvor mange forsøg det tog at aflevere beskeden. Et forsøg, der aldrig nåede udbyderen, fordi dens navn ikke kunne slås op, eller den afviste forbindelsen, gentages et sekund eller to senere. Et forsøg, der kan have nået den, gentages aldrig, så ingen besked sendes to gange.
@@ -47,6 +47,9 @@ flowchart TB
 | **Fejl** | Den blev ikke sendt, for eksempel fordi SMS er slået fra for projektet, eller fordi Twilio afviste nummeret. **Vis statusbesked** fortæller hvorfor. |
 | **For lav saldo** | Den blev ikke sendt: Projektets saldo var for lav til at betale for den. |
 | **Succes** | Den blev sendt, før OneUptime fulgte leveringen, og Twilio accepterede den. |
+| **Holdt tilbage** | Personen havde nået projektets [grænse](/docs/on-call/policies#begræns-smser-og-opkald-i-en-storm-af-advarsler), så beskeden blev ikke sendt for sig selv. Én opsummering sendes i stedet for alle dem, der holdes tilbage: **Vis statusbesked** fortæller hvornår. |
+| **Sendt i opsummering** | Beskeden blev holdt tilbage, og én opsummering fortalte personen om alle dem, der blev det. **Vis statusbesked** fortæller hvornår. |
+| **Sprunget over** | Beskeden blev holdt tilbage, og ingen opsummering behøvede at fortælle om den: Ingen havde brug for den længere, eller selve tilkaldet blev sendt i stedet. |
 
 En SMS, som serverens egen SMS- og opkaldsgateway har taget imod, bliver stående på **Sendt**, i grønt: Gatewayen melder ikke om levering, så det er dens sidste status.
 
@@ -90,6 +93,9 @@ En kode, der ikke er fra Twilio, som den HTTP-status, din SMS- og opkaldsgateway
 | **Telefonsvarer** | Telefonsvareren besvarede et vagtopkald. **Vis statusbesked** fortæller, om der blev lagt en besked. |
 | **Fejl** | Opkaldet kunne ikke foretages eller forbindes. |
 | **For lav saldo** | Det blev ikke foretaget: Projektets saldo var for lav til at betale for det. |
+| **Holdt tilbage** | Personen havde nået projektets [grænse](/docs/on-call/policies#begræns-smser-og-opkald-i-en-storm-af-advarsler), så opkaldet blev ikke foretaget for sig selv. Én opsummering sendes i stedet for alle dem, der holdes tilbage: **Vis statusbesked** fortæller hvornår. |
+| **Sendt i opsummering** | Opkaldet blev holdt tilbage, og én opsummering fortalte personen om alle dem, der blev det. **Vis statusbesked** fortæller hvornår. |
+| **Sprunget over** | Opkaldet blev holdt tilbage, og ingen opsummering behøvede at fortælle om det: Ingen havde brug for det længere, eller selve tilkaldet blev sendt i stedet. |
 
 ## WhatsApp og Telegram
 

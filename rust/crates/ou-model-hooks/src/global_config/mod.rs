@@ -17,10 +17,15 @@ use crate::user_totp_auth::{
     assert_reauthenticated, is_master_admin_two_factor_required, ReauthenticationPurpose,
 };
 use crate::webhook_addresses::WebhookAddresses;
-use ou_db_pg::{AccessChangeAnnouncer, AccessChangeRelay, DbError, HookContext, InteractionProps};
+use ou_db_pg::{
+    find_table, AccessChangeAnnouncer, AccessChangeRelay, DbError, HookContext, InteractionProps,
+    PgService,
+};
+use serde_json::{Map, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
 use tracing::warn;
+use uuid::Uuid;
 
 pub use project_call_sms::{
     check_new_project_twilio, check_project_twilio_update, settle_project_twilio,
@@ -301,6 +306,13 @@ const PROJECT_CALL_VOICES_NOT_ON_CLOUD_MESSAGE: &str = "Projects cannot choose t
 /// (`ADMIN_UNVERIFIED_PHONE_NOT_ON_CLOUD_MESSAGE`).
 const ADMIN_UNVERIFIED_PHONE_NOT_ON_CLOUD_MESSAGE: &str = "Allowing SMS and call notifications to unverified admin-added phone numbers is only available on self-hosted installations.";
 
+/// Whether people added to a team join at once, without an invitation to accept (#14611).
+const ADD_WITHOUT_INVITATION_COLUMN: &str = "addTeamMembersWithoutInvitation";
+
+/// Why that is not offered here: there, everybody added to a project is asked first.
+const ADD_WITHOUT_INVITATION_NOT_ON_CLOUD_MESSAGE: &str =
+    "Adding people to teams without an invitation is only available on self-hosted installations.";
+
 const TWILIO_ACCOUNT_COLUMNS: &[&str] = &[
     "twilioAccountSID",
     "twilioAuthToken",
@@ -401,6 +413,26 @@ const TELEGRAM_SETTINGS_COLUMNS: &[&str] = &["telegramBotToken", "telegramBotUse
 
 const MAX_TELEMETRY_BUDGET_VALUE: f64 = 1_000_000.0;
 
+/// Whether whoever is added to a team joins at once, without an invitation to accept (#14611): a
+/// master admin turned that on, on a server of their own. Never on OneUptime Cloud, where anybody
+/// could bring a stranger's account into their project. Read from the database each time, so
+/// turning it off works at once.
+pub async fn adds_without_invitation(service: &PgService) -> Result<bool, DbError> {
+    if service.rbac().is_billing_enabled {
+        return Ok(false);
+    }
+    let Some(settings) = find_table("GlobalConfig") else {
+        return Ok(false);
+    };
+    let column = ADD_WITHOUT_INVITATION_COLUMN;
+    let select = Map::from_iter([(column.to_string(), Value::Bool(true))]);
+    let root = InteractionProps::root_no_hooks();
+    let found = service
+        .find_one_by_id(settings, Uuid::nil(), Some(&select), &root)
+        .await?;
+    Ok(found.as_ref().and_then(|row| row.get(column)) == Some(&Value::Bool(true)))
+}
+
 /// Model hooks for `GlobalConfig`.
 #[derive(Clone, Default)]
 pub struct GlobalConfigHooks {
@@ -426,8 +458,9 @@ impl GlobalConfigHooks {
     /// Refuses a write of a setting that waits until the session that asks has confirmed it's its
     /// person's (Node's `Utils/Reauthentication`), when `needs_it`: the email settings decide
     /// which mail server carries a password reset link, the master API key is root in every
-    /// project, and the requirement is every master admin's second step. OneUptime's own writes
-    /// are not asked.
+    /// project, the requirement is every master admin's second step, and without invitations
+    /// anybody's account can be brought into a project unasked. OneUptime's own writes are not
+    /// asked.
     async fn confirmed_when(
         &self,
         ctx: HookContext<'_>,

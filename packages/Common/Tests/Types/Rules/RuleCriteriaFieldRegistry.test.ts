@@ -88,17 +88,23 @@ function getSiblingGroups(): Map<string, Array<string>> {
 }
 
 /*
- * What one rule kind matches on beyond the contract it shares with its
+ * What a rule kind matches on beyond the contract it shares with its
  * siblings, on purpose. An alert grouping rule can be kept to one type of
  * monitor (#13515), so the alerts of a flapping network device are grouped
  * apart from a website's - "different correlation rules for different
- * monitor types" (#13248) - while an alert's label, owner, on-call and
- * privacy rules match on what they always did.
+ * monitor types" (#13248).
+ *
+ * So can the label rules of an incident and an alert (#13775): the label
+ * says what kind of trouble it is - "certificate" for what an SSL monitor
+ * found - and a state can be offered to that label alone. Their owner,
+ * on-call and privacy rules match on what they always did.
  */
 const MATCHED_BEYOND_ITS_SIBLINGS: Readonly<
   Record<string, ReadonlyArray<string>>
 > = {
   AlertGroupingRule: ["monitorType"],
+  AlertLabelRule: ["monitorType"],
+  IncidentLabelRule: ["monitorType"],
 };
 
 // A rule kind's fields, less those it matches on beyond its siblings.
@@ -220,11 +226,12 @@ describe("RULE_CRITERIA_FIELDS_BY_MODEL", () => {
   });
 
   /*
-   * A field written down as one rule kind's own is matched by that kind and
-   * by none of its siblings: once a sibling matched on it too, it would be
-   * the contract's, and the entry would hide a sibling that lacks it.
+   * A field written down as some rule kinds' own is matched by each of them,
+   * and by not every one of their siblings: once they all matched on it, it
+   * would be the contract's, and the entries would hide a rule kind that
+   * lacks it.
    */
-  test("a field one rule kind matches on beyond its siblings is registered for it, and for none of them", () => {
+  test("a field some rule kinds match on beyond their siblings is registered for each of them, and not for every sibling", () => {
     const groups: Array<Array<string>> = Array.from(
       getSiblingGroups().values(),
     );
@@ -252,13 +259,15 @@ describe("RULE_CRITERIA_FIELDS_BY_MODEL", () => {
           registered: RULE_CRITERIA_FIELDS_BY_MODEL[modelName]!.includes(field),
         }).toEqual({ modelName, field, registered: true });
 
-        for (const sibling of siblings) {
-          expect({
-            sibling,
-            field,
-            registered: RULE_CRITERIA_FIELDS_BY_MODEL[sibling]!.includes(field),
-          }).toEqual({ sibling, field, registered: false });
-        }
+        expect({
+          modelName,
+          field,
+          everySiblingMatchesOnIt: siblings.every(
+            (sibling: string): boolean => {
+              return RULE_CRITERIA_FIELDS_BY_MODEL[sibling]!.includes(field);
+            },
+          ),
+        }).toEqual({ modelName, field, everySiblingMatchesOnIt: false });
       }
     }
   });

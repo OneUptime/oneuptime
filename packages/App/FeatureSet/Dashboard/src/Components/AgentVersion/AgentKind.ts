@@ -275,7 +275,11 @@ export const OPENSTACK_AGENT_COLLECTOR_VERSION: string = "0.167.0";
 export const CEPH_AGENT_VERSION: string = "0.167.1";
 // The collector the Ceph agent runs: the image its docker-compose.yml pins.
 export const CEPH_AGENT_COLLECTOR_VERSION: string = "0.167.0";
-export const VMWARE_AGENT_VERSION: string = "0.167.1";
+/*
+ * 0.167.2: how many alarms vCenter has triggered on each host and datastore
+ * (#21623).
+ */
+export const VMWARE_AGENT_VERSION: string = "0.167.2";
 // The collector the VMware agent runs: the image its docker-compose.yml pins.
 export const VMWARE_AGENT_COLLECTOR_VERSION: string = "0.167.0";
 /*

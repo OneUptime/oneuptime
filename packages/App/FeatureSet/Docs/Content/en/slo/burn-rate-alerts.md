@@ -50,6 +50,8 @@ flowchart TB
 
 A rule cannot fire until the SLO has a full long window of monitoring history: otherwise a monitor's very first failed check, divided by a few minutes of history, would read as an enormous burn rate. So a new SLO cannot fire its **Fast burn** rule for its first hour, its **Slow burn** rule for its first six, or its **Slow leak** rule for its first three days. If an SLO later stops having that much history, for example after its monitors are swapped for new ones, the rule resolves what it has open rather than leaving it hanging. A rule does not fire while any of the SLO's monitors is in scheduled maintenance either: see [Scheduled maintenance](#scheduled-maintenance).
 
+For an SLO with [service hours](/docs/slo/introduction#service-hours), both windows hold service hours only. With hours of 09:00 to 17:00, the 6-hour window at 10:00 on a Tuesday reaches back to 12:00 on Monday. Outside the service hours the windows stand still: a rule raises nothing new, and what it has open stays open until the next service hours.
+
 ## Default rules
 
 Every new SLO gets three burn rate rules. For a 30-day window:

@@ -30,6 +30,8 @@ import {
   getSloFormFields,
   SLO_CREATE_INITIAL_VALUES,
 } from "../../Slo/SloFormFields";
+// Draws the service hours in the create form.
+import "../../../Components/ServiceHours/ServiceHoursPicker";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import SliType from "Common/Types/ServiceLevelObjective/SliType";
 import { ModalType } from "Common/UI/Components/ModelTable/BaseModelTable";

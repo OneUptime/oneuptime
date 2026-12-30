@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import VMwareResource from "../../../Models/DatabaseModels/VMwareResource";
 import Route from "../../../Types/API/Route";
+import { withDateDisplayLanguage } from "../../../Types/DateLanguage";
 import IconProp from "../../../Types/Icon/IconProp";
 import { VMwareResourceKind } from "../../../Types/Monitor/MonitorStepVMwareMonitor";
 import { FilterType } from "../../../Types/Monitor/CriteriaFilter";
@@ -35,6 +36,7 @@ import {
   findVMwareHostOfVirtualMachine,
   formatVMwareReasonBytes,
   formatVMwareReasonPercent,
+  formatVMwareReasonRate,
   getVMwareAttentionItems,
   getVMwareAttentionKey,
   getVMwareClusterHeadroom,
@@ -406,6 +408,39 @@ describe("reading a row", () => {
     expect(formatVMwareReasonBytes(768 * 1024 * 1024)).toBe("768\u00A0MiB");
     expect(formatVMwareReasonBytes(1.5 * GIB)).toBe("1.5\u00A0GiB");
     expect(formatVMwareReasonBytes(2048 * GIB)).toBe("2.0\u00A0TiB");
+  });
+
+  // A reason is a sentence of the reader's language (#22154).
+  test("a reason's figures are in the reader's digits, their units as they are", () => {
+    const written: (language: string) => Array<string> = (
+      language: string,
+    ): Array<string> => {
+      return withDateDisplayLanguage(language, (): Array<string> => {
+        return [
+          formatVMwareReasonPercent(93.6),
+          formatVMwareReasonBytes(1.5 * GIB),
+          formatVMwareReasonBytes(768 * 1024 * 1024),
+          formatVMwareReasonRate(3.1 * 1024 * 1024),
+          formatVMwareReasonRate(512),
+        ];
+      });
+    };
+
+    expect(written("de")).toEqual([
+      "94\u00A0%",
+      "1,5\u00A0GiB",
+      "768\u00A0MiB",
+      "3,1\u00A0MiB/s",
+      "512\u00A0B/s",
+    ]);
+    expect(written("fa")).toEqual([
+      "۹۴٪",
+      "۱٫۵\u00A0GiB",
+      "۷۶۸\u00A0MiB",
+      "۳٫۱\u00A0MiB/s",
+      "۵۱۲\u00A0B/s",
+    ]);
+    expect(written("en")[3]).toBe("3.1\u00A0MiB/s");
   });
 
   test("the datacenter of a part is found by its name, without regard to case", () => {
@@ -1337,14 +1372,14 @@ describe("what a datacenter's own counts say", () => {
       },
       // A lost host is red for its connection: the other red one is counted apart.
       {
-        text: "{{count}} hosts with a critical alarm",
+        text: "{{count}} hosts with a critical problem",
         values: { count: "1" },
-        plural: { one: "{{count}} host with a critical alarm", count: 1 },
+        plural: { one: "{{count}} host with a critical problem", count: 1 },
       },
       {
-        text: "{{count}} hosts with a warning alarm",
+        text: "{{count}} hosts with a warning",
         values: { count: "1" },
-        plural: { one: "{{count}} host with a warning alarm", count: 1 },
+        plural: { one: "{{count}} host with a warning", count: 1 },
       },
     ]);
   });
@@ -1382,12 +1417,12 @@ describe("what a datacenter's own counts say", () => {
       [
         "virtual-machines",
         ResourceAttentionSeverity.Warning,
-        "{{count}} VMs with a critical alarm",
+        "{{count}} VMs with a critical problem",
       ],
       [
         "clusters",
         ResourceAttentionSeverity.Critical,
-        "{{count}} clusters with a critical alarm",
+        "{{count}} clusters with a critical problem",
       ],
     ]);
   });

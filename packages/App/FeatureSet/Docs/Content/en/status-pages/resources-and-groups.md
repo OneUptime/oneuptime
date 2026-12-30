@@ -131,6 +131,8 @@ Each bar is one day. Point at a bar, or click it (tap it on a phone, or press En
 
 Every bar is a day in the reader's own time zone, the same one the page shows every other time in, so the last bar is their today. A monitor group's bar shows how long the group itself spent in each status that day: at each moment the group has the worst status among its monitors, so a day's statuses add up to the time at least one of its monitors was checked, and never to more than the day.
 
+**Service hours.** Uptime is measured around the clock unless you give the page service hours, such as Monday to Saturday from 08:00 to 20:00, in **More settings** → **Service Hours** on the same **Settings** page. Every percentage and bar is then of those hours alone, and a line above the resources tells visitors which hours they are. Each bar is a day in the time zone of the service hours, the same for every visitor. A day with none of them, such as a closed Sunday or a holiday, has a gray bar that reads **Outside service hours**: neither up nor down, and its incidents are still listed. Checks, incidents, alerts and notifications to subscribers go on around the clock. SLOs have [service hours](/docs/slo/introduction#service-hours) of their own.
+
 ## Groups
 
 Most groups need only a name.

@@ -156,6 +156,11 @@ const MonitorOverview: FunctionComponent<ComponentProps> = (
     dayLabelPausedByIncidentAndMaintenanceWithIncidents: t(
       "uptimeHistory.dayLabelPausedByIncidentAndMaintenanceWithIncidents",
     ),
+    // A day the page's service hours leave out whole (#1599).
+    dayLabelOutsideServiceHours: t("uptimeHistory.dayLabelOutsideServiceHours"),
+    dayLabelOutsideServiceHoursWithIncidents: t(
+      "uptimeHistory.dayLabelOutsideServiceHoursWithIncidents",
+    ),
     uptime: t("uptimeHistory.uptime"),
     noMonitoringData: t("uptimeHistory.noMonitoringData"),
     monitoringOffOnThisDay: t("uptimeHistory.monitoringOffOnThisDay"),
@@ -167,6 +172,7 @@ const MonitorOverview: FunctionComponent<ComponentProps> = (
     pausedByIncidentAndMaintenanceOnThisDay: t(
       "uptimeHistory.pausedByIncidentAndMaintenanceOnThisDay",
     ),
+    outsideServiceHours: t("uptimeHistory.outsideServiceHours"),
     pausedByIncidentFor: t("uptimeHistory.pausedByIncidentFor"),
     pausedForMaintenanceFor: t("uptimeHistory.pausedForMaintenanceFor"),
     pausedByIncidentAndMaintenanceFor: t(
@@ -494,6 +500,7 @@ const MonitorOverview: FunctionComponent<ComponentProps> = (
           monitoringOffSeconds={selectedDaySummary?.monitoringOffSeconds}
           pausedSeconds={selectedDaySummary?.pausedSeconds}
           pausedBy={selectedDaySummary?.pausedBy}
+          isOutsideServiceHours={selectedDaySummary?.isOutsideServiceHours}
           maintenanceEvents={selectedDaySummary?.maintenanceEvents}
           onMaintenanceClick={props.onMaintenanceClick}
           labels={uptimeHistoryLabels}

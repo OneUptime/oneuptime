@@ -150,6 +150,7 @@ import URL from "../../../Types/API/URL";
 import IconProp from "../../../Types/Icon/IconProp";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
+import { standInForGlobalConfig } from "../../Helpers/GlobalConfigStandIn";
 import { getJestSpyOn } from "../../Spy";
 
 jest.setTimeout(30000);
@@ -185,6 +186,7 @@ beforeEach(() => {
   mockIsMasterAdmin = true;
   mockCanSendEmail = false;
   capturedTableProps = null;
+  standInForGlobalConfig();
 
   getJestSpyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(PROJECT_ID);
   getJestSpyOn(Navigation, "getLastParamAsObjectID").mockReturnValue(

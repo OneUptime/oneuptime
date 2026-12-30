@@ -17,6 +17,7 @@
 
 use crate::live_notifications::waits_for_its_next_try;
 use chrono::{DateTime, Utc};
+use ou_notifications::held_messages::SENT_IN_SUMMARY;
 use serde::{Deserialize, Serialize};
 
 /// A channel a page goes out by (`OnCallPageChannel`), in Node's words, which the step's
@@ -268,12 +269,12 @@ pub fn sort_channels(channels: &[OnCallPageChannel]) -> Vec<OnCallPageChannel> {
 }
 
 /// Whether a notification went out to its person (`isOnCallPageNotificationOut`): its provider
-/// took it, the person answered it, or it is a call that rang and was not picked up. Not one
-/// still on its way, nor one that failed or was skipped.
+/// took it, or the summary that stands for it, the person answered it, or it is a call that rang
+/// and was not picked up. Not one still on its way or held, nor one that failed or was skipped.
 pub fn is_out(status: Option<&str>) -> bool {
     matches!(
         status,
-        Some("Sent" | "Acknowledged" | "Passed On" | "Not Answered")
+        Some("Sent" | SENT_IN_SUMMARY | "Acknowledged" | "Passed On" | "Not Answered")
     )
 }
 
@@ -355,7 +356,7 @@ pub fn answered_channels(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OnCallPageNotificationEvent {
     /// It was handed to its sender after the page's own entry was written: a later rule of the
-    /// person's own On-Call Rules.
+    /// person's own On-Call Rules, or a summary of messages that were held.
     SentLater,
     /// It could not be sent.
     Failed,
@@ -473,6 +474,7 @@ pub fn notification_news(
 mod tests {
     use super::*;
     use chrono::TimeZone;
+    use ou_notifications::held_messages::HELD;
 
     fn at(second: u32) -> Option<DateTime<Utc>> {
         Utc.with_ymd_and_hms(2026, 12, 16, 10, 0, second).single()
@@ -531,6 +533,16 @@ mod tests {
                 OnCallPageChannel::Email
             ]
         );
+    }
+
+    /// While an SMS or a call is held it went nowhere, and nothing is on its way: the summary that
+    /// stands for it is what goes out.
+    #[test]
+    fn a_page_that_was_held_went_out_with_its_summary() {
+        let held = [sent("a", HELD, 1, &[OnCallPageChannel::Sms])];
+        assert_eq!(channels_out_or_sending(&held), Vec::new());
+        let summed_up = [sent("a", SENT_IN_SUMMARY, 1, &[OnCallPageChannel::Sms])];
+        assert_eq!(channels_out(&summed_up), vec![OnCallPageChannel::Sms]);
     }
 
     #[test]

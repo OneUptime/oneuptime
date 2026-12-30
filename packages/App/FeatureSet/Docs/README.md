@@ -341,7 +341,8 @@ The docs show the shot in the language the page is written in, or in
 English where it is not drawn in that language. Put it on the first line
 under a step's heading, where it answers "am I in the right place?"; every
 translation keeps the same address on the same line and writes its own alt
-text, never the English (`screenAlt`). The shots, how to add one and how
+text, never the English (`DocsScreenList` fails one that does, and a sentence
+left in English on a page with a screenshot). The shots, how to add one and how
 they are kept current are in
 [packages/E2E/DocsScreens/README.md](../../../E2E/DocsScreens/README.md).
 

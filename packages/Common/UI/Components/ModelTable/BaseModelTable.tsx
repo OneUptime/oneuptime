@@ -69,6 +69,7 @@ import useClipboardCopy, {
 } from "../../Utils/UseClipboardCopy";
 import { isRecordNameAsWritten } from "../../../Utils/DefaultRecordNames";
 import ProjectUtil from "../../Utils/Project";
+import TabProject from "../../Utils/TabProject";
 import User from "../../Utils/User";
 import ActionButtonSchema, {
   ActionButtonPlacement,
@@ -174,6 +175,7 @@ import {
 } from "../Table/TableHeaderControls";
 import TableColumnType from "../../../Types/Database/TableColumnType";
 import { TableColumnMetadata } from "../../../Types/Database/TableColumn";
+import { CREATED_BY_USER_ID_COLUMN } from "../../../Types/Database/UserAttribution";
 import { getCreateButtonPhoneVerb } from "./CreateButtonPhoneVerb";
 import EmptyStateOptions from "./EmptyStateOptions";
 import {
@@ -226,6 +228,25 @@ import { CustomFieldsColumnKey } from "./CustomFieldColumns";
 import useCustomFieldColumns, {
   CustomFieldColumnsResult,
 } from "./useCustomFieldColumns";
+import ColumnsReadOnDemand, {
+  getShownColumnsReadOnDemand,
+} from "./ColumnsReadOnDemand";
+import {
+  CREATED_BY_FILTER_KEY,
+  namesCreator,
+  withCreatedByQuery,
+} from "./CreatedByFilter";
+import {
+  getCreatedByFilter,
+  getRecordCreatorColumns,
+  readRecordCreator,
+  withCreatorKindSort,
+} from "./RecordCreatorColumns";
+import RecordCreatorsAPI from "./RecordCreatorsAPI";
+import { RecordActivityActor } from "../Detail/DetailRecordActivity";
+import useRecordActorNames, {
+  RecordActorNames,
+} from "../RecordActor/UseRecordActorNames";
 import { getExportKeysFromColumn } from "./ExportFromColumns";
 import PartialEditForm from "./PartialEditForm";
 import {
@@ -765,6 +786,12 @@ export interface BaseTableProps<
     | undefined;
   createVerb?: string;
   /*
+   * What the toast says was done, where the button says something else: a
+   * person added with Invite is "added" on a server that adds people
+   * without an invitation (#14611). One of createVerb's words.
+   */
+  createdVerb?: string | undefined;
+  /*
    * The create dialog's own title and button, for a table whose noun would
    * misname what the button that opened the dialog adds: a custom role's
    * Permissions card adds a role or a single permission ("Add a Role to
@@ -1011,6 +1038,15 @@ export interface BaseTableProps<
    * out of.
    */
   disableColumnCustomization?: boolean | undefined;
+
+  /**
+   * Offer no "Created By" and "Created" columns, and no "Created By" filter
+   * (RecordCreatorColumns), which every other list of records offers: for a
+   * list whose rows are not its model's records, one for one. The project's
+   * Users list draws a person from all of their memberships, and nobody
+   * created that row.
+   */
+  disableRecordCreator?: boolean | undefined;
 
   /**
    * The model holding this resource's custom field *definitions* — e.g.
@@ -1504,7 +1540,10 @@ const toEntityFilterOption: (
   const option: DropdownOption = toRecordFilterOption(
     {
       value: item.getColumnValue(filter.filterDropdownField!.value) as string,
-      label: item.getColumnValue(filter.filterDropdownField!.label) as string,
+      // A person's name is a Name, whose text is what the menu searches.
+      label: String(
+        item.getColumnValue(filter.filterDropdownField!.label) ?? "",
+      ),
     },
     getFilterTableName(filter.filterEntityType),
   );
@@ -1656,6 +1695,12 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
     props.bulkActions?.matchBulkSelectedItemByField || "_id";
 
   const model: TBaseModel = new props.modelType();
+
+  /*
+   * What the user holds, read once per draw: every field below is weighed
+   * against it.
+   */
+  const heldPermissions: HeldPermissions = PermissionGate.getHeldPermissions();
 
   /*
    * On a private incident, alert or episode's page, what the reader holds
@@ -1869,6 +1914,18 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
     useState<boolean>(false);
 
   /*
+   * The columns read only while they are shown (ColumnsReadOnDemand): which
+   * of them each row was read with, and which the newest read asked for.
+   */
+  const columnsReadOnDemandRef: MutableRefObject<
+    ColumnsReadOnDemand<TBaseModel>
+  > = React.useRef<ColumnsReadOnDemand<TBaseModel>>(
+    new ColumnsReadOnDemand<TBaseModel>(),
+  );
+  const askedOnDemandColumnIdsRef: MutableRefObject<ReadonlyArray<string>> =
+    React.useRef<ReadonlyArray<string>>([]);
+
+  /*
    * The paged select-all spans several round trips, so the user can clear the
    * selection or start another one while it is still running. Every run takes
    * a token and drops its results if a newer one has since started.
@@ -2006,13 +2063,118 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
     return model.hasColumn(columnKey) ? columnKey : null;
   }, [props.attributeColumnsProps?.columnKey, isColumnCustomizationEnabled]);
 
+  /*
+   * The list's own reads, as a ModelAPI for the pickers it draws and the
+   * reads by id it makes (#10646): every one goes through
+   * callbacks.getList, so a list the Admin Dashboard draws reads as the
+   * master admin, never the project the browser last opened. One object
+   * for the list's life: a picker searches again when its API changes.
+   */
+  const callbacksRef: MutableRefObject<BaseTableCallbacks<TBaseModel>> =
+    React.useRef<BaseTableCallbacks<TBaseModel>>(props.callbacks);
+  callbacksRef.current = props.callbacks;
+  const tableModelAPI: typeof ModelAPI = useMemo(() => {
+    return {
+      getList: (options: unknown): Promise<unknown> => {
+        return callbacksRef.current.getList(options as never);
+      },
+    } as unknown as typeof ModelAPI;
+  }, []);
+
+  /*
+   * WHO CREATED EACH RECORD, AND WHEN (#22020): two columns every list of
+   * records offers in its picker, off until someone switches them on, and a
+   * filter in its Filter dialog (RecordCreatorColumns). None of them for a
+   * list whose rows are not records, or that says who created each itself.
+   */
+  const translatorRef: MutableRefObject<Translator> =
+    React.useRef<Translator>(translator);
+  translatorRef.current = translator;
+
+  const recordActorNames: RecordActorNames = useRecordActorNames({
+    modelAPI: tableModelAPI,
+  });
+
+  const recordCreatorColumns: Columns<TBaseModel> = useMemo(() => {
+    if (!isColumnCustomizationEnabled || props.disableRecordCreator) {
+      return [];
+    }
+
+    return getRecordCreatorColumns<TBaseModel>({
+      model: model,
+      columns: props.columns || [],
+      selectMoreFields: props.selectMoreFields,
+      isMasterAdmin: User.isMasterAdmin(),
+      getActorName: recordActorNames.getName,
+      getTranslator: (): Translator => {
+        return translatorRef.current;
+      },
+    });
+  }, [props.columns, props.disableRecordCreator, isColumnCustomizationEnabled]);
+
+  /*
+   * Offered while the permission snapshot is still on its way, as every
+   * filter is: the server decides then.
+   */
+  const isCreatorReadable: boolean =
+    !PermissionGate.hasPermissionSnapshot({ held: heldPermissions }) ||
+    PermissionGate.canReadColumn(model, CREATED_BY_USER_ID_COLUMN, {
+      held: heldPermissions,
+    });
+
+  // Who its Created By filter offers. One object, as tableModelAPI is.
+  const recordCreatorsAPI: typeof ModelAPI = useMemo(() => {
+    return new RecordCreatorsAPI({
+      modelType: props.modelType as DatabaseBaseModelType,
+      recordsAPI: tableModelAPI,
+    }).toModelAPI();
+  }, []);
+
+  // Whether the page lists what someone created, by its own query.
+  const isAboutACreator: boolean = namesCreator(props.query);
+
+  /*
+   * The filters the list offers: its page's, then Created By. The page's
+   * project is the address's: a list of the Admin Dashboard, or across
+   * projects, is in none, whichever project the browser opened last.
+   */
+  const tableFilters: Array<Filter<TBaseModel>> = useMemo(() => {
+    const createdByFilter: Filter<TBaseModel> | null =
+      isCreatorReadable && !props.disableRecordCreator
+        ? getCreatedByFilter<TBaseModel>({
+            model: model,
+            filters: props.filters,
+            isAboutACreator: isAboutACreator,
+            hasProject: Boolean(TabProject.getProjectIdFromUrl()),
+            isMasterAdmin: User.isMasterAdmin(),
+            peopleAPI: recordCreatorsAPI,
+          })
+        : null;
+
+    return createdByFilter
+      ? [...props.filters, createdByFilter]
+      : props.filters;
+  }, [
+    props.filters,
+    props.disableRecordCreator,
+    isCreatorReadable,
+    isAboutACreator,
+  ]);
+
   const declaredColumns: Columns<TBaseModel> = useMemo(() => {
-    if (customFieldColumns.columns.length === 0) {
+    if (
+      customFieldColumns.columns.length === 0 &&
+      recordCreatorColumns.length === 0
+    ) {
       return props.columns || [];
     }
 
-    return [...(props.columns || []), ...customFieldColumns.columns];
-  }, [props.columns, customFieldColumns.columns]);
+    return [
+      ...(props.columns || []),
+      ...recordCreatorColumns,
+      ...customFieldColumns.columns,
+    ];
+  }, [props.columns, recordCreatorColumns, customFieldColumns.columns]);
 
   const attributeColumns: Columns<TBaseModel> = useMemo(() => {
     if (!attributeColumnKey) {
@@ -2464,7 +2626,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
             filterData: restoredFilter as unknown as FilterData<TBaseModel>,
             renamedKeys: props.renamedFilterKeys,
           }),
-          filters: props.filters,
+          filters: tableFilters,
         })
       : null;
 
@@ -2518,7 +2680,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
   const [query, setQuery] = useState<Query<TBaseModel>>(() => {
     return buildQueryFromFilterData<TBaseModel>({
       filterData: initialUrlState.filter || props.initialFilterData || {},
-      filters: props.filters,
+      filters: tableFilters,
     });
   });
   const [currentPageNumber, setCurrentPageNumber] = useState<number>(
@@ -2579,7 +2741,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
   };
 
   const labelFilterConfig: LabelFilterConfig | null = useMemo(() => {
-    const filter: Filter<TBaseModel> | undefined = props.filters.find(
+    const filter: Filter<TBaseModel> | undefined = tableFilters.find(
       (f: Filter<TBaseModel>) => {
         // By its table's name: a class's own name is what the bundler left of it (#12419).
         return (
@@ -2603,7 +2765,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
       fetchQuery: filter.filterQuery || {},
       labelField: filter.filterDropdownField.label,
     };
-  }, [props.filters]);
+  }, [tableFilters]);
 
   /*
    * The label chips are a feature of the in-search Label filter, so a table
@@ -2671,24 +2833,6 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
   });
   const [isLabelsLoading, setIsLabelsLoading] = useState<boolean>(false);
   const [labelDropdownIndex, setLabelDropdownIndex] = useState<number>(0);
-
-  /*
-   * The list's own reads, as a ModelAPI for the pickers it draws and the
-   * reads by id it makes (#10646): every one goes through
-   * callbacks.getList, so a list the Admin Dashboard draws reads as the
-   * master admin, never the project the browser last opened. One object
-   * for the list's life: a picker searches again when its API changes.
-   */
-  const callbacksRef: MutableRefObject<BaseTableCallbacks<TBaseModel>> =
-    React.useRef<BaseTableCallbacks<TBaseModel>>(props.callbacks);
-  callbacksRef.current = props.callbacks;
-  const tableModelAPI: typeof ModelAPI = useMemo(() => {
-    return {
-      getList: (options: unknown): Promise<unknown> => {
-        return callbacksRef.current.getList(options as never);
-      },
-    } as unknown as typeof ModelAPI;
-  }, []);
 
   /*
    * Only the *ids* affect the query, so effects key off this instead of the
@@ -3378,15 +3522,49 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
     }
   }, [tableColumns]);
 
+  // Each column's id, by the column.
+  const getColumnId: (column: ModelTableColumn<TBaseModel>) => string = (
+    column: ModelTableColumn<TBaseModel>,
+  ): string => {
+    return allColumnIds[allColumns.indexOf(column)] || "";
+  };
+
+  /*
+   * The columns that are read only while they are shown and are shown now,
+   * to a reader who may read them (ColumnsReadOnDemand).
+   */
+  const getShownOnDemandColumns: () => Columns<TBaseModel> =
+    (): Columns<TBaseModel> => {
+      return getShownColumnsReadOnDemand<TBaseModel>({
+        columns: allColumns,
+        preference: effectiveColumnPreference,
+        isReadable: (column: ModelTableColumn<TBaseModel>): boolean => {
+          return hasPermissionToReadColumn(column) || User.isMasterAdmin();
+        },
+      });
+    };
+
+  /*
+   * The columns a read of the list asks for. See getSelect() below for why
+   * they are not the shown ones alone.
+   */
+  const getColumnsToRead: () => Columns<TBaseModel> =
+    (): Columns<TBaseModel> => {
+      const shownOnDemand: Columns<TBaseModel> = getShownOnDemandColumns();
+
+      return allColumns.filter(
+        (column: ModelTableColumn<TBaseModel>): boolean => {
+          return !column.isReadOnDemand || shownOnDemand.includes(column);
+        },
+      );
+    };
+
   type GetRelationSelectFunction = () => Select<TBaseModel>;
 
   const getRelationSelect: GetRelationSelectFunction =
     (): Select<TBaseModel> => {
-      /*
-       * Deliberately the *unfiltered* column set. See getSelect() below.
-       */
       return getRelationSelectFromColumns<TBaseModel>({
-        columns: allColumns,
+        columns: getColumnsToRead(),
         model: model,
       });
     };
@@ -3485,6 +3663,22 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
       const hasPermission: boolean =
         hasPermissionToReadColumn(column) || User.isMasterAdmin();
       const key: keyof TBaseModel | null = getColumnKey(column);
+
+      /*
+       * Switched on a moment ago: it joins the table with its values, once
+       * the rows - and any selected on other pages, which an export writes -
+       * have been read with it. Until then its cells would say that nobody
+       * recorded what the record does say.
+       */
+      if (
+        column.isReadOnDemand &&
+        columnsReadOnDemandRef.current.getRowsWithout(
+          [...data, ...bulkSelectedItems],
+          [getColumnId(column)],
+        ).length > 0
+      ) {
+        continue;
+      }
 
       if (hasPermission) {
         let tooltipText: ((item: TBaseModel) => string) | undefined = undefined;
@@ -3664,7 +3858,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
       setTableFilterError("");
       setIsFilterFetchLoading(true);
 
-      const filters: Array<Filter<TBaseModel>> = [...props.filters];
+      const filters: Array<Filter<TBaseModel>> = [...tableFilters];
       // The filters that search the server, by their key.
       const entitySearchByKey: Map<string, EntityFilterSearch> = new Map<
         string,
@@ -3728,8 +3922,9 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
               modelType: filter.filterEntityType as DatabaseBaseModelType,
               labelField: filter.filterDropdownField.label,
               valueField: filter.filterDropdownField.value,
+              descriptionField: filter.filterDropdownField.description,
               query: (filter.filterQuery || {}) as Record<string, unknown>,
-              modelAPI: tableModelAPI,
+              modelAPI: filter.filterModelAPI || tableModelAPI,
               notFoundLabel: ENTITY_DROPDOWN_NOT_FOUND_LABEL,
               marksArchivedRecords: isMarkingArchivedRecords(filter),
             });
@@ -3777,6 +3972,8 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
               type: filter.type,
               jsonKeys: filter.jsonKeys,
               isAdvancedFilter: filter.isAdvancedFilter,
+              isMultiSelect: filter.isMultiSelect,
+              operators: filter.operators,
             };
           })
           .filter((filter: ClassicFilterType<TBaseModel> | null) => {
@@ -3815,6 +4012,27 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
       }
       return fragment;
     };
+
+  /*
+   * Rows landed with these of the columns read only while they are shown,
+   * and with who created them: the API keys and workflows among those are
+   * named next (UseRecordActorNames).
+   */
+  const onOnDemandColumnsRead: (
+    rows: Array<TBaseModel>,
+    columnIds: Array<string>,
+  ) => void = (rows: Array<TBaseModel>, columnIds: Array<string>): void => {
+    if (columnIds.length === 0) {
+      return;
+    }
+
+    columnsReadOnDemandRef.current.onRowsRead(rows, columnIds);
+    recordActorNames.readNames(
+      rows.map((row: TBaseModel): RecordActivityActor | null => {
+        return readRecordCreator(row).by;
+      }),
+    );
+  };
 
   type FetchAllBulkItemsFunction = () => Promise<boolean>;
 
@@ -3855,12 +4073,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
          * a sort the list cannot be read in is the list's own order there
          * too (getColumnSortForRead).
          */
-        const columnSort: Sort<TBaseModel> = getColumnSortForRead<TBaseModel>({
-          model: model,
-          sortBy: sortBy as string | null,
-          sortOrder: sortOrder,
-          relationSorts: relationColumnSorts,
-        });
+        const columnSort: Sort<TBaseModel> = getColumnSort();
 
         const bulkSort: Sort<TBaseModel> = (
           Object.keys(columnSort).length > 0
@@ -3884,6 +4097,9 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
             matchBulkSelectedItemByField as string
           ] = SortOrder.Ascending;
         }
+
+        const onDemandColumnIds: Array<string> =
+          getShownOnDemandColumns().map(getColumnId);
 
         /*
          * getSelect() throws on a misconfigured column, so it is built inside
@@ -3931,11 +4147,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
                   modelType: props.modelType as
                     | DatabaseBaseModelType
                     | AnalyticsBaseModelType,
-                  query: {
-                    ...props.query,
-                    ...query,
-                    ...buildSearchQueryFragment(),
-                  },
+                  query: buildEffectiveQuery(),
                   groupBy: {
                     ...props.groupBy,
                   },
@@ -3967,6 +4179,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
           return false;
         }
 
+        onOnDemandColumnsRead(everyMatch.items, onDemandColumnIds);
         setBulkSelectionTotalCount(everyMatch.totalCount);
         setIsBulkSelectionTruncated(everyMatch.isTruncated);
         setBulkSelectedItems(everyMatch.items);
@@ -4047,14 +4260,19 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
 
   type BuildEffectiveQueryFunction = () => Query<TBaseModel>;
 
-  // The one merge the list request and `onQueryChange` both read.
+  /*
+   * The one merge the list request, Select All and `onQueryChange` all read.
+   * Created By is asked in the columns a record keeps its creator in: only
+   * here, so the address and a saved view hold the filter as it was picked
+   * (CreatedByFilter).
+   */
   const buildEffectiveQuery: BuildEffectiveQueryFunction =
     (): Query<TBaseModel> => {
-      return {
+      return withCreatedByQuery<Query<TBaseModel>>({
         ...props.query,
         ...query,
         ...buildSearchQueryFragment(),
-      };
+      });
     };
 
   /*
@@ -4084,6 +4302,22 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
     createdIds?: Array<string> | undefined;
   }) => Promise<void>;
 
+  /*
+   * A column that shows a related record is read by the related record's
+   * field ({ incidentSeverity: { order: "ASC" } }), any other by itself.
+   * What no person created comes after the people, a kind at a time.
+   */
+  const getColumnSort: () => Sort<TBaseModel> = (): Sort<TBaseModel> => {
+    return withCreatorKindSort<Sort<TBaseModel>>(
+      getColumnSortForRead<TBaseModel>({
+        model: model,
+        sortBy: sortBy as string | null,
+        sortOrder: sortOrder,
+        relationSorts: relationColumnSorts,
+      }),
+    );
+  };
+
   const getFetchSort: () => Sort<TBaseModel> = (): Sort<TBaseModel> => {
     if (isManuallyOrdered) {
       /*
@@ -4097,16 +4331,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
       } as Sort<TBaseModel>;
     }
 
-    /*
-     * A column that shows a related record is read by the related record's
-     * field ({ incidentSeverity: { order: "ASC" } }), any other by itself.
-     */
-    return getColumnSortForRead<TBaseModel>({
-      model: model,
-      sortBy: sortBy as string | null,
-      sortOrder: sortOrder,
-      relationSorts: relationColumnSorts,
-    });
+    return getColumnSort();
   };
 
   /*
@@ -4164,6 +4389,11 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
     }
 
     lastReadSearchKeyRef.current = searchKey;
+
+    const onDemandColumnIds: Array<string> =
+      getShownOnDemandColumns().map(getColumnId);
+
+    askedOnDemandColumnIdsRef.current = onDemandColumnIds;
 
     if (props.onFetchInit) {
       props.onFetchInit(currentPageNumber, itemsOnPage);
@@ -4241,6 +4471,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
       setHasMore(
         getListHasMore({ count: listCount, hasMore: listResult.hasMore }),
       );
+      onOnDemandColumnsRead(listResult.data, onDemandColumnIds);
       setData(listResult.data);
 
       // Which of the kind's records share a name, read with the rows (TwinMarks).
@@ -4331,7 +4562,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         setTableFilterError(API.getFriendlyMessage(err));
       });
     }
-  }, [showFilterModal, props.filters]);
+  }, [showFilterModal, tableFilters]);
 
   /*
    * A table restored from the URL is already filtered, so its chips have to
@@ -4362,7 +4593,9 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
 
   const getSelect: GetSelectFunction = (): Select<TBaseModel> => {
     /*
-     * Every declared column, including the ones the viewer has switched off.
+     * Every declared column, including the ones the viewer has switched off
+     * - except one that says its fields are read while it is shown only
+     * (Column.isReadOnDemand).
      *
      * Hiding must not narrow the request. A column's `getElement` is arbitrary
      * caller code that can read any field on the row — a "Status" cell that
@@ -4373,7 +4606,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
      * fields on the wire.
      */
     const selectFields: Select<TBaseModel> = getSelectFromColumns<TBaseModel>({
-      columns: allColumns,
+      columns: getColumnsToRead(),
       model: model,
       hasPermissionToReadField: (field: string): boolean => {
         return hasPermissionToReadField(field as keyof TBaseModel);
@@ -4762,9 +4995,14 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
 
     /*
      * Only worth offering once there is a choice to make. A single-column
-     * table has nothing to hide and nothing to reorder.
+     * table has nothing to hide and nothing to reorder - and the columns
+     * every list is given beside its own (RecordCreatorColumns) are no
+     * reason to put a button on a list that small.
      */
-    if (isColumnCustomizationEnabled && allColumns.length > 1) {
+    if (
+      isColumnCustomizationEnabled &&
+      allColumns.length - recordCreatorColumns.length > 1
+    ) {
       headerbuttons.push(
         ofListRead({
           title: "",
@@ -4962,16 +5200,15 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
       return true;
     }
 
-    return hasPermissionToReadField(key);
+    // Created By filters by who created a record, under a key of its own.
+    return hasPermissionToReadField(
+      key === CREATED_BY_FILTER_KEY
+        ? (CREATED_BY_USER_ID_COLUMN as keyof TBaseModel)
+        : key,
+    );
   };
 
   type HasPermissionToReadFieldFunction = (field: keyof TBaseModel) => boolean;
-
-  /*
-   * What the user holds, read once per draw: every field below is weighed
-   * against it.
-   */
-  const heldPermissions: HeldPermissions = PermissionGate.getHeldPermissions();
 
   /*
    * Whether a field may be selected, by the one rule for that
@@ -4993,6 +5230,112 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
       held: heldPermissions,
     });
   };
+
+  /*
+   * A column that is read only while it is shown was switched on - in the
+   * picker, by a saved view, for everyone in the project - or the reader's
+   * permissions landed: the rows are read again with it, unless the read
+   * just begun by the effect above asks for it already. Hidden, it reads
+   * nothing.
+   */
+  const shownOnDemandColumnIdsKey: string = isColumnCustomizationEnabled
+    ? getShownOnDemandColumns().map(getColumnId).join(",")
+    : "";
+  const shownOnDemandColumnIds: Array<string> = shownOnDemandColumnIdsKey
+    ? shownOnDemandColumnIdsKey.split(",")
+    : [];
+
+  useEffect(() => {
+    const isEachAskedFor: boolean = shownOnDemandColumnIds.every(
+      (columnId: string): boolean => {
+        return askedOnDemandColumnIdsRef.current.includes(columnId);
+      },
+    );
+
+    if (!isEachAskedFor) {
+      fetchItems().catch((err: Error) => {
+        setError(API.getFriendlyMessage(err));
+      });
+    }
+  }, [shownOnDemandColumnIdsKey]);
+
+  /*
+   * And so is every row selected before - on this page or another - by its
+   * id: Export CSV writes what a selected row holds, and would leave the
+   * column empty for it. A row deleted since keeps what it held. Rows that
+   * cannot be read again are no longer selected, as none is once the filter
+   * changes.
+   */
+  const [selectionReadAgainCount, setSelectionReadAgainCount] =
+    useState<number>(0);
+
+  const readSelectionAgain: (rows: Array<TBaseModel>) => Promise<void> = async (
+    rows: Array<TBaseModel>,
+  ): Promise<void> => {
+    const columnIds: Array<string> = shownOnDemandColumnIds;
+
+    try {
+      const records: Array<BaseModel> = await RecordsById.read<BaseModel>({
+        modelType: props.modelType as DatabaseBaseModelType,
+        ids: rows.map((row: TBaseModel): string => {
+          return getRecordIdText(row["_id"]);
+        }),
+        select: {
+          ...getSelect(),
+          ...getRelationSelect(),
+        } as unknown as Select<BaseModel>,
+        modelAPI: {
+          getList: (options: Record<string, unknown>): Promise<unknown> => {
+            return tableModelAPI.getList({
+              ...options,
+              requestOptions: props.fetchRequestOptions,
+            } as never);
+          },
+        } as unknown as typeof ModelAPI,
+      });
+      const recordById: Map<string, BaseModel> = RecordsById.byValue({
+        records: records,
+      });
+
+      onOnDemandColumnsRead(records as unknown as Array<TBaseModel>, columnIds);
+      columnsReadOnDemandRef.current.onRowsRead(rows, columnIds);
+      setBulkSelectedItems((current: Array<TBaseModel>): Array<TBaseModel> => {
+        return current.map((row: TBaseModel): TBaseModel => {
+          return rows.includes(row)
+            ? (recordById.get(
+                getRecordIdText(row["_id"]).toLowerCase(),
+              ) as unknown as TBaseModel) ?? row
+            : row;
+        });
+      });
+    } catch (err) {
+      Logger.error(API.getFriendlyMessage(err));
+      clearBulkSelectionState();
+    }
+
+    setSelectionReadAgainCount((count: number): number => {
+      return count + 1;
+    });
+  };
+
+  useEffect(() => {
+    const rowsWithout: Array<TBaseModel> =
+      columnsReadOnDemandRef.current.getRowsWithout(
+        bulkSelectedItems,
+        shownOnDemandColumnIds,
+      );
+
+    if (rowsWithout.length > 0) {
+      void readSelectionAgain(rowsWithout);
+    }
+  }, [shownOnDemandColumnIdsKey, bulkSelectedItems]);
+
+  // The selected rows, or the names of what made the rows, landed.
+  useEffect(() => {
+    if (selectionReadAgainCount > 0 || recordActorNames.version > 0) {
+      serializeToTableColumns();
+    }
+  }, [selectionReadAgainCount, recordActorNames.version]);
 
   useEffect(() => {
     serializeToTableColumns();
@@ -5568,7 +5911,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
       }
 
       const key: string = classic.key.toString();
-      const filter: Filter<TBaseModel> | undefined = props.filters.find(
+      const filter: Filter<TBaseModel> | undefined = tableFilters.find(
         (candidate: Filter<TBaseModel>): boolean => {
           return getFilterKey(candidate)?.toString() === key;
         },
@@ -5628,7 +5971,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
             ids: read.values,
             column: read.search.valueField,
             select: getEntityFilterSelect(read.filter) as Select<BaseModel>,
-            modelAPI: tableModelAPI,
+            modelAPI: read.search.modelAPI,
           });
           const byValue: Map<string, BaseModel> = RecordsById.byValue({
             records: records,
@@ -5717,7 +6060,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
             return classic;
           }
 
-          const filter: Filter<TBaseModel> | undefined = props.filters.find(
+          const filter: Filter<TBaseModel> | undefined = tableFilters.find(
             (candidate: Filter<TBaseModel>): boolean => {
               return (
                 getFilterKey(candidate)?.toString() === classic.key.toString()
@@ -5746,7 +6089,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
           };
         },
       );
-    }, [classicTableFilters, heldFilterOptions, props.filters]);
+    }, [classicTableFilters, heldFilterOptions, tableFilters]);
 
   type OnFilterChangedFunction = (filterData: FilterData<TBaseModel>) => void;
 
@@ -5760,7 +6103,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
     setQuery(
       buildQueryFromFilterData<TBaseModel>({
         filterData: filterData,
-        filters: props.filters,
+        filters: tableFilters,
       }),
     );
   };
@@ -7345,7 +7688,9 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
                         arrowKeys: (
                           <>
                             <kbd className="font-mono">↑</kbd>
-                            <kbd className="ml-0.5 font-mono">↓</kbd>
+                            <kbd className="ms-0.5 rtl:me-0.5 rtl:ms-0 font-mono">
+                              ↓
+                            </kbd>
                           </>
                         ),
                       }}
@@ -7475,7 +7820,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
       effectiveSearchableFields.length > 0 && !isNoAccessShown;
 
     const filterButtonElement: ReactElement | null =
-      props.filters.length > 0 && !isNoAccessShown ? (
+      tableFilters.length > 0 && !isNoAccessShown ? (
         <TableHeaderFilterButton
           key="model-table-filter-button"
           activeCount={countFilterValues(
@@ -7757,7 +8102,15 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         },
       );
 
-      if (isSortedColumnHidden) {
+      /*
+       * A list in its own order already stays on its page: newest first is
+       * by a Created column that is off, and was before.
+       */
+      const isListsOwnSort: boolean =
+        String(sortBy) === String(props.sortBy || "") &&
+        sortOrder === (props.sortOrder || SortOrder.Ascending);
+
+      if (isSortedColumnHidden && !isListsOwnSort) {
         setSortBy((props.sortBy as keyof TBaseModel | undefined) || null);
         setSortOrder(props.sortOrder || SortOrder.Ascending);
         setCurrentPageNumber(1);
@@ -8144,7 +8497,10 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
                 );
               }
             } else {
-              sayItemChanged(getItemCreatedTemplate(props.createVerb), item);
+              sayItemChanged(
+                getItemCreatedTemplate(props.createdVerb || props.createVerb),
+                item,
+              );
             }
 
             setCurrentPageNumber(1);

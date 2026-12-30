@@ -31,6 +31,7 @@ import Button, {
 import Icon from "Common/UI/Components/Icon/Icon";
 import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
 import Link from "Common/UI/Components/Link/Link";
+import ServiceHoursNote from "Common/UI/Components/ServiceHours/ServiceHoursNote";
 import StatusBadge, {
   StatusBadgeType,
 } from "Common/UI/Components/StatusBadge/StatusBadge";
@@ -46,6 +47,7 @@ import {
   getRollingWindowFill,
   SloRollingWindowFill,
 } from "Common/Utils/Slo/SloProjection";
+import { isSloWaitingForServiceHours } from "Common/Utils/Slo/SloMonitorsFirstCheck";
 import { formatSloPercent } from "Common/Utils/Slo/SloWidgetFormat";
 import {
   isEventSliType,
@@ -53,6 +55,7 @@ import {
 } from "Common/Utils/Slo/SloRequestSli";
 import SliType from "Common/Types/ServiceLevelObjective/SliType";
 import { formatMilliseconds } from "Common/Utils/Milliseconds";
+import { isMeasuredInServiceHours } from "Common/Utils/ServiceHours";
 import {
   getRequestWindowFill,
   getSloServiceCountInLanguage,
@@ -187,6 +190,7 @@ const SloOverviewHero: FunctionComponent<ComponentProps> = (
       isEnabled: slo.isEnabled,
       isArchived: slo.isArchived,
       sloStatus: slo.sloStatus,
+      isWaitingForServiceHours: isSloWaitingForServiceHours(slo),
       lastEvaluatedAt: slo.lastEvaluatedAt,
       // What the SLO measures: a request SLO waits for nothing to attach.
       monitorCount: isRequestSlo ? serviceCount : props.monitorCount,
@@ -209,6 +213,7 @@ const SloOverviewHero: FunctionComponent<ComponentProps> = (
         targetPercentage: slo.targetPercentage,
         errorBudgetTotalSeconds: slo.errorBudgetTotalSeconds,
         multiMonitorMode: slo.multiMonitorMode,
+        hasServiceHours: isMeasuredInServiceHours(slo),
       });
 
   const latencyThresholdText: string | null =
@@ -466,6 +471,8 @@ const SloOverviewHero: FunctionComponent<ComponentProps> = (
               </span>
             ) : null}
           </dd>
+          {/* Which hours of the window count, for every number below (#1599). */}
+          <ServiceHoursNote record={slo} as="dd" className="mt-0.5" />
         </div>
         {isRequestSlo ? (
           <div className="min-w-0" data-testid="slo-overview-chip-services">

@@ -79,8 +79,8 @@ const MENU_REACH: number = 600;
  * reason: the locale words a day there as the middle of a sentence does.
  */
 const IN_A_SENTENCE: Readonly<Record<string, string>> = {
-  "packages/App/FeatureSet/Dashboard/src/Components/OnCallRule/WorkingHoursText.ts":
-    'The working hours\' days in a summary that fills a sentence: "Pages only Mon–Fri 09:00–17:00", "outside {{hours}}".',
+  "packages/Common/UI/Utils/HoursText.ts":
+    'The days of hours in words that fill a sentence: "Pages only Mon–Fri 09:00–17:00", "Measured during service hours: {{hours}}".',
   "packages/App/FeatureSet/Dashboard/src/Components/Runbook/Triggers/RunbookTriggersCopy.ts":
     'A schedule\'s days listed in its sentence: "Runs every Monday and Friday at 09:00".',
   // #10850: its own English table of the days, not the locale's day keys.
@@ -224,7 +224,7 @@ describe("a day's name standing alone is cased as its language writes it", () =>
 
   test("the places #7660 named all draw through it", () => {
     for (const file of [
-      "packages/App/FeatureSet/Dashboard/src/Components/OnCallRule/WorkingHoursPicker.tsx",
+      "packages/App/FeatureSet/Dashboard/src/Components/OnCallRule/HoursOnDays.tsx",
       "packages/App/FeatureSet/Dashboard/src/Components/Runbook/Triggers/RunbookScheduleField.tsx",
       "packages/App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/RestrictionTimesFieldElement.tsx",
       "packages/App/FeatureSet/Dashboard/src/Components/OnCallPolicy/CalendarFeed/UpcomingShiftTime.ts",
@@ -331,7 +331,7 @@ describe("a day's name standing alone is cased as its language writes it", () =>
   test("a sentence's file may read its day table as the sentence words it", () => {
     expect(
       findDayNamesOffTheHelper(
-        "packages/App/FeatureSet/Dashboard/src/Components/OnCallRule/WorkingHoursText.ts",
+        "packages/Common/UI/Utils/HoursText.ts",
         "return translator.translateText(WORKING_HOURS_DAY_SHORT_NAMES[day]!)!;",
       ),
     ).toEqual([]);

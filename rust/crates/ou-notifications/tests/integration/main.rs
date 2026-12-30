@@ -70,6 +70,7 @@ mod expo_relay_answers;
 mod fallback_methods;
 mod handlebars_goldens;
 mod held_back_notices_pg;
+mod held_messages_pg;
 mod how_messages_end_pg;
 mod incoming_call_provider_answers;
 mod incoming_call_rules_pg;

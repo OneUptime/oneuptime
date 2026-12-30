@@ -325,6 +325,15 @@ export const pods = () => {
   });
 };
 
+/*
+ * The severities a new project starts with, in their own colors and by the
+ * names it has them under: two words each, the pale yellow one the hardest to
+ * read (#22104).
+ */
+const CRITICAL_INCIDENT = ["Critical Incident", 1, "#b70400"];
+const MAJOR_INCIDENT = ["Major Incident", 2, "#fd625e"];
+const MINOR_INCIDENT = ["Minor Incident", 3, "#ffbf53"];
+
 // A title as long as an incident's often is.
 export const LONG_INCIDENT_TITLE =
   "Elevated 5xx on the public API gateway after the 14.0.80 deploy to eu-west-1";
@@ -333,7 +342,7 @@ export const incidents = (now, options) => {
   const state = (name, order, color) => {
     return { name, order, color: new Color(color) };
   };
-  const severity = (name, order, color) => {
+  const severity = ([name, order, color]) => {
     return { name, order, color: new Color(color) };
   };
 
@@ -341,25 +350,25 @@ export const incidents = (now, options) => {
     [
       options && options.longTitles ? LONG_INCIDENT_TITLE : "Checkout errors",
       state("Identified", 1, "#ef4444"),
-      severity("Critical", 1, "#b91c1c"),
+      severity(CRITICAL_INCIDENT),
       60,
     ],
     [
       "Slow search",
       state("Acknowledged", 2, "#f59e0b"),
-      severity("Minor", 3, "#64748b"),
+      severity(MINOR_INCIDENT),
       30,
     ],
     [
       "Login failures",
       state("Identified", 1, "#ef4444"),
-      severity("Major", 2, "#ea580c"),
+      severity(MAJOR_INCIDENT),
       180,
     ],
     [
       "Old certificate warning",
       state("Resolved", 3, "#10b981"),
-      severity("Minor", 3, "#64748b"),
+      severity(MINOR_INCIDENT),
       2 * 24 * 60,
     ],
   ].map(

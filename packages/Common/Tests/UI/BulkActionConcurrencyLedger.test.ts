@@ -156,6 +156,13 @@ const LEDGER: Record<string, Array<Choice>> = {
         why: "Apply the project's default paging ladder to members: each member's notification rules, audit entries and email are their own, and the project's default ladder is only read.",
       },
     ],
+  "packages/App/FeatureSet/Dashboard/src/Components/DataObservability/IssueActions.ts":
+    [
+      {
+        expression: SEVERAL,
+        why: "Dismiss and Restore on Data Observability issues: one request changes a whole page of issues, and each issue only waits for the answer of its page.",
+      },
+    ],
   "packages/App/FeatureSet/Dashboard/src/Components/DataSecurity/IssueListActions.tsx":
     [
       {

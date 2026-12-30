@@ -150,16 +150,16 @@ To linjer går over toppen av hver side.
 | Hvor | Hva som er der |
 | --- | --- |
 | Øverst til venstre | Prosjektvelgeren: bytt til et annet av prosjektene dine, eller opprett et nytt. |
-| Øverst til høyre | **Søk** og **Spør AI**, **På vakt** mens du har vakt, varselklokken med [det som venter på deg](#hva-varselklokken-teller), **Hjelp**, og bildet ditt, som åpner menyen for [kontoen](/docs/introduction/your-account) din. |
+| Øverst til høyre | **Søk** og **Spør AI**, **På vakt** mens du har vakt, varslingsbjellen med [det som venter på deg](#hva-varslingsbjellen-teller), **Hjelp**, og bildet ditt, som åpner menyen for [kontoen](/docs/introduction/your-account) din. |
 | Under dem | **Hjem** og **Produkter** til venstre, **Brukerinnstillinger** til høyre: hvordan OneUptime når deg i dette prosjektet. |
 
 **Hjelp** starter med det som hjelper deg å lære: **Hurtigstart**, **Slik fungerer OneUptime**, **Ordliste** og denne dokumentasjonen (**Dokumentasjon**). Under dem ligger listen **Hurtigtaster** og støtte på e-post og på Slack. På et nettbrett eller i et smalt vindu er **Spør AI** utelatt for å spare plass: den finnes blant handlingene i **Søk**. På en telefon flytter **Søk** og **Hjelp** øverst i listen til menyknappen, **Hjelp** rett under **Søk**; klokken og bildet ditt blir værende.
 
 Et ord med en prikket linje under, som **Sonder** i skjemaet for en ny monitor, forteller hva det betyr når du peker på det, tabber til det eller trykker på det. **Les mer** åpner ordet i [Ordliste](/docs/introduction/glossary).
 
-### Hva varselklokken teller
+### Hva varslingsbjellen teller
 
-Varselklokken teller hendelsene, varslene og episodene som ingen har bekreftet ennå, i alle prosjektene du hører til, og skiller dine fra alle andres.
+Varslingsbjellen teller hendelsene, varslene og episodene som ingen har bekreftet ennå, i alle prosjektene du hører til, og skiller dine fra alle andres.
 
 | På klokken | Hva det betyr |
 | --- | --- |
@@ -181,6 +181,7 @@ Over tittelen på hver side viser et spor som *Prosjekt › Docker › Innstilli
 - **Meg** og **Mine team** står øverst i filteret **Eier** på hver liste med eiere, som hendelser, varsler, monitorer og vaktpolicyer: **Meg** finner det du eier, og **Mine team** det som teamene du er medlem av, eier. En lenke eller en lagret visning beholder dem som de er, så den som åpner den, ser sitt eget, og **Mine team** følger deg når du blir med i og forlater team. Så lenge du ikke er med i noe team, tilbys ikke **Mine team**.
 - **Kolonner**, i menyen **⋯** på en liste, velger hvilke kolonner listen viser og i hvilken rekkefølge, og husker dem for deg i denne nettleseren. En Prosjekteier eller en Prosjektadministrator kan også krysse av for **Vis disse kolonnene for alle i dette prosjektet** der: alle som ikke har valgt egne kolonner for listen, ser disse, og **Tilbakestill til prosjektets standard** setter dine egne tilbake til dem.
 - **Kompakte rader**, i samme meny, gjør radene i alle lister lavere, så en lang liste viser omtrent en femtedel flere av dem. Valget huskes i denne nettleseren.
+- **Opprettet av** og **Opprettet** sier hvem som opprettet hver oppføring i en liste, og når. De er to kolonner til under **Kolonner**, slått av til du slår dem på, i hver liste over ting folk oppretter, som monitorer, statussider og arbeidsflyter. **Opprettet av** nevner personen, API-nøkkelen eller arbeidsflyten, eller **OneUptime** for det OneUptime selv har lagt til. En liste med knappen **Filter** kan også filtreres på **Opprettet av**, selv på en som har forlatt prosjektet.
 - **På en telefon, eller i et kort som er for smalt for radene sine, vises en liste som kort, ett per rad.** Båndet over dem sier hvilken rekkefølge de står i, for eksempel **Sortert etter Navn**: trykk på det for å velge kolonnen det sorteres etter, og **Stigende** eller **Synkende**.
 - **Sidene til en hendelse begynner med nummeret.** Overskriften, trinnet i sporet og nettleserfanen viser `INC-42 Checkout is down`, og det samme gjør dialogene som nevner den, så hendelser med samme tittel kan skilles fra hverandre. Varsler, vedlikeholdshendelser og episoder gjør det samme.
 

@@ -919,7 +919,7 @@ timedatectl status
 پادهای یک پراب از ساعت گرهٔ خود استفاده می‌کنند. ساعت پراب را با ساعت برنامه مقایسه کنید:
 
 ```bash
-kubectl exec deploy/my-oneuptime-probe-one -- date -u
+kubectl exec deploy/my-oneuptime-probe-one -- oneuptime in-container date
 kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 ```
 

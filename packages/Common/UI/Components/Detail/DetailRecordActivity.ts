@@ -83,7 +83,7 @@ export const isPersonActorType: (type: RecordActorType) => boolean = (
 };
 
 // Whether a model's column is a relation to a person (User).
-const isPersonRelation: (model: BaseModel, column: string) => boolean = (
+export const isPersonRelation: (model: BaseModel, column: string) => boolean = (
   model: BaseModel,
   column: string,
 ): boolean => {

@@ -392,6 +392,13 @@ fn newest_migrations() -> Vec<SqlMigration> {
                 .to_string(),
             non_transactional: true,
         },
+        migration!(timestamp: 1_809_359_040_000, name: "LimitOnCallSmsAndCalls"),
+        SqlMigration {
+            timestamp: 1_809_359_041_000,
+            name: "FindHeldPages".to_string(),
+            sql: include_str!("../migrations/1809359041000-FindHeldPages.sql").to_string(),
+            non_transactional: true,
+        },
         SqlMigration {
             timestamp: 1_809_359_050_000,
             name: "LimitStatesToLabels".to_string(),
@@ -400,9 +407,17 @@ fn newest_migrations() -> Vec<SqlMigration> {
         },
         migration!(timestamp: 1_809_359_051_000, name: "LabelByMonitorType"),
         migration!(timestamp: 1_809_359_060_000, name: "LetSubscribersChooseReports"),
+        SqlMigration {
+            timestamp: 1_809_359_070_000,
+            name: "KeepServiceHours".to_string(),
+            sql: include_str!("../migrations/1809359070000-KeepServiceHours.sql").to_string(),
+            non_transactional: true,
+        },
+        migration!(timestamp: 1_809_359_080_000, name: "AddTeamMembersWithoutInvitation"),
         migration!(timestamp: 1_809_359_100_000, name: "KeepPriorityAndLinkOfActionItems"),
         migration!(timestamp: 1_809_359_120_000, name: "KeepWhenHealthOfChecksChanged"),
         migration!(timestamp: 1_809_359_160_000, name: "KeepSinceWhenWorkflowsFail"),
+        migration!(timestamp: 1_809_359_180_000, name: "KeepProblemsOfVSphereObjects"),
     ]
 }
 

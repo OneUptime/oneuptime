@@ -30,8 +30,9 @@ Cada pocos minutos la sonda inicia sesión en vCenter con la cuenta que guardó,
 | vCenter más grande | Unos 48 MiB de métricas por recopilación | Sin límite |
 | Syslog de ESXi y el agente de IA | No incluidos | Incluidos |
 | Si una VM tiene swapping en curso | Las tasas de swap propias de vSphere (`mem.swapoutRate`, `mem.swapinRate`) | Calculado a partir de cómo cambia su memoria en swap entre dos informes |
+| Problemas de los que informa vCenter | Cada uno por su nombre, alarmas y problemas de configuración | Cuántas alarmas tiene cada host y cada datastore |
 
-Ambos envían los mismos datos, y una sonda añade las tasas de swap propias de vSphere, que el collector del agente no puede leer: consulte [La memoria en swap no es swapping en curso](/docs/telemetry/vmware#la-memoria-en-swap-no-es-swapping-en-curso). Puede cambiar un vCenter de uno a otro en cualquier momento desde su página **Ajustes**.
+Ambos envían los mismos datos, y una sonda añade las tasas de swap propias de vSphere, que el collector del agente no puede leer: consulte [La memoria en swap no es swapping en curso](/docs/telemetry/vmware#la-memoria-en-swap-no-es-swapping-en-curso). Una sonda también nombra las alarmas y los problemas de configuración de los que informa vCenter, mientras que el agente solo cuenta alarmas: consulte [Problemas de los que informa vCenter](/docs/telemetry/vmware#problemas-de-los-que-informa-vcenter). Puede cambiar un vCenter de uno a otro en cualquier momento desde su página **Ajustes**.
 
 ## Antes de empezar
 

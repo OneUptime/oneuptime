@@ -137,10 +137,10 @@ const blankProfilePicture = path.join(
  */
 /*
  * What the page is told before its bundle runs. The fixture's query
- * parameters (seed, as, billing, theme, email, test, world, refuse) are kept in the tab's
- * sessionStorage, so a
- * page that reloads itself, or one an in-app link took to an address
- * without them, is drawn for the same project and person.
+ * parameters (seed, as, billing, theme, email, join, test, world, refuse)
+ * are kept in the tab's sessionStorage, so a page that reloads itself, or
+ * one an in-app link took to an address without them, is drawn for the same
+ * project and person.
  */
 /*
  * The server's push key (VAPID_PUBLIC_KEY), as every server that sends push
@@ -151,7 +151,7 @@ const VAPID_PUBLIC_KEY =
   "BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U";
 
 const BOOT = `(function () {
-  var names = ["seed", "as", "billing", "theme", "email", "test", "world", "refuse"];
+  var names = ["seed", "as", "billing", "theme", "email", "join", "test", "world", "refuse"];
   var query = new URLSearchParams(window.location.search);
   var kept = {};
   try { kept = JSON.parse(window.sessionStorage.getItem("__journeyParams") || "{}"); } catch (e) {}

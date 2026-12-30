@@ -23,41 +23,41 @@ use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
 
-const ANY_MONITOR_DOWN: &str = "Any Monitor Down";
-const MONITOR_SECONDS_AVERAGE: &str = "Monitor Seconds Average";
+pub(crate) const ANY_MONITOR_DOWN: &str = "Any Monitor Down";
+pub(crate) const MONITOR_SECONDS_AVERAGE: &str = "Monitor Seconds Average";
 
 /// A status, when it began, and when it was ended, if somebody ended it.
-type Status<'a> = (&'a str, &'a str, Option<&'a str>);
+pub(crate) type Status<'a> = (&'a str, &'a str, Option<&'a str>);
 /// A monitor's type, when it was made, when something first checked it, and its statuses.
-type Monitor<'a> = (&'a str, &'a str, Option<&'a str>, &'a [Status<'a>]);
+pub(crate) type Monitor<'a> = (&'a str, &'a str, Option<&'a str>, &'a [Status<'a>]);
 
 /// A month, a day and a time of the year these tests are in, such as `03-15 12:00`.
-fn at(time: &str) -> TestResult<DateTime<Utc>> {
+pub(crate) fn at(time: &str) -> TestResult<DateTime<Utc>> {
     Ok(format!("2046-{}:00Z", time.replace(' ', "T")).parse()?)
 }
 
 /// `seconds` in hours, to a tenth: an evaluation measures up to the moment it runs.
-fn hours(seconds: f64) -> f64 {
+pub(crate) fn hours(seconds: f64) -> f64 {
     tenths(seconds / 3600.0)
 }
 
-fn tenths(number: f64) -> f64 {
+pub(crate) fn tenths(number: f64) -> f64 {
     (number * 10.0).round() / 10.0
 }
 
 /// What is said of an SLO's time, in hours: how much of it was measured, and how much of that was
 /// down.
 #[derive(Debug, PartialEq)]
-struct Readings {
-    status: String,
-    evaluation: Option<(f64, f64)>,
+pub(crate) struct Readings {
+    pub(crate) status: String,
+    pub(crate) evaluation: Option<(f64, f64)>,
     /// The release check says only how much of the time was up, in percent.
-    release_check: Option<f64>,
-    monthly_report: (f64, f64),
+    pub(crate) release_check: Option<f64>,
+    pub(crate) monthly_report: (f64, f64),
 }
 
 impl Readings {
-    fn of(measured: f64, down: f64) -> Self {
+    pub(crate) fn of(measured: f64, down: f64) -> Self {
         Self {
             status: "Healthy".to_string(),
             evaluation: Some((measured, down)),
@@ -66,7 +66,7 @@ impl Readings {
         }
     }
 
-    fn waiting() -> Self {
+    pub(crate) fn waiting() -> Self {
         Self {
             status: "Waiting".to_string(),
             evaluation: None,
@@ -77,17 +77,17 @@ impl Readings {
 }
 
 /// A server and its evaluation at one moment, and a project of its own.
-struct Desk {
-    pool: PgPool,
+pub(crate) struct Desk {
+    pub(crate) pool: PgPool,
     router: Router,
-    deps: ExecutorDeps,
-    project: Uuid,
-    now: DateTime<Utc>,
+    pub(crate) deps: ExecutorDeps,
+    pub(crate) project: Uuid,
+    pub(crate) now: DateTime<Utc>,
 }
 
 impl Desk {
     /// At `now`, on an installation that knows when its monitors were first checked.
-    async fn open(pool: PgPool, now: &str) -> TestResult<Self> {
+    pub(crate) async fn open(pool: PgPool, now: &str) -> TestResult<Self> {
         let desk = Self::before_the_upgrade(pool, now).await?;
         desk.first_checks_filled_in(true).await?;
         Ok(desk)
@@ -160,7 +160,7 @@ impl Desk {
     }
 
     /// An SLO of the last day of `monitors`. Its target is 10 %, so an outage leaves it Healthy.
-    async fn slo(&self, mode: &str, monitors: &[Monitor<'_>]) -> TestResult<Uuid> {
+    pub(crate) async fn slo(&self, mode: &str, monitors: &[Monitor<'_>]) -> TestResult<Uuid> {
         let slo = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "ServiceLevelObjective" ("_id", "version", "projectId", "name", "slug",
@@ -221,7 +221,7 @@ impl Desk {
         Ok(())
     }
 
-    async fn ask(&self, slo: Uuid, question: &str) -> TestResult<Value> {
+    pub(crate) async fn ask(&self, slo: Uuid, question: &str) -> TestResult<Value> {
         let project = self.project.to_string();
         let path = format!("/api/service-level-objective/{slo}/{question}");
         let ada = user_headers("ada", &project);
@@ -232,7 +232,7 @@ impl Desk {
 
     /// Evaluates `slo`, and asks for the release check of its last six hours and for the report
     /// of this month.
-    async fn readings(&self, slo: Uuid) -> TestResult<Readings> {
+    pub(crate) async fn readings(&self, slo: Uuid) -> TestResult<Readings> {
         evaluate_due_slos(&self.deps, self.now).await?;
         let (status, budget, left): (String, Option<f64>, Option<f64>) = sqlx::query_as(
             r#"SELECT "sloStatus", "errorBudgetTotalSeconds"::float8,

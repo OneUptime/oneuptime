@@ -102,6 +102,7 @@ OneUptime compte les bonnes requêtes et le total des requêtes de chaque SLO pa
 - Un nouveau SLO commence par les 6 dernières heures. Chaque évaluation suivante compte jusqu'à une journée de requêtes plus anciennes, des plus récentes aux plus anciennes, jusqu'à ce que la fenêtre soit couverte.
 - Seules les requêtes encore couvertes par votre [rétention de la télémétrie](/docs/telemetry/data-retention#combien-de-temps-la-télémétrie-est-conservée) peuvent être comptées. Les pas comptés sont conservés 400 jours, plus longtemps que n'importe quelle fenêtre de conformité : une fenêtre plus longue que la rétention se remplit donc à mesure que le SLO vieillit.
 - Modifier ce que le SLO mesure, ses services, son seuil de latence ou son filtre de requêtes fait recompter ses requêtes depuis le début. Une fenêtre de conformité plus longue se remplit en comptant plus loin dans le passé.
+- Pour un SLO avec des [heures de service](/docs/slo/introduction#heures-de-service), toutes les requêtes sont toujours comptées, et il est mesuré à partir des pas qui commencent pendant ses heures de service. Les changer ne demande donc aucun nouveau comptage.
 
 Tant que les comptes ne couvrent qu'une partie de la fenêtre de conformité, la **Vue d'ensemble** le signale avec une pastille **Fenêtre remplie à 23 %**, et la tuile **Budget d'erreur restant** la reprend sous son chiffre. Les deux disparaissent dès que les comptes couvrent toute la fenêtre.
 

@@ -49,6 +49,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_markdown::email::render_email_markdown;
 use ou_notifications::email_templates::EmailEnvelope;
+use ou_notifications::held_messages::{HELD, SENT_IN_SUMMARY};
 use ou_notifications::missed_calls::{
     END_CALL_JOB, END_FORGOTTEN_CALLS_JOB, TELL_OWNERS_OF_MISSED_CALL_JOB,
 };
@@ -291,7 +292,8 @@ pub async fn resolve_resource_owners(
 }
 
 /// Returns users who already received an out-delivered on-call page for a
-/// resource (`OwnersReachedByAPage` parity). Fails open on SQL error.
+/// resource (`OwnersReachedByAPage` parity), or are about to get one in a
+/// summary, as the page is held (#14381). Fails open on SQL error.
 pub(crate) async fn owners_reached_by_on_call_page(
     pool: &PgPool,
     project_id: Uuid,
@@ -304,7 +306,8 @@ pub(crate) async fn owners_reached_by_on_call_page(
            WHERE "projectId" = $1
              AND "{triggered_by_col}" = $2
              AND "deletedAt" IS NULL
-             AND "status" IN ('Sent', 'Acknowledged', 'Passed On', 'Not Answered', 'Calling')"#
+             AND "status" IN ('Sent', 'Acknowledged', 'Passed On', 'Not Answered', 'Calling',
+                              '{HELD}', '{SENT_IN_SUMMARY}')"#
     );
     sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(project_id)

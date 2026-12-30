@@ -212,10 +212,7 @@ const openFacet: OpenFacetFunction = (label: string): HTMLElement => {
     fireEvent.click(chip);
   }
 
-  // The chip's pill (its button and clear button), then what holds its popover.
-  return chip
-    .closest('[data-testid="filter-chip"]')!
-    .parentElement!.querySelector('[role="dialog"]') as HTMLElement;
+  return screen.getByRole("dialog", { name: label });
 };
 
 type SelectOptionFunction = (label: string, option: string) => void;
@@ -453,17 +450,28 @@ describe("inventory Type and Status facet controls", () => {
     selectOption("Type", "Host");
     const dialog: HTMLElement = openFacet("Type");
 
+    expect(
+      within(dialog).getByRole("option", { name: /^Host / }),
+    ).toBeVisible();
     fireEvent.change(
       within(dialog).getByPlaceholderText("Search inventory types..."),
       { target: { value: "Kubernetes Pod" } },
     );
 
-    expect(
-      within(within(dialog).getByRole("listbox")).getAllByRole("option"),
-    ).toHaveLength(1);
-    expect(
-      within(dialog).getByRole("option", { name: /^Kubernetes Pod / }),
-    ).toBeVisible();
+    /*
+     * Each word is looked for on its own, in a type's name and in the line
+     * under it (#14304): a deployment is "managing a set of pods".
+     */
+    const found: Array<HTMLElement> = within(
+      within(dialog).getByRole("listbox"),
+    ).getAllByRole("option");
+
+    expect(found[0]).toHaveAccessibleName(/^Kubernetes Pod /);
+    for (const option of found) {
+      expect(option).toHaveTextContent(/kubernetes/i);
+      expect(option).toHaveTextContent(/pod/i);
+    }
+    expect(within(dialog).queryByRole("option", { name: /^Host / })).toBeNull();
     expectIncluded("entityType", [EntityType.Host]);
   });
 

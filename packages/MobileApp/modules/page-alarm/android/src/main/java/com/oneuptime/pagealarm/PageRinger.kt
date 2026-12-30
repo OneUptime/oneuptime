@@ -7,11 +7,15 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
 import android.service.notification.StatusBarNotification
 import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
@@ -26,6 +30,12 @@ private const val BANNER_MS = 6000L
 
 /** By then Android has taken a tapped page away. */
 private const val TAPPED_PAGE_GONE_MS = 500L
+
+/** By then Android has ended the sound of a page that went quiet. */
+private const val QUIET_MS = 1000L
+
+/** How long the app plays a sound to take it back: Android needs a moment to begin. */
+private const val TAKE_BACK_MS = 1000L
 
 private const val PREFERENCES = "oneuptime_page_alarm"
 private const val RING_UNTIL_ANSWERED = "ringUntilAnswered"
@@ -85,9 +95,7 @@ internal class PageRinger(private val context: Context) {
    * takes that away.
    */
   fun silence(tapped: String? = null) {
-    ringingPages().forEach {
-      if (it.tag == tapped) manager.cancel(it.tag, it.id) else silence(it)
-    }
+    ringingPages().forEach { silence(it, staysInShade = it.tag != tapped) }
   }
 
   /**
@@ -105,10 +113,62 @@ internal class PageRinger(private val context: Context) {
     }
   }
 
-  // Taken away and put back: Android 8 goes on ringing for a notification that is only updated to be silent.
-  private fun silence(page: StatusBarNotification) {
+  // Taken away and put back: Android goes on ringing for a notification that is only updated to be silent.
+  private fun silence(page: StatusBarNotification, staysInShade: Boolean = true) {
     manager.cancel(page.tag, page.id)
-    manager.notify(page.tag, page.id, silenced(page.notification))
+    if (staysInShade) {
+      manager.notify(page.tag, page.id, silenced(page.notification))
+    }
+    endLeftovers(page.notification)
+  }
+
+  /**
+   * Ends what [page] may have left behind when it went quiet. Android ends a sound and a vibration with the
+   * notification they belong to, and another app's notification can take them over from a page without replacing them:
+   * the sound during a phone call, and before Android 10 on Mute and Vibrate as well; the vibration before Android 16.
+   * They would go on until somebody opens the notification shade.
+   */
+  fun endLeftovers(page: Notification) {
+    Handler(Looper.getMainLooper()).postDelayed(
+      {
+        // Not when a later page rings.
+        if (!isRinging()) {
+          endVibration()
+          if (isAlarmPlaying()) takeSoundBack(page)
+        }
+      },
+      QUIET_MS
+    )
+  }
+
+  /** An app cannot cancel a vibration of Android's. An alarm that repeats replaces it, and the app can cancel its own. */
+  private fun endVibration() {
+    // From Android 16 on there is nothing to end, and it would be the vibration of somebody's alarm clock.
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+      return
+    }
+    val vibrator = context.getSystemService(Vibrator::class.java)
+    val still = VibrationEffect.createWaveform(longArrayOf(1000, 1000), intArrayOf(0, 0), 0)
+
+    @Suppress("DEPRECATION") // Its successor needs Android 13.
+    vibrator.vibrate(still, AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build())
+    vibrator.cancel()
+  }
+
+  private fun isAlarmPlaying(): Boolean =
+    context.getSystemService(AudioManager::class.java).activePlaybackConfigurations
+      .any { it.audioAttributes.usage == AudioAttributes.USAGE_ALARM }
+
+  /** Shows [page] once more for a moment, with its sound: that belongs to this notification then, and ends with it. */
+  private fun takeSoundBack(page: Notification) {
+    val brief = Notification.Builder(context, page.channelId)
+      .setSmallIcon(page.smallIcon)
+      .setContentTitle(page.extras.getCharSequence(Notification.EXTRA_TITLE))
+      .setCategory(Notification.CATEGORY_ALARM)
+      .setTimeoutAfter(TAKE_BACK_MS)
+      .build()
+
+    manager.notify("sound", 0, brief)
   }
 
   /** The same notification without its sound and vibration, and without a limit. */
@@ -139,13 +199,15 @@ internal class PageRinger(private val context: Context) {
 class RingLimitReceiver : BroadcastReceiver() {
   @SuppressLint("MissingPermission")
   override fun onReceive(context: Context, intent: Intent) {
-    if (SystemClock.elapsedRealtime() < intent.getLongExtra(EXTRA_ENDS_AT, Long.MAX_VALUE)) {
-      PageRinger(context).silence()
-      return
-    }
     val page = IntentCompat.getParcelableExtra(intent, EXTRA_PAGE, Notification::class.java) ?: return
+    val ringer = PageRinger(context)
 
-    NotificationManagerCompat.from(context)
-      .notify(intent.getStringExtra(EXTRA_TAG), intent.getIntExtra(EXTRA_ID, 0), page)
+    if (SystemClock.elapsedRealtime() < intent.getLongExtra(EXTRA_ENDS_AT, Long.MAX_VALUE)) {
+      ringer.silence()
+    } else {
+      NotificationManagerCompat.from(context)
+        .notify(intent.getStringExtra(EXTRA_TAG), intent.getIntExtra(EXTRA_ID, 0), page)
+    }
+    ringer.endLeftovers(page)
   }
 }

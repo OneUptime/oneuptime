@@ -1,4 +1,8 @@
-import { Instance, LifecycleHooks, Plugin } from "tippy.js";
+import { Instance, LifecycleHooks, Plugin, PopperElement } from "tippy.js";
+import {
+  TOOLTIP_ROOT_SELECTOR,
+  isInsideComponent,
+} from "../../Types/UseComponentOutsideClick";
 import { isRendered } from "./TooltipEscape";
 
 /*
@@ -100,6 +104,196 @@ const isTabPress: (event: KeyboardEvent) => boolean = (
   );
 };
 
+// Whether Tab goes through this one as if it sat after its trigger (keepTabOrder).
+const keepsItsPlace: (layer: Instance) => boolean = (
+  layer: Instance,
+): boolean => {
+  return layer.props.plugins.includes(keepTabOrder);
+};
+
+/*
+ * Whether the keyboard goes through the tooltip from here: it shows, it can
+ * be used, and it is drawn away from its trigger. One drawn right after its
+ * trigger (appendTo "parent") is in the Tab order where it is.
+ */
+const isDrawnAwayFromTrigger: (layer: Instance) => boolean = (
+  layer: Instance,
+): boolean => {
+  const triggerParent: Node | null = layer.reference.parentNode;
+
+  return Boolean(
+    layer.props.interactive &&
+      layer.state.isVisible &&
+      !layer.state.isDestroyed &&
+      !(triggerParent && triggerParent.contains(layer.popper)),
+  );
+};
+
+// What Tab goes through in the tooltip while it shows.
+const getTabbablesOf: (layer: Instance) => Array<HTMLElement> = (
+  layer: Instance,
+): Array<HTMLElement> => {
+  return isDrawnAwayFromTrigger(layer) ? getTabbableElements(layer.popper) : [];
+};
+
+const focusTriggerOf: (layer: Instance) => void = (layer: Instance): void => {
+  const trigger: Element = layer.reference;
+
+  if (trigger instanceof HTMLElement || trigger instanceof SVGElement) {
+    trigger.focus({ preventScroll: true });
+  }
+};
+
+/*
+ * The one an element is drawn in, when it is in one: a date filter's
+ * popover, for the button that opens its calendar.
+ */
+const getLayerAround: (element: Element) => Instance | null = (
+  element: Element,
+): Instance | null => {
+  const layer: Instance | undefined = element.closest<PopperElement>(
+    TOOLTIP_ROOT_SELECTOR,
+  )?._tippy;
+
+  return layer && keepsItsPlace(layer) ? layer : null;
+};
+
+// Whether one is open from this control that Tab goes into from it.
+const hasLayerToTabInto: (control: EventTarget | null) => boolean = (
+  control: EventTarget | null,
+): boolean => {
+  if (!(control instanceof Element)) {
+    return false;
+  }
+
+  return Array.from(
+    control.ownerDocument.querySelectorAll<PopperElement>(
+      TOOLTIP_ROOT_SELECTOR,
+    ),
+  ).some((root: PopperElement): boolean => {
+    const layer: Instance | undefined = root._tippy;
+
+    return Boolean(
+      layer &&
+        layer.reference === control &&
+        keepsItsPlace(layer) &&
+        getTabbablesOf(layer).length > 0,
+    );
+  });
+};
+
+/*
+ * A field the browser's own Tab goes through part by part - a date's month,
+ * day and year - before it goes on. Which part has the focus is the
+ * browser's to know: nothing on the page can read it.
+ */
+const FIELD_OF_PARTS_SELECTOR: string = [
+  'input[type="date"]',
+  'input[type="datetime-local"]',
+  'input[type="month"]',
+  'input[type="time"]',
+  'input[type="week"]',
+].join(", ");
+
+/*
+ * A Tab for the browser alone: what is in the tooltip hears it, and a dialog
+ * around the trigger does not, which would take the focus back from what it
+ * does not know as its own (Modal).
+ */
+const leaveTabToTheBrowser: (layer: Instance, event: KeyboardEvent) => void = (
+  layer: Instance,
+  event: KeyboardEvent,
+): void => {
+  layer.popper.addEventListener(
+    "keydown",
+    (heard: KeyboardEvent): void => {
+      if (heard === event) {
+        heard.stopPropagation();
+      }
+    },
+    { once: true },
+  );
+};
+
+/*
+ * Tab, or Shift+Tab, pressed at a place in a tooltip.
+ *
+ * None that Tab stops at, and the focus is still in here: on something it
+ * never stops at, a menu's item. It goes on as from past the last.
+ */
+const tabOnFrom: (layer: Instance, from: Node, event: KeyboardEvent) => void = (
+  layer: Instance,
+  from: Node,
+  event: KeyboardEvent,
+): void => {
+  const tabbables: Array<HTMLElement> = getTabbablesOf(layer);
+
+  /*
+   * Where Tab goes from what has the focus: the next of the tooltip's own
+   * after it, or before it with Shift - found by place, so a press on the
+   * tooltip's frame or a line of its text goes on from there.
+   */
+  const next: HTMLElement | undefined = event.shiftKey
+    ? tabbables
+        .slice()
+        .reverse()
+        .find((element: HTMLElement): boolean => {
+          return Boolean(
+            from.compareDocumentPosition(element) &
+              Node.DOCUMENT_POSITION_PRECEDING,
+          );
+        })
+    : tabbables.find((element: HTMLElement): boolean => {
+        return Boolean(
+          from.compareDocumentPosition(element) &
+            Node.DOCUMENT_POSITION_FOLLOWING,
+        );
+      });
+
+  if (
+    next &&
+    from instanceof Element &&
+    from.matches(FIELD_OF_PARTS_SELECTOR)
+  ) {
+    // Through its parts, and from the last one on to `next` by itself.
+    leaveTabToTheBrowser(layer, event);
+    return;
+  }
+
+  if (next) {
+    event.preventDefault();
+    next.focus();
+    return;
+  }
+
+  if (event.shiftKey) {
+    event.preventDefault();
+    focusTriggerOf(layer);
+    return;
+  }
+
+  /*
+   * Past the last: from the trigger, with the tooltip put away first so
+   * its own links are not where the browser goes next - and the show the
+   * trigger's focus asked for dropped. Not prevented: the browser's own
+   * Tab moves on from the trigger.
+   */
+  focusTriggerOf(layer);
+  layer.clearDelayTimeouts();
+  layer.hide();
+
+  /*
+   * A trigger in another one is not where the browser can go on from: that
+   * one is drawn at the end of the page too. Tab goes on in it, as it does
+   * from everything in it.
+   */
+  const around: Instance | null = getLayerAround(layer.reference);
+
+  if (around && isDrawnAwayFromTrigger(around)) {
+    tabOnFrom(around, layer.reference, event);
+  }
+};
+
 /*
  * A TOOLTIP DRAWN ON THE BODY KEEPS ITS PLACE IN THE TAB ORDER.
  *
@@ -124,6 +318,11 @@ const isTabPress: (event: KeyboardEvent) => boolean = (
  * on from the trigger, Shift+Tab back to it. Without that, Tab from a menu
  * drawn at the end of the page went on from the end of the page.
  *
+ * One whose trigger is in another - a date filter's calendar, opened from
+ * the filter's popover (#22133) - is part of that one: Tab goes into it and
+ * comes out of it there, and the focus being in it leaves both open. And a
+ * date's field keeps the browser's own Tab, through its month, day and year.
+ *
  * Tab is answered before anything inside hears it (a capturing listener), so
  * a menu that closes itself on Tab, as the Copy attributes menu does, has
  * already handed the focus back to its trigger when it goes.
@@ -132,39 +331,6 @@ export const keepTabOrder: Plugin = {
   name: "keepTabOrder",
   defaultValue: true,
   fn: (instance: Instance): Partial<LifecycleHooks> => {
-    /*
-     * Whether the keyboard goes through the tooltip from here: it shows, it
-     * can be used, and it is drawn away from its trigger. One drawn right
-     * after its trigger (appendTo "parent") is in the Tab order where it is.
-     */
-    const isDrawnAwayFromTrigger: () => boolean = (): boolean => {
-      const triggerParent: Node | null = instance.reference.parentNode;
-
-      return Boolean(
-        instance.props.interactive &&
-          instance.state.isVisible &&
-          !instance.state.isDestroyed &&
-          !(triggerParent && triggerParent.contains(instance.popper)),
-      );
-    };
-
-    // What Tab goes through in the tooltip while it shows.
-    const getTabbables: () => Array<HTMLElement> = (): Array<HTMLElement> => {
-      if (!isDrawnAwayFromTrigger()) {
-        return [];
-      }
-
-      return getTabbableElements(instance.popper);
-    };
-
-    const focusTrigger: () => void = (): void => {
-      const trigger: Element = instance.reference;
-
-      if (trigger instanceof HTMLElement || trigger instanceof SVGElement) {
-        trigger.focus({ preventScroll: true });
-      }
-    };
-
     const onTriggerKeyDown: (event: KeyboardEvent) => void = (
       event: KeyboardEvent,
     ): void => {
@@ -176,7 +342,7 @@ export const keepTabOrder: Plugin = {
         return;
       }
 
-      const first: HTMLElement | undefined = getTabbables()[0];
+      const first: HTMLElement | undefined = getTabbablesOf(instance)[0];
 
       if (!first) {
         return;
@@ -189,60 +355,16 @@ export const keepTabOrder: Plugin = {
     const onTooltipKeyDown: (event: KeyboardEvent) => void = (
       event: KeyboardEvent,
     ): void => {
-      if (!isTabPress(event) || !isDrawnAwayFromTrigger()) {
+      if (!isTabPress(event) || !isDrawnAwayFromTrigger(instance)) {
         return;
       }
 
-      /*
-       * None at all, and the focus is still in here: on something Tab never
-       * stops at, a menu's item. It goes on as from past the last.
-       */
-      const tabbables: Array<HTMLElement> = getTabbables();
-      const from: Node = event.target as Node;
-
-      /*
-       * Where Tab goes from what has the focus: the next of the tooltip's
-       * own after it, or before it with Shift - found by place, so a press
-       * on the tooltip's frame or a line of its text goes on from there.
-       */
-      const next: HTMLElement | undefined = event.shiftKey
-        ? tabbables
-            .slice()
-            .reverse()
-            .find((element: HTMLElement): boolean => {
-              return Boolean(
-                from.compareDocumentPosition(element) &
-                  Node.DOCUMENT_POSITION_PRECEDING,
-              );
-            })
-        : tabbables.find((element: HTMLElement): boolean => {
-            return Boolean(
-              from.compareDocumentPosition(element) &
-                Node.DOCUMENT_POSITION_FOLLOWING,
-            );
-          });
-
-      if (next) {
-        event.preventDefault();
-        next.focus();
+      // Into what is open from the control it is pressed on, which answers it next.
+      if (!event.shiftKey && hasLayerToTabInto(event.target)) {
         return;
       }
 
-      if (event.shiftKey) {
-        event.preventDefault();
-        focusTrigger();
-        return;
-      }
-
-      /*
-       * Past the last: from the trigger, with the tooltip put away first so
-       * its own links are not where the browser goes next - and the show
-       * the trigger's focus asked for dropped. Not prevented: the browser's
-       * own Tab moves on from the trigger.
-       */
-      focusTrigger();
-      instance.clearDelayTimeouts();
-      instance.hide();
+      tabOnFrom(instance, event.target as Node, event);
     };
 
     const onTooltipFocusOut: (event: FocusEvent) => void = (
@@ -254,16 +376,24 @@ export const keepTabOrder: Plugin = {
        * Only for somewhere else on the page: the focus leaving the window
        * (another tab, another app) says nothing about the tooltip.
        */
-      if (
-        !(to instanceof Node) ||
-        instance.popper.contains(to) ||
-        instance.reference.contains(to) ||
-        !instance.state.isVisible
-      ) {
+      if (!(to instanceof Node)) {
         return;
       }
 
-      instance.hide();
+      // This one, and each it was opened from inside that the focus left too.
+      let left: Instance | null = instance;
+
+      while (
+        left &&
+        left.state.isVisible &&
+        !isInsideComponent(left.popper, to) &&
+        !left.reference.contains(to)
+      ) {
+        const around: Instance | null = getLayerAround(left.reference);
+
+        left.hide();
+        left = around;
+      }
     };
 
     const stopListening: () => void = (): void => {

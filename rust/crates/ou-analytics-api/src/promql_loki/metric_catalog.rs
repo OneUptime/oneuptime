@@ -23,8 +23,8 @@ use super::metric_names::StoredMetric;
 use super::metric_sql::{append_names, Measurements, MetricSource, MetricStore, ReadWindow};
 use super::PromEvalError;
 use crate::audit_log_access::interaction_props_for_caller;
-use crate::kept_lists::{list_budget, whole_list, FoundList, Keep, SortedBy};
-use crate::scope::CallerContext;
+use crate::kept_lists::{list_budget, whole_list, FoundList, Keep, KeptLists, SortedBy};
+use crate::scope::{CallerContext, SnappedWindowCache};
 use crate::{AnalyticsApiError, AnalyticsApiState};
 
 /// How long a project's catalogue is remembered (`STORED_METRICS_CACHE_MS`).
@@ -41,6 +41,25 @@ pub(crate) struct StoredMetricsCache(Arc<Mutex<TtlCache<Arc<Vec<StoredMetric>>>>
 impl Default for StoredMetricsCache {
     fn default() -> Self {
         Self(Arc::new(Mutex::new(TtlCache::new(REMEMBERED_PROJECTS))))
+    }
+}
+
+/// What is remembered of the projects' metrics from one query to the next: their catalogues, and
+/// the names that only their points tell. Without it, each query for a metric that is not there
+/// reads all names a project has.
+#[derive(Debug, Clone, Default)]
+pub struct KnownMetrics {
+    pub(crate) catalogues: StoredMetricsCache,
+    pub(crate) lists: KeptLists,
+}
+
+impl KnownMetrics {
+    /// Keeps the names in `cache`, where whoever else reads metrics finds them too.
+    pub fn kept_in(cache: SnappedWindowCache) -> Self {
+        Self {
+            catalogues: StoredMetricsCache::default(),
+            lists: KeptLists::new(cache),
+        }
     }
 }
 

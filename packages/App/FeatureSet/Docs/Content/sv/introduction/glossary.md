@@ -232,6 +232,12 @@ Den nedtid som ett SLO:s mål tillåter: vid 99,9 % under 30 dagar är det 43 mi
 
 Se [Felbudgetar](/docs/slo/error-budget).
 
+### Servicetid
+
+De timmar då du lovar dina kunder att en tjänst fungerar. Ett SLO eller en statussida med servicetid mäts bara under den, medan kontroller, incidenter och larm fortsätter dygnet runt.
+
+Kallas även: **Kontorstid**, **Öppettid**. Se [SLO:er – Översikt](/docs/slo/introduction#servicetid).
+
 ## Arbeta med ett problem
 
 ### Tillstånd

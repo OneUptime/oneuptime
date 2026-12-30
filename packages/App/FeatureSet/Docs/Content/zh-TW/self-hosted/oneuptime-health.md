@@ -919,7 +919,7 @@ timedatectl status
 探測器的 Pod 使用其節點的時鐘。把探測器的時鐘與應用程式的時鐘比較：
 
 ```bash
-kubectl exec deploy/my-oneuptime-probe-one -- date -u
+kubectl exec deploy/my-oneuptime-probe-one -- oneuptime in-container date
 kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 ```
 

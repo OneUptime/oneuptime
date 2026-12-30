@@ -819,11 +819,30 @@ async fn pipelines_that_can_need_someone(
     .fetch_all(pool)
     .await
     .map_err(db)?;
+    let readable = if scope.is_whole_project() {
+        ids
+    } else {
+        let readable = find_named(
+            service,
+            "DataPipeline",
+            scope.project_id,
+            &ids,
+            &columns(&["_id"]),
+            scope.pipeline_props(),
+        )
+        .await?;
+        readable
+            .iter()
+            .filter_map(|pipeline| row::id(pipeline, "_id"))
+            .collect()
+    };
+    // As OneUptime: why a breaker stopped a pipeline names tables, so no role reads that column,
+    // and [`pipeline_item`] leaves out the tables this reader may not read.
     find_named(
         service,
         "DataPipeline",
         scope.project_id,
-        &ids,
+        &readable,
         &columns(&[
             "_id",
             "jobName",
@@ -837,7 +856,7 @@ async fn pipelines_that_can_need_someone(
             "circuitBreakerStoppedAt",
             "circuitBreakerReasons",
         ]),
-        scope.pipeline_props(),
+        &InteractionProps::root(),
     )
     .await
 }

@@ -238,6 +238,20 @@ describe("getSloHeadline", () => {
     expect(getSloHeadline({ ...evaluated, sloStatus: status })).toBe(headline);
   });
 
+  // #1599: it was checked, but only while its service was closed.
+  test("an SLO of service hours says which of the two it waits for", () => {
+    expect(
+      getSloHeadline({
+        ...evaluated,
+        sloStatus: SloStatus.Waiting,
+        isWaitingForServiceHours: true,
+      }),
+    ).toBe("Waiting for service hours");
+    expect(
+      getSloHeadline({ ...evaluated, isWaitingForServiceHours: true }),
+    ).toBe("Within error budget");
+  });
+
   test("archived beats everything, including a stale healthy status", () => {
     expect(
       getSloHeadline({ ...evaluated, isArchived: true, isEnabled: false }),

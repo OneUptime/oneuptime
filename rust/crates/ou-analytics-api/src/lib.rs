@@ -272,6 +272,14 @@ impl AnalyticsApiState {
         self.compatible_query_limit.as_deref()
     }
 
+    /// Finds metrics by what `known` remembers of them, and adds to it what it finds: for one who
+    /// makes a state for each query, as the queries of a dashboard's widgets are run.
+    pub fn with_known_metrics(mut self, known: promql_loki::KnownMetrics) -> Self {
+        self.stored_metrics = known.catalogues;
+        self.lists = known.lists;
+        self
+    }
+
     /// Replaces the cache backend (e.g. with a Valkey-backed `SnappedWindowCache`).
     pub fn with_cache(mut self, cache: SnappedWindowCache) -> Self {
         self.lists = KeptLists::new(cache.clone());

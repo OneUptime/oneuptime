@@ -181,6 +181,10 @@ Die Abfrage beginnt nicht mit `SELECT`, `WITH`, `SHOW`, `EXPLAIN`, `DESCRIBE` od
 Ein Wort, das schreibt, steht außerhalb einer Zeichenkette, oft als Spaltenname, etwa `delete` oder `set`. Setzen Sie es so in Anführungszeichen, wie die Datenbank es tut: `"delete"` in PostgreSQL, `[delete]` in SQL Server und in Backticks in MySQL und ClickHouse.
 :::
 
+:::details Ein Widget sagt, dass es keine Daten hat
+Bei **Metriken dieses Projekts (PromQL)** sagt das Widget, warum: eine Metrik oder ein Label, das es nicht gibt, oder nichts im Zeitraum. In seinen Einstellungen steht der Grund unter der Abfrage, wo Sie sie berichtigen können: siehe [Wenn eine Abfrage nichts findet](/docs/telemetry/promql#wenn-eine-abfrage-nichts-findet). Bei einem externen System führen Sie die Abfrage in diesem System aus.
+:::
+
 :::details Das Diagramm bleibt leer, aber die Tabelle zeigt Zeilen
 Die Abfrage liefert Zeilen, aber keine Zeitreihen. Nennen Sie in SQL die Zeitspalte `time` und die Zahl `value`, fügen Sie in Elasticsearch eine Aggregation `date_histogram` hinzu, oder machen Sie aus einer Loki-Logabfrage eine Metrikabfrage mit `rate()` oder `count_over_time()`.
 :::

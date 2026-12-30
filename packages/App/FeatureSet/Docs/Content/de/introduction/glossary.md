@@ -232,6 +232,12 @@ Die Ausfallzeit, die das Ziel eines SLO erlaubt: bei 99,9 % über 30 Tage 43 Min
 
 Siehe [Fehlerbudgets](/docs/slo/error-budget).
 
+### Servicezeiten
+
+Die Stunden, in denen ein Dienst funktioniert, wie Sie es Ihren Kunden versprechen. Ein SLO oder eine Statusseite mit Servicezeiten wird nur über diese gemessen, während Prüfungen, Vorfälle und Warnungen rund um die Uhr weiterlaufen.
+
+Auch genannt: **Geschäftszeiten**, **Öffnungszeiten**. Siehe [SLOs – Übersicht](/docs/slo/introduction#servicezeiten).
+
 ## An einem Problem arbeiten
 
 ### Status

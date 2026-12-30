@@ -20,6 +20,10 @@ import MonitorPausedBy, {
   MonitorPausedByUtil,
 } from "../../Types/Monitor/MonitorPausedBy";
 import OneUptimeDate from "../../Types/Date";
+import {
+  formatReaderFigure,
+  formatReaderNumber,
+} from "../../Types/DateLanguage";
 import Timezone from "../../Types/Timezone";
 import moment from "moment-timezone";
 
@@ -236,27 +240,19 @@ export default class DayUptimeGraphUtil {
    * Trailing zeroes are noise in a screen reader ("ninety nine point nine
    * zero percent"), and a bar that is a hair under 100 must not be read as
    * 100 - "100% uptime" on a day that had an outage is a wrong statement, not
-   * a rounding.
+   * a rounding. In the reader's digits and with their decimal sign: the
+   * sentence it is said in puts its own percent sign after it.
    */
   public static formatUptimePercentForLabel(percent: number): string {
-    if (!Number.isFinite(percent)) {
-      return "0";
-    }
-
-    const clamped: number = Math.min(Math.max(percent, 0), 100);
-
-    if (clamped === 100) {
-      return "100";
-    }
-
+    const clamped: number = Number.isFinite(percent)
+      ? Math.min(Math.max(percent, 0), 100)
+      : 0;
     const rounded: number = Math.round(clamped * 100) / 100;
 
-    if (rounded >= 100) {
-      return "99.99";
-    }
-
-    // Drop a trailing ".0" / ".00" so whole numbers read as whole numbers.
-    return String(parseFloat(rounded.toFixed(2)));
+    return formatReaderFigure(
+      rounded === 100 && clamped < 100 ? 99.99 : rounded,
+      { decimals: 2, dropTrailingZeros: true },
+    );
   }
 
   public static getDayAriaLabel(data: {
@@ -277,6 +273,8 @@ export default class DayUptimeGraphUtil {
      */
     pausedSeconds?: number | undefined;
     pausedBy?: MonitorPausedBy | null | undefined;
+    // Whether the day has no service hours in it (isOutsideServiceHours).
+    isOutsideServiceHours?: boolean | undefined;
     /*
      * The day's maintenance events (UptimeMaintenanceUtil), said after
      * everything else: "Oct 21, 2026: 66.69% uptime, 1 maintenance event".
@@ -318,19 +316,23 @@ export default class DayUptimeGraphUtil {
           labels: labels,
         });
       }
+    } else if (data.isOutsideServiceHours) {
+      noDataLabel = hasIncidents
+        ? labels.dayLabelOutsideServiceHoursWithIncidents
+        : labels.dayLabelOutsideServiceHours;
     }
 
     const label: string = !data.hasEvents
       ? this.interpolate(noDataLabel, {
           date: data.dateLabel,
-          total: String(incidentCount),
+          total: formatReaderNumber(incidentCount),
         })
       : this.interpolate(
           hasIncidents ? labels.dayLabelWithIncidents : labels.dayLabel,
           {
             date: data.dateLabel,
             uptime: this.formatUptimePercentForLabel(data.uptimePercent),
-            total: String(incidentCount),
+            total: formatReaderNumber(incidentCount),
           },
         );
 
@@ -499,6 +501,20 @@ export default class DayUptimeGraphUtil {
   }
 
   /*
+   * Whether a day has no service hours in it, on a status page whose uptime
+   * is measured during them (issue #1599): a Sunday, a holiday, or today
+   * before it opens. Nothing of such a day counts, so it is closed - neither
+   * up nor down, and not a day without data. A page measured around the
+   * clock gives no serviceSeconds, and none of its days is.
+   */
+  public static isOutsideServiceHours(data: {
+    hasEvents: boolean;
+    serviceSeconds?: number | undefined;
+  }): boolean {
+    return !data.hasEvents && data.serviceSeconds === 0;
+  }
+
+  /*
    * How long a day's monitoring was off, from timeline rows rather than a
    * server reading: the part of the day the off spans cover that no checked
    * span covers. For one monitor the two never overlap; for a group's
@@ -610,7 +626,7 @@ export default class DayUptimeGraphUtil {
     }
 
     return this.interpolate(labels.maintenanceEvents, {
-      total: String(count),
+      total: formatReaderNumber(count),
     });
   }
 
@@ -633,7 +649,7 @@ export default class DayUptimeGraphUtil {
       data.labels || DefaultUptimeHistoryLabels;
 
     return this.interpolate(labels.graphLabel, {
-      total: String(Math.max(data.dayCount, 0)),
+      total: formatReaderNumber(Math.max(data.dayCount, 0)),
     });
   }
 

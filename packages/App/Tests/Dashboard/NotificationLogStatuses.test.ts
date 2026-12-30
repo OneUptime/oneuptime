@@ -49,9 +49,10 @@ import path from "path";
  * its statuses meant. Each status of the eight logs is placed once, by what
  * it means (NotificationLogStatus), and these hold it there:
  *
- *   - its colour: grey while it is handed over, blue while the provider is
- *     still to say how it ended, green once it reached them or nothing more
- *     will be said, yellow when nobody answered, red when it did not go;
+ *   - its colour: grey while it is handed over or held, blue while the
+ *     provider is still to say how it ended, green once it reached them or
+ *     nothing more will be said, yellow when nobody answered or a held one
+ *     was not needed, red when it did not go;
  *   - the same word means the same colour in every log - but Sent, which
  *     means "on its way" for an SMS Twilio's carrier took and a WhatsApp
  *     message, and "its last status" for a Telegram message and an SMS the
@@ -233,6 +234,9 @@ describe("the question that was asked (#11138)", () => {
       [SmsStatus.Error, PillTone.Danger],
       [SmsStatus.LowBalance, PillTone.Danger],
       [SmsStatus.Success, PillTone.Success],
+      [SmsStatus.Held, PillTone.Neutral],
+      [SmsStatus.SentInSummary, PillTone.Info],
+      [SmsStatus.Skipped, PillTone.Warning],
     ]);
   });
 
@@ -378,6 +382,59 @@ describe("a call's statuses", () => {
     expect(explanationOf(NotificationLogKind.Call, CallStatus.Voicemail)).toBe(
       "Voicemail answered the call. View Status Message says whether a message was left.",
     );
+  });
+});
+
+describe("an SMS or a call that was held in an alert storm (#14381)", () => {
+  const BOTH: ReadonlyArray<NotificationLogKind> = [
+    NotificationLogKind.SMS,
+    NotificationLogKind.Call,
+  ];
+
+  test("Held: grey, as nothing has come of it yet - why, what goes out in its place, and where to read when", () => {
+    for (const kind of BOTH) {
+      expect(toneOf(kind, SmsStatus.Held)).toBe(PillTone.Neutral);
+      expect(withMeaningKeyAsItsWord(wordsOf(kind, SmsStatus.Held).text)).toBe(
+        "Held",
+      );
+      expect(explanationOf(kind, SmsStatus.Held)).toBe(
+        "The person had reached the project's limit of on-call messages, so it was not sent on its own. One summary goes out in place of all that are held. View Status Message says when.",
+      );
+    }
+  });
+
+  test("Sent in Summary: blue, never the green of Delivered - whether the summary arrived, its own log says", () => {
+    for (const kind of BOTH) {
+      expect(toneOf(kind, SmsStatus.SentInSummary)).toBe(PillTone.Info);
+      expect(explanationOf(kind, SmsStatus.SentInSummary)).toBe(
+        "The person had reached the project's limit of on-call messages, so it was not sent on its own. One summary told them of all that were held. View Status Message says when.",
+      );
+    }
+  });
+
+  test("Skipped: yellow, never red - nothing was lost - and where to read why", () => {
+    for (const kind of BOTH) {
+      expect(toneOf(kind, SmsStatus.Skipped)).toBe(PillTone.Warning);
+      expect(explanationOf(kind, SmsStatus.Skipped)).toBe(
+        "The person had reached the project's limit of on-call messages, so it was not sent on its own. No summary had to tell them of it. View Status Message says why.",
+      );
+    }
+  });
+
+  test("only the two channels that are limited have them", () => {
+    for (const kind of KINDS) {
+      for (const status of [
+        SmsStatus.Held,
+        SmsStatus.SentInSummary,
+        SmsStatus.Skipped,
+      ]) {
+        expect({
+          kind,
+          status,
+          isOffered: NOTIFICATION_LOG_FILTER_STATUSES[kind].includes(status),
+        }).toEqual({ kind, status, isOffered: BOTH.includes(kind) });
+      }
+    }
   });
 });
 
@@ -665,6 +722,9 @@ describe("each log's Status filter", () => {
       "Error",
       "Low Balance",
       "Success",
+      "Held",
+      "Sent in Summary",
+      "Skipped",
     ],
     [NotificationLogKind.Call]: [
       "Calling",
@@ -674,6 +734,9 @@ describe("each log's Status filter", () => {
       "Voicemail",
       "Error",
       "Low Balance",
+      "Held",
+      "Sent in Summary",
+      "Skipped",
     ],
     [NotificationLogKind.Push]: ["Success", "Error"],
     [NotificationLogKind.WhatsApp]: [
@@ -829,6 +892,7 @@ describe("in every language the Dashboard ships", () => {
       "View Status Message",
     ],
     "View Status Message says who can add balance.": ["View Status Message"],
+    "View Status Message says when.": ["View Status Message"],
   };
 
   test("every word and sentence is a key of the English locale", () => {
@@ -988,7 +1052,9 @@ describe("the docs page that explains them", () => {
     expect(tableStatuses("SMS")).toEqual(
       NOTIFICATION_LOG_FILTER_STATUSES[NotificationLogKind.SMS].map(
         (status: string): string => {
-          return wordsOf(NotificationLogKind.SMS, status).text;
+          return withMeaningKeyAsItsWord(
+            wordsOf(NotificationLogKind.SMS, status).text,
+          );
         },
       ),
     );
@@ -998,7 +1064,9 @@ describe("the docs page that explains them", () => {
     expect(tableStatuses("Calls")).toEqual(
       NOTIFICATION_LOG_FILTER_STATUSES[NotificationLogKind.Call].map(
         (status: string): string => {
-          return wordsOf(NotificationLogKind.Call, status).text;
+          return withMeaningKeyAsItsWord(
+            wordsOf(NotificationLogKind.Call, status).text,
+          );
         },
       ),
     );

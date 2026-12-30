@@ -349,7 +349,7 @@ describe("Security events setup guide content", () => {
    * while it still unwraps all three.
    */
   test("the body shapes the guide promises are the ones Rust ingest unwraps", () => {
-    expect(ingestApiSource).toContain("= SentEvents::read(");
+    expect(ingestApiSource).toContain(" SentEvents::read(");
     const unwrap: string =
       eventNormalizerSource.split("\nfn events_of<E>(")[1]?.split("\n}\n")[0] ||
       "";

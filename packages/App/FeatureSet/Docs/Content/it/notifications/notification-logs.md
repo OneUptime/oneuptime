@@ -17,10 +17,10 @@ Ogni stato è una pillola il cui colore dice dove si trova il messaggio:
 
 | Colore | Dove si trova il messaggio |
 | --- | --- |
-| Grigio | Consegnato al fornitore, e non è ancora tornato nulla, come **Invio in corso**. |
+| Grigio | Consegnato al fornitore, o trattenuto per un riepilogo, e non è ancora tornato nulla, come **Invio in corso**. |
 | Blu | Il fornitore lo ha, e deve ancora dire come è finito, come **Inviati** per un SMS o **In chiamata** per una chiamata. |
 | Verde | Ha raggiunto la persona, come **Consegnati**, oppure questo è l'ultimo stato che avrà. |
-| Giallo | Ha raggiunto il telefono e nessuno ha risposto, come **Chiamata persa**, oppure è partito con un avviso. |
+| Giallo | Ha raggiunto il telefono e nessuno ha risposto, come **Chiamata persa**, è partito con un avviso, oppure è stato trattenuto e poi non è più servito. |
 | Rosso | Non ha raggiunto la persona, come **Non consegnato**, **Non riuscito**, **Errore** o **Saldo insufficiente**. |
 
 Punta uno stato, toccalo o raggiungilo con il tasto Tab, e ti dirà cosa significa e cosa viene dopo. **Visualizza messaggio di stato**, nel menu della riga, mostra cosa ha risposto il fornitore, come l'ID del messaggio o il motivo del fallimento. Il filtro **Stato** di ogni scheda elenca tutti gli stati che la scheda può mostrare, nell'ordine in cui un messaggio li attraversa. Le schede SMS, chiamate, WhatsApp, Telegram e webhook possono mostrare anche una colonna **Tentativi**: quanti tentativi sono serviti per consegnare il messaggio. Un tentativo che non ha mai raggiunto il fornitore, perché il suo nome non si è risolto o ha rifiutato la connessione, viene ripetuto un secondo o due dopo. Un tentativo che potrebbe averlo raggiunto non viene mai ripetuto, così nessun messaggio viene inviato due volte.
@@ -47,6 +47,9 @@ flowchart TB
 | **Errore** | Non è stato inviato, per esempio perché gli SMS sono disattivati per il progetto, o perché Twilio ha rifiutato il numero. **Visualizza messaggio di stato** indica il motivo. |
 | **Saldo insufficiente** | Non è stato inviato: il saldo del progetto non bastava a pagarlo. |
 | **Successo** | È stato inviato prima che OneUptime tracciasse la consegna, e Twilio lo ha accettato. |
+| **Trattenuto** | La persona aveva raggiunto il [limite](/docs/on-call/policies#limitare-sms-e-chiamate-in-una-tempesta-di-avvisi) del progetto, quindi non c'è stato un invio a parte. Al posto di tutti quelli trattenuti parte un unico riepilogo: **Visualizza messaggio di stato** indica quando. |
+| **Inviato in un riepilogo** | È stato trattenuto, e un unico riepilogo ha informato la persona di tutti quelli trattenuti. **Visualizza messaggio di stato** indica quando. |
+| **Saltato** | È stato trattenuto, e nessun riepilogo ha dovuto parlarne: non serviva più a nessuno, oppure è partita la chiamata di reperibilità stessa. |
 
 Un SMS che il gateway per SMS e chiamate del server ha preso resta **Inviati**, in verde: il gateway non segnala la consegna, quindi questo è il suo ultimo stato.
 
@@ -90,6 +93,9 @@ Un codice che non è di Twilio, come lo stato HTTP con cui ha risposto il tuo ga
 | **Segreteria telefonica** | La segreteria telefonica ha risposto a una chiamata di reperibilità. **Visualizza messaggio di stato** indica se è stato lasciato un messaggio. |
 | **Errore** | Non è stato possibile effettuare o collegare la chiamata. |
 | **Saldo insufficiente** | Non è stata effettuata: il saldo del progetto non bastava a pagarla. |
+| **Trattenuto** | La persona aveva raggiunto il [limite](/docs/on-call/policies#limitare-sms-e-chiamate-in-una-tempesta-di-avvisi) del progetto, quindi la chiamata non è stata effettuata a parte. Al posto di tutte quelle trattenute parte un unico riepilogo: **Visualizza messaggio di stato** indica quando. |
+| **Inviato in un riepilogo** | È stata trattenuta, e un unico riepilogo ha informato la persona di tutte quelle trattenute. **Visualizza messaggio di stato** indica quando. |
+| **Saltato** | È stata trattenuta, e nessun riepilogo ha dovuto parlarne: non serviva più a nessuno, oppure è partita la chiamata di reperibilità stessa. |
 
 ## WhatsApp e Telegram
 

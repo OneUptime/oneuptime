@@ -13,6 +13,7 @@ import Field, {
 } from "Common/UI/Components/Forms/Types/Field";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
+import { useJoinsWithoutInvitation } from "Common/UI/Components/InvitationLink/JoinWithoutInvitation";
 import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import React, {
   FunctionComponent,
@@ -50,6 +51,8 @@ const BulkAddUsersToProjectModal: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const { t } = useTranslation();
+  // Whether people join at once here, with no invitation to accept (#14611).
+  const joinsWithoutInvitation: boolean = useJoinsWithoutInvitation();
 
   const [error, setError] = useState<string>("");
 
@@ -169,16 +172,23 @@ const BulkAddUsersToProjectModal: FunctionComponent<ComponentProps> = (
         );
       },
     },
-    {
-      field: {
-        hasAcceptedInvitation: true,
-      },
-      title: t("pages.users.bulkAddToProjectFieldAutoAccept"),
-      description: t("pages.users.bulkAddToProjectFieldAutoAcceptDescription"),
-      fieldType: FormFieldSchemaType.Checkbox,
-      required: false,
-      defaultValue: false,
-    },
+    // Nothing to accept where people join at once.
+    ...(joinsWithoutInvitation
+      ? []
+      : [
+          {
+            field: {
+              hasAcceptedInvitation: true,
+            },
+            title: t("pages.users.bulkAddToProjectFieldAutoAccept"),
+            description: t(
+              "pages.users.bulkAddToProjectFieldAutoAcceptDescription",
+            ),
+            fieldType: FormFieldSchemaType.Checkbox,
+            required: false,
+            defaultValue: false,
+          },
+        ]),
   ];
 
   return (
@@ -191,9 +201,14 @@ const BulkAddUsersToProjectModal: FunctionComponent<ComponentProps> = (
        * not define. This locale set spells plurals out as separate keys
        * instead, so the placeholder is kept a plain variable.
        */
-      description={t("pages.users.bulkAddToProjectDescription", {
-        userCount: props.users.length,
-      })}
+      description={t(
+        joinsWithoutInvitation
+          ? "pages.users.bulkAddToProjectJoinDescription"
+          : "pages.users.bulkAddToProjectDescription",
+        {
+          userCount: props.users.length,
+        },
+      )}
       modalWidth={ModalWidth.Medium}
       submitButtonText={t("pages.users.bulkAddToProjectSubmit")}
       submitButtonType={ButtonType.Submit}
