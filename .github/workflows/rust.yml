@@ -1320,13 +1320,32 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: cargo check --locked -p oneuptime-cli --target "$TARGET"
 
+      # The release and the digest Rust Tests has, and arm64's from nextest too.
+      - name: Install cargo-nextest
+        if: endsWith(matrix.target, '-linux-musl')
+        run: |
+          arch="$(uname -m)"
+          case "$arch" in
+            x86_64) digest=d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a ;;
+            aarch64) digest=ca1f81a5b86533eb45ab97e0064aa88e925e53aab9a698ca6331a7cad1f85f07 ;;
+          esac
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/cargo-nextest.tar.gz" \
+            "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.152/cargo-nextest-0.9.152-$arch-unknown-linux-gnu.tar.gz"
+          echo "$digest  $RUNNER_TEMP/cargo-nextest.tar.gz" | sha256sum -c -
+          mkdir -p "$HOME/.cargo/bin"
+          tar -xzf "$RUNNER_TEMP/cargo-nextest.tar.gz" -C "$HOME/.cargo/bin" cargo-nextest
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
       # The Linux packages and the images hold this program, and in it musl,
       # which looks names up, starts programs and words errors in its own way.
       # Rust Tests runs these tests with glibc, so what only musl does was
       # tested nowhere (#22180): here are the agent's, and those of its crates
       # that open connections, look names up or run programs. The ones that
-      # need a database are skipped. Built outside rust/target, for the cache
-      # above would be three times as large with it and save two minutes.
+      # need a database are skipped. With nextest each has a process of its
+      # own, as there: where they share one, a test that writes a program and
+      # starts it can fail because another forks just then ("Text file busy").
+      # Built outside rust/target, for the cache above would be three times as
+      # large with it and save two minutes.
       - name: Test the agent as its Linux packages and images have it
         if: endsWith(matrix.target, '-linux-musl')
         working-directory: rust
@@ -1334,7 +1353,7 @@ jobs:
           TARGET: ${{ matrix.target }}
           CARGO_TARGET_DIR: ${{ runner.temp }}/agent-tests
         run: |
-          cargo test --locked --no-fail-fast --target "$TARGET" \
+          cargo nextest run --locked --no-fail-fast --target "$TARGET" \
             -p oneuptime-agent -p ou-agent -p ou-connect -p ou-http-kit \
             -p ou-postgres-relay -p ou-database-agent -p ou-runtime
 
