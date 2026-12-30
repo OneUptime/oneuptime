@@ -73,7 +73,7 @@ flowchart TB
 
 1 つのルールで絞り込めるのは、最大 10 個の属性と 100 個のテレメトリサービスです。
 
-Two recording rules of a project cannot have the same output metric name, also when the other one reads metrics or traces: the name is refused where a rule is saved or turned on, with the rule that has it. Rules that shared a name before this was checked keep running, and their numbers mix in every chart. A notice above the rules list names them, so that you can give each one a name of its own.
+一つのプロジェクトの二つの記録ルールが、同じ出力メトリクス名を持つことはできません。もう一方がメトリクスやトレースを読み取る場合も同じです。その名前は、ルールを保存するとき、またはオンにするときに拒否され、すでにその名前を持つルールが示されます。この確認が始まる前から名前を共有していたルールは動き続け、どのグラフでも数値が混ざります。ルール一覧の上のお知らせにそれらのルールが示されるので、それぞれに固有の名前を付けられます。
 
 ### 集計の種類
 

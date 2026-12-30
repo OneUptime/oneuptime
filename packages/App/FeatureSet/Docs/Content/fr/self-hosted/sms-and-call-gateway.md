@@ -47,7 +47,7 @@ Chaque SMS et chaque appel est une requête `POST` avec un corps JSON et ces en-
 | `X-OneUptime-Signature` | `sha256=` suivi du HMAC-SHA256 du corps en hexadécimal, calculé avec le secret de signature comme clé |
 | `User-Agent` | `OneUptime-CallAndSmsGateway/1.0` |
 
-```json title="An on-call page by SMS"
+```json title="Une alerte d'astreinte par SMS"
 {
   "version": 1,
   "event": "sms",
@@ -89,7 +89,7 @@ Un appel est décrit plutôt que scénarisé : `message` est ce qu'il dit, sans 
 
 Un appel vers quelqu'un qui utilise OneUptime dans une autre langue porte ses mots deux fois : en anglais, dans `message`, comme tout appel, et dans la langue de la personne, dans `inLanguage`. Votre passerelle choisit la voix, donc OneUptime ne peut pas savoir quelles langues elle parle. Quand votre passerelle a une voix de la langue `inLanguage.language`, faites dire `inLanguage.message` par cette voix. Quand elle n'en a aucune, faites dire `message` en anglais à la place. Ne donnez jamais les mots d'une langue à la voix d'une autre langue : ils ne seraient pas compris. Une passerelle qui ne lit que `message` continue de fonctionner comme avant et parle anglais.
 
-```json title="A call to someone who reads German"
+```json title="Un appel vers quelqu'un qui lit l'allemand"
 {
   "event": "call",
   "message": "This is a call from OneUptime. Your verification code is 4  8  2  9  1  3. …",
@@ -126,7 +126,7 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 
 Quand la personne répond pendant un appel ou par une réponse, votre passerelle envoie une requête `POST` au lien correspondant dans `actions`. Les liens fonctionnent comme ceux d'un canal personnalisé : ils ne demandent aucune clé d'API, chacun porte un jeton propre à cette alerte, valable 7 jours, et l'action est enregistrée comme faite par la personne alertée. Consultez [Agir sur une alerte](/docs/self-hosted/custom-notification-channels#agir-sur-une-alerte) pour chaque action et la réponse.
 
-```bash title="Acknowledge a page"
+```bash title="Prendre en compte une alerte"
 curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/acknowledge?token=…"
 ```
 

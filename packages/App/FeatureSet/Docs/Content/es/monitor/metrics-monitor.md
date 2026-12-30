@@ -154,8 +154,8 @@ Un monitor de métricas nuevo creado mediante la API o Terraform solo tiene los 
 
 | Criterio | Condición | Efecto |
 | --- | --- | --- |
-| Check if … is offline | **Igual a** `0` | Pone el monitor fuera de línea y declara un incidente que se resuelve solo |
-| Check if … is online | **Mayor que** `0` | Pone el monitor en línea |
+| Comprobar si … está sin conexión | **Igual a** `0` | Pone el monitor fuera de línea y declara un incidente que se resuelve solo |
+| Comprobar si … está en línea | **Mayor que** `0` | Pone el monitor en línea |
 
 > [!NOTE]
 > El criterio de fuera de línea se dispara con un valor informado de 0, no con el silencio. Para alertar cuando una métrica deja de llegar, pon su **Si no hay datos** en **Disparador**.

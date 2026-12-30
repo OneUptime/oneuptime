@@ -146,7 +146,7 @@ Activa **Habilitado** en la parte superior del **Constructor**.
 
 Las **Encabezados de la solicitud** del bloque de API:
 
-```json title="Request Headers"
+```json title="Encabezados de la solicitud"
 {
   "Authorization": "Bearer {{global.variables.AGENT_KILL_TOKEN}}",
   "Content-Type": "application/json"
@@ -155,7 +155,7 @@ Las **Encabezados de la solicitud** del bloque de API:
 
 Su **Cuerpo de la solicitud**:
 
-```json title="Request Body"
+```json title="Cuerpo de la solicitud"
 {
   "source": "oneuptime-circuit-breaker",
   "alertId": "{{local.components.alert-on-create-1.returnValues.model._id}}",

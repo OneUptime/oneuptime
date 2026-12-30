@@ -1846,7 +1846,8 @@ from syft, so `Scripts/Security/AddRustCrates.js` walks `rust/Cargo.lock` (and
 `ee/Rust/Cargo.lock` for `app-enterprise`) from each image's built workspace
 package(s) and appends every reachable external crate as a CycloneDX `pkg:cargo`
 component. The suite holds `AddRustCrates.js` to every product image whose
-Dockerfile runs `cargo build`, verifies `.github/actions/image-sbom/action.yml`
+Dockerfile runs `cargo build`, and each of those builds to the lockfile
+(`--locked`, #22179), verifies `.github/actions/image-sbom/action.yml`
 and `.github/workflows/release.yml` (`generate-sboms`) wire and check out the
 files it needs, and verifies `.github/workflows/dependency-audit.yml` and
 `.github/workflows/rust.yml` run `cargo deny --locked check advisories` for both
@@ -2176,6 +2177,17 @@ What keeps the images free of the rest of what scanners reported, for every
   the packages npm brings, whose advisories scanners reported (#22070);
 - the collector version is the same everywhere the container agents run it or
   it is validated.
+
+### `NewestPackagesInImages.test.js`
+
+An image that a release ships has its distribution's newest packages each time
+it is built, so a fix that Debian or Alpine publishes needs no change of ours:
+running the release's workflow again brings it, as the Vulnerability gate says
+(#22177). The suite holds each image the gate reads to one of the ways: it
+upgrades its packages, or it stands on distroless and takes the libraries that
+Debian has newer from Debian, or it has no packages. The second is
+`Scripts/Docker/NewerDebianLibraries.sh`, which runs here with stand-ins for apt
+and dpkg.
 
 ### `AppImageRuntime.test.js`
 

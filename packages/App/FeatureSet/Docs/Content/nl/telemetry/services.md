@@ -24,7 +24,7 @@ flowchart TB
 ```
 
 - **De naam is de identiteit van de service.** Hoofdletters en kleine letters tellen niet mee bij de vergelijking, dus `Checkout-API` en `checkout-api` zijn één service. Een nieuwe `service.name` begint een nieuwe service.
-- **Two services never share a display name.** When a new `service.name` is already the **Display Name** of another service, the new service is shown with a number behind it, such as `checkout-api (2)`. Its telemetry is its own, and you can rename both services.
+- **Twee services hebben nooit dezelfde weergavenaam.** Is een nieuwe `service.name` al de **Weergavenaam** van een andere service, dan wordt de nieuwe service getoond met een getal erachter, zoals `checkout-api (2)`. Zijn telemetrie blijft van hemzelf, en u kunt beide services hernoemen.
 - **Containers geven zichzelf een naam.** Telemetrie van de Docker- en Podman-agents geeft een service de naam van zijn container als er geen `service.name` is.
 - **Een ingestiesleutel kan de service vastleggen.** OpenTelemetry-gegevens die worden verzonden met een sleutel met een **Vastgezette servicenaam** komen onder die naam terecht, wat hun `service.name` ook zegt. Zie [Ingestiesleutels](/docs/telemetry/ingestion-keys#een-browsersleutel-afschermen).
 - **Browsers en telefoons zijn geen services.** Telemetrie uit een browser of een mobiele app, en alles wat met een Browser- of Mobiel-sleutel wordt verstuurd, hoort in plaats daarvan bij een [RUM-applicatie](/docs/rum/applications).

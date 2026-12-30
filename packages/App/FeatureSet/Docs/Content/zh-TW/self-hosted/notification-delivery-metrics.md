@@ -29,7 +29,7 @@ flowchart TB
 
 ## 啟用它們
 
-Nothing is sent until OneUptime has an OpenTelemetry exporter: without one, each service only keeps the metrics' totals in memory until it restarts, at most 5,000 series a metric. 將它指向一個 OneUptime 專案，並使用該專案的 Server [擷取金鑰](/docs/telemetry/ingestion-keys)，或指向任何透過 HTTP 接收 OTLP 的後端。無論是否有匯出器，Admin Dashboard 中 OneUptime 健康狀態下的「傳遞」頁面都會計算每個專案過去一天的訊息，以及它們失敗的原因。
+沒有匯出器時不會傳送任何內容：每個服務只會把指標的總數保存在記憶體中，直到重新啟動，每個指標最多 5,000 個序列。若要傳送，OneUptime 需要一個 OpenTelemetry 匯出器。將它指向一個 OneUptime 專案，並使用該專案的 Server [擷取金鑰](/docs/telemetry/ingestion-keys)，或指向任何透過 HTTP 接收 OTLP 的後端。無論是否有匯出器，Admin Dashboard 中 OneUptime 健康狀態下的「傳遞」頁面都會計算每個專案過去一天的訊息，以及它們失敗的原因。
 
 :::tabs
 @tab Kubernetes

@@ -280,11 +280,11 @@ flowchart TB
 | **کد JavaScript** | کد شما. آنچه با `return` برمی‌گرداند **مقدار** بلوک می‌شود. می‌تواند از `await` استفاده کند.                                         |
 | **آرگومان‌ها**       | یک شیء JSON از مقدارها برای کد، که کد آن‌ها را به شکل `args` می‌خواند. متغیرها و مقدارهای بلوک‌های قبلی را این‌جا بگذارید؛ خود کد نمی‌تواند آن‌ها را بخواند. |
 
-```json title="Arguments"
+```json title="آرگومان‌ها"
 { "title": "{{local.components.incident-on-create-1.returnValues.model.title}}" }
 ```
 
-```javascript title="JavaScript Code"
+```javascript title="کد JavaScript"
 const words = args.title.split(" ");
 
 return {
@@ -308,7 +308,7 @@ return {
 | **کد JavaScript** | کد شما. `return true` مسیر **بله** را می‌گیرد. برای فرستادن مقدارها هم، شیئی با `proceed: true`، مقدارها و یک `reason` برگردانید. |
 | **آرگومان‌ها**       | یک شیء JSON از مقدارهایی که به کد داده می‌شود و کد آن‌ها را به صورت `args` می‌خواند، مانند **اجرای JavaScript سفارشی**. |
 
-```javascript title="JavaScript Code"
+```javascript title="کد JavaScript"
 if (args.environment !== "production") {
   return { proceed: false, reason: "Not production, so nothing was sent." };
 }
@@ -471,7 +471,7 @@ return { proceed: true, title: args.title.toUpperCase() };
 
 **اجرای JavaScript سفارشی** را به خروجی **موفق** آن اضافه کنید، با این **آرگومان‌ها**:
 
-```json title="Arguments"
+```json title="آرگومان‌ها"
 {
   "subject": "{{local.components.incident-on-create-1.returnValues.model.title}}",
   "description": "{{local.components.incident-on-create-1.returnValues.model.description}}",
@@ -481,7 +481,7 @@ return { proceed: true, title: args.title.toUpperCase() };
 
 کد هر نشانی یک تصویر را به پیوستش می‌برد (`cid:` و `contentId` آن)، و تصویر را با همان شناسه به‌صورت درون‌خطی پیوست می‌کند:
 
-```javascript title="JavaScript Code"
+```javascript title="کد JavaScript"
 const escapeHtml = (text) =>
   text
     .replace(/&/g, "&amp;")
@@ -584,7 +584,7 @@ Microsoft Graph در پیامی که این‌گونه برایش فرستاده
 
 برای پیوست کردن فایل‌ها به ایمیلی که در [نمونهٔ بالا](#نمونه-تصویرهای-درونخطی-در-ایمیلی-که-با-microsoft-graph-فرستاده-میشود) با Microsoft Graph فرستاده می‌شود، **دریافت پیوست‌ها از رکورد** را بعد از **دریافت فایل‌ها از Markdown** اضافه کنید، `"attachments": {{local.components.get-attachments-from-record-1.returnValues.files}}` را در کد به **آرگومان‌ها** اضافه کنید، و هر کدام را با `isInline: false` به پیوست‌ها بیفزایید:
 
-```javascript title="JavaScript Code"
+```javascript title="کد JavaScript"
 for (const file of args.attachments) {
   attachments.push({
     "@odata.type": "#microsoft.graph.fileAttachment",

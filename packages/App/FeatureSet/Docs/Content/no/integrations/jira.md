@@ -445,7 +445,7 @@ Bygg først den mottakende arbeidsflyten:
 Slå den på, og få deretter Jira til å kalle den, fra en automatiseringsregel eller fra en webhook:
 
 :::tabs
-@tab Automation rule
+@tab Automatiseringsregel
 1. Åpne prosjektets automatisering i Jira: **Space settings → Automation**, eller **Project settings → Automation** på eldre nettsteder. For flere prosjekter bruker du **Settings → System → Global automation**.
 2. Opprett en regel med triggeren **Work item transitioned** (**Issue transitioned** på eldre nettsteder), satt til å kjøre når statusen flyttes til **Done**. Triggeren **Work item updated** utelater statusendringer.
 3. Legg til handlingen **Send web request**: **Web request URL** arbeidsflytens URL, **HTTP method** `POST`, en `Content-Type: application/json`-overskrift og et **Custom data**-innhold:
@@ -465,7 +465,7 @@ Slå den på, og få deretter Jira til å kalle den, fra en automatiseringsregel
 For å være sikker på at en forespørsel kommer fra regelen din, legger du til en ekstra overskrift, `X-OneUptime-Secret`, med en verdi du finner på selv, og bruker handlingens alternativ **Hide** på den. Sett en **Hvis / Ellers**-blokk før oppdateringen i arbeidsflyten: **Verdi som skal sjekkes** `{{local.components.webhook-1.returnValues.request-headers.x-oneuptime-secret}}`, **Sammenligning** **er lik** og **Sammenlign med** den samme verdien, lagret i en hemmelig global variabel.
 
 Send web request kaller bare portene 80, 8080, 443, 6017, 8443, 8444, 7990, 8090, 8085, 8060, 8900 og 9900. Jira Cloud trekker regelkjøringer fra en månedlig kvote som avhenger av abonnementet ditt, så en regel på hver overgang i et travelt prosjekt blir fort mye.
-@tab Jira webhook
+@tab Jira-webhook
 1. Gå som Jira-administrator til **Settings → System → WebHooks** (under **Advanced**), og klikk på **Create a WebHook**.
 2. Lim inn arbeidsflytens URL, kryss av for **Issue updated**, og skriv inn et JQL-filter, f.eks. `project = OPS AND labels = oneuptime`.
 3. Les Jiras egen payload i arbeidsflyten: `issue` inneholder saken, og `changelog.items` inneholder hvert endret felt, før og etter. For en statusendring tar du elementet der `field` er `status`. En **Kjør egen JavaScript**-blokk er den enkleste måten å lese det på.

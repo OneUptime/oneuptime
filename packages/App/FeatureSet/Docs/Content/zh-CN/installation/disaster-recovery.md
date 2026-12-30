@@ -26,7 +26,7 @@ Docker Compose 把每个数据存储保存在一个以项目命名的 Docker 卷
 | `oneuptime_valkey` | 什么都没有，除非 `COMPOSE_PROFILES` 中有 `ha` 从而运行 Valkey，并且设置了 `VALKEY_APPEND_ONLY=yes`：此时是 OneUptime 的缓存。 | 最多只有速率限制等计数器：等待运行的作业，以及其他一切不能丢失的内容，都保存在 PostgreSQL 中。 | 无需恢复。OneUptime 会重新填充缓存。 | 不会。在 Valkey 没有响应期间：**Valkey**（`valkey`）。无法写入卷时：**Valkey 持久化**（`valkey-persistence-failed`）。 |
 | `oneuptime_clamav` | ClamAV 的恶意软件特征库（当 `COMPOSE_PROFILES=clamav` 运行它时）。 | 重新下载特征库。在 ClamAV 响应之前，上传会被拒绝。 | 无需恢复：ClamAV 启动时会下载它们。 | 不会。 |
 | `oneuptime_sip-voice-gateway-voices` | 为 SIP 语音网关放入其中的 Piper 语音（当 `COMPOSE_PROFILES=sip-voice-gateway` 运行它时）。 | 这些语音。在重新放入之前，网关会用其镜像自带的 eSpeak-NG 播报通话。 | 重新放入 Piper 的 `.onnx` 文件及对应的 `.onnx.json` 文件（参见 [离线隔离网络短信与语音通话](/docs/self-hosted/air-gapped-sms-and-calls)）。 | 不会。 |
-| `oneuptime_telemetry-wal` | The logs, metrics and traces the app accepted and has not yet written to ClickHouse, each app container's in a folder of its own. It is empty but for the time ClickHouse is away or busy. | That telemetry, though its senders were told it was received. While ClickHouse answers, nothing: the app writes what it accepts to ClickHouse within seconds. | Nothing to restore: Docker makes the volume again at the next `npm start`. A container that starts writes to ClickHouse what the containers that stopped left in it. | No. While ClickHouse does not answer: **ClickHouse** (`clickhouse`). |
+| `oneuptime_telemetry-wal` | 应用已接收但尚未写入 ClickHouse 的日志、指标和追踪，每个应用容器的数据都在各自的文件夹中。除了 ClickHouse 不可用或繁忙的时候，它都是空的。 | 这些遥测数据，尽管其发送方已被告知数据已收到。ClickHouse 有响应时，什么都不会丢失：应用会在几秒内把接收到的内容写入 ClickHouse。 | 无需恢复：Docker 会在下次 `npm start` 时重新创建该卷。容器启动时，会把已停止的容器留在卷中的内容写入 ClickHouse。 | 不会。在 ClickHouse 没有响应期间：**ClickHouse**（`clickhouse`）。 |
 | `oneuptime_browser-runner-key` | `probe-1` 和 `browser-runner` 用来相互识别的密钥，每次启动时都会重新生成。 | 什么都不会丢失。 | 无需恢复。 | 不会。 |
 
 没有 Valkey 时，`app` 把本应由 Valkey 保存的内容放在自己的内存中。它在停止时把这些内容写入 PostgreSQL，因此重启或更新 OneUptime 不会丢失任何内容。如果它被强制终止，或其服务器发生故障，它正要呼叫的每个人仍会被呼叫：丢失的只是少数计数的最后几秒，而当时正在登录的人需要重新开始。以后为 OneUptime 配上 Valkey，或再把它关掉时，计数会一起移过去，而不能丢失的内容仍留在 PostgreSQL 中。
@@ -42,16 +42,16 @@ chart 把每个数据存储保存在一个 PersistentVolumeClaim 上，其中 `<
 
 | 卷 | 保存的内容 | 丢失它的代价 | 如何恢复 | OneUptime 会告诉你吗？ |
 | --- | --- | --- | --- | --- |
-| `data-<release>-postgresql-0` | 内置的 PostgreSQL：你设置的一切，与 Docker Compose 上相同。 | 一切。OneUptime 会像一台新服务器一样重新开始，没有任何账户。 | 恢复最近的备份：你的云提供的卷快照、一份转储（请参阅 [Restore the built-in PostgreSQL from a dump](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump)），或企业版的备份（请参阅[恢复备份](/docs/installation/backups#恢复备份)）。 | 不会，与 Docker Compose 上相同。在 PostgreSQL 没有响应期间：**PostgreSQL**（`postgres`）。 |
+| `data-<release>-postgresql-0` | 内置的 PostgreSQL：你设置的一切，与 Docker Compose 上相同。 | 一切。OneUptime 会像一台新服务器一样重新开始，没有任何账户。 | 恢复最近的备份：你的云提供的卷快照、一份转储（请参阅 [从转储恢复内置的 PostgreSQL](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump)），或企业版的备份（请参阅[恢复备份](/docs/installation/backups#恢复备份)）。 | 不会，与 Docker Compose 上相同。在 PostgreSQL 没有响应期间：**PostgreSQL**（`postgres`）。 |
 | `data-<release>-clickhouse-shard0-0` | 内置的 ClickHouse：遥测数据，以及其 Keeper 对这些表的记录。 | 遥测历史。 | 恢复 ClickHouse 备份：企业版的备份，或 ClickHouse 自己的备份（请参阅[在 Kubernetes 上恢复 ClickHouse](/docs/installation/move#在-kubernetes-上恢复-clickhouse)）。或者从空表开始，migrate Job 会在下一次 `helm upgrade` 时创建这些表。 | 不会。在 ClickHouse 没有响应期间：**ClickHouse**（`clickhouse`）。磁盘写满时：**ClickHouse 磁盘**（`clickhouse-disk`）。 |
 | `data-<release>-valkey-0` | 仅在设置 `valkey.master.persistence.enabled` 时：OneUptime 的缓存。 | 最多只有速率限制等计数器：等待运行的作业，以及其他一切不能丢失的内容，都保存在 PostgreSQL 中。 | 无需恢复。 | 不会。在它没有响应期间：**Valkey**（`valkey`）。 |
-| `<release>-postgresql-cnpg-1`、`-2`、`-3` | 使用 CloudNativePG 时：每个实例一份 PostgreSQL 副本。 | 丢失一个：没有损失，因为其他实例保存着相同的数据。丢失主实例的卷可能会丢失备用实例尚未收到的最后几次写入。全部丢失：一切。 | 丢失一个：CloudNativePG 会从其他实例重新构建该实例。全部丢失：恢复卷快照（请参阅 [Restore the CloudNativePG cluster from a volume snapshot](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot)）。 | 不会。在 PostgreSQL 没有响应期间：**PostgreSQL**（`postgres`）。 |
+| `<release>-postgresql-cnpg-1`、`-2`、`-3` | 使用 CloudNativePG 时：每个实例一份 PostgreSQL 副本。 | 丢失一个：没有损失，因为其他实例保存着相同的数据。丢失主实例的卷可能会丢失备用实例尚未收到的最后几次写入。全部丢失：一切。 | 丢失一个：CloudNativePG 会从其他实例重新构建该实例。全部丢失：恢复卷快照（请参阅 [从卷快照恢复 CloudNativePG 集群](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot)）。 | 不会。在 PostgreSQL 没有响应期间：**PostgreSQL**（`postgres`）。 |
 | `data-volume-template-chi-…`，每个 ClickHouse 副本一个 | 使用 Altinity operator 时：每个副本一份遥测数据副本。 | 丢失一个：只要另一个副本保存着相同的数据，就没有损失。全部丢失：遥测历史。 | 丢失一个：副本在新卷上运行后，在 **OneUptime 健康状况 > ClickHouse** 上检查它是否已赶上。全部丢失：与内置的 ClickHouse 相同。 | **OneUptime 健康状况 > ClickHouse** 会列出落后或缺失的副本（企业版）。 |
 | `data-<release>-clickhouse-keeper-0`、`-1`、`-2` | 使用 Altinity operator 时：ClickHouse Keeper，它保存复制表的记录。 | 丢失一个：没有损失，因为另外两个仍能达成一致。丢失多个：ClickHouse 的表可能变为只读，新的遥测数据不会被保存。 | 丢失一个：新的 Keeper 会从另外两个赶上进度。丢失多个：Keeper 运行后，对每个只读的表运行 [`SYSTEM RESTORE REPLICA`](https://clickhouse.com/docs/sql-reference/statements/system#restore-replica)。 | **OneUptime 健康状况 > ClickHouse** 会显示只读副本和 Keeper 连接（企业版）。 |
 
 密钥不在卷上：chart 把它们保存在 `<release>-secrets` Secret 中，除非你在 values 中设置了它们。`helm uninstall` 会保留该 Secret 和这些卷，而删除命名空间会把两者都删除。请在集群之外保留一份密钥副本：请参阅[保管你的密钥](/docs/installation/kubernetes#保管你的密钥)。
 
-The telemetry the app's and the ingest's pods accepted and have not yet written to ClickHouse is on no volume either: a Deployment's pods keep no disk. As a pod stops while ClickHouse is away, it hands those rows to another pod of its Deployment, which keeps them in its own log and writes them to ClickHouse once it can. A pod that stops with no other running, or that is stopped before it is done, loses them.
+应用和 ingest 的 Pod 已接收但尚未写入 ClickHouse 的遥测数据也不在任何卷上：Deployment 的 Pod 不保留磁盘。Pod 在 ClickHouse 不可用期间停止时，会把这些行交给同一 Deployment 的另一个 Pod，后者把它们保存在自己的预写日志中，并在能够写入时写入 ClickHouse。如果 Pod 停止时没有其他 Pod 在运行，或者它在移交完成之前就被终止，这些行就会丢失。
 
 ## 一次备份可能丢失多少数据
 
@@ -151,8 +151,8 @@ echo 'DROP DATABASE "oneuptimedb_rehearsal"' | sh Scripts/Install/WithConfig.sh 
 
 ### 在 Kubernetes 上演练
 
-- **内置的 PostgreSQL：** 把一份转储恢复到 OneUptime 数据库旁边的一个新数据库中，OneUptime 会继续运行：运行 [Restore the built-in PostgreSQL from a dump](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump) 的第 2 步和第 3 步，检查各行，然后删除这个新数据库。
-- **CloudNativePG：** 把卷快照恢复到 OneUptime 集群旁边的一个单独集群中：运行 [Restore the CloudNativePG cluster from a volume snapshot](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot) 的第 1 步和第 2 步，把它的数据与 OneUptime 的数据进行比较，然后删除那个集群：`kubectl delete cluster <release>-postgresql-check -n <namespace>`。
+- **内置的 PostgreSQL：** 把一份转储恢复到 OneUptime 数据库旁边的一个新数据库中，OneUptime 会继续运行：运行 [从转储恢复内置的 PostgreSQL](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump) 的第 2 步和第 3 步，检查各行，然后删除这个新数据库。
+- **CloudNativePG：** 把卷快照恢复到 OneUptime 集群旁边的一个单独集群中：运行 [从卷快照恢复 CloudNativePG 集群](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot) 的第 1 步和第 2 步，把它的数据与 OneUptime 的数据进行比较，然后删除那个集群：`kubectl delete cluster <release>-postgresql-check -n <namespace>`。
 
 ## 把这些保存在服务器之外
 
@@ -163,13 +163,13 @@ echo 'DROP DATABASE "oneuptimedb_rehearsal"' | sh Scripts/Install/WithConfig.sh 
 - **备份目标。** 在企业版上，是存储桶、它的区域或端点，以及一个可以读取它的密钥。OneUptime 把它们存储在备份所恢复的那个数据库中，因此新安装需要从别处获得它们，才能找到这些备份。
 - **许可证。** 保管好你的许可证密钥：恢复后的数据库会带回它的许可证，而新的空数据库需要该密钥才能激活。离线许可证令牌只能在为其签发的那个安装上使用。请参阅[许可](/docs/self-hosted/enterprise#许可)。
 
-### Offline Enterprise license continuity during DR
+### 灾难恢复期间离线企业版许可证的连续性
 
-An Enterprise installation's `instanceId` lives in PostgreSQL (`GlobalConfig`), and every signed offline license token is bound to that `instanceId`:
+企业版安装的 `instanceId` 保存在 PostgreSQL（`GlobalConfig`）中，每个签名的离线许可证令牌都绑定到该 `instanceId`：
 
-- Cold restore (PostgreSQL backup or snapshot): restoring PostgreSQL onto a replacement server or cluster restores the original `instanceId`. The production offline license token (whether restored in PostgreSQL or mounted via `enterpriseLicense.offlineToken.existingSecret` / `ENTERPRISE_LICENSE_TOKEN_FILE`) stays valid immediately after restore.
-- Warm standby (separate empty PostgreSQL database): a standby initialized from scratch generates a different `instanceId`. Give a warm standby its own offline token if it runs before failover, or point it at a replicated/restored copy of production PostgreSQL so it inherits production's `instanceId` on promotion.
-- See [Declarative GitOps offline licensing](/docs/self-hosted/enterprise#declarative-gitops-offline-licensing) for Kubernetes Secret rotation and non-production tokens.
+- 冷恢复（PostgreSQL 备份或快照）：把 PostgreSQL 恢复到替换的服务器或集群上，会恢复原来的 `instanceId`。生产环境的离线许可证令牌（无论是随 PostgreSQL 一起恢复，还是通过 `enterpriseLicense.offlineToken.existingSecret` / `ENTERPRISE_LICENSE_TOKEN_FILE` 挂载）在恢复后仍然有效，可立即继续使用。
+- 温备（单独的空 PostgreSQL 数据库）：从零初始化的备用实例会生成不同的 `instanceId`。如果温备实例在故障转移之前就运行，请为它提供自己的离线令牌；或者让它指向生产环境 PostgreSQL 的复制副本或恢复副本，这样它在提升时就会继承生产环境的 `instanceId`。
+- 关于 Kubernetes Secret 的轮换和非生产环境的令牌，请参阅[声明式 GitOps 离线许可](/docs/self-hosted/enterprise#声明式-gitops-离线许可)。
 
 ## 何时开启 VALKEY_APPEND_ONLY
 

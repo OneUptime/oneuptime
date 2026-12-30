@@ -488,7 +488,7 @@ oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--s
 
 ### `oneuptime completion`
 
-`bash`, `zsh`, `fish` 또는 `powershell`용 셸 자동 완성 스크립트를 생성합니다. The script completes the commands, a resource's subcommands, each command's flags, the formats `-o` takes and the shells. After `--context`, `context use` and `context delete` it offers the contexts saved in `~/.oneuptime/config.json`, read as you complete with `jq`, or with `node` where there is no `jq`, so a context saved after you loaded the script is offered too.
+`bash`, `zsh`, `fish` 또는 `powershell`용 셸 자동 완성 스크립트를 생성합니다. 이 스크립트는 명령, 리소스의 하위 명령, 각 명령의 플래그, `-o`가 받는 형식, 셸을 완성합니다. `--context`, `context use`, `context delete` 뒤에서는 `~/.oneuptime/config.json`에 저장된 컨텍스트를 제안합니다. 이 파일은 자동 완성을 할 때마다 `jq`로, `jq`가 없으면 `node`로 읽으므로, 스크립트를 불러온 뒤에 저장한 컨텍스트도 제안됩니다.
 
 ```bash
 oneuptime completion <shell>
@@ -498,9 +498,9 @@ oneuptime completion <shell>
 | --- | --- | --- |
 | `<shell>` | 예 | 대상 셸: `bash`, `zsh`, `fish` 또는 `powershell` |
 
-Load the script in your shell's startup file:
+셸의 시작 파일에서 스크립트를 불러오세요:
 
-| Shell | Line to add |
+| Shell | 추가할 줄 |
 | --- | --- |
 | bash (`~/.bashrc`) | `eval "$(oneuptime completion bash)"` |
 | zsh (`~/.zshrc`) | `eval "$(oneuptime completion zsh)"` |

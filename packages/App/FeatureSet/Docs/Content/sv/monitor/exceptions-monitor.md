@@ -160,8 +160,8 @@ En undantagsmonitor som skapats via API:et eller Terraform har bara de kriterier
 
 | Kriterium | Filter | Effekt |
 | --- | --- | --- |
-| Check if … has exceptions | **Antal undantag** **Större än** `0` | Markerar monitorn som offline och deklarerar en incident, som löses automatiskt |
-| Check if … has no exceptions | **Antal undantag** **Lika med** `0` | Markerar monitorn som online |
+| Kontrollera om … har undantag | **Antal undantag** **Större än** `0` | Markerar monitorn som offline och deklarerar en incident, som löses automatiskt |
+| Kontrollera om … inte har några undantag | **Antal undantag** **Lika med** `0` | Markerar monitorn som online |
 
 ## Nya, återkomna och stigande undantag
 

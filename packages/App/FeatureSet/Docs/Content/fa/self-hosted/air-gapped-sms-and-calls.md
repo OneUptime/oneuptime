@@ -134,7 +134,7 @@ callProvider:
 
 1. جفت‌های بسته صوتی را روی یک میزبان آماده‌سازی متصل به اینترنت دانلود کنید (هر مدل `.onnx` به فایل جانبی `.onnx.json` متناظر خود نیاز دارد):
 
-```bash title="Stage multilingual Piper voices"
+```bash title="آماده کردن صداهای چندزبانهٔ Piper"
 mkdir -p ./piper-voices
 # French (fr_FR), German (de_DE), and English (en_US) medium neural voices
 curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx
@@ -225,7 +225,7 @@ sipVoiceGateway:
 
 توکن‌ها برای هر پیکربندی ارائه‌دهنده در حافظهٔ نهان می‌مانند و ۳۰ ثانیه پیش از انقضا تازه می‌شوند. وقتی هشدارهای بسیاری هم‌زمان برسند، همه از یک درخواست توکن استفاده می‌کنند، و اگر نقطهٔ پایانی پیامک یا تماس با HTTP `401` پاسخ دهد، توکن نگه‌داشته‌شده خودکار کنار گذاشته می‌شود و یک بار دیگر تلاش می‌شود. همهٔ درخواست‌های توکن از `customCaPem` و `ssl.trustedCaBundle` کلاستر پیروی می‌کنند، و هم رازهای کلاینت و هم توکن‌های صادرشده از لاگ‌ها و پیام‌های خطا پاک می‌شوند.
 
-```json title="Keycloak OAuth 2.0 client_credentials example (providerConfig)"
+```json title="نمونهٔ Keycloak OAuth 2.0 client_credentials (providerConfig)"
 {
   "url": "https://sms-api.internal.example.com/v1/messages",
   "tokenAuthMode": "oauth2-client-credentials",
@@ -237,7 +237,7 @@ sipVoiceGateway:
 }
 ```
 
-```json title="Wazo wazo-auth custom-login example (providerConfig)"
+```json title="نمونهٔ Wazo wazo-auth custom-login (providerConfig)"
 {
   "url": "https://wazo.internal.example.com/api/chatd/1.0/sms",
   "authUsername": "oneuptime-bot",

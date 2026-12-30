@@ -105,7 +105,7 @@ Custom List مقدارهایی را که می‌نویسید، جداشده با
 
 پیوند صفحه انتخاب هر متغیر را به‌صورت `?var-<name>=<value>` با خود دارد، و چند مقدار را جداشده با ویرگول، پس پیوندی که رونوشت می‌گیرید با همان انتخاب باز می‌شود، و یک **همه** صریح نیز. پیوندی مانند این روی سرویس payments باز می‌شود:
 
-```text title="A dashboard link with a variable"
+```text title="پیوند داشبورد با یک متغیر"
 https://oneuptime.com/dashboard/<project-id>/dashboards/<dashboard-id>?var-service=payments
 ```
 

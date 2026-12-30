@@ -364,45 +364,45 @@ OneUptime guarda junto con el caso lo que este tiene que iniciar. Si la base de 
 
 | Categoría | Paso | Qué hace |
 | --- | --- | --- |
-| Caso | Assign the case | Asigna el caso a una persona, a un equipo o a ambos |
-| Caso | Set the priority | Sube o baja la prioridad del caso |
-| Caso | Set the status | Pasa el caso a otro estado del proyecto, con el veredicto que elijas cuando ese estado lo cierra |
-| Caso | Add a note | Escribe una nota en el caso, como contexto para el analista |
-| Caso | Add labels | Pone etiquetas al caso |
-| Caso | Add tasks | Añade tareas a la lista de comprobación del caso, para una persona o para quien trabaje el caso |
-| Investigación | Check entities against threat intel | Busca cada entidad en tu inteligencia de amenazas y puede subir la prioridad si hay una coincidencia |
-| Investigación | Look up entity activity | Cuenta los eventos de seguridad de cada entidad en una ventana reciente y anota el resultado en el caso |
-| Investigación | Preserve the evidence | Conserva los eventos detrás de las detecciones del caso y las grabaciones de sesión de sus solicitudes, y anota sus trazas y excepciones en el caso |
-| Notificación | Email people | Envía por email a usuarios y equipos un resumen del caso, con un enlace a él |
-| Notificación | Notify data store owners | Envía por email a los propietarios de cada almacén de datos del caso un enlace a él |
-| Notificación | Post to Slack | Publica un resumen del caso en un canal de Slack |
-| Notificación | Post to Microsoft Teams | Publica un resumen del caso en un canal de Microsoft Teams |
-| Notificación | Post a status page announcement | Publica un anuncio que escribiste en las páginas de estado que elijas |
-| Escalado | Page on-call | Ejecuta una política de guardia |
+| Caso | Asignar el caso | Asigna el caso a una persona, a un equipo o a ambos |
+| Caso | Establecer la prioridad | Sube o baja la prioridad del caso |
+| Caso | Establecer el estado | Pasa el caso a otro estado del proyecto, con el veredicto que elijas cuando ese estado lo cierra |
+| Caso | Añadir una nota | Escribe una nota en el caso, como contexto para el analista |
+| Caso | Añadir etiquetas | Pone etiquetas al caso |
+| Caso | Añadir tareas | Añade tareas a la lista de comprobación del caso, para una persona o para quien trabaje el caso |
+| Investigación | Comprobar las entidades con la inteligencia de amenazas | Busca cada entidad en tu inteligencia de amenazas y puede subir la prioridad si hay una coincidencia |
+| Investigación | Consultar la actividad de las entidades | Cuenta los eventos de seguridad de cada entidad en una ventana reciente y anota el resultado en el caso |
+| Investigación | Conservar las evidencias | Conserva los eventos detrás de las detecciones del caso y las grabaciones de sesión de sus solicitudes, y anota sus trazas y excepciones en el caso |
+| Notificación | Enviar correo a personas | Envía por email a usuarios y equipos un resumen del caso, con un enlace a él |
+| Notificación | Notificar a los propietarios del almacén de datos | Envía por email a los propietarios de cada almacén de datos del caso un enlace a él |
+| Notificación | Publicar en Slack | Publica un resumen del caso en un canal de Slack |
+| Notificación | Publicar en Microsoft Teams | Publica un resumen del caso en un canal de Microsoft Teams |
+| Notificación | Publicar un anuncio en la página de estado | Publica un anuncio que escribiste en las páginas de estado que elijas |
+| Escalado | Avisar a la guardia | Ejecuta una política de guardia |
 | Escalado | Declarar un incidente | Abre un incidente de OneUptime vinculado al caso |
-| Contención | Suspend the user in Okta | Suspende en Okta al usuario del que trata el caso |
-| Contención | End the user's Okta sessions | Cierra la sesión en Okta del usuario del que trata el caso y revoca sus tokens |
-| Contención | Contain the host in CrowdStrike | Aplica la contención de red al host del que trata el caso con CrowdStrike Falcon |
-| Contención | Isolate the device in Microsoft Defender | Aísla el host del que trata el caso con Microsoft Defender for Endpoint |
-| Contención | Quarantine the container in NeuVector | Pone en cuarentena en NeuVector el contenedor o pod de Kubernetes del que trata el caso, bloqueando todo el tráfico de red |
-| Contención | Disable the user in Microsoft Entra ID | Deshabilita en Microsoft Entra ID la cuenta del usuario del que trata el caso |
-| Contención | Sign the user out of Microsoft Entra ID | Cierra en todas partes la sesión de Microsoft Entra ID del usuario del que trata el caso y revoca sus tokens de actualización |
-| Contención | Suspend the user in Google Workspace | Suspende en Google Workspace al usuario del que trata el caso |
-| Contención | Sign the user out of Google Workspace | Cierra la sesión de Google Workspace del usuario del que trata el caso en todos los navegadores y dispositivos |
-| Contención | Unsuspend the user in Okta | Levanta en Okta la suspensión del usuario del que trata el caso |
-| Contención | Lift containment in CrowdStrike | Levanta la contención de red que CrowdStrike Falcon aplica al host del que trata el caso |
-| Contención | Release the device in Microsoft Defender | Libera del aislamiento en Microsoft Defender for Endpoint al host del que trata el caso |
-| Contención | Release the container in NeuVector | Libera de la cuarentena en NeuVector al contenedor o pod de Kubernetes del que trata el caso |
-| Contención | Enable the user in Microsoft Entra ID | Vuelve a habilitar en Microsoft Entra ID la cuenta del usuario del que trata el caso |
-| Contención | Unsuspend the user in Google Workspace | Reactiva en Google Workspace al usuario del que trata el caso |
+| Contención | Suspender al usuario en Okta | Suspende en Okta al usuario del que trata el caso |
+| Contención | Cerrar las sesiones de Okta del usuario | Cierra la sesión en Okta del usuario del que trata el caso y revoca sus tokens |
+| Contención | Contener el host en CrowdStrike | Aplica la contención de red al host del que trata el caso con CrowdStrike Falcon |
+| Contención | Aislar el dispositivo en Microsoft Defender | Aísla el host del que trata el caso con Microsoft Defender for Endpoint |
+| Contención | Poner en cuarentena el contenedor en NeuVector | Pone en cuarentena en NeuVector el contenedor o pod de Kubernetes del que trata el caso, bloqueando todo el tráfico de red |
+| Contención | Deshabilitar al usuario en Microsoft Entra ID | Deshabilita en Microsoft Entra ID la cuenta del usuario del que trata el caso |
+| Contención | Cerrar la sesión del usuario en Microsoft Entra ID | Cierra en todas partes la sesión de Microsoft Entra ID del usuario del que trata el caso y revoca sus tokens de actualización |
+| Contención | Suspender al usuario en Google Workspace | Suspende en Google Workspace al usuario del que trata el caso |
+| Contención | Cerrar la sesión del usuario en Google Workspace | Cierra la sesión de Google Workspace del usuario del que trata el caso en todos los navegadores y dispositivos |
+| Contención | Reactivar al usuario en Okta | Levanta en Okta la suspensión del usuario del que trata el caso |
+| Contención | Levantar la contención en CrowdStrike | Levanta la contención de red que CrowdStrike Falcon aplica al host del que trata el caso |
+| Contención | Liberar el dispositivo en Microsoft Defender | Libera del aislamiento en Microsoft Defender for Endpoint al host del que trata el caso |
+| Contención | Liberar el contenedor en NeuVector | Libera de la cuarentena en NeuVector al contenedor o pod de Kubernetes del que trata el caso |
+| Contención | Habilitar al usuario en Microsoft Entra ID | Vuelve a habilitar en Microsoft Entra ID la cuenta del usuario del que trata el caso |
+| Contención | Reactivar al usuario en Google Workspace | Reactiva en Google Workspace al usuario del que trata el caso |
 | Contención | Bloquear el acceso público a los almacenes de datos | Bloquea el acceso público a cada bucket o cuenta de almacenamiento del que trata el caso, a través de su conexión a la nube |
 | Contención | Revocar el uso compartido de almacenes de datos | Deja de compartir fuera de tus cuentas las instantáneas de cada base de datos de la que trata el caso, a través de su conexión a la nube |
 | Contención | Bloquear la dirección | Bloquea o somete a un desafío la dirección de la que trata el caso en cada destino que aplica tu lista de bloqueo |
 | Contención | Levantar el bloqueo de la dirección | Levanta el bloqueo de la dirección de la que trata el caso |
-| Automatización | Send a webhook | Envía el caso como JSON a una URL |
-| Automatización | Run a workflow | Inicia un flujo de trabajo de OneUptime con el caso como entrada |
-| Automatización | Run a runbook | Inicia uno de tus runbooks de OneUptime con el caso como entradas |
-| Automatización | Fix the code with AI | Pide a OneUptime AI un pull request que corrija las excepciones que lanzaron las solicitudes del caso |
+| Automatización | Enviar un webhook | Envía el caso como JSON a una URL |
+| Automatización | Ejecutar un flujo de trabajo | Inicia un flujo de trabajo de OneUptime con el caso como entrada |
+| Automatización | Ejecutar un runbook | Inicia uno de tus runbooks de OneUptime con el caso como entradas |
+| Automatización | Corregir el código con IA | Pide a OneUptime AI un pull request que corrija las excepciones que lanzaron las solicitudes del caso |
 | Control del flujo | Detener la ejecución | Termina la ejecución ahí, como completada: los pasos siguientes no se ejecutan |
 
 Un playbook tiene como máximo 25 pasos. Se ejecutan en orden, cada uno cuando ha terminado el anterior. Además, cada paso puede:
@@ -450,12 +450,12 @@ Los pasos de contención actúan a través de una conexión que necesita algo m�
 
 | Paso | Conexión | Necesita |
 | --- | --- | --- |
-| Suspend the user in Okta, End the user's Okta sessions, Unsuspend the user in Okta | Okta System Log | Un token de API con permiso para gestionar usuarios |
-| Contain the host in CrowdStrike, Lift containment in CrowdStrike | CrowdStrike Falcon | Un cliente de API con permiso de escritura en el ámbito Hosts |
-| Isolate the device in Microsoft Defender, Release the device in Microsoft Defender | Microsoft Defender XDR | Una aplicación con el permiso Machine.Isolate |
-| Quarantine the container in NeuVector, Release the container in NeuVector | NeuVector | Una URL del controlador y una clave de API o cuenta de usuario con permiso para ver y poner cargas de trabajo en cuarentena |
-| Disable the user in Microsoft Entra ID, Sign the user out of Microsoft Entra ID, Enable the user in Microsoft Entra ID | Microsoft Entra ID | Una aplicación con los permisos de aplicación User.Read.All, User.EnableDisableAccount.All y User.RevokeSessions.All |
-| Suspend the user in Google Workspace, Sign the user out of Google Workspace, Unsuspend the user in Google Workspace | Google Workspace | Delegación de todo el dominio con los ámbitos admin.directory.user y admin.directory.user.security, para un administrador que gestione al usuario |
+| Suspender al usuario en Okta, Cerrar las sesiones de Okta del usuario, Reactivar al usuario en Okta | Okta System Log | Un token de API con permiso para gestionar usuarios |
+| Contener el host en CrowdStrike, Levantar la contención en CrowdStrike | CrowdStrike Falcon | Un cliente de API con permiso de escritura en el ámbito Hosts |
+| Aislar el dispositivo en Microsoft Defender, Liberar el dispositivo en Microsoft Defender | Microsoft Defender XDR | Una aplicación con el permiso Machine.Isolate |
+| Poner en cuarentena el contenedor en NeuVector, Liberar el contenedor en NeuVector | NeuVector | Una URL del controlador y una clave de API o cuenta de usuario con permiso para ver y poner cargas de trabajo en cuarentena |
+| Deshabilitar al usuario en Microsoft Entra ID, Cerrar la sesión del usuario en Microsoft Entra ID, Habilitar al usuario en Microsoft Entra ID | Microsoft Entra ID | Una aplicación con los permisos de aplicación User.Read.All, User.EnableDisableAccount.All y User.RevokeSessions.All |
+| Suspender al usuario en Google Workspace, Cerrar la sesión del usuario en Google Workspace, Reactivar al usuario en Google Workspace | Google Workspace | Delegación de todo el dominio con los ámbitos admin.directory.user y admin.directory.user.security, para un administrador que gestione al usuario |
 | Bloquear el acceso público a los almacenes de datos, Revocar el uso compartido de almacenes de datos | La conexión a la nube del almacén | **Respuesta de seguridad de datos** activada, y su comando de configuración ejecutado de nuevo |
 
 Un paso de usuario o de host solo actúa sobre los usuarios o hosts de los que trata el caso, nunca sobre todos los que el caso nombra:

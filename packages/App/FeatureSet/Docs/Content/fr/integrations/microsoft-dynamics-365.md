@@ -152,7 +152,7 @@ Les modèles de Dynamics 365 vers OneUptime, trois pour les incidents et trois p
 Chaque modèle a seulement besoin de savoir quelle ligne a changé. Il relit cette ligne dans Dynamics 365 avant de faire quoi que ce soit, donc il ne prend jamais le titre, le statut ou le lien d'un dossier dans la requête, et peu lui importe lequel des deux l'envoie.
 
 :::tabs
-@tab Power Automate flow
+@tab Flux Power Automate
 Dans [Power Automate](https://make.powerautomate.com), créez un **Automated cloud flow** avec le déclencheur **Microsoft Dataverse** **When a row is added, modified or deleted**, réglé comme ci-dessous, avec **Scope** sur **Organization**. Ajoutez l'action intégrée **HTTP** : **Method** `POST`, **URI** l'URL du flux de travail, un en-tête `Content-Type: application/json` et le corps ci-dessous, avec l'ID de la ligne choisi dans le contenu dynamique du déclencheur.
 
 | Modèle | Change type | Table name | Select columns | Body |
@@ -162,7 +162,7 @@ Dans [Power Automate](https://make.powerautomate.com), créez un **Automated clo
 | Ajouter les notes du dossier à l'incident / l'alerte en notes privées | Added | Notes | | `{"PrimaryEntityId": "<Note>"}` |
 
 Pour n'envoyer que certains dossiers, utilisez **Filter rows** du déclencheur, par exemple `prioritycode eq 1` pour les dossiers de priorité haute. Le corps désigne la ligne par `PrimaryEntityId`, comme le fait un webhook Dataverse : les modèles relisent la ligne elle-même depuis Dynamics 365.
-@tab Dataverse webhook
+@tab Webhook Dataverse
 Enregistrez l'URL avec le [Plug-in Registration Tool](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/register-web-hook) : **Register New WebHook**, avec l'authentification **HttpHeader** et un en-tête de votre choix ; c'est l'URL elle-même qui est le secret. Enregistrez ensuite une étape dessus pour chaque événement ci-dessous, avec **Event Pipeline Stage of Execution** sur **PostOperation** et **Execution Mode** sur **Asynchronous**.
 
 | Modèle | Message | Primary Entity | Filtering Attributes |
@@ -369,14 +369,14 @@ Construisez d'abord le flux de travail qui reçoit :
 Activez-le, puis faites-le appeler par Dynamics 365 :
 
 :::tabs
-@tab Power Automate flow
+@tab Flux Power Automate
 1. Dans [Power Automate](https://make.powerautomate.com), créez un **Automated cloud flow** avec le déclencheur **Microsoft Dataverse** **When a row is added, modified or deleted** : **Change type** `Modified`, **Table name** `Cases`, **Scope** `Organization` et **Select columns** `statecode,statuscode`, pour qu'il ne se déclenche que sur les changements de statut.
 2. Ajoutez **Get a row by ID** sur `Cases`, avec l'ID de la ligne venu du déclencheur : une mise à jour ne porte que les colonnes qui ont changé.
 3. Ajoutez l'action intégrée **HTTP** : **Method** `POST`, **URI** l'URL du flux de travail, les en-têtes `Content-Type: application/json` et `X-OneUptime-Secret: <your secret>`, et un corps construit à partir de la ligne : `oneuptimeIncidentId` est la colonne de lien sans `oneuptime-incident-`, par exemple `replace(<link column>, 'oneuptime-incident-', '')`, à côté de `ticketnumber` et `statecode`.
 4. Enregistrez le flux et activez-le.
 
 Le connecteur Microsoft Dataverse est premium : le propriétaire du flux a besoin de la licence, et le flux s'arrête si elle expire. La livraison prend en général quelques secondes.
-@tab Dataverse webhook
+@tab Webhook Dataverse
 1. Enregistrez l'URL du flux de travail avec le [Plug-in Registration Tool](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/register-web-hook) : **Register New WebHook**, avec l'authentification **HttpHeader** et l'en-tête `X-OneUptime-Secret`.
 2. Enregistrez une étape pour le message **Update** sur `incident`, avec **Filtering Attributes** limité aux colonnes dont vous avez besoin, **PostOperation** et **Asynchronous**.
 3. Dans le flux de travail, lisez la charge utile : c'est le contexte d'exécution du plug-in, dans lequel `InputParameters` est une liste de paires `{key, value}` et la ligne modifiée se trouve sous `Target`. Un bloc **Exécuter du JavaScript personnalisé** est le moyen le plus simple de la lire.

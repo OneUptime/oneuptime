@@ -422,7 +422,8 @@ async function addCreatorTeam(
   const popup: Locator = page.getByTestId("people-search-popup");
 
   await expect(popup).toBeVisible();
-  await popup.getByRole("option", { name: `${team} Team` }).click();
+  // By its name alone: that these are teams, the list's heading says once.
+  await popup.getByRole("option", { name: team, exact: true }).click();
   await expect
     .poll(async () => {
       return (await creatorTeamIds(form)).length;

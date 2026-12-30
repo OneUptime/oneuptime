@@ -364,46 +364,46 @@ OneUptime tar vare på det en sak skal starte, sammen med saken. Hvis databasen 
 
 | Kategori | Steg | Hva det gjør |
 | --- | --- | --- |
-| Case | Assign the case | Gir saken til en person, et team eller begge |
-| Case | Set the priority | Hever eller senker prioriteten til saken |
-| Case | Set the status | Flytter saken til en annen av prosjektets statuser, med konklusjonen du velger når den statusen lukker den |
-| Case | Add a note | Skriver et notat på saken, for eksempel kontekst for analytikeren |
-| Case | Add labels | Merker saken med etiketter |
-| Case | Add tasks | Legger til oppgaver i sakens sjekkliste, for en person eller for den som jobber med saken |
-| Investigate | Check entities against threat intel | Slår opp hver entitet i trusseletterretningen din, og kan heve prioriteten ved et treff |
-| Investigate | Look up entity activity | Teller sikkerhetshendelsene til hver entitet over et nylig tidsvindu, og noterer det på saken |
-| Investigate | Preserve the evidence | Tar vare på hendelsene bak sakens deteksjoner og øktopptakene av forespørslene dens, og noterer sporene og unntakene deres på saken |
-| Notify | Email people | Sender brukere og team en oppsummering av saken på e-post, med en lenke til den |
-| Notify | Notify data store owners | Sender eierne av hvert datalager saken gjelder en e-post, med en lenke til saken |
-| Notify | Post to Slack | Legger ut en oppsummering av saken i en Slack-kanal |
-| Notify | Post to Microsoft Teams | Legger ut en oppsummering av saken i en Microsoft Teams-kanal |
-| Notify | Post a status page announcement | Legger ut en kunngjøring du har skrevet, på statussidene du velger |
-| Escalate | Page on-call | Kjører en vaktpolicy |
-| Escalate | Declare an incident | Åpner en OneUptime-hendelse (incident) som er koblet til saken |
-| Contain | Suspend the user in Okta | Suspenderer brukeren saken gjelder, i Okta |
-| Contain | End the user's Okta sessions | Logger brukeren saken gjelder, ut av Okta og tilbakekaller tokenene deres |
-| Contain | Contain the host in CrowdStrike | Isolerer verten saken gjelder, fra nettverket med CrowdStrike Falcon |
-| Contain | Isolate the device in Microsoft Defender | Isolerer verten saken gjelder, med Microsoft Defender for Endpoint |
-| Contain | Quarantine the container in NeuVector | Setter containeren eller Kubernetes-poden saken gjelder, i karantene i NeuVector og blokkerer all nettverkstrafikk |
-| Contain | Disable the user in Microsoft Entra ID | Deaktiverer i Microsoft Entra ID kontoen til brukeren saken gjelder |
-| Contain | Sign the user out of Microsoft Entra ID | Logger brukeren saken gjelder ut av Microsoft Entra ID overalt og tilbakekaller oppdateringstokenene |
-| Contain | Suspend the user in Google Workspace | Suspenderer i Google Workspace brukeren saken gjelder |
-| Contain | Sign the user out of Google Workspace | Logger brukeren saken gjelder ut av Google Workspace i alle nettlesere og på alle enheter |
-| Contain | Unsuspend the user in Okta | Opphever suspenderingen av brukeren saken gjelder, i Okta |
-| Contain | Lift containment in CrowdStrike | Opphever nettverksisoleringen i CrowdStrike Falcon for verten saken gjelder |
-| Contain | Release the device in Microsoft Defender | Frigir verten saken gjelder, fra isoleringen i Microsoft Defender for Endpoint |
-| Contain | Release the container in NeuVector | Frigir containeren eller Kubernetes-poden saken gjelder, fra karantene i NeuVector |
-| Contain | Enable the user in Microsoft Entra ID | Aktiverer igjen i Microsoft Entra ID kontoen til brukeren saken gjelder |
-| Contain | Unsuspend the user in Google Workspace | Opphever i Google Workspace suspensjonen av brukeren saken gjelder |
-| Contain | Blokker offentlig tilgang til datalagre | Blokkerer offentlig tilgang til hver bucket eller lagringskonto saken gjelder, gjennom skytilkoblingen |
-| Contain | Tilbakekall deling av datalager | Stopper delingen utenfor kontoene dine av øyeblikksbildene til hver database saken gjelder, gjennom skytilkoblingen |
-| Contain | Blokker adressen | Blokkerer eller utfordrer adressen saken gjelder, hos hvert mål som håndhever blokkeringslisten din |
-| Contain | Opphev blokkeringen av adressen | Opphever blokkeringen av adressen saken gjelder |
-| Automate | Send a webhook | Sender saken som JSON til en URL |
-| Automate | Run a workflow | Starter en OneUptime-arbeidsflyt med saken som input |
-| Automate | Run a runbook | Starter en av OneUptime-runbookene dine med saken som input |
-| Automate | Fix the code with AI | Ber OneUptime AI om en pull request som retter unntakene sakens forespørsler utløste |
-| Flow control | Stopp kjøringen | Avslutter kjøringen der som fullført: stegene etter det kjører ikke |
+| Sak | Tildel saken | Gir saken til en person, et team eller begge |
+| Sak | Angi prioriteten | Hever eller senker prioriteten til saken |
+| Sak | Angi status | Flytter saken til en annen av prosjektets statuser, med konklusjonen du velger når den statusen lukker den |
+| Sak | Legg til et notat | Skriver et notat på saken, for eksempel kontekst for analytikeren |
+| Sak | Legg til etiketter | Merker saken med etiketter |
+| Sak | Legg til oppgaver | Legger til oppgaver i sakens sjekkliste, for en person eller for den som jobber med saken |
+| Undersøke | Sjekk entiteter mot trusselsinformasjon | Slår opp hver entitet i trusseletterretningen din, og kan heve prioriteten ved et treff |
+| Undersøke | Slå opp entitetsaktivitet | Teller sikkerhetshendelsene til hver entitet over et nylig tidsvindu, og noterer det på saken |
+| Undersøke | Bevar bevisene | Tar vare på hendelsene bak sakens deteksjoner og øktopptakene av forespørslene dens, og noterer sporene og unntakene deres på saken |
+| Varsle | Send e-post til personer | Sender brukere og team en oppsummering av saken på e-post, med en lenke til den |
+| Varsle | Varsle eiere av datalagre | Sender eierne av hvert datalager saken gjelder en e-post, med en lenke til saken |
+| Varsle | Publiser i Slack | Legger ut en oppsummering av saken i en Slack-kanal |
+| Varsle | Publiser i Microsoft Teams | Legger ut en oppsummering av saken i en Microsoft Teams-kanal |
+| Varsle | Legg ut en kunngjøring på statussiden | Legger ut en kunngjøring du har skrevet, på statussidene du velger |
+| Eskaler | Tilkall vakten | Kjører en vaktpolicy |
+| Eskaler | Erklær en hendelse | Åpner en OneUptime-hendelse (incident) som er koblet til saken |
+| Begrens | Suspender brukeren i Okta | Suspenderer brukeren saken gjelder, i Okta |
+| Begrens | Avslutt brukerens Okta-økter | Logger brukeren saken gjelder, ut av Okta og tilbakekaller tokenene deres |
+| Begrens | Begrens verten i CrowdStrike | Isolerer verten saken gjelder, fra nettverket med CrowdStrike Falcon |
+| Begrens | Isoler enheten i Microsoft Defender | Isolerer verten saken gjelder, med Microsoft Defender for Endpoint |
+| Begrens | Sett containeren i karantene i NeuVector | Setter containeren eller Kubernetes-poden saken gjelder, i karantene i NeuVector og blokkerer all nettverkstrafikk |
+| Begrens | Deaktiver brukeren i Microsoft Entra ID | Deaktiverer i Microsoft Entra ID kontoen til brukeren saken gjelder |
+| Begrens | Logg brukeren ut av Microsoft Entra ID | Logger brukeren saken gjelder ut av Microsoft Entra ID overalt og tilbakekaller oppdateringstokenene |
+| Begrens | Suspender brukeren i Google Workspace | Suspenderer i Google Workspace brukeren saken gjelder |
+| Begrens | Logg brukeren ut av Google Workspace | Logger brukeren saken gjelder ut av Google Workspace i alle nettlesere og på alle enheter |
+| Begrens | Opphev suspensjonen av brukeren i Okta | Opphever suspenderingen av brukeren saken gjelder, i Okta |
+| Begrens | Opphev begrensning i CrowdStrike | Opphever nettverksisoleringen i CrowdStrike Falcon for verten saken gjelder |
+| Begrens | Frigi enheten i Microsoft Defender | Frigir verten saken gjelder, fra isoleringen i Microsoft Defender for Endpoint |
+| Begrens | Frigi containeren i NeuVector | Frigir containeren eller Kubernetes-poden saken gjelder, fra karantene i NeuVector |
+| Begrens | Aktiver brukeren i Microsoft Entra ID | Aktiverer igjen i Microsoft Entra ID kontoen til brukeren saken gjelder |
+| Begrens | Opphev suspensjonen av brukeren i Google Workspace | Opphever i Google Workspace suspensjonen av brukeren saken gjelder |
+| Begrens | Blokker offentlig tilgang til datalagre | Blokkerer offentlig tilgang til hver bucket eller lagringskonto saken gjelder, gjennom skytilkoblingen |
+| Begrens | Tilbakekall deling av datalager | Stopper delingen utenfor kontoene dine av øyeblikksbildene til hver database saken gjelder, gjennom skytilkoblingen |
+| Begrens | Blokker adressen | Blokkerer eller utfordrer adressen saken gjelder, hos hvert mål som håndhever blokkeringslisten din |
+| Begrens | Opphev blokkeringen av adressen | Opphever blokkeringen av adressen saken gjelder |
+| Automatiser | Send en webhook | Sender saken som JSON til en URL |
+| Automatiser | Kjør en arbeidsflyt | Starter en OneUptime-arbeidsflyt med saken som input |
+| Automatiser | Kjør en runbook | Starter en av OneUptime-runbookene dine med saken som input |
+| Automatiser | Rett koden med AI | Ber OneUptime AI om en pull request som retter unntakene sakens forespørsler utløste |
+| Flytkontroll | Stopp kjøringen | Avslutter kjøringen der som fullført: stegene etter det kjører ikke |
 
 En playbook har høyst 25 steg. De kjører i rekkefølge, hvert steg når det forrige er ferdig. Hvert steg kan også:
 
@@ -450,12 +450,12 @@ Contain-stegene handler gjennom en tilkobling som trenger mer enn lesetilgang: e
 
 | Steg | Tilkobling | Trenger |
 | --- | --- | --- |
-| Suspend the user in Okta, End the user's Okta sessions, Unsuspend the user in Okta | Okta System Log | Et API-token som har lov til å administrere brukere |
-| Contain the host in CrowdStrike, Lift containment in CrowdStrike | CrowdStrike Falcon | En API-klient med skrivetilgang til scopet Hosts |
-| Isolate the device in Microsoft Defender, Release the device in Microsoft Defender | Microsoft Defender XDR | En app med tillatelsen Machine.Isolate |
-| Quarantine the container in NeuVector, Release the container in NeuVector | NeuVector | En kontroller-URL og en API-nøkkel eller brukerkonto med tillatelse til å se og sette arbeidsbelastninger i karantene |
-| Disable the user in Microsoft Entra ID, Sign the user out of Microsoft Entra ID, Enable the user in Microsoft Entra ID | Microsoft Entra ID | En app med programtillatelsene User.Read.All, User.EnableDisableAccount.All og User.RevokeSessions.All |
-| Suspend the user in Google Workspace, Sign the user out of Google Workspace, Unsuspend the user in Google Workspace | Google Workspace | Domeneomfattende delegering med omfangene admin.directory.user og admin.directory.user.security, for en administrator som administrerer brukeren |
+| Suspender brukeren i Okta, Avslutt brukerens Okta-økter, Opphev suspensjonen av brukeren i Okta | Okta System Log | Et API-token som har lov til å administrere brukere |
+| Begrens verten i CrowdStrike, Opphev begrensning i CrowdStrike | CrowdStrike Falcon | En API-klient med skrivetilgang til scopet Hosts |
+| Isoler enheten i Microsoft Defender, Frigi enheten i Microsoft Defender | Microsoft Defender XDR | En app med tillatelsen Machine.Isolate |
+| Sett containeren i karantene i NeuVector, Frigi containeren i NeuVector | NeuVector | En kontroller-URL og en API-nøkkel eller brukerkonto med tillatelse til å se og sette arbeidsbelastninger i karantene |
+| Deaktiver brukeren i Microsoft Entra ID, Logg brukeren ut av Microsoft Entra ID, Aktiver brukeren i Microsoft Entra ID | Microsoft Entra ID | En app med programtillatelsene User.Read.All, User.EnableDisableAccount.All og User.RevokeSessions.All |
+| Suspender brukeren i Google Workspace, Logg brukeren ut av Google Workspace, Opphev suspensjonen av brukeren i Google Workspace | Google Workspace | Domeneomfattende delegering med omfangene admin.directory.user og admin.directory.user.security, for en administrator som administrerer brukeren |
 | Blokker offentlig tilgang til datalagre, Tilbakekall deling av datalager | Skytilkoblingen til datalageret | **Datasikkerhetsrespons** slått på, og oppsettkommandoen kjørt på nytt |
 
 Et steg for brukere eller verter handler bare på brukerne eller vertene saken gjelder, aldri på alle som den nevner:

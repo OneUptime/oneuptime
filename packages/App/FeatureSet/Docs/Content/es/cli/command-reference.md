@@ -488,7 +488,7 @@ oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--s
 
 ### `oneuptime completion`
 
-Genera un script de autocompletado de shell para `bash`, `zsh`, `fish` o `powershell`. The script completes the commands, a resource's subcommands, each command's flags, the formats `-o` takes and the shells. After `--context`, `context use` and `context delete` it offers the contexts saved in `~/.oneuptime/config.json`, read as you complete with `jq`, or with `node` where there is no `jq`, so a context saved after you loaded the script is offered too.
+Genera un script de autocompletado de shell para `bash`, `zsh`, `fish` o `powershell`. El script completa los comandos, los subcomandos de un recurso, las opciones de cada comando, los formatos que acepta `-o` y los shells. Después de `--context`, `context use` y `context delete` ofrece los contextos guardados en `~/.oneuptime/config.json`, que lee con `jq`, o con `node` donde no hay `jq`, en el momento de completar, así que también ofrece un contexto guardado después de cargar el script.
 
 ```bash
 oneuptime completion <shell>
@@ -498,9 +498,9 @@ oneuptime completion <shell>
 | --- | --- | --- |
 | `<shell>` | Sí | Shell de destino: `bash`, `zsh`, `fish` o `powershell` |
 
-Load the script in your shell's startup file:
+Cargue el script en el archivo de inicio de su shell:
 
-| Shell | Line to add |
+| Shell | Línea que añadir |
 | --- | --- |
 | bash (`~/.bashrc`) | `eval "$(oneuptime completion bash)"` |
 | zsh (`~/.zshrc`) | `eval "$(oneuptime completion zsh)"` |

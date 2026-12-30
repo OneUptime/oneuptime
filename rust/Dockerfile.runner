@@ -18,7 +18,7 @@ RUN apt-get update -qq \
     && rm -rf /var/lib/apt/lists/*
 COPY rust/ ./rust/
 WORKDIR /src/rust
-RUN cargo build --release --bin oneuptime-runner \
+RUN cargo build --release --locked --bin oneuptime-runner \
     --bin javascript-sandbox --bin javascript-sandbox-step --bin javascript-sandbox-no-network
 
 FROM ${NODE_IMAGE} AS runtime

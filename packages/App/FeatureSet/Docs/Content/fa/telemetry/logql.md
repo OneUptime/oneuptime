@@ -53,7 +53,7 @@ flowchart TB
 
 پس از آن، Explore، حجم لاگ‌ها بالای خطوط، مرورگرهای برچسب و داشبوردها OneUptime را همان‌طور می‌خوانند که Loki را می‌خوانند. logcli و هر کلاینت Loki دیگری هم به همین شیوه کار می‌کند. با curl:
 
-```bash title="Query OneUptime's Loki API"
+```bash title="پرس‌وجو از API Loki در OneUptime"
 curl -G -H "Authorization: Bearer $ONEUPTIME_API_KEY" \
   "https://oneuptime.com/api/loki/loki/api/v1/query_range" \
   --data-urlencode 'query={service_name="checkout"} |= "error"'

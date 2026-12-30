@@ -445,7 +445,7 @@ JQL は URL に入れず、本文で投稿してください。URL は書かれ�
 オンにしてから、自動化ルールまたは Webhook で Jira から呼び出されるようにします:
 
 :::tabs
-@tab Automation rule
+@tab 自動化ルール
 1. Jira でプロジェクトの自動化を開きます: **Space settings → Automation** (古いサイトでは **Project settings → Automation**)。複数のプロジェクトの場合は **Settings → System → Global automation** を使います。
 2. **Work item transitioned** トリガー (古いサイトでは **Issue transitioned**) を使い、ステータスが **Done** に移ったときに実行されるルールを作成します。**Work item updated** トリガーはステータスの変更を含みません。
 3. **Send web request** アクションを追加します: **Web request URL** にワークフローの URL、**HTTP method** に `POST`、`Content-Type: application/json` ヘッダー、**Custom data** の本文を設定します:
@@ -465,7 +465,7 @@ JQL は URL に入れず、本文で投稿してください。URL は書かれ�
 リクエストが自分のルールから来たことを確かめるには、2 つ目のヘッダー `X-OneUptime-Secret` を自分で決めた値で追加し、アクションの **Hide** オプションを適用します。ワークフローでは、更新の前に **条件分岐** ブロックを置きます: **確認する値** に `{{local.components.webhook-1.returnValues.request-headers.x-oneuptime-secret}}`、**比較** に **と等しい**、**比較対象** にシークレットのグローバル変数に保存した同じ値を設定します。
 
 Send web request が呼び出すのは、ポート 80、8080、443、6017、8443、8444、7990、8090、8085、8060、8900、9900 だけです。Jira Cloud はルールの実行をプランに応じた月間の上限に対して数えるため、忙しいプロジェクトのすべての遷移で動くルールはすぐに上限に近づきます。
-@tab Jira webhook
+@tab Jira の Webhook
 1. Jira の管理者として **Settings → System → WebHooks** (**Advanced** の下) に移動し、**Create a WebHook** をクリックします。
 2. ワークフローの URL を貼り付け、**Issue updated** にチェックを入れて、`project = OPS AND labels = oneuptime` などの JQL フィルターを入力します。
 3. ワークフローでは、Jira 独自のペイロードを読み取ります。`issue` には課題が、`changelog.items` には変更された各フィールドの変更前と変更後が入っています。ステータスの変更では、`field` が `status` の項目を使います。読み取るには **カスタム JavaScript を実行** ブロックが最も簡単です。

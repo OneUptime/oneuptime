@@ -75,7 +75,7 @@ Sélectionnez les **Sondes** et un **Intervalle de surveillance** — les monite
 
 Le script est le corps d'une fonction `async`. `page` est une page compatible Playwright déjà ouverte ; pilotez-la, renvoyez un résultat avec `return`, et faites échouer l'exécution avec `throw` (ou en laissant expirer un appel Playwright). Cet exemple se connecte et vérifie que le tableau de bord se charge :
 
-```javascript title="Synthetic monitor script"
+```javascript title="Script de surveillance synthétique"
 await page.goto("https://app.example.com/login");
 screenshots["login-page"] = await page.screenshot();
 

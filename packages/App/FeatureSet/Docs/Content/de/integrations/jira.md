@@ -445,7 +445,7 @@ Bauen Sie zuerst den empfangenden Workflow:
 Schalten Sie ihn ein und lassen Sie Jira ihn dann aufrufen, aus einer Automatisierungsregel oder aus einem Webhook:
 
 :::tabs
-@tab Automation rule
+@tab Automatisierungsregel
 1. Öffnen Sie in Jira die Automatisierung des Projekts: **Space settings → Automation**, oder auf älteren Sites **Project settings → Automation**. Für mehrere Projekte nutzen Sie **Settings → System → Global automation**.
 2. Legen Sie eine Regel mit dem Trigger **Work item transitioned** an (**Issue transitioned** auf älteren Sites), so eingestellt, dass sie läuft, wenn der Status zu **Done** wechselt. Der Trigger **Work item updated** lässt Statusänderungen aus.
 3. Fügen Sie die Aktion **Send web request** hinzu: **Web request URL** die URL des Workflows, **HTTP method** `POST`, ein Header `Content-Type: application/json` und ein Body vom Typ **Custom data**:
@@ -465,7 +465,7 @@ Schalten Sie ihn ein und lassen Sie Jira ihn dann aufrufen, aus einer Automatisi
 Um sicherzugehen, dass eine Anfrage von Ihrer Regel kommt, fügen Sie einen zweiten Header hinzu, `X-OneUptime-Secret`, mit einem Wert, den Sie sich ausdenken, und nutzen Sie dafür die Option **Hide** der Aktion. Setzen Sie im Workflow vor die Aktualisierung einen **Wenn / Sonst**-Baustein: **Zu prüfender Wert** `{{local.components.webhook-1.returnValues.request-headers.x-oneuptime-secret}}`, **Vergleich** **ist gleich** und **Vergleichen mit** denselben Wert, in einer geheimen globalen Variable aufbewahrt.
 
 Send web request ruft nur die Ports 80, 8080, 443, 6017, 8443, 8444, 7990, 8090, 8085, 8060, 8900 und 9900 auf. Jira Cloud zählt Regelausführungen gegen ein monatliches Kontingent, das von Ihrem Tarif abhängt, eine Regel bei jedem Übergang eines lebhaften Projekts summiert sich also.
-@tab Jira webhook
+@tab Jira-Webhook
 1. Gehen Sie als Jira-Administrator zu **Settings → System → WebHooks** (unter **Advanced**) und klicken Sie auf **Create a WebHook**.
 2. Fügen Sie die URL des Workflows ein, kreuzen Sie **Issue updated** an und geben Sie einen JQL-Filter ein, etwa `project = OPS AND labels = oneuptime`.
 3. Lesen Sie im Workflow die eigene Nutzlast von Jira: `issue` enthält das Issue, und `changelog.items` enthält jedes geänderte Feld, vorher und nachher. Für eine Statusänderung nehmen Sie den Eintrag, dessen `field` `status` ist. Ein **Eigenes JavaScript ausführen**-Baustein ist der einfachste Weg, sie zu lesen.

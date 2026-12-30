@@ -270,7 +270,7 @@ val serialNumber = restrictions.getString("device_serial").orEmpty()
 
 然后用 `token` 代替 `BuildConfig.ONEUPTIME_TOKEN` 传给 `baseHeaders` ，并把 `deviceName` 和 `serialNumber` 传给上面的资源。在 Esper 中，把下面的配置粘贴到蓝图里该应用的 **Managed Configuration** 下。使用 Esper Agent 8.00.0764 或更高版本时，Esper 会在每台设备上填入占位符：
 
-```json title="Managed configuration"
+```json title="托管配置"
 {
   "oneuptime_token": "YOUR_TELEMETRY_INGESTION_TOKEN",
   "device_name": "${esper.deviceName}",

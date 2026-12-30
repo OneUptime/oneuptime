@@ -53,7 +53,7 @@ flowchart TB
 
 之後，Explore、日誌行上方的日誌量、標籤瀏覽器和儀表板都會像讀取 Loki 一樣讀取 OneUptime。logcli 和其他任何 Loki 用戶端的用法都相同。使用 curl：
 
-```bash title="Query OneUptime's Loki API"
+```bash title="查詢 OneUptime 的 Loki API"
 curl -G -H "Authorization: Bearer $ONEUPTIME_API_KEY" \
   "https://oneuptime.com/api/loki/loki/api/v1/query_range" \
   --data-urlencode 'query={service_name="checkout"} |= "error"'

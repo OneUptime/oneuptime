@@ -249,7 +249,7 @@ OpenStack-Helm bietet Charts für Prometheus, Alertmanager und Exporter, und ob 
 
 Wenn Sie sein Chart prometheus-alertmanager betreiben, fügen Sie den Empfänger unter `conf.alertmanager` in den Werten des Charts hinzu und senden Sie Ihre Route dorthin:
 
-```yaml title="prometheus-alertmanager values"
+```yaml title="Werte von prometheus-alertmanager"
 conf:
   alertmanager: |
     global:
@@ -270,7 +270,7 @@ conf:
 
 Damit die Protokolle dieser Dienste auch auf der Seite **Protokolle** dieser Cloud stehen, jeder Stack-Trace als ein Eintrag, nennen Sie die Cloud in den Werten des Agents, zusammen mit den Namespaces, in denen ihre Dienste laufen:
 
-```yaml title="Kubernetes agent values"
+```yaml title="Werte des Kubernetes-Agents"
 logs:
   openStack:
     cloudName: prod-eu
@@ -282,7 +282,7 @@ logs:
 
 Der Audit-Trail von Keystone und der Audit-Filter jeder API, in die [Sicherheitsereignisse](/docs/telemetry/openstack#wer-was-getan-hat). Jeder schreibt in das eigene Protokoll des Dienstes, ohne Konsumenten am Bus. OneUptime liest sie von dort, sobald **Sicherheitsereignisse in Ihren Protokollen finden** aktiviert ist, unter **Sicherheitsereignisse → Verbindungen**. Der Kubernetes-Agent liest beide aus den Protokollen der Pods, mit der in seinen Werten genannten Cloud.
 
-```yaml title="keystone's values.yaml"
+```yaml title="values.yaml von keystone"
 conf:
   keystone:
     DEFAULT:
@@ -296,7 +296,7 @@ Das sendet eine Zeile pro Anmeldung, die **OpenStack admin credential used from 
 
 Die `logging.conf` eines Charts hält den Root-Logger bei `WARNING`, und der Log-Treiber schreibt unter einem eigenen Logger, sodass ohne einen dafür nichts geschrieben wird. Eine Liste in den Werten ersetzt die des Charts, daher enthält `keys`, was die des Charts hat, plus dies:
 
-```yaml title="keystone's values.yaml"
+```yaml title="values.yaml von keystone"
 conf:
   logging:
     loggers:
@@ -314,7 +314,7 @@ conf:
 
 Für Wer-was-getan-hat über Nova, Neutron und Cinder hat das `conf.paste` ihrer Charts den Audit-Filter bereits in jeder Pipeline, und ihm muss nur gesagt werden, wohin er schreiben soll. Jeder braucht denselben Logger in `conf.logging`. Das Chart von Glance hat die Map, aber weder den Filter noch einen Platz dafür in seinen Pipelines: Fügen Sie beides zu seinem `conf.paste` hinzu.
 
-```yaml title="nova's values.yaml"
+```yaml title="values.yaml von nova"
 conf:
   nova:
     audit_middleware_notifications:
@@ -329,7 +329,7 @@ Atmosphere betreibt kube-prometheus-stack mit eigenen Warnregeln sowie Loki mit 
 
 Atmosphere liefert Warnregeln mit, die schon echte Menschen alarmiert haben, daher funktioniert das ab der ersten Stunde. Fügen Sie den Empfänger zu Ihrer Atmosphere-Konfiguration hinzu, neben den Empfängern, die Sie schon haben, und stellen Sie sie bereit:
 
-```yaml title="Atmosphere configuration"
+```yaml title="Atmosphere-Konfiguration"
 kube_prometheus_stack_helm_values:
   alertmanager:
     config:
@@ -348,7 +348,7 @@ kube_prometheus_stack_helm_values:
 
 Damit die Protokolle dieser Dienste auch auf der Seite **Protokolle** dieser Cloud stehen, jeder Stack-Trace als ein Eintrag, nennen Sie die Cloud in den Werten des Agents, zusammen mit den Namespaces, in denen ihre Dienste laufen:
 
-```yaml title="Kubernetes agent values"
+```yaml title="Werte des Kubernetes-Agents"
 logs:
   openStack:
     cloudName: prod-eu
@@ -360,7 +360,7 @@ logs:
 
 Der Audit-Trail von Keystone und der Audit-Filter jeder API, in die [Sicherheitsereignisse](/docs/telemetry/openstack#wer-was-getan-hat). Jeder schreibt in das eigene Protokoll des Dienstes, ohne Konsumenten am Bus. OneUptime liest sie von dort, sobald **Sicherheitsereignisse in Ihren Protokollen finden** aktiviert ist, unter **Sicherheitsereignisse → Verbindungen**. Der Kubernetes-Agent liest beide aus den Protokollen der Pods, mit der in seinen Werten genannten Cloud.
 
-```yaml title="your inventory's variables"
+```yaml title="Variablen Ihres Inventars"
 keystone_helm_values:
   conf:
     keystone:
@@ -375,7 +375,7 @@ Das sendet eine Zeile pro Anmeldung, die **OpenStack admin credential used from 
 
 Für Wer-was-getan-hat über Nova, Neutron und Cinder haben die Charts, die Atmosphere bereitstellt, den Audit-Filter bereits in jeder Pipeline, und ihm muss nur gesagt werden, wohin er schreiben soll, in `nova_helm_values`, `neutron_helm_values` und `cinder_helm_values`. Das Chart von Glance hat weder den Filter noch einen Platz dafür in seinen Pipelines: Fügen Sie beides zu seinem `conf.paste` hinzu, in `glance_helm_values`.
 
-```yaml title="your inventory's variables"
+```yaml title="Variablen Ihres Inventars"
 nova_helm_values:
   conf:
     nova:
@@ -458,7 +458,7 @@ spec:
 
 Damit die Protokolle dieser Dienste auch auf der Seite **Protokolle** dieser Cloud stehen, jeder Stack-Trace als ein Eintrag, nennen Sie die Cloud in den Werten des Agents, zusammen mit den Namespaces, in denen ihre Dienste laufen:
 
-```yaml title="Kubernetes agent values"
+```yaml title="Werte des Kubernetes-Agents"
 logs:
   openStack:
     cloudName: prod-eu
@@ -474,7 +474,7 @@ Eine Sonde sagt, was zugewiesen ist, nicht, was ausgelastet ist. Um die echte Nu
 
 Der Audit-Trail von Keystone und der Audit-Filter jeder API, in die [Sicherheitsereignisse](/docs/telemetry/openstack#wer-was-getan-hat). Jeder schreibt in das eigene Protokoll des Dienstes, ohne Konsumenten am Bus. OneUptime liest sie von dort, sobald **Sicherheitsereignisse in Ihren Protokollen finden** aktiviert ist, unter **Sicherheitsereignisse → Verbindungen**. Der Kubernetes-Agent liest beide aus den Protokollen der Pods, mit der in seinen Werten genannten Cloud.
 
-```yaml title="your OpenStackControlPlane"
+```yaml title="Ihre Ressource OpenStackControlPlane"
 spec:
   keystone:
     template:
@@ -491,7 +491,7 @@ Das sendet eine Zeile pro Anmeldung, die **OpenStack admin credential used from 
 
 Für Wer-was-getan-hat über Nova und Neutron nimmt jeder die Einstellung des Filters in seinem `customServiceConfig` auf und seine Paste-Datei in `defaultConfigOverwrite`. Die Operatoren von Cinder und Glance nehmen keine Paste-Datei an, daher erreicht sie hier nichts.
 
-```yaml title="your OpenStackControlPlane"
+```yaml title="Ihre Ressource OpenStackControlPlane"
 spec:
   nova:
     template:
@@ -509,7 +509,7 @@ StackLight beobachtet mit eigenen Warnregeln bereits die Dienste von OpenStack, 
 
 StackLight liefert Warnregeln mit, daher funktioniert das ab der ersten Stunde. Fügen Sie den Empfänger und seine Route zu Ihren StackLight-Werten hinzu. Die Dokumente von Mirantis zeigen andere Empfänger statt eines Webhooks, und das wurde nicht auf MOSK ausgeführt:
 
-```yaml title="StackLight values"
+```yaml title="Werte von StackLight"
 alertmanagerSimpleConfig:
   genericReceivers:
     - name: oneuptime
@@ -533,7 +533,7 @@ alertmanagerSimpleConfig:
 
 Für Wer-was-getan-hat über Nova, Neutron, Cinder und Glance hat MOSK eine eigene Einstellung, mit bereits vorhandenem Audit-Filter. Mit dem Log-Treiber schreibt jeder Dienst auf seine Standardausgabe, und der Kubernetes-Agent liest das aus den Protokollen der Pods, mit der in seinen Werten genannten Cloud. Jeder schreibt in das eigene Protokoll des Dienstes, ohne Konsumenten am Bus. OneUptime liest sie von dort, sobald **Sicherheitsereignisse in Ihren Protokollen finden** aktiviert ist, unter **Sicherheitsereignisse → Verbindungen**.
 
-```yaml title="your OpenStackDeployment"
+```yaml title="Ihre Ressource OpenStackDeployment"
 spec:
   features:
     logging:
@@ -544,7 +544,7 @@ spec:
 
 Diese Einstellung deckt Keystone nicht ab. Sein eigener Audit-Trail nimmt `spec:services` auf, was Mirantis nicht validiert und wofür es keine Verantwortung übernimmt, wägen Sie das daher mit Ihrem Supportvertrag ab:
 
-```yaml title="your OpenStackDeployment"
+```yaml title="Ihre Ressource OpenStackDeployment"
 spec:
   services:
     identity:

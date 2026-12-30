@@ -40,7 +40,7 @@ GRANT USAGE ON SCHEMA public TO oneuptime_reader;
 ```
 
 PostgreSQL 10 以降が必要です。接続文字列は `postgres://oneuptime_reader:...@orders-db.internal:5432/orders?sslmode=require` です。OneUptime は `pg_class`、`pg_stat_user_tables`、`pg_attribute` を読み取ります: 挿入、更新、削除のカウンターが動いたときにテーブルが変更されたとみなし、スキャンのカウンターが動いたときに読み取られたとみなします。
-@tab MySQL and MariaDB
+@tab MySQL と MariaDB
 ```sql
 CREATE USER 'oneuptime_reader'@'%' IDENTIFIED BY '...';
 GRANT SHOW VIEW, REFERENCES ON orders.* TO 'oneuptime_reader'@'%';

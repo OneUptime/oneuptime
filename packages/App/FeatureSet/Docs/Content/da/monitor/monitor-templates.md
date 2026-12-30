@@ -187,7 +187,7 @@ I skabeloner med flere trin matches det, hver monitor beholder, via trin-id'erne
 
 Hvert skabelontrin accepterer et array `doNotSyncFields` i sit objekt `MonitorStep.value`. For en API-monitor beskytter du dens destination og hele samlingen af headere med:
 
-```json title="monitorSteps (excerpt)"
+```json title="monitorSteps (uddrag)"
 {
   "_type": "MonitorSteps",
   "value": {

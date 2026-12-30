@@ -75,7 +75,7 @@ sequenceDiagram
 
 脚本是一个 `async` 函数的函数体。`page` 是一个已经打开、兼容 Playwright 的页面；驱动它，用 `return` 返回结果，用 `throw`（或让某个 Playwright 调用超时）让运行失败。下面的示例先登录，再检查仪表板是否加载：
 
-```javascript title="Synthetic monitor script"
+```javascript title="合成监控脚本"
 await page.goto("https://app.example.com/login");
 screenshots["login-page"] = await page.screenshot();
 

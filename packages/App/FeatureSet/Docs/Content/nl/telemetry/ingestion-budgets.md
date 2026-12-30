@@ -27,8 +27,8 @@ flowchart TB
 - **Vijf signalen.** Logboeken, traces, metrieken, profielen en beveiligingsgebeurtenissen hebben elk een eigen budget. Sessieherhalingen hebben eigen limieten: zie [Sessieherhaling](/docs/telemetry/session-replay).
 - **Optioneel gecombineerd totaalbudget.** Een instantiebeheerder kan één dagbudget en snelheidslimiet voor alle signalen samen instellen via **Standaard totaalbudget** of **Totaalbudget voor dit project** (getoond als de rij **Alle signalen** en gepubliceerd onder `signal` `total`).
 - **Signaalverdeling door projectbeheerders.** Projecteigenaren en Projectbeheerders kunnen afzonderlijke signalen binnen het dagbudget van het project begrenzen onder **Signaalbudgetten** op de gebruikspagina, zodat één druk signaal niet het hele budget opgebruikt.
-- **Bytes are counted as stored.** A budget counts the rows that telemetry is stored in, before ClickHouse compresses them, as [Telemetry Usage](/docs/telemetry/usage) and billing do. In a request, the attributes of a service or a host stand once for all its records; once stored, every row repeats them. So a request can count many times its own size, and compressing it changes nothing. Until its rows are stored, it counts its own size, decompressed. A GB is 1024³ bytes, and an MB 1024² bytes.
-- **What is not stored does not count.** What a [drop filter](/docs/telemetry/drop-filters-and-scrub-rules) removes leaves the budget again once the request is processed. A rate limit counts a request as it arrives, whatever is stored of it.
+- **Bytes worden geteld zoals ze worden opgeslagen.** Een budget telt de rijen waarin telemetrie wordt opgeslagen, voordat ClickHouse ze comprimeert, net als [Telemetriegebruik](/docs/telemetry/usage) en de facturering. In een verzoek staan de attributen van een service of een host één keer voor al zijn records; eenmaal opgeslagen herhaalt elke rij ze. Een verzoek kan dus voor vele malen zijn eigen grootte tellen, en het comprimeren verandert daar niets aan. Totdat zijn rijen zijn opgeslagen, telt het voor zijn eigen grootte, uitgepakt. Een GB is 1024³ bytes, en een MB 1024² bytes.
+- **Wat niet wordt opgeslagen, telt niet mee.** Wat een [drop-filter](/docs/telemetry/drop-filters-and-scrub-rules) verwijdert, telt niet meer mee voor het budget zodra het verzoek is verwerkt. Een snelheidslimiet telt een verzoek zoals het binnenkomt, wat er ook van wordt opgeslagen.
 - **Het laatste verzoek wordt in zijn geheel opgeslagen.** Een verzoek dat binnenkomt terwijl een budget nog ruimte heeft, wordt volledig opgeslagen, dus een opgebruikt budget kan iets boven 100% uitkomen.
 - **Niets wordt beperkt tot er een budget is ingesteld.** Elke installatie begint zonder budgetten, en een project zonder budget wordt helemaal niet geteld.
 - **Wijzigingen bereiken elke server binnen een minuut.**
@@ -52,7 +52,7 @@ Ga in het Admin Dashboard naar **Instellingen → Server → Ingestiebudgetten**
 
 Klik op de kaart **Standaard dagbudgetten** op **Standaard dagbudgetten bewerken**, vul voor elk signaal dat u wilt beperken een aantal GB in, zoals **Logboeken (GB per dag)**, en klik op **Wijzigingen opslaan**. Laat een signaal leeg voor geen limiet.
 
-To choose a number, look at a busy day of the project under [Telemetry Usage](/docs/telemetry/usage) in the Admin Dashboard: it counts the same bytes.
+Om een getal te kiezen, bekijkt u een drukke dag van het project onder [Telemetriegebruik](/docs/telemetry/usage) in het Admin Dashboard: daar worden dezelfde bytes geteld.
 
 ### De snelheidslimieten instellen, als u ze nodig hebt
 
@@ -215,7 +215,7 @@ Hij verstuurt sneller dan een snelheidslimiet toestaat. Hij probeert het opnieuw
 :::
 
 :::details Vandaag gebruikt is meer dan de pagina Telemetriegebruik toont
-Both count the same bytes, but not the same day. A budget counts today, from the time its day resets. The Usage page counts a day once it has ended in UTC, the day after. A request whose rows are not stored yet counts its own size.
+Beide tellen dezelfde bytes, maar niet dezelfde dag. Een budget telt vandaag, vanaf het tijdstip waarop zijn dag wordt gereset. De pagina Gebruik telt een dag zodra die in UTC voorbij is, de dag erna. Een verzoek waarvan de rijen nog niet zijn opgeslagen, telt voor zijn eigen grootte.
 :::
 
 :::details De budgetten melden dat de tellingen van vandaag niet konden worden gelezen

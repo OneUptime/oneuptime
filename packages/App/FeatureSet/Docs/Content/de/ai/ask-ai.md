@@ -19,8 +19,8 @@ flowchart TB
     A -->|"Lesewerkzeuge"| D["Die Daten Ihres<br/>Projekts, live<br/>abgefragt"]
     D --> R["Eine Antwort mit<br/>einer Quelle je<br/>Aussage"]
     A -->|"eine Aktion"| M{"Der Berechtigungs-<br/>modus"}
-    M -->|"Ask to act"| C["Eine Genehmigungs-<br/>karte: Sie lassen zu<br/>oder überspringen"]
-    M -->|"Auto-run"| X["Sie läuft, in<br/>Ihrem Namen"]
+    M -->|"Vor Aktionen<br/>fragen"| C["Eine Genehmigungs-<br/>karte: Sie lassen zu<br/>oder überspringen"]
+    M -->|"Automatisch<br/>ausführen"| X["Sie läuft, in<br/>Ihrem Namen"]
     C -->|"zugelassen"| X
 ```
 

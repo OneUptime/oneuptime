@@ -40,7 +40,7 @@ GRANT USAGE ON SCHEMA public TO oneuptime_reader;
 ```
 
 Kræver PostgreSQL 10 eller nyere. Forbindelsesstrengen: `postgres://oneuptime_reader:...@orders-db.internal:5432/orders?sslmode=require`. OneUptime læser `pg_class`, `pg_stat_user_tables` og `pg_attribute`: en tabel er ændret, når dens tællere for insert, update eller delete har flyttet sig, og læst, når dens scanningstællere har gjort det.
-@tab MySQL and MariaDB
+@tab MySQL og MariaDB
 ```sql
 CREATE USER 'oneuptime_reader'@'%' IDENTIFIED BY '...';
 GRANT SHOW VIEW, REFERENCES ON orders.* TO 'oneuptime_reader'@'%';

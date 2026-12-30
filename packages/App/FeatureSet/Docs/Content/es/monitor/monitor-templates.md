@@ -187,7 +187,7 @@ En las plantillas con varios pasos, lo que conserva cada monitor se empareja por
 
 Cada paso de plantilla acepta un array `doNotSyncFields` en su objeto `MonitorStep.value`. Para un monitor de API, proteja su destino y toda su colección de encabezados con:
 
-```json title="monitorSteps (excerpt)"
+```json title="monitorSteps (extracto)"
 {
   "_type": "MonitorSteps",
   "value": {

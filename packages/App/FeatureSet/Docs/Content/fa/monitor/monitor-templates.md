@@ -187,7 +187,7 @@ flowchart TB
 
 هر گام قالب یک آرایهٔ `doNotSyncFields` را در شیء `MonitorStep.value` خود می‌پذیرد. برای یک مانیتور API، مقصد و کل مجموعهٔ هدرهایش را این‌گونه محافظت کنید:
 
-```json title="monitorSteps (excerpt)"
+```json title="‏monitorSteps (بخشی از آن)"
 {
   "_type": "MonitorSteps",
   "value": {

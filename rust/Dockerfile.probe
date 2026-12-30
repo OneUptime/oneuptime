@@ -29,7 +29,7 @@ WORKDIR /src/rust
 # With Kerberos, for SQL Server monitors set to Windows Integrated Authentication. It needs
 # libkrb5-dev and libclang-dev here, and libgssapi-krb5-2 in the image (the programs stage).
 RUN RUSTFLAGS="--cfg ou_mssql_integrated_auth" \
-    cargo build --release --bin oneuptime --bin oneuptime-healthcheck --bin oneuptime-network-rights
+    cargo build --release --locked --bin oneuptime --bin oneuptime-healthcheck --bin oneuptime-network-rights
 
 # Data Security's local names-and-addresses NER model (ou-data-classifier::ner_model):
 # fetched from the revision name_address_model.json pins and checked against each
@@ -87,22 +87,9 @@ COPY --from=distroless /etc/passwd /etc/group /programs/etc/
 # Distroless is built again now and then, and Debian has a fix the day it is
 # out: a library of distroless's that Debian has newer, such as OpenSSL's,
 # comes from Debian, as the package it is.
-RUN set -eu; \
-    records=/programs/var/lib/dpkg/status.d; \
-    mkdir -p "$records"; \
-    apt-get update -qq; \
-    cd /tmp; \
-    for record in /distroless/*lib*.md5sums /distroless/gcc-*.md5sums; do \
-      package="$(basename "$record" .md5sums)"; \
-      has="$(sed -n 's/^Version: //p' "/distroless/$package")"; \
-      newest="$(apt-cache show --no-all-versions "$package" | sed -n 's/^Version: //p')"; \
-      if dpkg --compare-versions "$newest" le "$has"; then continue; fi; \
-      apt-get download -qq "$package"; \
-      dpkg-deb --extract "$package"_*.deb /programs; \
-      dpkg-deb --field "$package"_*.deb > "$records/$package"; \
-      dpkg-deb --info "$package"_*.deb md5sums > "$records/$package.md5sums"; \
-    done; \
-    rm -rf /var/lib/apt/lists/*
+COPY ./Scripts/Docker/NewerDebianLibraries.sh /tmp/NewerDebianLibraries.sh
+RUN sh /tmp/NewerDebianLibraries.sh /distroless /programs \
+    && rm -rf /var/lib/apt/lists/*
 # The programs, each with the libraries it loads (Kerberos opens spake.so
 # itself) that are not distroless's. They go into /usr/lib: distroless has /lib
 # as a link to it, and a COPY of a directory onto a link fails. Their packages'

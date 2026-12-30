@@ -157,13 +157,13 @@ La instalación verifica el token por sí misma, con las claves de firma de OneU
 > [!IMPORTANT]
 > **La activación sin conexión necesita una versión que confíe en la clave de firma de licencias de OneUptime.** Si su versión aún no incluye esa clave, la activación falla con «this build does not trust the key that signed this token». En ese caso, active en línea o actualice a una versión que incluya la clave.
 
-### Declarative GitOps offline licensing
+### Licencias sin conexión declarativas con GitOps
 
-Air-gapped deployments managed with ArgoCD, Flux, Sealed Secrets, or External Secrets Operator can supply a signed offline license token declaratively instead of pasting it in the Admin Dashboard. OneUptime verifies the token with the exact same Ed25519 signature and `instanceId` checks, takes precedence over any license stored in PostgreSQL, and disables conflicting manual updates on Settings > License.
+Los despliegues aislados que se gestionan con ArgoCD, Flux, Sealed Secrets o External Secrets Operator pueden proporcionar de forma declarativa un token de licencia sin conexión firmado, en lugar de pegarlo en el Admin Dashboard. OneUptime verifica el token con exactamente las mismas comprobaciones de la firma Ed25519 y del `instanceId`, le da prioridad sobre cualquier licencia guardada en PostgreSQL y desactiva las actualizaciones manuales que entrarían en conflicto con él en Ajustes > Licencia.
 
 :::tabs
 @tab Kubernetes
-Create a Secret holding the signed token and reference it in your `values.yaml`:
+Cree un Secret que contenga el token firmado y haga referencia a él en su `values.yaml`:
 
 ```bash
 kubectl create secret generic oneuptime-offline-license \
@@ -179,22 +179,22 @@ enterpriseLicense:
       key: token
 ```
 
-The chart mounts the Secret read-only into runtime pods at `/etc/oneuptime/license/token` and sets `ENTERPRISE_LICENSE_TOKEN_FILE`. OneUptime re-reads the mounted file on its 60-second refresh cycle, so updating the Secret rotates or renews the license across every replica with zero downtime and no pod restarts.
+El chart monta el Secret en modo de solo lectura en los pods en ejecución, en `/etc/oneuptime/license/token`, y define `ENTERPRISE_LICENSE_TOKEN_FILE`. OneUptime vuelve a leer el archivo montado en su ciclo de actualización de 60 segundos, así que actualizar el Secret rota o renueva la licencia en todas las réplicas, sin tiempo de inactividad ni reinicios de pods.
 @tab Docker Compose
-Mount the signed token file into the `app` container and set `ENTERPRISE_LICENSE_TOKEN_FILE` (recommended), or pass the token via `ENTERPRISE_LICENSE_TOKEN` in `config.env`:
+Monte el archivo del token firmado en el contenedor `app` y defina `ENTERPRISE_LICENSE_TOKEN_FILE` (recomendado), o pase el token mediante `ENTERPRISE_LICENSE_TOKEN` en `config.env`:
 
 ```bash title="config.env"
 ENTERPRISE_LICENSE_TOKEN_FILE=/run/secrets/oneuptime_license_token
 ```
 
-If both variables are set, `ENTERPRISE_LICENSE_TOKEN_FILE` takes precedence over `ENTERPRISE_LICENSE_TOKEN`. If a configured file cannot be read or contains an invalid, expired, or mismatched token, OneUptime fails closed without writing the raw token to logs or HTTP responses.
+Si ambas variables están definidas, `ENTERPRISE_LICENSE_TOKEN_FILE` tiene prioridad sobre `ENTERPRISE_LICENSE_TOKEN`. Si un archivo configurado no se puede leer, o contiene un token no válido, caducado o que no corresponde a la instalación, OneUptime rechaza la licencia, y no escribe el token en claro ni en los registros ni en las respuestas HTTP.
 :::
 
-### Non-production, DR failover, and seat counting
+### Entornos que no son de producción, conmutación ante desastres y recuento de puestos
 
-- Non-production environments (Dev and Staging): because every offline token is cryptographically bound to a single installation's `instanceId`, request a dedicated offline token for each air-gapped Dev or Staging installation. Tokens issued with the optional `non-production` environment claim display a non-production label on Settings > License.
-- Disaster recovery failover: an installation's `instanceId` is stored in PostgreSQL `GlobalConfig`. Restoring a PostgreSQL backup onto a replacement cluster preserves that `instanceId`, so the existing production offline token remains valid immediately after restore. A warm standby running an independent PostgreSQL database has its own `instanceId` and needs its own offline token until promoted from a production backup or replica. See [Disaster Recovery](/docs/installation/disaster-recovery#offline-enterprise-license-continuity-during-dr).
-- Seat counting: every OneUptime user account (`User`) counts as a licensed seat. Private status page readers (`StatusPagePrivateUser`) are never counted as seats.
+- Entornos que no son de producción (desarrollo y staging): como cada token sin conexión está vinculado criptográficamente al `instanceId` de una sola instalación, solicite un token sin conexión propio para cada instalación aislada de desarrollo o de staging. Los tokens emitidos con el claim de entorno opcional `non-production` muestran la etiqueta «No producción» en Ajustes > Licencia.
+- Conmutación por error ante desastres: el `instanceId` de una instalación se guarda en `GlobalConfig`, en PostgreSQL. Restaurar una copia de seguridad de PostgreSQL en un clúster de reemplazo conserva ese `instanceId`, así que el token sin conexión de producción existente sigue siendo válido inmediatamente después de la restauración. Una instalación en espera («warm standby») con una base de datos PostgreSQL independiente tiene su propio `instanceId` y necesita su propio token sin conexión hasta que se promueva a partir de una copia de seguridad o de una réplica de producción. Consulte [Recuperación ante desastres](/docs/installation/disaster-recovery#continuidad-de-la-licencia-enterprise-sin-conexión-en-una-recuperación-ante-desastres).
+- Recuento de puestos: cada cuenta de usuario de OneUptime (`User`) cuenta como un puesto con licencia. Los lectores de páginas de estado privadas (`StatusPagePrivateUser`) nunca se cuentan como puestos.
 
 ### Qué envía la sincronización diaria de la licencia
 

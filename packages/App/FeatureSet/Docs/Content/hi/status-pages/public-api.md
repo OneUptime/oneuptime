@@ -33,16 +33,16 @@ flowchart TB
 
 सही फ़ॉर्मैट वाली कोई ID जो किसी स्थिति पृष्ठ की नहीं है, निजी पृष्ठ वाले रास्ते से ही गुज़रती है और उसे `401` मिलता है। अगर कोई सार्वजनिक पृष्ठ `401` लौटाता है, तो ID जांचें।
 
-### Reading a private status page with an API key
+### API कुंजी से निजी स्थिति पृष्ठ पढ़ना
 
-Server-side integrations and backend proxies can read a private status page by sending a project API key in the `ApiKey` header. The key must belong to the status page's project and have permission to read status pages (such as **Status Page Viewer**, **Viewer**, **Project Member**, **Project Admin**, **Project Owner**, or **Read Project Status Page**), including any label-scoped allow or block rules on the key. See [OneUptime API Reference](/docs/api-reference/api-reference).
+सर्वर-साइड इंटीग्रेशन और बैकएंड प्रॉक्सी `ApiKey` हेडर में प्रोजेक्ट API कुंजी भेजकर निजी स्थिति पृष्ठ पढ़ सकते हैं। कुंजी स्थिति पृष्ठ के प्रोजेक्ट की होनी चाहिए और उसके पास स्थिति पृष्ठ पढ़ने की अनुमति होनी चाहिए (जैसे **स्थिति पृष्ठ दर्शक**, **दर्शक**, **प्रोजेक्ट सदस्य**, **प्रोजेक्ट एडमिन**, **प्रोजेक्ट स्वामी** या **Read Project Status Page**); इसमें कुंजी के वे अनुमति या अवरोध नियम भी गिने जाते हैं जो लेबल तक सीमित हैं। देखें [OneUptime API संदर्भ](/docs/api-reference/api-reference)।
 
 ```bash
 curl -H "ApiKey: $ONEUPTIME_API_KEY" \
   https://oneuptime.com/status-page-api/summary/YOUR_STATUS_PAGE_ID
 ```
 
-Keep your API key on the server and never embed a project API key in client-side browser code. Private status page responses always carry `Cache-Control: no-store`.
+अपनी API कुंजी सर्वर पर ही रखें और प्रोजेक्ट API कुंजी को कभी ब्राउज़र में चलने वाले क्लाइंट-साइड कोड में न डालें। निजी स्थिति पृष्ठ के जवाबों में हमेशा `Cache-Control: no-store` होता है।
 
 ## शुरू करने से पहले
 
@@ -420,10 +420,10 @@ for incident in incidents:
 | ------ | ---- |
 | `400` | रिक्वेस्ट कुछ ऐसा मांगती है जो पृष्ठ नहीं दिखाता, जैसे कोई बंद सूची, अपटाइम की सीमा 90 दिन से लंबी है या शुरू होने से पहले खत्म होती है, या `ApiKey` हेडर अमान्य, समाप्त या अक्षम है। |
 | `401` | पृष्ठ निजी है, और रिक्वेस्ट के पास उसके लिए न कोई साइन-इन सेशन है, न पासवर्ड और न ही `ApiKey` हेडर। सही फ़ॉर्मैट वाली कोई ID जो किसी स्थिति पृष्ठ की नहीं है, उसे भी `401` मिलता है। |
-| `402` | The `ApiKey` header belongs to a project whose plan does not include API keys. |
+| `402` | `ApiKey` हेडर ऐसे प्रोजेक्ट का है जिसके प्लान में API कुंजियां शामिल नहीं हैं। |
 | `403` | पृष्ठ की IP अनुमति सूची में कॉलर का पता नहीं है। |
 | `404` | ID सही फ़ॉर्मैट की नहीं है, कोई सत्यापित कस्टम डोमेन मेल नहीं खाता, पृष्ठ आर्काइव है, या `ApiKey` हेडर किसी अन्य प्रोजेक्ट का है। जिस एपिसोड की कोई घटना पृष्ठ पर नहीं है, उसे भी `404` मिलता है। |
-| `422` | The `ApiKey` header belongs to the page's project, but does not have permission to read this status page (or is excluded by label-scoped permissions or a block rule). |
+| `422` | `ApiKey` हेडर पृष्ठ के प्रोजेक्ट का है, लेकिन उसके पास यह स्थिति पृष्ठ पढ़ने की अनुमति नहीं है (या लेबल तक सीमित अनुमतियां या कोई अवरोध नियम उसे बाहर रखते हैं)। |
 
 ## स्थिति पृष्ठ पढ़ने के दूसरे तरीके
 

@@ -364,46 +364,46 @@ OneUptime gemmer det, en sag skal starte, sammen med sagen. Hvis databasen ikke 
 
 | Kategori | Trin | Hvad det gør |
 | --- | --- | --- |
-| Case | Assign the case | Giver sagen til en person, et team eller begge |
-| Case | Set the priority | Hæver eller sænker sagens prioritet |
-| Case | Set the status | Flytter sagen til en anden af projektets statusser, med den konklusion, du vælger, når den status lukker den |
-| Case | Add a note | Skriver en note på sagen, f.eks. kontekst til analytikeren |
-| Case | Add labels | Mærker sagen med etiketter |
-| Case | Add tasks | Tilføjer opgaver til sagens tjekliste, til en person eller til den, der arbejder med sagen |
-| Investigate | Check entities against threat intel | Slår hver entitet op i din trusselsintelligens og kan hæve prioriteten ved et match |
-| Investigate | Look up entity activity | Tæller hver entitets sikkerhedsbegivenheder over et nyligt tidsvindue og noterer det på sagen |
-| Investigate | Preserve the evidence | Gemmer begivenhederne bag sagens detektioner og sessionsoptagelserne af dens anmodninger og noterer deres traces og undtagelser på sagen |
-| Notify | Email people | Sender brugere og teams en opsummering af sagen på e-mail med et link til den |
-| Notify | Notify data store owners | Sender ejerne af hvert datalager, sagen handler om, en e-mail med et link til sagen |
-| Notify | Post to Slack | Slår en opsummering af sagen op i en Slack-kanal |
-| Notify | Post to Microsoft Teams | Slår en opsummering af sagen op i en Microsoft Teams-kanal |
-| Notify | Post a status page announcement | Slår en meddelelse, du har skrevet, op på de statussider, du vælger |
-| Escalate | Page on-call | Kører en vagtpolitik |
-| Escalate | Declare an incident | Åbner en OneUptime-hændelse, der er knyttet til sagen |
-| Contain | Suspend the user in Okta | Suspenderer den bruger, sagen handler om, i Okta |
-| Contain | End the user's Okta sessions | Logger den bruger, sagen handler om, ud af Okta og tilbagekalder deres tokens |
-| Contain | Contain the host in CrowdStrike | Isolerer den vært, sagen handler om, fra netværket med CrowdStrike Falcon |
-| Contain | Isolate the device in Microsoft Defender | Isolerer den vært, sagen handler om, med Microsoft Defender for Endpoint |
-| Contain | Quarantine the container in NeuVector | Sætter den container eller Kubernetes-pod, sagen handler om, i karantæne i NeuVector og blokerer al netværkstrafik |
-| Contain | Disable the user in Microsoft Entra ID | Deaktiverer i Microsoft Entra ID kontoen for den bruger, sagen handler om |
-| Contain | Sign the user out of Microsoft Entra ID | Logger den bruger, sagen handler om, ud af Microsoft Entra ID overalt og tilbagekalder brugerens opdateringstokens |
-| Contain | Suspend the user in Google Workspace | Suspenderer i Google Workspace den bruger, sagen handler om |
-| Contain | Sign the user out of Google Workspace | Logger den bruger, sagen handler om, ud af Google Workspace i alle browsere og på alle enheder |
-| Contain | Unsuspend the user in Okta | Ophæver suspenderingen af den bruger, sagen handler om, i Okta |
-| Contain | Lift containment in CrowdStrike | Ophæver CrowdStrike Falcons netværksisolering af den vært, sagen handler om |
-| Contain | Release the device in Microsoft Defender | Frigiver den vært, sagen handler om, fra isoleringen i Microsoft Defender for Endpoint |
-| Contain | Release the container in NeuVector | Frigiver den container eller Kubernetes-pod, sagen handler om, fra karantæne i NeuVector |
-| Contain | Enable the user in Microsoft Entra ID | Aktiverer igen i Microsoft Entra ID kontoen for den bruger, sagen handler om |
-| Contain | Unsuspend the user in Google Workspace | Ophæver i Google Workspace suspenderingen af den bruger, sagen handler om |
-| Contain | Bloker offentlig adgang til datalagre | Blokerer offentlig adgang til hver bucket eller storage account, sagen handler om, gennem dens cloudforbindelse |
-| Contain | Tilbagekald deling af datalager | Stopper delingen uden for jeres konti af snapshots af hver database, sagen handler om, gennem dens cloudforbindelse |
-| Contain | Blokér adressen | Blokerer eller udfordrer adressen, sagen handler om, hos hver destination, der håndhæver din blokeringsliste |
-| Contain | Ophæv blokeringen af adressen | Ophæver blokeringen af adressen, sagen handler om |
-| Automate | Send a webhook | Sender sagen som JSON til en URL |
-| Automate | Run a workflow | Starter en OneUptime-arbejdsgang med sagen som input |
-| Automate | Run a runbook | Starter en af dine OneUptime-runbooks med sagen som input |
-| Automate | Fix the code with AI | Beder OneUptime AI om en pull request, der retter de undtagelser, sagens anmodninger udløste |
-| Flow control | Stop kørslen | Afslutter kørslen der som udført: trinnene efter det kører ikke |
+| Sag | Tildel sagen | Giver sagen til en person, et team eller begge |
+| Sag | Angiv prioriteten | Hæver eller sænker sagens prioritet |
+| Sag | Angiv status | Flytter sagen til en anden af projektets statusser, med den konklusion, du vælger, når den status lukker den |
+| Sag | Tilføj en note | Skriver en note på sagen, f.eks. kontekst til analytikeren |
+| Sag | Tilføj etiketter | Mærker sagen med etiketter |
+| Sag | Tilføj opgaver | Tilføjer opgaver til sagens tjekliste, til en person eller til den, der arbejder med sagen |
+| Undersøge | Tjek entiteter mod trusselsinformation | Slår hver entitet op i din trusselsintelligens og kan hæve prioriteten ved et match |
+| Undersøge | Slå entitetsaktivitet op | Tæller hver entitets sikkerhedsbegivenheder over et nyligt tidsvindue og noterer det på sagen |
+| Undersøge | Bevar beviserne | Gemmer begivenhederne bag sagens detektioner og sessionsoptagelserne af dens anmodninger og noterer deres traces og undtagelser på sagen |
+| Underret | Send e-mail til personer | Sender brugere og teams en opsummering af sagen på e-mail med et link til den |
+| Underret | Giv datalagerejere besked | Sender ejerne af hvert datalager, sagen handler om, en e-mail med et link til sagen |
+| Underret | Slå op i Slack | Slår en opsummering af sagen op i en Slack-kanal |
+| Underret | Slå op i Microsoft Teams | Slår en opsummering af sagen op i en Microsoft Teams-kanal |
+| Underret | Slå en meddelelse op på statussiden | Slår en meddelelse, du har skrevet, op på de statussider, du vælger |
+| Eskalér | Tilkald vagten | Kører en vagtpolitik |
+| Eskalér | Erklær en hændelse | Åbner en OneUptime-hændelse, der er knyttet til sagen |
+| Inddæm | Suspender brugeren i Okta | Suspenderer den bruger, sagen handler om, i Okta |
+| Inddæm | Afslut brugerens Okta-sessioner | Logger den bruger, sagen handler om, ud af Okta og tilbagekalder deres tokens |
+| Inddæm | Inddæm værten i CrowdStrike | Isolerer den vært, sagen handler om, fra netværket med CrowdStrike Falcon |
+| Inddæm | Isolér enheden i Microsoft Defender | Isolerer den vært, sagen handler om, med Microsoft Defender for Endpoint |
+| Inddæm | Sæt containeren i karantæne i NeuVector | Sætter den container eller Kubernetes-pod, sagen handler om, i karantæne i NeuVector og blokerer al netværkstrafik |
+| Inddæm | Deaktiver brugeren i Microsoft Entra ID | Deaktiverer i Microsoft Entra ID kontoen for den bruger, sagen handler om |
+| Inddæm | Log brugeren ud af Microsoft Entra ID | Logger den bruger, sagen handler om, ud af Microsoft Entra ID overalt og tilbagekalder brugerens opdateringstokens |
+| Inddæm | Suspender brugeren i Google Workspace | Suspenderer i Google Workspace den bruger, sagen handler om |
+| Inddæm | Log brugeren ud af Google Workspace | Logger den bruger, sagen handler om, ud af Google Workspace i alle browsere og på alle enheder |
+| Inddæm | Ophæv suspenderingen af brugeren i Okta | Ophæver suspenderingen af den bruger, sagen handler om, i Okta |
+| Inddæm | Ophæv inddæmning i CrowdStrike | Ophæver CrowdStrike Falcons netværksisolering af den vært, sagen handler om |
+| Inddæm | Frigiv enheden i Microsoft Defender | Frigiver den vært, sagen handler om, fra isoleringen i Microsoft Defender for Endpoint |
+| Inddæm | Frigiv containeren i NeuVector | Frigiver den container eller Kubernetes-pod, sagen handler om, fra karantæne i NeuVector |
+| Inddæm | Aktiver brugeren i Microsoft Entra ID | Aktiverer igen i Microsoft Entra ID kontoen for den bruger, sagen handler om |
+| Inddæm | Ophæv suspenderingen af brugeren i Google Workspace | Ophæver i Google Workspace suspenderingen af den bruger, sagen handler om |
+| Inddæm | Bloker offentlig adgang til datalagre | Blokerer offentlig adgang til hver bucket eller storage account, sagen handler om, gennem dens cloudforbindelse |
+| Inddæm | Tilbagekald deling af datalager | Stopper delingen uden for jeres konti af snapshots af hver database, sagen handler om, gennem dens cloudforbindelse |
+| Inddæm | Blokér adressen | Blokerer eller udfordrer adressen, sagen handler om, hos hver destination, der håndhæver din blokeringsliste |
+| Inddæm | Ophæv blokeringen af adressen | Ophæver blokeringen af adressen, sagen handler om |
+| Automatisér | Send en webhook | Sender sagen som JSON til en URL |
+| Automatisér | Kør en arbejdsgang | Starter en OneUptime-arbejdsgang med sagen som input |
+| Automatisér | Kør en runbook | Starter en af dine OneUptime-runbooks med sagen som input |
+| Automatisér | Ret koden med AI | Beder OneUptime AI om en pull request, der retter de undtagelser, sagens anmodninger udløste |
+| Flowstyring | Stop kørslen | Afslutter kørslen der som udført: trinnene efter det kører ikke |
 
 En playbook har højst 25 trin. De kører i rækkefølge, hvert trin, når det foregående er færdigt. Hvert trin kan også:
 
@@ -450,12 +450,12 @@ Contain-trinnene handler gennem en forbindelse, der skal have mere end læseadga
 
 | Trin | Forbindelse | Kræver |
 | --- | --- | --- |
-| Suspend the user in Okta, End the user's Okta sessions, Unsuspend the user in Okta | Okta System Log | Et API-token, der må administrere brugere |
-| Contain the host in CrowdStrike, Lift containment in CrowdStrike | CrowdStrike Falcon | En API-klient med skriveadgang til scopet Hosts |
-| Isolate the device in Microsoft Defender, Release the device in Microsoft Defender | Microsoft Defender XDR | En app med tilladelsen Machine.Isolate |
-| Quarantine the container in NeuVector, Release the container in NeuVector | NeuVector | En controller-URL og en API-nøgle eller brugerkonto med tilladelse til at se og sætte workloads i karantæne |
-| Disable the user in Microsoft Entra ID, Sign the user out of Microsoft Entra ID, Enable the user in Microsoft Entra ID | Microsoft Entra ID | En app med programtilladelserne User.Read.All, User.EnableDisableAccount.All og User.RevokeSessions.All |
-| Suspend the user in Google Workspace, Sign the user out of Google Workspace, Unsuspend the user in Google Workspace | Google Workspace | Domæneomfattende delegering med scopes admin.directory.user og admin.directory.user.security, for en administrator, der administrerer brugeren |
+| Suspender brugeren i Okta, Afslut brugerens Okta-sessioner, Ophæv suspenderingen af brugeren i Okta | Okta System Log | Et API-token, der må administrere brugere |
+| Inddæm værten i CrowdStrike, Ophæv inddæmning i CrowdStrike | CrowdStrike Falcon | En API-klient med skriveadgang til scopet Hosts |
+| Isolér enheden i Microsoft Defender, Frigiv enheden i Microsoft Defender | Microsoft Defender XDR | En app med tilladelsen Machine.Isolate |
+| Sæt containeren i karantæne i NeuVector, Frigiv containeren i NeuVector | NeuVector | En controller-URL og en API-nøgle eller brugerkonto med tilladelse til at se og sætte workloads i karantæne |
+| Deaktiver brugeren i Microsoft Entra ID, Log brugeren ud af Microsoft Entra ID, Aktiver brugeren i Microsoft Entra ID | Microsoft Entra ID | En app med programtilladelserne User.Read.All, User.EnableDisableAccount.All og User.RevokeSessions.All |
+| Suspender brugeren i Google Workspace, Log brugeren ud af Google Workspace, Ophæv suspenderingen af brugeren i Google Workspace | Google Workspace | Domæneomfattende delegering med scopes admin.directory.user og admin.directory.user.security, for en administrator, der administrerer brugeren |
 | Bloker offentlig adgang til datalagre, Tilbagekald deling af datalager | Datalagerets cloudforbindelse | **Datasikkerhedsrespons** slået til, og dens opsætningskommando kørt igen |
 
 Et bruger- eller værtstrin handler kun på de brugere eller værter, sagen handler om, aldrig på alle dem, den nævner:

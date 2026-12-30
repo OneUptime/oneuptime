@@ -864,7 +864,7 @@ kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 چارت، `browser-runner` را در پاد هر پراب اجرا می‌کند. وقتی پاد چنین کانتینری ندارد، `probes.<name>.browserRunner.enabled` در مقادیر Helm شما `false` است: آن را روی `true` بگذارید، سپس `helm upgrade` را اجرا کنید. پرابی که خودتان اجرا می‌کنید یکی برای خودش لازم دارد: [اجرای مانیتورهای سینتتیک](/docs/probe/custom-probe#اجرای-مانیتورهای-سینتتیک) را ببینید.
 :::
 
-A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.
+پرابی که از 18.8 قدیمی‌تر است خودش مرورگرها را اجرا می‌کند. آن را به‌روز کنید، یا به آن Chromium و دست‌کم ۵۱۲ MiB از `/dev/shm` بدهید.
 
 ### سلامت رپلیکاهای پراب
 

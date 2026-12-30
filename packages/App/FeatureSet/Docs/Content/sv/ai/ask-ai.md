@@ -19,8 +19,8 @@ flowchart TB
     A -->|"läsverktyg"| D["Projektets data,<br/>frågade live"]
     D --> R["Ett svar med en<br/>källa per påstående"]
     A -->|"en åtgärd"| M{"Behörighets-<br/>läget"}
-    M -->|"Ask to act"| C["Ett godkännandekort:<br/>du tillåter eller<br/>hoppar över"]
-    M -->|"Auto-run"| X["Den körs,<br/>som du"]
+    M -->|"Fråga före<br/>åtgärd"| C["Ett godkännandekort:<br/>du tillåter eller<br/>hoppar över"]
+    M -->|"Kör automatiskt"| X["Den körs,<br/>som du"]
     C -->|"tillåten"| X
 ```
 

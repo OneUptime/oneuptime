@@ -47,7 +47,7 @@ Hver SMS og hvert anrop er én `POST`-forespørsel med en JSON-body og disse hea
 | `X-OneUptime-Signature` | `sha256=` etterfulgt av HMAC-SHA256 av bodyen i heks, med signeringshemmeligheten som nøkkel |
 | `User-Agent` | `OneUptime-CallAndSmsGateway/1.0` |
 
-```json title="An on-call page by SMS"
+```json title="En vakttilkalling på SMS"
 {
   "version": 1,
   "event": "sms",
@@ -89,7 +89,7 @@ Et anrop beskrives i stedet for å skrives som et manus: `message` er det anrope
 
 Et anrop til noen som bruker OneUptime på et annet språk, har ordene sine med to ganger: på engelsk, i `message`, som alle anrop har, og på personens språk, i `inLanguage`. Gatewayen din velger stemmen, så OneUptime kan ikke vite hvilke språk den snakker. Når gatewayen din har en stemme på `inLanguage.language`, lar du den stemmen si `inLanguage.message`. Når den ikke har noen, sier du `message` på engelsk i stedet. Gi aldri ett språks ord til et annet språks stemme: de ville ikke blitt forstått. En gateway som bare leser `message`, fungerer som før og snakker engelsk.
 
-```json title="A call to someone who reads German"
+```json title="Et anrop til noen som leser tysk"
 {
   "event": "call",
   "message": "This is a call from OneUptime. Your verification code is 4  8  2  9  1  3. …",
@@ -126,7 +126,7 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 
 Når personen svarer under et anrop eller med et svar, sender gatewayen din en `POST`-forespørsel til den tilsvarende lenken i `actions`. Lenkene fungerer som lenkene til en egendefinert kanal: De trenger ingen API-nøkkel, hver har med seg et token som bare gjelder den ene tilkallingen og er gyldig i 7 dager, og handlingen registreres som utført av personen som ble tilkalt. Se [Handle på en tilkalling](/docs/self-hosted/custom-notification-channels#handle-på-en-tilkalling) for hver handling og svaret.
 
-```bash title="Acknowledge a page"
+```bash title="Bekreft en tilkalling"
 curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/acknowledge?token=…"
 ```
 

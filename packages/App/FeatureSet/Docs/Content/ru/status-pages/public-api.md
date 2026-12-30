@@ -33,16 +33,16 @@ flowchart TB
 
 Корректный по форме ID, которому не соответствует ни одна страница статуса, проходит тот же путь, что и приватная страница, и получает ответ `401`. Если публичная страница отвечает `401`, проверьте ID.
 
-### Reading a private status page with an API key
+### Чтение приватной страницы статуса с API-ключом
 
-Server-side integrations and backend proxies can read a private status page by sending a project API key in the `ApiKey` header. The key must belong to the status page's project and have permission to read status pages (such as **Status Page Viewer**, **Viewer**, **Project Member**, **Project Admin**, **Project Owner**, or **Read Project Status Page**), including any label-scoped allow or block rules on the key. See [OneUptime API Reference](/docs/api-reference/api-reference).
+Серверные интеграции и прокси бэкенда могут читать приватную страницу статуса, отправляя API-ключ проекта в заголовке `ApiKey`. Ключ должен принадлежать проекту этой страницы статуса и иметь разрешение читать страницы статуса (например, **Зритель страниц статуса**, **Зритель**, **Участник проекта**, **Администратор проекта**, **Владелец проекта** или **Read Project Status Page**), с учётом всех разрешающих и блокирующих правил ключа, ограниченных метками. См. [Справочник API OneUptime](/docs/api-reference/api-reference).
 
 ```bash
 curl -H "ApiKey: $ONEUPTIME_API_KEY" \
   https://oneuptime.com/status-page-api/summary/YOUR_STATUS_PAGE_ID
 ```
 
-Keep your API key on the server and never embed a project API key in client-side browser code. Private status page responses always carry `Cache-Control: no-store`.
+Храните API-ключ на сервере и никогда не встраивайте API-ключ проекта в клиентский код браузера. Ответы приватных страниц статуса всегда содержат `Cache-Control: no-store`.
 
 ## Перед началом
 
@@ -420,10 +420,10 @@ for incident in incidents:
 | ------ | ---- |
 | `400` | Запрос просит то, чего страница не показывает, например отключённый список, период времени работы длиннее 90 дней либо заканчивается раньше, чем начинается, или заголовок `ApiKey` недействителен, истёк или отключён. |
 | `401` | Страница приватная, а у запроса нет ни сессии с выполненным входом, ни пароля, ни заголовка `ApiKey` для неё. Корректный по форме ID, которому не соответствует ни одна страница статуса, тоже получает `401`. |
-| `402` | The `ApiKey` header belongs to a project whose plan does not include API keys. |
+| `402` | Заголовок `ApiKey` принадлежит проекту, тариф которого не включает API-ключи. |
 | `403` | Список разрешённых IP страницы не содержит адрес клиента. |
 | `404` | ID некорректен по форме, не подошёл ни один проверенный собственный домен, страница в архиве или заголовок `ApiKey` принадлежит другому проекту. Эпизод, ни одного инцидента которого нет на странице, тоже получает `404`. |
-| `422` | The `ApiKey` header belongs to the page's project, but does not have permission to read this status page (or is excluded by label-scoped permissions or a block rule). |
+| `422` | Заголовок `ApiKey` принадлежит проекту страницы, но не имеет разрешения читать эту страницу статуса (или его исключают разрешения, ограниченные метками, либо блокирующее правило). |
 
 ## Другие способы читать страницу статуса
 

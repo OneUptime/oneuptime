@@ -69,7 +69,7 @@ pveum acl modify / --roles PVEAuditor --tokens 'monitoring@pam!oneuptime'
 ```
 
 只有在 `monitoring@pam` 已經存在時，第一個指令才會失敗，而且無害：API 權杖帶有自己的密鑰，因此該使用者不需要密碼或系統帳戶。`pveum user token add` 只會輸出一次權杖密鑰；權杖 ID 為 `monitoring@pam!oneuptime`。
-@tab Proxmox web UI
+@tab Proxmox 網頁 UI
 1. 前往 *Datacenter → Permissions → API Tokens* 並按一下 **Add**。
 2. 選擇（或建立）一位使用者，為權杖指定類似 `oneuptime` 的 ID，並保持 **Privilege Separation** 為勾選狀態。
 3. 複製權杖 ID（`user@realm!tokenname`）和密鑰：密鑰只會顯示一次。

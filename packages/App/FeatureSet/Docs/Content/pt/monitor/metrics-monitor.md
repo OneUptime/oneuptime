@@ -154,8 +154,8 @@ Um novo monitor de métricas criado pela API ou pelo Terraform tem só os crité
 
 | Critério | Condição | Efeito |
 | --- | --- | --- |
-| Check if … is offline | **Igual a** `0` | Coloca o monitor offline e declara um incidente, resolvido automaticamente |
-| Check if … is online | **Maior que** `0` | Coloca o monitor online |
+| Verificar se … está offline | **Igual a** `0` | Coloca o monitor offline e declara um incidente, resolvido automaticamente |
+| Verificar se … está online | **Maior que** `0` | Coloca o monitor online |
 
 > [!NOTE]
 > O critério offline dispara com um valor informado de 0, não com o silêncio. Para receber um alerta quando uma métrica para de chegar, defina o **Se não houver dados** dela como **Gatilho**.

@@ -488,7 +488,7 @@ oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--s
 
 ### `oneuptime completion`
 
-`bash`, `zsh`, `fish` या `powershell` के लिए शेल कम्प्लीशन स्क्रिप्ट तैयार करती है। The script completes the commands, a resource's subcommands, each command's flags, the formats `-o` takes and the shells. After `--context`, `context use` and `context delete` it offers the contexts saved in `~/.oneuptime/config.json`, read as you complete with `jq`, or with `node` where there is no `jq`, so a context saved after you loaded the script is offered too.
+`bash`, `zsh`, `fish` या `powershell` के लिए शेल कम्प्लीशन स्क्रिप्ट तैयार करती है। यह स्क्रिप्ट कमांड, किसी संसाधन की उप-कमांड, हर कमांड के फ़्लैग, `-o` के फ़ॉर्मेट और शेल के नाम पूरे करती है। `--context`, `context use` और `context delete` के बाद यह `~/.oneuptime/config.json` में सहेजे गए कॉन्टेक्स्ट सुझाती है, जिन्हें यह पूरा करते समय ही `jq` से पढ़ती है, या जहाँ `jq` नहीं है वहाँ `node` से, इसलिए स्क्रिप्ट लोड करने के बाद सहेजा गया कॉन्टेक्स्ट भी सुझाया जाता है।
 
 ```bash
 oneuptime completion <shell>
@@ -498,9 +498,9 @@ oneuptime completion <shell>
 | --- | --- | --- |
 | `<shell>` | हाँ | लक्ष्य शेल: `bash`, `zsh`, `fish` या `powershell` |
 
-Load the script in your shell's startup file:
+स्क्रिप्ट को अपने शेल की स्टार्टअप फ़ाइल में लोड करें:
 
-| Shell | Line to add |
+| Shell | जोड़ने की पंक्ति |
 | --- | --- |
 | bash (`~/.bashrc`) | `eval "$(oneuptime completion bash)"` |
 | zsh (`~/.zshrc`) | `eval "$(oneuptime completion zsh)"` |

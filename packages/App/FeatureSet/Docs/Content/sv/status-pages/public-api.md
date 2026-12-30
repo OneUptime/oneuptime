@@ -33,16 +33,16 @@ En privat sida svarar en webbläsare som har loggat in på den eller låst upp d
 
 Ett välformat ID som ingen statussida har går samma väg som en privat sida och får svaret `401`. Om en offentlig sida svarar `401`, kontrollera ID:t.
 
-### Reading a private status page with an API key
+### Läsa en privat statussida med en API-nyckel
 
-Server-side integrations and backend proxies can read a private status page by sending a project API key in the `ApiKey` header. The key must belong to the status page's project and have permission to read status pages (such as **Status Page Viewer**, **Viewer**, **Project Member**, **Project Admin**, **Project Owner**, or **Read Project Status Page**), including any label-scoped allow or block rules on the key. See [OneUptime API Reference](/docs/api-reference/api-reference).
+Integrationer på serversidan och backend-proxyer kan läsa en privat statussida genom att skicka en projekt-API-nyckel i `ApiKey`-headern. Nyckeln måste höra till statussidans projekt och ha behörighet att läsa statussidor (till exempel **Statussidtittare**, **Tittare**, **Projektmedlem**, **Projektadministratör**, **Projektägare** eller **Read Project Status Page**), och eventuella etikettbegränsade regler på nyckeln som tillåter eller blockerar gäller också. Se [OneUptime API-referens](/docs/api-reference/api-reference).
 
 ```bash
 curl -H "ApiKey: $ONEUPTIME_API_KEY" \
   https://oneuptime.com/status-page-api/summary/YOUR_STATUS_PAGE_ID
 ```
 
-Keep your API key on the server and never embed a project API key in client-side browser code. Private status page responses always carry `Cache-Control: no-store`.
+Behåll din API-nyckel på servern och lägg aldrig in en projekt-API-nyckel i kod som körs i webbläsaren. Svar från en privat statussida har alltid `Cache-Control: no-store`.
 
 ## Innan du börjar
 
@@ -420,10 +420,10 @@ Ett fel svarar med en statuskod och JSON-innehåll som säger varför:
 | ------ | ---- |
 | `400` | Requesten frågar efter något som sidan inte visar, till exempel en avstängd lista, drifttidsintervallet är längre än 90 dagar eller slutar innan det börjar, eller `ApiKey`-headern är ogiltig, utgången eller inaktiverad. |
 | `401` | Sidan är privat, och requesten har varken en inloggad session, lösenord eller `ApiKey`-header till den. Ett välformat ID som ingen statussida har får också svaret `401`. |
-| `402` | The `ApiKey` header belongs to a project whose plan does not include API keys. |
+| `402` | `ApiKey`-headern tillhör ett projekt vars plan inte omfattar API-nycklar. |
 | `403` | Sidans IP-tillåtelselista innehåller inte anroparens adress. |
 | `404` | ID:t är inte välformat, ingen verifierad anpassad domän matchar, sidan är arkiverad, eller `ApiKey`-headern tillhör ett annat projekt. En episod där ingen av incidenterna finns på sidan får också svaret `404`. |
-| `422` | The `ApiKey` header belongs to the page's project, but does not have permission to read this status page (or is excluded by label-scoped permissions or a block rule). |
+| `422` | `ApiKey`-headern tillhör sidans projekt, men har inte behörighet att läsa den här statussidan (eller utesluts av etikettbegränsade behörigheter eller en blockeringsregel). |
 
 ## Andra sätt att läsa en statussida
 

@@ -134,7 +134,7 @@ Containeravbildningen innehåller både den neurala **Piper ONNX**-TTS-binären 
 
 1. Ladda ned röstpaketparen på en internetansluten förberedelsevärd (varje `.onnx`-modell kräver sin matchande `.onnx.json`-sidecarfil):
 
-```bash title="Stage multilingual Piper voices"
+```bash title="Förbered flerspråkiga Piper-röster"
 mkdir -p ./piper-voices
 # French (fr_FR), German (de_DE), and English (en_US) medium neural voices
 curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx
@@ -225,7 +225,7 @@ När en intern SMS- eller röstgateway inte tillåter statiska API-nycklar med l
 
 Token cachelagras för varje leverantörskonfiguration och förnyas 30 sekunder innan de går ut. Kommer många larm på en gång delar de på en enda tokenbegäran, och svarar slutpunkten för SMS eller samtal med HTTP `401` kasseras den lagrade token automatiskt och ett nytt försök görs en gång. Alla tokenbegäranden följer `customCaPem` och klustrets `ssl.trustedCaBundle`, och både klienthemligheter och utfärdade token tas bort från loggar och felmeddelanden.
 
-```json title="Keycloak OAuth 2.0 client_credentials example (providerConfig)"
+```json title="Exempel på Keycloak OAuth 2.0 client_credentials (providerConfig)"
 {
   "url": "https://sms-api.internal.example.com/v1/messages",
   "tokenAuthMode": "oauth2-client-credentials",
@@ -237,7 +237,7 @@ Token cachelagras för varje leverantörskonfiguration och förnyas 30 sekunder 
 }
 ```
 
-```json title="Wazo wazo-auth custom-login example (providerConfig)"
+```json title="Exempel på Wazo wazo-auth custom-login (providerConfig)"
 {
   "url": "https://wazo.internal.example.com/api/chatd/1.0/sms",
   "authUsername": "oneuptime-bot",

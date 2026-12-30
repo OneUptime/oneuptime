@@ -142,7 +142,7 @@ Klik op **Component toevoegen** en daarna op **API-aanroep POST (JSON)** onder *
 
 Klik op het API-blok, waarop **Click to set up** staat. Zet je endpoint in **URL**. Schrijf in **Verzoeklichaam** de JSON die verstuurd moet worden, gebruik **{ }** om de velden van het incident in te voegen waar je ze nodig hebt, en klik op **Opslaan**.
 
-```json title="Request Body"
+```json title="Verzoeklichaam"
 {
   "id": "{{local.components.incident-on-create-1.returnValues.model._id}}",
   "title": "{{local.components.incident-on-create-1.returnValues.model.title}}",

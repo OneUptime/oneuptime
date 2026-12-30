@@ -160,8 +160,8 @@ Een uitzonderingen-monitor die via de API of Terraform is aangemaakt, heeft alle
 
 | Criterium | Filter | Effect |
 | --- | --- | --- |
-| Check if … has exceptions | **Aantal uitzonderingen** **Groter dan** `0` | Zet de monitor offline en meldt een incident, dat automatisch wordt opgelost |
-| Check if … has no exceptions | **Aantal uitzonderingen** **Gelijk aan** `0` | Zet de monitor online |
+| Controleer of er uitzonderingen optreden bij … | **Aantal uitzonderingen** **Groter dan** `0` | Zet de monitor offline en meldt een incident, dat automatisch wordt opgelost |
+| Controleer of er geen uitzonderingen optreden bij … | **Aantal uitzonderingen** **Gelijk aan** `0` | Zet de monitor online |
 
 ## Nieuwe, teruggekomen en piekende uitzonderingen
 

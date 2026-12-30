@@ -75,7 +75,7 @@ Vælg **Sonder** og et **Overvågningsinterval** — syntetiske monitorer tilbyd
 
 Scriptet er kroppen af en `async`-funktion. `page` er en Playwright-kompatibel side, der allerede er åben; styr den, returnér et resultat med `return`, og brug `throw` (eller lad et Playwright-kald få timeout) for at få kørslen til at mislykkes. Dette eksempel logger ind og tjekker, at dashboardet indlæses:
 
-```javascript title="Synthetic monitor script"
+```javascript title="Script til en syntetisk monitor"
 await page.goto("https://app.example.com/login");
 screenshots["login-page"] = await page.screenshot();
 

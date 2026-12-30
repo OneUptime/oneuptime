@@ -15,7 +15,8 @@
  *                  image the release would ship has a vulnerability that
  *                  counts (below) and that
  *                  Scripts/Security/image-vulnerability-exceptions.json does
- *                  not accept, and says what to upgrade.
+ *                  not accept, and says what to upgrade, or that building
+ *                  the images again brings the fix.
  *
  *   issues         The nightly Vulnerability Re-scan of the latest release
  *                  (.github/workflows/vulnerability-rescan.yml). Most CVEs are
@@ -1218,6 +1219,30 @@ function sourceHints(group, { root = REPO_ROOT } = {}) {
   });
 }
 
+/*
+ * Whether building the images again brings a group's fix: an OS package whose
+ * version none of the lines pins. Every image takes its distribution's newest
+ * packages when it is built (Tests/Ops/NewestPackagesInImages.test.js), so a
+ * fix that Debian published since then needs no change of ours (#22177).
+ */
+function comesWithABuild(group, hints) {
+  const versions = group.findings
+    .map(({ version }) => {
+      return versionCore(version);
+    })
+    .filter(Boolean);
+  return (
+    OS_PACKAGE_TYPES.includes(group.kind) &&
+    !hints.some(({ named }) => {
+      return named.some(({ text }) => {
+        return versions.some((version) => {
+          return text.includes(version);
+        });
+      });
+    })
+  );
+}
+
 function lineLink(file, line, { repository, ref }) {
   return `[${file}:${line}](https://github.com/${repository}/blob/${ref}/${file}#L${line})`;
 }
@@ -1482,6 +1507,39 @@ function renderIssue(group, options) {
   return { title: groupTitle(group), body };
 }
 
+/*
+ * The gate's advice up to its numbered steps, which are for what a new build
+ * alone does not fix.
+ */
+function clearedByABuild(fixedByABuild, groups, runId) {
+  const inTheReleaseBranch =
+    "in the release branch like any red check (RELEASING.md, step 5):";
+  const why =
+    "no line above pins a version of it, and every image takes its distribution's newest packages when it is built";
+  if (fixedByABuild.length === 0) {
+    return [`Fix it ${inTheReleaseBranch}`, ""];
+  }
+  if (fixedByABuild.length === groups.length) {
+    return [
+      `Run this workflow again, all of it, once this run has ended: \`gh run rerun ${runId}\`. Nothing has to be changed: the distribution has each fix, ${why}.`,
+      "",
+      `Fix what is still listed after that ${inTheReleaseBranch}`,
+      "",
+    ];
+  }
+  const names = listOf(
+    fixedByABuild.map(({ name }) => {
+      return code(name);
+    }),
+  );
+  return [
+    `The next build brings the fix of ${names}, with nothing to change: the distribution has it, ${why}.`,
+    "",
+    `Fix the others ${inTheReleaseBranch}`,
+    "",
+  ];
+}
+
 function renderGate(result, options) {
   const {
     failOn = "high",
@@ -1489,9 +1547,11 @@ function renderGate(result, options) {
     ref = "main",
     root = REPO_ROOT,
     today = todayUtc(),
+    runId = "<run id>",
   } = options;
   const linkOptions = { repository, ref };
   const groups = groupsOf(result.failing);
+  const fixedByABuild = [];
   const lines = ["## Vulnerability gate", ""];
 
   if (result.errors.length > 0) {
@@ -1519,6 +1579,10 @@ function renderGate(result, options) {
       "",
     );
     for (const group of groups) {
+      const hints = sourceHints(group, { root });
+      if (comesWithABuild(group, hints)) {
+        fixedByABuild.push(group);
+      }
       lines.push(
         `### ${groupHeading(group)}`,
         "",
@@ -1526,7 +1590,7 @@ function renderGate(result, options) {
         "",
         "Where it comes from:",
         "",
-        ...renderHints(sourceHints(group, { root }), linkOptions),
+        ...renderHints(hints, linkOptions),
         "",
       );
       const expired = unique(
@@ -1546,8 +1610,7 @@ function renderGate(result, options) {
     lines.push(
       "### How to clear it",
       "",
-      "Fix it in the release branch like any red check (RELEASING.md, step 5):",
-      "",
+      ...clearedByABuild(fixedByABuild, groups, runId),
       `1. Upgrade what the lines above pin to a version that has the fixed versions (a newer base image, binary or package), and what the Ops tests keep in step with it (\`IronBank/\`, \`.oss-scanner/\`). For the OpenSSL compiled into OneUptime's own programs: ${UPDATE_OPENSSL}. For a Rust crate: ${UPDATE_RUST_CRATE}.`,
       `2. Or, when no release of it has the fix yet, accept it until a date at most ${MAX_EXCEPTION_DAYS} days ahead in ${code(EXCEPTIONS_FILE)}, with the reason and, if there is one, the issue that tracks it. That file's header (Scripts/Security/ImageVulnerabilities.js) says how.`,
       "",
@@ -2406,6 +2469,7 @@ function main(
       repository,
       ref,
       today,
+      runId: env.GITHUB_RUN_ID,
     });
     out.write(`${summary}\n`);
     writeSummary(summary, env);

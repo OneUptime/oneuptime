@@ -31,7 +31,7 @@ flowchart TB
 - 프로젝트에 있는 서버 / VM 모니터.
 - 모니터를 편집할 수 있는 권한. 비밀 키와 이를 포함한 설정 명령은 모니터를 편집할 수 있는 사람에게만 표시됩니다.
 - 서버의 root 권한(Linux, macOS) 또는 관리자 권한(Windows). 에이전트는 자신을 시스템 서비스로 설치합니다.
-- Linux (systemd, OpenRC, or SysV init), FreeBSD (x86-64), macOS, or Windows on the server, on x86-64 or ARM64 ([Supported systems](#supported-systems)).
+- x86-64 또는 ARM64 서버에서 실행되는 Linux(systemd, OpenRC 또는 SysV init), FreeBSD(x86-64), macOS 또는 Windows([지원되는 시스템](#지원되는-시스템)).
 - 서버에서 OneUptime URL로 나가는 HTTPS 연결(직접 또는 HTTP 프록시를 통해).
 
 ## 에이전트 연결
@@ -153,11 +153,11 @@ oneuptime-infrastructure-agent start
 
 ## 에이전트 참조
 
-### Supported systems
+### 지원되는 시스템
 
-The agent runs as a service on Linux (systemd, OpenRC on Alpine/Gentoo/Artix, or SysV init), FreeBSD (`rc.d`), OpenBSD (`rc.d`/`rcctl` when built from source), macOS (`launchd`), and Windows (Windows service), on x86-64 and ARM64 (x86-64 for FreeBSD prebuilt archives). Releases also publish `.apk` packages for Alpine Linux alongside `.deb` and `.rpm`. On any other system (such as Termux/Android or a container without an init system), the install script stops before it downloads anything, and `configure` before it saves anything, each saying why the agent does not run there.
+에이전트는 Linux(systemd, Alpine/Gentoo/Artix의 OpenRC, 또는 SysV init), FreeBSD(`rc.d`), OpenBSD(소스에서 빌드한 경우 `rc.d`/`rcctl`), macOS(`launchd`), Windows(Windows 서비스)에서 서비스로 실행되며, x86-64와 ARM64를 지원합니다(FreeBSD용으로 미리 빌드된 아카이브는 x86-64만). 릴리스는 `.deb`, `.rpm`과 함께 Alpine Linux용 `.apk` 패키지도 게시합니다. 그 밖의 시스템(Termux/Android나 init 시스템이 없는 컨테이너 등)에서는 설치 스크립트가 아무것도 다운로드하기 전에, `configure`가 아무것도 저장하기 전에 멈추며, 각각 에이전트가 그곳에서 실행되지 않는 이유를 알려 줍니다.
 
-Prebuilt archives are published for Linux (x86-64 and ARM64, static musl binaries plus `.deb`, `.rpm`, and `.apk`), FreeBSD (x86-64), macOS (x86-64 and ARM64), and Windows (x86-64 and ARM64). OpenBSD hosts can build `oneuptime-agent` from source and manage it natively with `rcctl`, while Termux/Android hosts can keep the agent of 18.7.0 (which gets no further fixes): see [Upgrading](/docs/installation/upgrading).
+미리 빌드된 아카이브는 Linux(x86-64 및 ARM64, 정적 musl 바이너리와 `.deb`, `.rpm`, `.apk`), FreeBSD(x86-64), macOS(x86-64 및 ARM64), Windows(x86-64 및 ARM64)용으로 게시됩니다. OpenBSD 호스트에서는 `oneuptime-agent`를 소스에서 빌드하고 `rcctl`로 네이티브하게 관리할 수 있습니다. Termux/Android 호스트에서는 18.7.0의 에이전트를 계속 쓸 수 있지만, 이 에이전트는 더 이상 수정되지 않습니다. [업그레이드](/docs/installation/upgrading)를 참고하세요.
 
 ### 명령
 

@@ -123,7 +123,7 @@ Klikk på **Save & test**. Grafana kjører en spørring og sier at datakilden fu
 
 Alle andre Prometheus-klienter fungerer på samme måte. Med curl:
 
-```bash title="Query OneUptime's Prometheus API"
+```bash title="Spør Prometheus-API-et til OneUptime"
 curl -H "Authorization: Bearer $ONEUPTIME_API_KEY" \
   "https://oneuptime.com/api/prometheus/api/v1/query?query=up"
 ```

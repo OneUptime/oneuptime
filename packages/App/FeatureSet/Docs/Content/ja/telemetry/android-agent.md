@@ -50,7 +50,7 @@ Esper コンソールで、 `oneuptime-android-agent.apk` を **App Library** �
 
 ブループリントでエージェントの **Managed Configuration** を開き、設定を貼り付けます。Esper Agent 8.00.0764 以降なら、Esper が各デバイスでプレースホルダーを埋めます。
 
-```json title="Managed configuration"
+```json title="管理対象の構成"
 {
   "oneuptime_url": "https://oneuptime.com",
   "oneuptime_token": "YOUR_TELEMETRY_INGESTION_TOKEN",

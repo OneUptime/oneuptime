@@ -134,7 +134,7 @@ La imagen de contenedor incluye tanto el binario neuronal **Piper ONNX** (`piper
 
 1. Descargue los pares de paquetes de voz en un equipo de preparación con acceso a internet (cada modelo `.onnx` requiere su archivo complementario `.onnx.json`):
 
-```bash title="Stage multilingual Piper voices"
+```bash title="Preparar voces multilingües de Piper"
 mkdir -p ./piper-voices
 # French (fr_FR), German (de_DE), and English (en_US) medium neural voices
 curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx
@@ -225,7 +225,7 @@ Cuando una pasarela interna de SMS o de voz no permite claves de API estáticas 
 
 Los tokens se guardan en caché por cada configuración de proveedor y se renuevan 30 segundos antes de caducar. Cuando llegan muchas alertas a la vez, comparten una sola solicitud de token, y un HTTP `401` del endpoint de SMS o de llamadas descarta automáticamente el token guardado y se reintenta una vez. Todas las solicitudes de token respetan `customCaPem` y el `ssl.trustedCaBundle` del clúster, y tanto los secretos de cliente como los tokens emitidos se eliminan de los registros y de los mensajes de error.
 
-```json title="Keycloak OAuth 2.0 client_credentials example (providerConfig)"
+```json title="Ejemplo de Keycloak OAuth 2.0 client_credentials (providerConfig)"
 {
   "url": "https://sms-api.internal.example.com/v1/messages",
   "tokenAuthMode": "oauth2-client-credentials",
@@ -237,7 +237,7 @@ Los tokens se guardan en caché por cada configuración de proveedor y se renuev
 }
 ```
 
-```json title="Wazo wazo-auth custom-login example (providerConfig)"
+```json title="Ejemplo de Wazo wazo-auth custom-login (providerConfig)"
 {
   "url": "https://wazo.internal.example.com/api/chatd/1.0/sms",
   "authUsername": "oneuptime-bot",

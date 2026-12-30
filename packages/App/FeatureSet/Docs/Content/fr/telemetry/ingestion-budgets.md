@@ -27,8 +27,8 @@ flowchart TB
 - **Cinq signaux.** Les journaux, les traces, les métriques, les profils et les événements de sécurité ont chacun leur propre budget. Les relectures de session ont leurs propres limites : voir [Relecture de session](/docs/telemetry/session-replay).
 - **Budget total combiné facultatif.** Un administrateur d'instance peut définir un budget quotidien et une limite de débit pour tous les signaux ensemble dans **Budget total par défaut** ou **Budget total pour ce projet** (affiché sur la ligne **Tous les signaux** et publié sous `signal` `total`).
 - **Répartition par signal par les administrateurs de projet.** Les Propriétaires du projet et les Administrateurs du projet peuvent plafonner des signaux individuels dans le budget quotidien du projet sous **Budgets par signal** sur la page d'utilisation, afin qu'un signal bruyant n'épuise pas tout le budget.
-- **Bytes are counted as stored.** A budget counts the rows that telemetry is stored in, before ClickHouse compresses them, as [Telemetry Usage](/docs/telemetry/usage) and billing do. In a request, the attributes of a service or a host stand once for all its records; once stored, every row repeats them. So a request can count many times its own size, and compressing it changes nothing. Until its rows are stored, it counts its own size, decompressed. A GB is 1024³ bytes, and an MB 1024² bytes.
-- **What is not stored does not count.** What a [drop filter](/docs/telemetry/drop-filters-and-scrub-rules) removes leaves the budget again once the request is processed. A rate limit counts a request as it arrives, whatever is stored of it.
+- **Les octets sont comptés tels que stockés.** Un budget compte les lignes dans lesquelles la télémétrie est stockée, avant que ClickHouse ne les compresse, comme le font [Utilisation de la télémétrie](/docs/telemetry/usage) et la facturation. Dans une requête, les attributs d'un service ou d'un hôte figurent une seule fois pour tous ses enregistrements ; une fois stockés, chaque ligne les répète. Une requête peut donc compter pour plusieurs fois sa propre taille, et la compresser n'y change rien. Tant que ses lignes ne sont pas stockées, elle compte pour sa propre taille, décompressée. Un GB vaut 1024³ octets, et un MB 1024² octets.
+- **Ce qui n'est pas stocké ne compte pas.** Ce que retire un [filtre de suppression](/docs/telemetry/drop-filters-and-scrub-rules) ressort du budget une fois la requête traitée. Une limite de débit compte une requête à son arrivée, quelle que soit la part qui en est stockée.
 - **La dernière requête est stockée en entier.** Une requête qui arrive alors qu'un budget a encore de la place est stockée en totalité, donc un budget épuisé peut indiquer un peu plus de 100 %.
 - **Rien n'est limité tant qu'aucun budget n'est défini.** Chaque installation démarre sans budget, et un projet qui n'en a pas n'est pas compté du tout.
 - **Les changements atteignent chaque serveur en une minute.**
@@ -52,7 +52,7 @@ Dans l'Admin Dashboard, allez dans **Paramètres → Serveur → Budgets d'inges
 
 Sur la carte **Budgets quotidiens par défaut**, cliquez sur **Modifier les budgets quotidiens par défaut**, saisissez un nombre de GB pour chaque signal à limiter, par exemple **Journaux (GB par jour)**, et cliquez sur **Enregistrer les modifications**. Laissez un signal vide pour n'avoir aucune limite.
 
-To choose a number, look at a busy day of the project under [Telemetry Usage](/docs/telemetry/usage) in the Admin Dashboard: it counts the same bytes.
+Pour choisir un nombre, regardez une journée chargée du projet sous [Utilisation de la télémétrie](/docs/telemetry/usage) dans l'Admin Dashboard : cette page compte les mêmes octets.
 
 ### Définir les limites de débit, si vous en avez besoin
 
@@ -215,7 +215,7 @@ Il envoie plus vite qu'une limite de débit ne le permet. Il réessaie après le
 :::
 
 :::details « Utilisé aujourd'hui » dépasse ce que montre la page Utilisation de la télémétrie
-Both count the same bytes, but not the same day. A budget counts today, from the time its day resets. The Usage page counts a day once it has ended in UTC, the day after. A request whose rows are not stored yet counts its own size.
+Les deux comptent les mêmes octets, mais pas la même journée. Un budget compte la journée en cours, à partir de l'heure où elle se réinitialise. La page Utilisation compte une journée une fois qu'elle est terminée en UTC, le lendemain. Une requête dont les lignes ne sont pas encore stockées compte pour sa propre taille.
 :::
 
 :::details Les budgets indiquent que les décomptes du jour n'ont pas pu être lus

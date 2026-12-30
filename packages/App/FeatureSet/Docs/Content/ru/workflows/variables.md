@@ -225,7 +225,7 @@ sequenceDiagram
 
 Например, такой **Текст сообщения** перечисляет каждое оповещение, которое прислал вебхук:
 
-```text title="Message Text"
+```text title="Текст сообщения"
 {{#each local.components.ci-webhook.returnValues.request-body.alerts}}
 - {{@index}}: {{name}} is {{status}}
 {{/each}}
@@ -269,7 +269,7 @@ sequenceDiagram
 
 Отправьте `PUT /api/workflow-variable/<variable-id>` с заголовком `ApiKey` и — именно здесь чаще всего ошибаются — полями, которые нужно изменить, **обёрнутыми в объект `data`**:
 
-```json title="Request Body"
+```json title="Тело запроса"
 {
   "data": {
     "content": "{{local.components.get-token.returnValues.response-body.access_token}}"

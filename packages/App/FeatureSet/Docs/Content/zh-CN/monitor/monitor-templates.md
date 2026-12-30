@@ -187,7 +187,7 @@ flowchart TB
 
 每个模板步骤都在其 `MonitorStep.value` 对象中接受一个 `doNotSyncFields` 数组。对于 API 监视器，可以这样保护它的目标地址和整个标头集合：
 
-```json title="monitorSteps (excerpt)"
+```json title="monitorSteps（节选）"
 {
   "_type": "MonitorSteps",
   "value": {

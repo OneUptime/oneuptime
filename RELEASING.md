@@ -124,12 +124,14 @@ answers "Already up to date" when there is nothing to record.
 echo 14.0.106 > VERSION
 node Scripts/Install/SyncPackageVersions.js
 GH_TOKEN=$(gh auth token) node Scripts/Release/WriteBreakingChanges.js --to main
-git add -A VERSION '*package.json' '*package-lock.json' HelmChart/Public/oneuptime/files/breaking-changes.json
+node Scripts/Release/NameUpgradeNotes.js
+git add -A VERSION '*package.json' '*package-lock.json' HelmChart/Public/oneuptime/files/breaking-changes.json \
+  HelmChart/Public/oneuptime/docs/upgrade-notes.md
 git commit -m "chore: bump version to 14.0.106"
 ```
 
 The commit is `VERSION`, the package.json / package-lock.json pairs, about 55
-files, and the list of breaking changes, nothing else.
+files, the list of breaking changes and the chart's upgrade notes, nothing else.
 
 `WriteBreakingChanges.js` adds the release's breaking changes, as its notes will
 list them, to the list every release ships
@@ -138,6 +140,12 @@ prints the ones between the release that runs and the new one without asking
 GitHub. After a fix with a `!` lands on the release branch, run it again with
 `--to release-14.0.106` and commit the list. `Tests/Ops/BreakingChanges.test.js`
 fails while the list does not run through `VERSION`.
+
+`NameUpgradeNotes.js` gives the chart's upgrade notes their release: a change
+merged into `main` writes its note as "Unreleased (after 14.0.105)", after the
+version `main` has, and the command puts the new version there.
+`Tests/Ops/HelmUpgradeNotesNamed.test.js` fails while a note waits for a release
+that is out.
 
 ### 3. Push it and open the release pull request into `release`
 
@@ -239,7 +247,9 @@ push restarts the pull request's checks with all fixes so far.
   `Scripts/Security/image-vulnerability-exceptions.json` with a reason, an
   `expires` date at most 90 days ahead, and the issue that tracks it; the
   header of `Scripts/Security/ImageVulnerabilities.js` says how. A finding
-  with no fix yet never fails the gate.
+  with no fix yet never fails the gate. A fix that Debian or Alpine published
+  since the images were built needs no upgrade: run the workflow again, as the
+  summary then says (`gh run rerun <run id>`, all of it).
 - After every push to the release branch, merge the branch into `main`:
 
   ```bash
@@ -462,6 +472,15 @@ Keep `PrioritizeReleaseRuns.sh` running through it. The release is out when
   runs the same fixable-vulnerability gate as `Build / Vulnerability gate`
   (`Scripts/Security/ImageVulnerabilities.js gate`). A finding with no fix yet
   never fails it.
+  - A fix that Debian or Alpine published after the images were built, in a
+    package that no Dockerfile pins (OpenSSL's library, for example): nothing
+    has to be changed. Once the run has ended, run all of it again:
+    `gh run rerun <run id>`, without `--failed`, which would scan the same
+    images again. Each image takes its distribution's newest packages when it is
+    built, distroless's libraries too, before Google has built distroless again
+    (`Scripts/Docker/NewerDebianLibraries.sh`). The run's summary says so where
+    this is enough. The version has no GitHub release yet, so the run goes
+    ahead, and what the first one published stays as it is.
   - A fixable critical, high or known exploited vulnerability (for example an
     `arm64`-only finding or an advisory published after the release pull
     request passed): its run summary names what to upgrade, the Dockerfile or

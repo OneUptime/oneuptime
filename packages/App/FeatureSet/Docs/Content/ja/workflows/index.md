@@ -142,7 +142,7 @@ flowchart TB
 
 **クリックしてセットアップ** と表示されている API ブロックをクリックします。**URL** にエンドポイントを入力します。**リクエストボディ** に送信する JSON を書き、必要な場所で **{ }** を使ってインシデントのフィールドを挿入し、**保存** をクリックします。
 
-```json title="Request Body"
+```json title="リクエストボディ"
 {
   "id": "{{local.components.incident-on-create-1.returnValues.model._id}}",
   "title": "{{local.components.incident-on-create-1.returnValues.model.title}}",

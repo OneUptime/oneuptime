@@ -364,45 +364,45 @@ OneUptime sparar det som ett ärende ska starta tillsammans med ärendet. Om dat
 
 | Kategori | Steg | Vad det gör |
 | --- | --- | --- |
-| Ärende | Assign the case | Ger ärendet till en person, ett team eller båda |
-| Ärende | Set the priority | Höjer eller sänker ärendets prioritet |
-| Ärende | Set the status | Flyttar ärendet till en annan av projektets statusar, med den bedömning du väljer när den statusen stänger det |
-| Ärende | Add a note | Skriver en anteckning i ärendet, till exempel kontext för analytikern |
-| Ärende | Add labels | Märker ärendet med etiketter |
-| Ärende | Add tasks | Lägger till uppgifter i ärendets checklista, för en person eller för den som arbetar med ärendet |
-| Utredning | Check entities against threat intel | Slår upp varje entitet i dina hotunderrättelser och kan höja prioriteten vid en träff |
-| Utredning | Look up entity activity | Räknar varje entitets säkerhetshändelser under ett fönster bakåt i tiden och antecknar resultatet i ärendet |
-| Utredning | Preserve the evidence | Behåller händelserna bakom ärendets detektioner och sessionsinspelningarna av dess förfrågningar och antecknar deras spår och undantag i ärendet |
-| Avisering | Email people | Mejlar användare och team en sammanfattning av ärendet, med en länk till det |
-| Avisering | Notify data store owners | Mejlar ägarna till varje datalager som ärendet gäller, med en länk till ärendet |
-| Avisering | Post to Slack | Postar en sammanfattning av ärendet i en Slack-kanal |
-| Avisering | Post to Microsoft Teams | Postar en sammanfattning av ärendet i en Microsoft Teams-kanal |
-| Avisering | Post a status page announcement | Publicerar ett meddelande du har skrivit på de statussidor du väljer |
-| Eskalering | Page on-call | Kör en jourpolicy |
-| Eskalering | Declare an incident | Öppnar en OneUptime-incident som är länkad till ärendet |
-| Begränsning | Suspend the user in Okta | Stänger av användaren som ärendet handlar om i Okta |
-| Begränsning | End the user's Okta sessions | Loggar ut användaren som ärendet handlar om från Okta och återkallar användarens tokens |
-| Begränsning | Contain the host in CrowdStrike | Isolerar värden som ärendet handlar om från nätverket med CrowdStrike Falcon |
-| Begränsning | Isolate the device in Microsoft Defender | Isolerar värden som ärendet handlar om med Microsoft Defender for Endpoint |
-| Begränsning | Quarantine the container in NeuVector | Sätter containern eller Kubernetes-podden som ärendet handlar om i karantän i NeuVector och blockerar all nätverkstrafik |
-| Begränsning | Disable the user in Microsoft Entra ID | Inaktiverar i Microsoft Entra ID kontot för användaren som ärendet handlar om |
-| Begränsning | Sign the user out of Microsoft Entra ID | Loggar ut användaren som ärendet handlar om från Microsoft Entra ID överallt och återkallar användarens uppdateringstoken |
-| Begränsning | Suspend the user in Google Workspace | Stänger av användaren som ärendet handlar om i Google Workspace |
-| Begränsning | Sign the user out of Google Workspace | Loggar ut användaren som ärendet handlar om från Google Workspace i alla webbläsare och på alla enheter |
-| Begränsning | Unsuspend the user in Okta | Återaktiverar användaren som ärendet handlar om i Okta |
-| Begränsning | Lift containment in CrowdStrike | Häver CrowdStrike Falcons nätverksisolering av värden som ärendet handlar om |
-| Begränsning | Release the device in Microsoft Defender | Frigör värden som ärendet handlar om från isoleringen i Microsoft Defender for Endpoint |
-| Begränsning | Release the container in NeuVector | Släpper containern eller Kubernetes-podden som ärendet handlar om ur karantän i NeuVector |
-| Begränsning | Enable the user in Microsoft Entra ID | Aktiverar kontot för användaren som ärendet handlar om i Microsoft Entra ID igen |
-| Begränsning | Unsuspend the user in Google Workspace | Häver i Google Workspace avstängningen av användaren som ärendet handlar om |
+| Ärende | Tilldela ärendet | Ger ärendet till en person, ett team eller båda |
+| Ärende | Ange prioriteten | Höjer eller sänker ärendets prioritet |
+| Ärende | Ange status | Flyttar ärendet till en annan av projektets statusar, med den bedömning du väljer när den statusen stänger det |
+| Ärende | Lägg till en anteckning | Skriver en anteckning i ärendet, till exempel kontext för analytikern |
+| Ärende | Lägg till etiketter | Märker ärendet med etiketter |
+| Ärende | Lägg till uppgifter | Lägger till uppgifter i ärendets checklista, för en person eller för den som arbetar med ärendet |
+| Utredning | Kontrollera entiteter mot hotinformation | Slår upp varje entitet i dina hotunderrättelser och kan höja prioriteten vid en träff |
+| Utredning | Slå upp entitetsaktivitet | Räknar varje entitets säkerhetshändelser under ett fönster bakåt i tiden och antecknar resultatet i ärendet |
+| Utredning | Bevara bevisen | Behåller händelserna bakom ärendets detektioner och sessionsinspelningarna av dess förfrågningar och antecknar deras spår och undantag i ärendet |
+| Avisering | Mejla personer | Mejlar användare och team en sammanfattning av ärendet, med en länk till det |
+| Avisering | Meddela datalagerägare | Mejlar ägarna till varje datalager som ärendet gäller, med en länk till ärendet |
+| Avisering | Posta i Slack | Postar en sammanfattning av ärendet i en Slack-kanal |
+| Avisering | Posta i Microsoft Teams | Postar en sammanfattning av ärendet i en Microsoft Teams-kanal |
+| Avisering | Publicera ett meddelande på statussidan | Publicerar ett meddelande du har skrivit på de statussidor du väljer |
+| Eskalering | Larma jouren | Kör en jourpolicy |
+| Eskalering | Deklarera en incident | Öppnar en OneUptime-incident som är länkad till ärendet |
+| Begränsning | Stäng av användaren i Okta | Stänger av användaren som ärendet handlar om i Okta |
+| Begränsning | Avsluta användarens Okta-sessioner | Loggar ut användaren som ärendet handlar om från Okta och återkallar användarens tokens |
+| Begränsning | Begränsa värden i CrowdStrike | Isolerar värden som ärendet handlar om från nätverket med CrowdStrike Falcon |
+| Begränsning | Isolera enheten i Microsoft Defender | Isolerar värden som ärendet handlar om med Microsoft Defender for Endpoint |
+| Begränsning | Sätt containern i karantän i NeuVector | Sätter containern eller Kubernetes-podden som ärendet handlar om i karantän i NeuVector och blockerar all nätverkstrafik |
+| Begränsning | Inaktivera användaren i Microsoft Entra ID | Inaktiverar i Microsoft Entra ID kontot för användaren som ärendet handlar om |
+| Begränsning | Logga ut användaren från Microsoft Entra ID | Loggar ut användaren som ärendet handlar om från Microsoft Entra ID överallt och återkallar användarens uppdateringstoken |
+| Begränsning | Stäng av användaren i Google Workspace | Stänger av användaren som ärendet handlar om i Google Workspace |
+| Begränsning | Logga ut användaren från Google Workspace | Loggar ut användaren som ärendet handlar om från Google Workspace i alla webbläsare och på alla enheter |
+| Begränsning | Häv avstängningen av användaren i Okta | Återaktiverar användaren som ärendet handlar om i Okta |
+| Begränsning | Häv begränsning i CrowdStrike | Häver CrowdStrike Falcons nätverksisolering av värden som ärendet handlar om |
+| Begränsning | Släpp enheten i Microsoft Defender | Frigör värden som ärendet handlar om från isoleringen i Microsoft Defender for Endpoint |
+| Begränsning | Släpp containern fri i NeuVector | Släpper containern eller Kubernetes-podden som ärendet handlar om ur karantän i NeuVector |
+| Begränsning | Aktivera användaren i Microsoft Entra ID | Aktiverar kontot för användaren som ärendet handlar om i Microsoft Entra ID igen |
+| Begränsning | Häv avstängningen av användaren i Google Workspace | Häver i Google Workspace avstängningen av användaren som ärendet handlar om |
 | Begränsning | Blockera offentlig åtkomst till datalager | Blockerar offentlig åtkomst till varje bucket eller lagringskonto som ärendet handlar om, via dess molnanslutning |
 | Begränsning | Återkalla delning av datalager | Slutar dela ögonblicksbilderna av varje databas som ärendet handlar om utanför dina konton, via dess molnanslutning |
 | Begränsning | Blockera adressen | Blockerar eller utmanar adressen som ärendet gäller hos varje mål som tillämpar din blocklista |
 | Begränsning | Häv blockeringen av adressen | Häver blockeringen av adressen som ärendet gäller |
-| Automatisering | Send a webhook | Postar ärendet som JSON till en URL |
-| Automatisering | Run a workflow | Startar ett OneUptime-arbetsflöde med ärendet som indata |
-| Automatisering | Run a runbook | Startar en av dina OneUptime-runbooks med ärendet som indata |
-| Automatisering | Fix the code with AI | Ber OneUptime AI om en pull request som åtgärdar undantagen som ärendets förfrågningar orsakade |
+| Automatisering | Skicka en webhook | Postar ärendet som JSON till en URL |
+| Automatisering | Kör ett arbetsflöde | Startar ett OneUptime-arbetsflöde med ärendet som indata |
+| Automatisering | Kör en runbook | Startar en av dina OneUptime-runbooks med ärendet som indata |
+| Automatisering | Åtgärda koden med AI | Ber OneUptime AI om en pull request som åtgärdar undantagen som ärendets förfrågningar orsakade |
 | Flödeskontroll | Stoppa körningen | Avslutar körningen där som klar: stegen efter det körs inte |
 
 En playbook har högst 25 steg. De körs i ordning, vart och ett när det föregående är klart. Varje steg har också de här inställningarna:
@@ -450,12 +450,12 @@ Begränsningsstegen agerar via en anslutning som behöver mer än läsbehörighe
 
 | Steg | Anslutning | Behöver |
 | --- | --- | --- |
-| Suspend the user in Okta, End the user's Okta sessions, Unsuspend the user in Okta | Okta System Log | En API-token som får hantera användare |
-| Contain the host in CrowdStrike, Lift containment in CrowdStrike | CrowdStrike Falcon | En API-klient med skrivbehörighet i scopet Hosts |
-| Isolate the device in Microsoft Defender, Release the device in Microsoft Defender | Microsoft Defender XDR | En app med behörigheten Machine.Isolate |
-| Quarantine the container in NeuVector, Release the container in NeuVector | NeuVector | En controller-URL och en API-nyckel eller ett användarkonto med behörighet att visa och sätta arbetslaster i karantän |
-| Disable the user in Microsoft Entra ID, Sign the user out of Microsoft Entra ID, Enable the user in Microsoft Entra ID | Microsoft Entra ID | En app med programbehörigheterna User.Read.All, User.EnableDisableAccount.All och User.RevokeSessions.All |
-| Suspend the user in Google Workspace, Sign the user out of Google Workspace, Unsuspend the user in Google Workspace | Google Workspace | Domänomfattande delegering med omfången admin.directory.user och admin.directory.user.security, för en administratör som hanterar användaren |
+| Stäng av användaren i Okta, Avsluta användarens Okta-sessioner, Häv avstängningen av användaren i Okta | Okta System Log | En API-token som får hantera användare |
+| Begränsa värden i CrowdStrike, Häv begränsning i CrowdStrike | CrowdStrike Falcon | En API-klient med skrivbehörighet i scopet Hosts |
+| Isolera enheten i Microsoft Defender, Släpp enheten i Microsoft Defender | Microsoft Defender XDR | En app med behörigheten Machine.Isolate |
+| Sätt containern i karantän i NeuVector, Släpp containern fri i NeuVector | NeuVector | En controller-URL och en API-nyckel eller ett användarkonto med behörighet att visa och sätta arbetslaster i karantän |
+| Inaktivera användaren i Microsoft Entra ID, Logga ut användaren från Microsoft Entra ID, Aktivera användaren i Microsoft Entra ID | Microsoft Entra ID | En app med programbehörigheterna User.Read.All, User.EnableDisableAccount.All och User.RevokeSessions.All |
+| Stäng av användaren i Google Workspace, Logga ut användaren från Google Workspace, Häv avstängningen av användaren i Google Workspace | Google Workspace | Domänomfattande delegering med omfången admin.directory.user och admin.directory.user.security, för en administratör som hanterar användaren |
 | Blockera offentlig åtkomst till datalager, Återkalla delning av datalager | Datalagrets molnanslutning | **Datasäkerhetsrespons** påslaget, och dess installationskommando kört igen |
 
 Ett steg för användare eller värdar agerar bara på de användare eller värdar som ärendet handlar om, aldrig på alla som det nämner:

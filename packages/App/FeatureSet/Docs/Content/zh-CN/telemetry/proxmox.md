@@ -69,7 +69,7 @@ pveum acl modify / --roles PVEAuditor --tokens 'monitoring@pam!oneuptime'
 ```
 
 只有当 `monitoring@pam` 已存在时，第一条命令才会失败，而且无害：API 令牌带有自己的密钥，因此该用户不需要密码或系统账户。`pveum user token add` 只会打印一次令牌密钥；令牌 ID 为 `monitoring@pam!oneuptime`。
-@tab Proxmox web UI
+@tab Proxmox Web UI
 1. 转到 *Datacenter → Permissions → API Tokens* 并点击 **Add**。
 2. 选择（或创建）一个用户，给令牌一个类似 `oneuptime` 的 ID，并保持 **Privilege Separation** 为勾选状态。
 3. 复制令牌 ID（`user@realm!tokenname`）和密钥：密钥只显示一次。

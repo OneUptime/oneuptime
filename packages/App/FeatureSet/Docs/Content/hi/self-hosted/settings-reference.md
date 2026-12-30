@@ -39,7 +39,7 @@ npm run config -- check --kubernetes --namespace oneuptime
 
 ## बदलाव के लिए क्या चाहिए
 
-| A change needs | क्या करें |
+| बदलाव के लिए ज़रूरी | क्या करें |
 | --- | --- |
 | npm start / helm upgrade | इसे बदलें, फिर Docker Compose पर `npm start`, या Kubernetes पर `helm upgrade` चलाएँ। इसे पढ़ने वाला हर कंटेनर या पॉड नई वैल्यू के साथ फिर से शुरू होता है। |
 | applies live | यह एक शुरुआती वैल्यू है। Admin Dashboard में इसका पेज एक बार सहेजे जाने के बाद, इसे वहीं बदलें: तब से पेज इसे रखता है। |

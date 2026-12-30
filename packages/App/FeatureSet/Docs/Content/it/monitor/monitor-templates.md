@@ -187,7 +187,7 @@ Per i modelli con più passaggi, ciò che ogni monitor mantiene viene abbinato t
 
 Ogni passaggio del modello accetta un array `doNotSyncFields` nel suo oggetto `MonitorStep.value`. Per un monitor API, proteggete la sua destinazione e l'intera raccolta di intestazioni con:
 
-```json title="monitorSteps (excerpt)"
+```json title="monitorSteps (estratto)"
 {
   "_type": "MonitorSteps",
   "value": {

@@ -134,7 +134,7 @@ callProvider:
 
 1. इंटरनेट से जुड़े स्टेजिंग होस्ट पर वॉइस पैक जोड़े डाउनलोड करें (प्रत्येक `.onnx` मॉडल के लिए उसकी मेल खाती `.onnx.json` साइडकार फ़ाइल आवश्यक है):
 
-```bash title="Stage multilingual Piper voices"
+```bash title="कई भाषाओं की Piper आवाज़ें तैयार करना"
 mkdir -p ./piper-voices
 # French (fr_FR), German (de_DE), and English (en_US) medium neural voices
 curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx
@@ -225,7 +225,7 @@ Docker Compose के लिए `config.env` में `SIP_SRTP_MODE=required` 
 
 टोकन हर प्रदाता कॉन्फ़िगरेशन के लिए कैश में रखे जाते हैं और ख़त्म होने से 30 सेकंड पहले नए ले लिए जाते हैं। जब एक साथ बहुत सारे अलर्ट आते हैं, तो वे टोकन का एक ही अनुरोध साझा करते हैं, और अगर SMS या कॉल का एंडपॉइंट HTTP `401` से जवाब दे, तो रखा हुआ टोकन अपने-आप हटा दिया जाता है और एक बार फिर कोशिश की जाती है। टोकन के सभी अनुरोध `customCaPem` और क्लस्टर के `ssl.trustedCaBundle` का पालन करते हैं, और क्लाइंट सीक्रेट तथा जारी किए गए टोकन, दोनों लॉग और त्रुटि संदेशों से हटा दिए जाते हैं।
 
-```json title="Keycloak OAuth 2.0 client_credentials example (providerConfig)"
+```json title="Keycloak OAuth 2.0 client_credentials का उदाहरण (providerConfig)"
 {
   "url": "https://sms-api.internal.example.com/v1/messages",
   "tokenAuthMode": "oauth2-client-credentials",
@@ -237,7 +237,7 @@ Docker Compose के लिए `config.env` में `SIP_SRTP_MODE=required` 
 }
 ```
 
-```json title="Wazo wazo-auth custom-login example (providerConfig)"
+```json title="Wazo wazo-auth custom-login का उदाहरण (providerConfig)"
 {
   "url": "https://wazo.internal.example.com/api/chatd/1.0/sms",
   "authUsername": "oneuptime-bot",

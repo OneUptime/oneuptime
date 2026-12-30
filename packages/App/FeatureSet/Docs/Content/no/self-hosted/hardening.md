@@ -38,7 +38,7 @@ Chartet setter med vilje ingen CPU-grenser. En container som når grensen sin, b
 - **Ingen tilkobling ut på egen hånd.** Med verdiene i [Air-gapped installasjon](/docs/installation/air-gapped#installer-fra-registeret-ditt) oppretter ikke OneUptime noen tilkobling ut av nettverket ditt før noen setter opp en integrasjon. [Tilkoblinger ut av nettverket ditt](/docs/self-hosted/architecture#tilkoblinger-ut-av-nettverket-ditt) viser hver av dem.
 - **Nettverkspolicyer.** Chartet oppretter ingen `NetworkPolicy`. Skriv dine egne: Tillat innkommende trafikk bare til ingress-gatewayen, la tjenestene nå hverandre, databasene og DNS-en din, og avvis all annen utgående trafikk. Tillat deretter utgående trafikk for hver integrasjon du setter opp, som e-postserveren din.
 - **Private adresser.** Bestem hva monitorer, webhooks og arbeidsflyter kan nå inne i nettverket ditt. Se [Tilgang til privat nettverk](/docs/self-hosted/private-network-access).
-- Air-gapped malware scanning: when using bundled ClamAV (`clamav.enabled: true` or `COMPOSE_PROFILES=clamav`), set `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR`) to an internal CVD signature mirror (with `ssl.trustedCaBundle` or `TRUSTED_CA_CERTIFICATES_FILE` for internal-CA HTTPS mirrors), or set `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) with preloaded signatures in `clamav.existingSignaturesPvc` so ClamAV never connects to `database.clamav.net`.
+- Skanning etter skadevare uten internettilgang: når du bruker den medfølgende ClamAV (`clamav.enabled: true` eller `COMPOSE_PROFILES=clamav`), setter du `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR`) til et internt speil med CVD-signaturer (med `ssl.trustedCaBundle` eller `TRUSTED_CA_CERTIFICATES_FILE` for HTTPS-speil med intern CA), eller setter `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) med forhåndslastede signaturer i `clamav.existingSignaturesPvc`, slik at ClamAV aldri kobler seg til `database.clamav.net`.
 
 ## Krypter trafikk under overføring
 
@@ -185,7 +185,7 @@ Den skriver ut `ENCRYPTION_SECRET is read from /run/secrets/encryption_secret, t
 
 Oppbevar en kopi av nøkkelen sammen med sikkerhetskopiene dine: `npm run backup` lagrer databasen, og en gjenopprettet database trenger den samme `ENCRYPTION_SECRET`.
 
-To rotate a key kept in a file without putting the old key back in `config.env`, copy the old key into a second secret file, mount it for the app, and set `ENCRYPTION_SECRET_PREVIOUS_FILE` in `config.env` to its path while the rotation runs.
+For å rotere en nøkkel som ligger i en fil, uten å legge den gamle nøkkelen tilbake i `config.env`, kopierer du den gamle nøkkelen til enda en hemmelighetsfil, monterer den for appen og setter `ENCRYPTION_SECRET_PREVIOUS_FILE` i `config.env` til stien til den mens rotasjonen kjører.
 
 `VAPID_PRIVATE_KEY`, `LETS_ENCRYPT_ACCOUNT_KEY`, `GLOBAL_TWILIO_AUTH_TOKEN` og `GLOBAL_EMAIL_`-hemmelighetene flyttes på samme måte, uten ingressen: Bare appen leser dem. Behold `ONEUPTIME_SECRET`, `REGISTER_PROBE_KEY`, `CLICKHOUSE_PASSWORD` og `VALKEY_PASSWORD` i `config.env`: Ingressen, sondene, og ClickHouse og Valkey som Docker Compose kjører, leser dem også derfra.
 
@@ -214,7 +214,7 @@ extraEnv:
 
 `extraVolumes`, `extraVolumeMounts` og `extraEnv` på toppnivå når hver tjeneste som leser disse hemmelighetene, så hver av dem leser den samme nøkkelen. Chartet setter fortsatt `ENCRYPTION_SECRET` fra sin Secret: Filen vinner, og loggen til hver pod nevner filen ved oppstart.
 
-To rotate a key mounted from your secret store without copying the old key into a Kubernetes Secret, mount the old key as a second file (such as `/mnt/secrets/encryption-secret-previous`) and set `encryptionSecretRotation.previousSecret.file` to its path. The chart sets `ENCRYPTION_SECRET_PREVIOUS_FILE` on every pod and on the rotation Job.
+For å rotere en nøkkel som er montert fra hemmelighetslageret ditt, uten å kopiere den gamle nøkkelen til en Kubernetes-Secret, monterer du den gamle nøkkelen som enda en fil (for eksempel `/mnt/secrets/encryption-secret-previous`) og setter `encryptionSecretRotation.previousSecret.file` til stien til den. Chartet setter `ENCRYPTION_SECRET_PREVIOUS_FILE` på hver pod og på rotasjons-Jobben.
 
 Med `ONEUPTIME_SECRET_FILE` leser `helm test`, doctor-CronJob-en og CloudNativePG-sikkerhetskopirapporten klyngenøkkelen fra den samme filen, så chartet monterer også volumet som inneholder den, i podene deres. De to CronJob-ene kjører som egne tjenestekontoer, `<release>-doctor` og `<release>-postgresql-cnpg-backup-report`: et lager som slipper inn tjenestekontoer etter navn, må slippe inn disse også.
 
@@ -304,7 +304,7 @@ Der FIPS 140-validert kryptografi er påkrevd:
 Når OneUptimes nginx-ingress terminerer TLS (for statussider på egne domener eller for installasjonens adresse med `PROVISION_SSL=true` / `SSL_CERTIFICATE_FILE`), bruker den som standard `TLSv1.2 TLSv1.3` og prioriterer post-kvante hybride ML-KEM-nøkkelutvekslingsgrupper foran klassisk ECDHE-fallback:
 
 - **Standard hybride grupper:** `X25519MLKEM768`, `SecP256r1MLKEM768` og `SecP384r1MLKEM1024` (NIST FIPS 203 ML-KEM kombinert med klassisk X25519 / NIST P-256 / P-384), med automatisk fallback til `X25519`, `prime256v1`, `secp384r1` og `secp521r1` for klienter som ikke annonserer hybride grupper.
-- **Streng TLS 1.3 eller egendefinerte grupper:** Sett `NGINX_SSL_PROTOCOLS="TLSv1.3"` (`nginx.sslProtocols: "TLSv1.3"` i Helm) for å avvise TLS 1.2, eller overstyr `NGINX_SSL_ECDH_CURVE` (`nginx.sslEcdhCurve` i Helm) for å tilpasse OpenSSL-gruppelisten. Utdaterte protokoller (`TLSv1`, `TLSv1.1`, `SSLv3`) godtas aldri. The ingress offers only the groups the OpenSSL its nginx links knows, in your order, and its log names any it left out, such as the ML-KEM groups before OpenSSL 3.5, or a typo: with none it knows, it offers `auto`, OpenSSL's own choice.
+- **Streng TLS 1.3 eller egendefinerte grupper:** Sett `NGINX_SSL_PROTOCOLS="TLSv1.3"` (`nginx.sslProtocols: "TLSv1.3"` i Helm) for å avvise TLS 1.2, eller overstyr `NGINX_SSL_ECDH_CURVE` (`nginx.sslEcdhCurve` i Helm) for å tilpasse OpenSSL-gruppelisten. Utdaterte protokoller (`TLSv1`, `TLSv1.1`, `SSLv3`) godtas aldri. Ingressen tilbyr bare gruppene som er kjent for den OpenSSL-en nginx i ingressen er lenket med, i din rekkefølge, og loggen nevner dem den har utelatt, for eksempel ML-KEM-gruppene før OpenSSL 3.5, eller en skrivefeil: kjenner den ingen av dem, tilbyr den `auto`, OpenSSLs eget valg.
 - **Observerbarhet og verifisering:** Hver HTTPS-linje i ingress-tilgangsloggen registrerer `tls_proto`, `tls_cipher` og `tls_group` (`$ssl_curve`), slik at du kan revidere hvor mye trafikk som forhandler hybrid ML-KEM kontra klassisk ECDHE. Du kan også teste et live endepunkt med OpenSSL 3.5+:
 
 ```bash

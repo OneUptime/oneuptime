@@ -33,16 +33,16 @@ Uma página privada responde a um navegador que entrou nela ou que a desbloqueou
 
 Um ID bem formado que não pertence a nenhuma página de status segue o mesmo caminho de uma página privada e recebe `401`. Se uma página pública responder `401`, confira o ID.
 
-### Reading a private status page with an API key
+### Ler uma página de status privada com uma chave de API
 
-Server-side integrations and backend proxies can read a private status page by sending a project API key in the `ApiKey` header. The key must belong to the status page's project and have permission to read status pages (such as **Status Page Viewer**, **Viewer**, **Project Member**, **Project Admin**, **Project Owner**, or **Read Project Status Page**), including any label-scoped allow or block rules on the key. See [OneUptime API Reference](/docs/api-reference/api-reference).
+Integrações no servidor e proxies de backend podem ler uma página de status privada enviando uma chave de API do projeto no cabeçalho `ApiKey`. A chave precisa pertencer ao projeto da página de status e ter permissão para ler páginas de status (como **Visualizador de páginas de status**, **Visualizador**, **Membro do projeto**, **Administrador do projeto**, **Proprietário do projeto** ou **Read Project Status Page**), e também valem as regras de permissão ou de bloqueio por rótulo que a chave tiver. Veja [Referência da API OneUptime](/docs/api-reference/api-reference).
 
 ```bash
 curl -H "ApiKey: $ONEUPTIME_API_KEY" \
   https://oneuptime.com/status-page-api/summary/YOUR_STATUS_PAGE_ID
 ```
 
-Keep your API key on the server and never embed a project API key in client-side browser code. Private status page responses always carry `Cache-Control: no-store`.
+Mantenha a sua chave de API no servidor e nunca coloque uma chave de API do projeto em código que roda no navegador. As respostas de uma página de status privada sempre trazem `Cache-Control: no-store`.
 
 ## Antes de começar
 
@@ -420,10 +420,10 @@ Um erro responde com um código de status e um corpo JSON que diz o motivo:
 | ------ | ---- |
 | `400` | A requisição pede algo que a página não mostra, como uma lista desligada, o intervalo de disponibilidade passa de 90 dias ou termina antes de começar, ou o cabeçalho `ApiKey` é inválido, expirou ou está desativado. |
 | `401` | A página é privada, e a requisição não tem sessão conectada, senha nem cabeçalho `ApiKey` para ela. Um ID bem formado que não pertence a nenhuma página de status também recebe `401`. |
-| `402` | The `ApiKey` header belongs to a project whose plan does not include API keys. |
+| `402` | O cabeçalho `ApiKey` pertence a um projeto cujo plano não inclui chaves de API. |
 | `403` | A lista de IPs permitidos da página não inclui o endereço do chamador. |
 | `404` | O ID não está bem formado, nenhum domínio personalizado verificado corresponde, a página está arquivada ou o cabeçalho `ApiKey` pertence a outro projeto. Um episódio do qual nenhum incidente está na página também recebe `404`. |
-| `422` | The `ApiKey` header belongs to the page's project, but does not have permission to read this status page (or is excluded by label-scoped permissions or a block rule). |
+| `422` | O cabeçalho `ApiKey` pertence ao projeto da página, mas não tem permissão para ler esta página de status (ou é excluído por permissões restritas a rótulos ou por uma regra de bloqueio). |
 
 ## Outras formas de ler uma página de status
 

@@ -16,15 +16,15 @@ L'agent est un OpenTelemetry Collector associé à un openstack-exporter, que vo
 
 Chaque série est estampillée du nom du cloud, `openstack.cloud.name`, et chaque point de données de `openstack.region.name` et `openstack_service`. Un cloud correspond à un Keystone, et un moniteur OpenStack est lié à un seul cloud. Chaque minute, il exécute sa requête sur les métriques de ce cloud et compare le résultat à ses critères.
 
-```mermaid title="From a cloud to an incident"
+```mermaid title="D'un cloud à un incident"
 flowchart TB
     apis["Keystone, Nova, Neutron, Cinder,<br/>Glance, Placement"] --> exporter["openstack-exporter"]
-    exporter -->|"one service at a time"| agent["OpenStack Agent"]
-    agent -->|"openstack_* metrics<br/>over OTLP"| oneuptime["OneUptime"]
-    oneuptime --> monitor["OpenStack monitor"]
-    monitor -->|"every minute"| criteria{"Criteria met?"}
-    criteria -->|"yes"| incident["Incident or alert"]
-    criteria -->|"no"| online["Monitor online"]
+    exporter -->|"un service à la fois"| agent["Agent OpenStack"]
+    agent -->|"métriques openstack_*<br/>par OTLP"| oneuptime["OneUptime"]
+    oneuptime --> monitor["Moniteur OpenStack"]
+    monitor -->|"chaque minute"| criteria{"Critères remplis ?"}
+    criteria -->|"oui"| incident["Incident ou alerte"]
+    criteria -->|"non"| online["Moniteur en ligne"]
 ```
 
 ## Avant de commencer

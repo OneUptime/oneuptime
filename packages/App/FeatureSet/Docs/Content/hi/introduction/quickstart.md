@@ -16,7 +16,7 @@ flowchart TB
 
 ## शुरू करने से पहले
 
-- **एक खाता।** OneUptime Cloud पर, [oneuptime.com](https://oneuptime.com/accounts/register) पर साइन अप करें और उसके भेजे ईमेल का लिंक खोलें। On your own installation, the first account becomes the master admin, and only the sign-up link that holds the installation's setup token can create it: `npm start` prints that link. इंस्टॉल करने के लिए [Docker Compose](/docs/installation/docker-compose) देखें।
+- **एक खाता।** OneUptime Cloud पर, [oneuptime.com](https://oneuptime.com/accounts/register) पर साइन अप करें और उसके भेजे ईमेल का लिंक खोलें। आपके अपने इंस्टॉलेशन पर, पहला खाता मास्टर एडमिन बनता है, और वह केवल उसी साइन-अप लिंक से बन सकता है जिसमें इंस्टॉलेशन का सेटअप टोकन है: `npm start` वह लिंक प्रिंट करता है। इंस्टॉल करने के लिए [Docker Compose](/docs/installation/docker-compose) देखें।
 - **निगरानी के लिए एक वेबसाइट।** कोई भी पता जो HTTP या HTTPS पर जवाब देता हो, जैसे आपकी कंपनी का होम पेज।
 
 ## एक प्रोजेक्ट बनाएँ

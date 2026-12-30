@@ -19,8 +19,8 @@ flowchart TB
     A -->|"herramientas<br/>de lectura"| D["Los datos de tu<br/>proyecto,<br/>consultados<br/>en directo"]
     D --> R["Una respuesta con<br/>una cita por cada<br/>afirmación"]
     A -->|"una acción"| M{"El modo de<br/>permiso"}
-    M -->|"Ask to act"| C["Una tarjeta de<br/>aprobación:<br/>permites<br/>u omites"]
-    M -->|"Auto-run"| X["Se ejecuta, en<br/>tu nombre"]
+    M -->|"Preguntar antes<br/>de actuar"| C["Una tarjeta de<br/>aprobación:<br/>permites<br/>u omites"]
+    M -->|"Ejecución<br/>automática"| X["Se ejecuta, en<br/>tu nombre"]
     C -->|"permitida"| X
 ```
 

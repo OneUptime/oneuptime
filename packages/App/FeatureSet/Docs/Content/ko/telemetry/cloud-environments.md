@@ -71,7 +71,7 @@ flowchart TB
 
 OneUptime은 세 값을 `|`로 이어 **환경 키**를 만들고, 같은 값으로 환경 이름을 붙입니다(예: _AWS ECS · us-east-1 · 123456789012_):
 
-```text title="Environment keys"
+```text title="환경 키"
 aws_ecs|123456789012|us-east-1
 gcp_cloud_run|my-project|us-central1
 azure_container_apps|00000000-0000-0000-0000-000000000000|eastus

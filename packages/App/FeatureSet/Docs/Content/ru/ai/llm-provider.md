@@ -136,7 +136,7 @@ GLOBAL_LLM_PROVIDER_MODEL_NAME=gpt-5.1
    - `gpt-5.1` - Рекомендуемая по умолчанию, сильна в вызове инструментов и сложных расследованиях
    - `gpt-5.1-mini` - Быстрее и дешевле
 
-```text title="Example configuration"
+```text title="Пример конфигурации"
 Name: Production OpenAI
 LLM Provider: OpenAI
 API Key: sk-xxxxxxxxxxxxxxxxxxxx
@@ -155,7 +155,7 @@ OpenAI сама кэширует промпт, который уже видел�
    - `claude-opus-5-5` - Более способная, для самых сложных расследований
    - `claude-haiku-5-5` - Самая быстрая и дешёвая
 
-```text title="Example configuration"
+```text title="Пример конфигурации"
 Name: Production Anthropic
 LLM Provider: Anthropic
 API Key: sk-ant-xxxxxxxxxxxxxxxxxxxx
@@ -183,7 +183,7 @@ Ollama запускает модели с открытым исходным ко
 5. Введите базовый URL: адрес сервера Ollama, по которому его достигает сервер OneUptime, например `http://ollama:11434` (OneUptime сам добавляет `/api/chat`). `localhost` не работает: см. [Выбор базового URL для собственной модели](#выбор-базового-url-для-собственной-модели)
 6. Введите имя загруженной модели
 
-```text title="Ollama as a service named ollama on OneUptime's Docker Compose network"
+```text title="Ollama как сервис с именем ollama в сети Docker Compose, где работает OneUptime"
 Name: Self-Hosted Ollama
 LLM Provider: Ollama
 Base URL: http://ollama:11434
@@ -239,7 +239,7 @@ OneUptime объединяет этот объект `options` с парамет
 4. Введите **Имя модели** или оставьте поле пустым: тогда OneUptime спросит у вашего сервера, какие модели он обслуживает, и использует первую из списка — на vLLM это модель, которую он обслуживает. Введённое имя должно совпадать с моделью, которую обслуживает ваш сервер
 5. Вводите **API-ключ**, только если ваш сервер его требует; для сервера без ключа оставьте поле пустым
 
-```text title="A keyless vLLM"
+```text title="vLLM без ключа"
 Name: Self-Hosted vLLM
 LLM Provider: OpenAI Compatible
 Base URL: http://vllm.internal:8000/v1
@@ -274,7 +274,7 @@ API Key: (leave blank)
 3. Введите имя модели: полный id модели на Hugging Face (или `vllm.servedModelName`, если вы его задали) или оставьте поле пустым, чтобы использовать модель, которую обслуживает vLLM
 4. Вводите API-ключ, только если вы задали `vllm.apiKey`; для vLLM без ключа оставьте поле пустым
 
-```text title="The in-cluster vLLM"
+```text title="vLLM внутри кластера"
 Name: In-Cluster vLLM
 LLM Provider: OpenAI Compatible
 Base URL: http://oneuptime-vllm.default.svc.cluster.local:8000/v1

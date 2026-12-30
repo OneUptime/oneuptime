@@ -364,45 +364,45 @@ OneUptime は、ケースについて 7 つのことを人に知らせます。�
 
 | カテゴリ | ステップ | 内容 |
 | --- | --- | --- |
-| ケース | Assign the case | ケースを担当者、チーム、またはその両方に割り当てる |
-| ケース | Set the priority | ケースの優先度を上げる、または下げる |
-| ケース | Set the status | ケースをプロジェクトの別のステータスに移す。そのステータスでケースが閉じるときは選んだ判定を付ける |
-| ケース | Add a note | アナリスト向けの背景情報など、ケースにメモを書く |
-| ケース | Add labels | ケースにラベルを付ける |
-| ケース | Add tasks | ケースのチェックリストにタスクを追加する。担当者に割り当てるか、ケースを担当する人に任せる |
-| 調査 | Check entities against threat intel | 各エンティティを脅威インテリジェンスで調べ、一致したら優先度を上げることもできる |
-| 調査 | Look up entity activity | 各エンティティの直近の期間のセキュリティイベントを数え、ケースにメモとして残す |
-| 調査 | Preserve the evidence | ケースの検出の元になったイベントと、そのリクエストのセッションリプレイを保持し、そのトレースと例外をケースに記録する |
-| 通知 | Email people | ケースの概要を、ケースへのリンク付きでユーザーとチームにメールで送る |
-| 通知 | Notify data store owners | ケースが対象とする各データストアの所有者に、ケースへのリンクをメールで送る |
-| 通知 | Post to Slack | ケースの概要を Slack チャンネルに投稿する |
-| 通知 | Post to Microsoft Teams | ケースの概要を Microsoft Teams のチャンネルに投稿する |
-| 通知 | Post a status page announcement | あなたが書いたお知らせを、選んだステータスページに掲載する |
-| エスカレーション | Page on-call | オンコールポリシーを実行する |
+| ケース | ケースを割り当てる | ケースを担当者、チーム、またはその両方に割り当てる |
+| ケース | 優先度を設定 | ケースの優先度を上げる、または下げる |
+| ケース | ステータスを設定 | ケースをプロジェクトの別のステータスに移す。そのステータスでケースが閉じるときは選んだ判定を付ける |
+| ケース | メモを追加 | アナリスト向けの背景情報など、ケースにメモを書く |
+| ケース | ラベルを追加 | ケースにラベルを付ける |
+| ケース | タスクを追加 | ケースのチェックリストにタスクを追加する。担当者に割り当てるか、ケースを担当する人に任せる |
+| 調査 | エンティティを脅威インテリジェンスと照合 | 各エンティティを脅威インテリジェンスで調べ、一致したら優先度を上げることもできる |
+| 調査 | エンティティのアクティビティを調べる | 各エンティティの直近の期間のセキュリティイベントを数え、ケースにメモとして残す |
+| 調査 | 証拠を保全 | ケースの検出の元になったイベントと、そのリクエストのセッションリプレイを保持し、そのトレースと例外をケースに記録する |
+| 通知 | メールで知らせる | ケースの概要を、ケースへのリンク付きでユーザーとチームにメールで送る |
+| 通知 | データストアの所有者に通知 | ケースが対象とする各データストアの所有者に、ケースへのリンクをメールで送る |
+| 通知 | Slack に投稿 | ケースの概要を Slack チャンネルに投稿する |
+| 通知 | Microsoft Teams に投稿 | ケースの概要を Microsoft Teams のチャンネルに投稿する |
+| 通知 | ステータスページにお知らせを掲載 | あなたが書いたお知らせを、選んだステータスページに掲載する |
+| エスカレーション | オンコールを呼び出す | オンコールポリシーを実行する |
 | エスカレーション | インシデントを宣言 | ケースにリンクされた OneUptime のインシデントを開く |
-| 封じ込め | Suspend the user in Okta | ケースが対象とするユーザーを Okta で一時停止する |
-| 封じ込め | End the user's Okta sessions | ケースが対象とするユーザーを Okta からサインアウトさせ、トークンを失効させる |
-| 封じ込め | Contain the host in CrowdStrike | ケースが対象とするホストを CrowdStrike Falcon でネットワークから封じ込める |
-| 封じ込め | Isolate the device in Microsoft Defender | ケースが対象とするホストを Microsoft Defender for Endpoint で隔離する |
-| 封じ込め | Quarantine the container in NeuVector | ケースが対象とするコンテナまたは Kubernetes Pod を NeuVector で隔離し、すべてのネットワーク通信を遮断する |
-| 封じ込め | Disable the user in Microsoft Entra ID | ケースが対象とするユーザーのアカウントを Microsoft Entra ID で無効にする |
-| 封じ込め | Sign the user out of Microsoft Entra ID | ケースが対象とするユーザーをすべての場所で Microsoft Entra ID からサインアウトさせ、更新トークンを取り消す |
-| 封じ込め | Suspend the user in Google Workspace | ケースが対象とするユーザーを Google Workspace で停止する |
-| 封じ込め | Sign the user out of Google Workspace | ケースが対象とするユーザーを、すべてのブラウザーとデバイスで Google Workspace からサインアウトさせる |
-| 封じ込め | Unsuspend the user in Okta | ケースが対象とするユーザーの Okta での一時停止を解除する |
-| 封じ込め | Lift containment in CrowdStrike | ケースが対象とするホストから CrowdStrike Falcon のネットワーク封じ込めを解除する |
-| 封じ込め | Release the device in Microsoft Defender | ケースが対象とするホストを Microsoft Defender for Endpoint の隔離から解放する |
-| 封じ込め | Release the container in NeuVector | ケースが対象とするコンテナまたは Kubernetes Pod を NeuVector の隔離から解放する |
-| 封じ込め | Enable the user in Microsoft Entra ID | ケースが対象とするユーザーのアカウントを Microsoft Entra ID で再び有効にする |
-| 封じ込め | Unsuspend the user in Google Workspace | ケースが対象とするユーザーの停止を Google Workspace で解除する |
+| 封じ込め | Okta でユーザーを一時停止 | ケースが対象とするユーザーを Okta で一時停止する |
+| 封じ込め | ユーザーの Okta セッションを終了 | ケースが対象とするユーザーを Okta からサインアウトさせ、トークンを失効させる |
+| 封じ込め | CrowdStrike でホストを封じ込める | ケースが対象とするホストを CrowdStrike Falcon でネットワークから封じ込める |
+| 封じ込め | Microsoft Defender でデバイスを分離 | ケースが対象とするホストを Microsoft Defender for Endpoint で隔離する |
+| 封じ込め | NeuVector でコンテナを隔離する | ケースが対象とするコンテナまたは Kubernetes Pod を NeuVector で隔離し、すべてのネットワーク通信を遮断する |
+| 封じ込め | Microsoft Entra ID でユーザーを無効化 | ケースが対象とするユーザーのアカウントを Microsoft Entra ID で無効にする |
+| 封じ込め | Microsoft Entra ID からユーザーをサインアウト | ケースが対象とするユーザーをすべての場所で Microsoft Entra ID からサインアウトさせ、更新トークンを取り消す |
+| 封じ込め | Google Workspace でユーザーを停止 | ケースが対象とするユーザーを Google Workspace で停止する |
+| 封じ込め | Google Workspace からユーザーをサインアウト | ケースが対象とするユーザーを、すべてのブラウザーとデバイスで Google Workspace からサインアウトさせる |
+| 封じ込め | Okta でユーザーの一時停止を解除 | ケースが対象とするユーザーの Okta での一時停止を解除する |
+| 封じ込め | CrowdStrike の封じ込めを解除 | ケースが対象とするホストから CrowdStrike Falcon のネットワーク封じ込めを解除する |
+| 封じ込め | Microsoft Defender でデバイスの分離を解除 | ケースが対象とするホストを Microsoft Defender for Endpoint の隔離から解放する |
+| 封じ込め | NeuVector でコンテナの隔離を解除する | ケースが対象とするコンテナまたは Kubernetes Pod を NeuVector の隔離から解放する |
+| 封じ込め | Microsoft Entra ID でユーザーを有効化 | ケースが対象とするユーザーのアカウントを Microsoft Entra ID で再び有効にする |
+| 封じ込め | Google Workspace でユーザーの停止を解除 | ケースが対象とするユーザーの停止を Google Workspace で解除する |
 | 封じ込め | データストアへのパブリックアクセスをブロック | ケースが対象とする各バケットまたはストレージアカウントへのパブリックアクセスを、そのクラウド接続を通じてブロックする |
 | 封じ込め | データストアの共有を取り消す | ケースが対象とする各データベースのスナップショットのアカウント外への共有を、そのクラウド接続を通じて停止する |
 | 封じ込め | アドレスをブロック | ケースの対象アドレスを、ブロックリストを適用するすべての宛先でブロックまたはチャレンジする |
 | 封じ込め | アドレスのブロックを解除 | ケースの対象アドレスのブロックを解除する |
-| 自動化 | Send a webhook | ケースを JSON として URL に POST する |
-| 自動化 | Run a workflow | ケースを入力として OneUptime のワークフローを開始する |
-| 自動化 | Run a runbook | ケースを入力として、OneUptime のランブックのひとつを開始する |
-| 自動化 | Fix the code with AI | ケースのリクエストが発生させた例外を修正するプルリクエストを OneUptime AI に依頼する |
+| 自動化 | Webhook を送信 | ケースを JSON として URL に POST する |
+| 自動化 | ワークフローを実行 | ケースを入力として OneUptime のワークフローを開始する |
+| 自動化 | Runbook を実行 | ケースを入力として、OneUptime のランブックのひとつを開始する |
+| 自動化 | AI でコードを修正 | ケースのリクエストが発生させた例外を修正するプルリクエストを OneUptime AI に依頼する |
 | フロー制御 | 実行を停止 | その場所で実行を完了として終了する。後のステップは実行されない |
 
 プレイブックのステップは最大 25 個です。ステップは順番に、前のステップが終わるたびにひとつずつ実行されます。どのステップにも、次の設定ができます。
@@ -450,12 +450,12 @@ OneUptime は、ケースについて 7 つのことを人に知らせます。�
 
 | ステップ | 接続 | 必要なもの |
 | --- | --- | --- |
-| Suspend the user in Okta、End the user's Okta sessions、Unsuspend the user in Okta | Okta System Log | ユーザーの管理を許可された API トークン |
-| Contain the host in CrowdStrike、Lift containment in CrowdStrike | CrowdStrike Falcon | Hosts の書き込みスコープを持つ API クライアント |
-| Isolate the device in Microsoft Defender、Release the device in Microsoft Defender | Microsoft Defender XDR | Machine.Isolate のアクセス許可を持つアプリ |
-| Quarantine the container in NeuVector、Release the container in NeuVector | NeuVector | コントローラー URL と、ワークロードの閲覧と隔離の権限を持つ API キーまたはユーザーアカウント |
-| Disable the user in Microsoft Entra ID, Sign the user out of Microsoft Entra ID, Enable the user in Microsoft Entra ID | Microsoft Entra ID | User.Read.All、User.EnableDisableAccount.All、User.RevokeSessions.All のアプリケーションの許可を持つアプリ |
-| Suspend the user in Google Workspace, Sign the user out of Google Workspace, Unsuspend the user in Google Workspace | Google Workspace | admin.directory.user と admin.directory.user.security のスコープを持つドメイン全体の委任。そのユーザーを管理する管理者として動作すること |
+| Okta でユーザーを一時停止、ユーザーの Okta セッションを終了、Okta でユーザーの一時停止を解除 | Okta System Log | ユーザーの管理を許可された API トークン |
+| CrowdStrike でホストを封じ込める、CrowdStrike の封じ込めを解除 | CrowdStrike Falcon | Hosts の書き込みスコープを持つ API クライアント |
+| Microsoft Defender でデバイスを分離、Microsoft Defender でデバイスの分離を解除 | Microsoft Defender XDR | Machine.Isolate のアクセス許可を持つアプリ |
+| NeuVector でコンテナを隔離する、NeuVector でコンテナの隔離を解除する | NeuVector | コントローラー URL と、ワークロードの閲覧と隔離の権限を持つ API キーまたはユーザーアカウント |
+| Microsoft Entra ID でユーザーを無効化、Microsoft Entra ID からユーザーをサインアウト、Microsoft Entra ID でユーザーを有効化 | Microsoft Entra ID | User.Read.All、User.EnableDisableAccount.All、User.RevokeSessions.All のアプリケーションの許可を持つアプリ |
+| Google Workspace でユーザーを停止、Google Workspace からユーザーをサインアウト、Google Workspace でユーザーの停止を解除 | Google Workspace | admin.directory.user と admin.directory.user.security のスコープを持つドメイン全体の委任。そのユーザーを管理する管理者として動作すること |
 | データストアへのパブリックアクセスをブロック、データストアの共有を取り消す | データストアのクラウド接続 | **データセキュリティ対応** がオンで、セットアップのコマンドを再実行済みであること |
 
 ユーザーやホストを対象とするステップが動作するのは、ケースが対象とする次のユーザーまたはホストだけで、ケースに名前が挙がったものすべてではありません。

@@ -280,11 +280,11 @@ Ein paar Zeilen JavaScript ausführen, wenn die anderen Bausteine nicht können,
 | **JavaScript-Code** | Ihr Code. Was er mit `return` zurückgibt, wird der **Wert** des Bausteins. Er kann `await` verwenden.                                             |
 | **Argumente**       | Ein JSON-Objekt mit Werten für den Code, der sie als `args` liest. Setzen Sie Variablen und Werte aus früheren Bausteinen hierhin; der Code selbst kann sie nicht lesen. |
 
-```json title="Arguments"
+```json title="Argumente"
 { "title": "{{local.components.incident-on-create-1.returnValues.model.title}}" }
 ```
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript-Code"
 const words = args.title.split(" ");
 
 return {
@@ -308,7 +308,7 @@ Ein paar Zeilen JavaScript ausführen und dann je nach Rückgabe **Ja** oder **N
 | **JavaScript-Code** | Ihr Code. `return true` nimmt **Ja**. Um auch Werte weiterzugeben, geben Sie ein Objekt mit `proceed: true`, den Werten und einem `reason` zurück. |
 | **Argumente**       | Ein JSON-Objekt mit Werten für den Code, der sie als `args` liest, wie bei **Eigenes JavaScript ausführen**. |
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript-Code"
 if (args.environment !== "production") {
   return { proceed: false, reason: "Not production, so nothing was sent." };
 }
@@ -471,7 +471,7 @@ Fügen Sie nach dem Trigger **Dateien aus Markdown abrufen** hinzu. Setzen Sie *
 
 Fügen Sie an seinem Ausgang **Erfolg** **Eigenes JavaScript ausführen** hinzu, mit diesen **Argumente**:
 
-```json title="Arguments"
+```json title="Argumente"
 {
   "subject": "{{local.components.incident-on-create-1.returnValues.model.title}}",
   "description": "{{local.components.incident-on-create-1.returnValues.model.description}}",
@@ -481,7 +481,7 @@ Fügen Sie an seinem Ausgang **Erfolg** **Eigenes JavaScript ausführen** hinzu,
 
 Der Code richtet jede Adresse eines Bildes auf seinen Anhang (`cid:` und seine `contentId`) und hängt das Bild unter derselben ID eingebettet an:
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript-Code"
 const escapeHtml = (text) =>
   text
     .replace(/&/g, "&amp;")
@@ -584,7 +584,7 @@ Er kann keine Dateien auflisten und keine über ihre ID lesen: Er liest nur, was
 
 Um die Dateien an die E-Mail über Microsoft Graph aus dem [Beispiel oben](#beispiel-eingebettete-bilder-in-einer-e-mail-über-microsoft-graph) anzuhängen, fügen Sie **Anhänge aus Datensatz abrufen** nach **Dateien aus Markdown abrufen** hinzu, ergänzen Sie die **Argumente** des Codes um `"attachments": {{local.components.get-attachments-from-record-1.returnValues.files}}` und hängen Sie jede Datei mit `isInline: false` an:
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript-Code"
 for (const file of args.attachments) {
   attachments.push({
     "@odata.type": "#microsoft.graph.fileAttachment",

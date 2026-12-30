@@ -146,7 +146,7 @@ app.post("/circuit-breaker", (req, res) => {
 
 API ब्लॉक के **अनुरोध हेडर** :
 
-```json title="Request Headers"
+```json title="अनुरोध हेडर"
 {
   "Authorization": "Bearer {{global.variables.AGENT_KILL_TOKEN}}",
   "Content-Type": "application/json"
@@ -155,7 +155,7 @@ API ब्लॉक के **अनुरोध हेडर** :
 
 इसकी **अनुरोध बॉडी** :
 
-```json title="Request Body"
+```json title="अनुरोध बॉडी"
 {
   "source": "oneuptime-circuit-breaker",
   "alertId": "{{local.components.alert-on-create-1.returnValues.model._id}}",

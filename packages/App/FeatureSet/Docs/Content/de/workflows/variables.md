@@ -225,7 +225,7 @@ In einem Textfeld können Sie ein Stück Text für jedes Element einer Liste wie
 
 Zum Beispiel listet dieser **Nachrichtentext** jede Warnung auf, die ein Webhook gesendet hat:
 
-```text title="Message Text"
+```text title="Nachrichtentext"
 {{#each local.components.ci-webhook.returnValues.request-body.alerts}}
 - {{@index}}: {{name}} is {{status}}
 {{/each}}
@@ -269,7 +269,7 @@ Ist das Anmeldedatum ein OAuth-2.0-Zugriffstoken, müssen Sie das nicht selbst b
 
 Senden Sie `PUT /api/workflow-variable/<variable-id>` mit einem `ApiKey`-Header und – das ist der Teil, über den man stolpert – den Feldern, die Sie ändern möchten, **verpackt in ein `data`-Objekt**:
 
-```json title="Request Body"
+```json title="Anfragetext"
 {
   "data": {
     "content": "{{local.components.get-token.returnValues.response-body.access_token}}"

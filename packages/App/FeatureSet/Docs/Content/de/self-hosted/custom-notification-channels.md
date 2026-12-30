@@ -54,7 +54,7 @@ Jeder Alarm ist eine `POST`-Anfrage mit einem JSON-Body:
 | `X-OneUptime-Event` | Das Ereignis, etwa `on-call.incident.created` |
 | `X-OneUptime-Signature` | `sha256=` und der hexadezimale HMAC-SHA256 des unveränderten Bodys, erstellt mit dem Signaturgeheimnis des Kanals |
 
-```json title="An incident page"
+```json title="Ein Alarm zu einem Vorfall"
 {
   "version": 1,
   "event": "on-call.incident.created",
@@ -133,13 +133,13 @@ Drückt die Person in Ihrer App eine Schaltfläche, sendet Ihr Dienst eine `POST
 | `escalate` | Die Person kann ihn nicht übernehmen: alarmiert sofort die nächste Stufe der Bereitschaftsrichtlinie und hört auf, sie zu alarmieren |
 | `resolve` | Behebt den Vorfall, die Warnung oder die Episode, wenn die eigenen Berechtigungen der Person es erlauben |
 
-```bash title="Acknowledge a page"
+```bash title="Einen Alarm bestätigen"
 curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/acknowledge?token=…"
 ```
 
 Die Antwort sagt, was passiert ist, in Worten, die Ihre App unverändert anzeigen kann:
 
-```json title="The answer"
+```json title="Die Antwort"
 {
   "action": "acknowledge",
   "result": "acknowledged",
@@ -155,7 +155,7 @@ Alarme sind nicht die einzigen Benachrichtigungen, die Personen erhalten: OneUpt
 
 Eine Benachrichtigung geht an jeden eingeschalteten Kanal, als eine Anfrage pro Kanal, mit `event` auf `notification`:
 
-```json title="A notification"
+```json title="Eine Benachrichtigung"
 {
   "version": 1,
   "event": "notification",
@@ -199,20 +199,20 @@ Die nächste Alarmierung, die durchkommt, hebt das auf, ebenso ein **Test senden
 
 **Test senden** auf der Seite im Admin Dashboard oder in den Benachrichtigungsmethoden einer Person sendet eine Anfrage mit `event` auf `test`, der Person, die die Schaltfläche gedrückt hat, als `user` und `notificationId`, `record` und `actions` auf `null`. Damit probieren Sie Ihren Dienst aus, bevor ein echter Alarm ankommt.
 
-## MQTT Broker Transport
+## MQTT-Broker als Transport
 
-In addition to HTTP webhooks, a custom channel can publish directly to an internal **MQTT** broker (such as Mosquitto, EMQX, HiveMQ, or VerneMQ) without deploying an HTTP-to-MQTT sidecar bridge.
+Neben HTTP-Webhooks kann ein benutzerdefinierter Kanal auch direkt an einen internen **MQTT**-Broker (etwa Mosquitto, EMQX, HiveMQ oder VerneMQ) senden, ohne dass Sie eine HTTP-zu-MQTT-Brücke als Sidecar bereitstellen.
 
-1. In **Admin Dashboard > Settings > Notifications > Custom Channels**, select **Add** and set **Transport** to **MQTT Broker**.
-2. On the **MQTT Broker** step, configure:
-   - **Broker URL**: `mqtt://`, `mqtts://`, `ws://`, or `wss://` address (private-network addresses follow OneUptime's private-network webhook allowlist).
-   - **Topic Template**: defaults to `oneuptime/pages/{{user.email}}`. Supported variables are `{{user.id}}`, `{{user.email}}`, `{{project.id}}`, `{{event}}`, `{{recordType}}`, and `{{channel.id}}`. Interpolated values are automatically sanitized against MQTT wildcards (`+`, `#`), slashes (`/`), and control characters.
-   - **Username** and **Password**: optional broker credentials, stored encrypted at rest.
-3. Expand **More fields** to set **QoS Level** (`0`, `1` default, or `2`), **Retain Messages**, **Client ID Prefix**, **Client Certificate (PEM)** / **Client Private Key (PEM)** for mutual TLS (mTLS), and an optional per-channel **CA Certificate (PEM)** trusted alongside the cluster `ssl.trustedCaBundle` / `NODE_EXTRA_CA_CERTS`.
+1. Öffnen Sie **Admin Dashboard > Einstellungen > Benachrichtigungen > Benutzerdefinierte Kanäle**, wählen Sie **Hinzufügen** und setzen Sie **Transport** auf **MQTT-Broker**.
+2. Konfigurieren Sie im Schritt **MQTT-Broker**:
+   - **Broker-URL**: eine Adresse mit `mqtt://`, `mqtts://`, `ws://` oder `wss://` (für Adressen in privaten Netzwerken gilt dieselbe Allowlist wie für die Webhooks von OneUptime in private Netzwerke).
+   - **Topic-Vorlage**: standardmäßig `oneuptime/pages/{{user.email}}`. Unterstützte Variablen sind `{{user.id}}`, `{{user.email}}`, `{{project.id}}`, `{{event}}`, `{{recordType}}` und `{{channel.id}}`. Eingesetzte Werte werden automatisch von MQTT-Platzhaltern (`+`, `#`), Schrägstrichen (`/`) und Steuerzeichen bereinigt.
+   - **Benutzername** und **Passwort**: optionale Zugangsdaten für den Broker, verschlüsselt gespeichert.
+3. Klappen Sie **Weitere Felder** auf, um Folgendes festzulegen: **QoS-Stufe** (`0`, `1` als Standard oder `2`), **Nachrichten beibehalten**, **Client-ID-Präfix**, **Client-Zertifikat (PEM)** / **Privater Client-Schlüssel (PEM)** für gegenseitiges TLS (mTLS) und optional ein **CA-Zertifikat (PEM)** nur für diesen Kanal, dem zusätzlich zu `ssl.trustedCaBundle` / `NODE_EXTRA_CA_CERTS` des Clusters vertraut wird.
 
-OneUptime publishes the exact same canonical JSON v1 payload (including the 7-day signed `actions.acknowledge`, `actions.escalate`, and `actions.resolve` URLs). On MQTT 5.0 brokers, `X-OneUptime-Signature` (`sha256=<hex>`) and `X-OneUptime-Event` are attached as MQTT 5.0 User Properties so subscribers can verify authenticity using the same HMAC-SHA256 check as HTTP webhooks. OneUptime automatically falls back to MQTT 3.1.1 for brokers that do not support MQTT 5.0.
+OneUptime sendet genau dieselbe kanonische JSON-v1-Payload (einschließlich der signierten, 7 Tage gültigen URLs `actions.acknowledge`, `actions.escalate` und `actions.resolve`). Bei MQTT-5.0-Brokern werden `X-OneUptime-Signature` (`sha256=<hex>`) und `X-OneUptime-Event` als User Properties von MQTT 5.0 angehängt, sodass Abonnenten die Echtheit mit derselben HMAC-SHA256-Prüfung feststellen können wie bei HTTP-Webhooks. Bei Brokern, die MQTT 5.0 nicht unterstützen, wechselt OneUptime automatisch zu MQTT 3.1.1.
 
-For regulated or de-Googled Android devices where Google Play Services, Firebase/FCM, and cross-platform runtimes are prohibited, see the auditable, MDM-ready pure-Kotlin [Android MQTT On-Call Companion template](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion) (supports internal CA TLS/mTLS, `X-OneUptime-Signature` HMAC verification, `app_restrictions.xml` managed configuration, and 1-tap Acknowledge, Escalate, and Resolve notification actions without storing API keys on the device).
+Für regulierte oder Google-freie Android-Geräte, auf denen Google Play Services, Firebase/FCM und plattformübergreifende Laufzeitumgebungen verboten sind, gibt es die prüfbare, MDM-fähige [Vorlage Android MQTT On-Call Companion](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion) in reinem Kotlin. Sie unterstützt TLS/mTLS mit interner CA, die HMAC-Prüfung von `X-OneUptime-Signature`, verwaltete Konfiguration über `app_restrictions.xml` und Bestätigen, Eskalieren und Beheben mit 1 Tipp in der Benachrichtigung, ohne API-Schlüssel auf dem Gerät zu speichern.
 
 ## Ohne Lizenz
 

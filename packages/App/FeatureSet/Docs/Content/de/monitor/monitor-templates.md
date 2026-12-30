@@ -187,7 +187,7 @@ Bei Vorlagen mit mehreren Schritten wird das, was jeder Monitor behält, über d
 
 Jeder Schritt einer Vorlage akzeptiert ein Array `doNotSyncFields` in seinem Objekt `MonitorStep.value`. Für einen API-Monitor schützen Sie sein Ziel und die gesamte Header-Sammlung so:
 
-```json title="monitorSteps (excerpt)"
+```json title="monitorSteps (Auszug)"
 {
   "_type": "MonitorSteps",
   "value": {

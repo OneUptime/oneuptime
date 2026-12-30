@@ -268,18 +268,18 @@ Die Datenbankgröße wird währenddessen weiter erfasst, weil sie die einzige Me
 
 ## Erfasste Metriken
 
-Einundvierzig Zeitreihen in acht Kategorien. Engines nennt die Engines, die die Zeitreihe tatsächlich liefern können; auf jeder anderen Engine fehlt sie einfach. Group ist die Erfassungsgruppe, zu der die Zeitreihe gehört — die Einheit, die Sie umschalten und die gemeinsam ausfällt.
+Einundvierzig Zeitreihen in acht Kategorien. Engines nennt die Engines, die die Zeitreihe tatsächlich liefern können; auf jeder anderen Engine fehlt sie einfach. Gruppe ist die Erfassungsgruppe, zu der die Zeitreihe gehört — die Einheit, die Sie umschalten und die gemeinsam ausfällt.
 
 ### Verfügbarkeit
 
-| Metrik | Zeitreihe | Group | Engines |
+| Metrik | Zeitreihe | Gruppe | Engines |
 |---|---|---|---|
 | **Laufzeit** (s) | `oneuptime.monitor.database.uptime.seconds` | Verbindungen | PostgreSQL, MySQL, SQL Server |
 | **Fehlgeschlagene Metrikgruppen** | `oneuptime.monitor.database.metric.groups.failed` | Verbindungen | PostgreSQL, MySQL, SQL Server |
 
 ### Verbindungen
 
-| Metrik | Zeitreihe | Group | Engines |
+| Metrik | Zeitreihe | Gruppe | Engines |
 |---|---|---|---|
 | **Verbindungen** | `oneuptime.monitor.database.connections.total` | Verbindungen | PostgreSQL, MySQL, SQL Server |
 | **Aktive Verbindungen** | `oneuptime.monitor.database.connections.active` | Verbindungen | PostgreSQL, MySQL, SQL Server |
@@ -290,7 +290,7 @@ Einundvierzig Zeitreihen in acht Kategorien. Engines nennt die Engines, die die 
 
 ### Durchsatz
 
-| Metrik | Zeitreihe | Group | Engines |
+| Metrik | Zeitreihe | Gruppe | Engines |
 |---|---|---|---|
 | **Transaktionen** | `oneuptime.monitor.database.transactions.total` | Durchsatz | PostgreSQL, SQL Server |
 | **Abfragen** | `oneuptime.monitor.database.queries.total` | Durchsatz | MySQL, SQL Server |
@@ -302,7 +302,7 @@ Einundvierzig Zeitreihen in acht Kategorien. Engines nennt die Engines, die die 
 
 ### Sperren und Blockierungen
 
-| Metrik | Zeitreihe | Group | Engines |
+| Metrik | Zeitreihe | Gruppe | Engines |
 |---|---|---|---|
 | **Blockierte Sitzungen** | `oneuptime.monitor.database.sessions.blocked` | Sperren und Blockierungen | PostgreSQL, MySQL, SQL Server |
 | **Sperrwartevorgänge** | `oneuptime.monitor.database.locks.waiting` | Sperren und Blockierungen | PostgreSQL, MySQL, SQL Server |
@@ -313,7 +313,7 @@ Standard-MySQL stellt keinerlei Deadlock-Zähler bereit, deshalb gibt es **Deadl
 
 ### Cache und I/O
 
-| Metrik | Zeitreihe | Group | Engines |
+| Metrik | Zeitreihe | Gruppe | Engines |
 |---|---|---|---|
 | **Cache-Trefferquote** (%) | `oneuptime.monitor.database.cache.hit.percent` | Durchsatz | PostgreSQL, MySQL, SQL Server |
 | **Lesevorgänge auf der Festplatte** | `oneuptime.monitor.database.disk.reads.total` | Durchsatz | PostgreSQL, MySQL, SQL Server |
@@ -327,7 +327,7 @@ PostgreSQL misst Lese- und Schreibzeiten für I/O nur, wenn `track_io_timing` ei
 
 ### Speicher
 
-| Metrik | Zeitreihe | Group | Engines |
+| Metrik | Zeitreihe | Gruppe | Engines |
 |---|---|---|---|
 | **Datenbankgröße** (Bytes) | `oneuptime.monitor.database.size.bytes` | Speicher | PostgreSQL, MySQL, SQL Server |
 | **Geschriebene temporäre Bytes** (Bytes) | `oneuptime.monitor.database.temp.bytes.total` | Speicher | PostgreSQL |
@@ -337,7 +337,7 @@ PostgreSQL misst Lese- und Schreibzeiten für I/O nur, wenn `track_io_timing` ei
 
 ### Replikation
 
-| Metrik | Zeitreihe | Group | Engines |
+| Metrik | Zeitreihe | Gruppe | Engines |
 |---|---|---|---|
 | **Verbundene Replikate** | `oneuptime.monitor.database.replica.count` | Replikation | PostgreSQL, SQL Server |
 | **Replikationsrückstand** (s) | `oneuptime.monitor.database.replication.lag.seconds` | Replikation | PostgreSQL, MySQL |
@@ -351,7 +351,7 @@ Die Verzögerung in Sekunden steht auf einem untätigen Primärserver auf null, 
 
 ### Wartung
 
-| Metrik | Zeitreihe | Group | Engines |
+| Metrik | Zeitreihe | Gruppe | Engines |
 |---|---|---|---|
 | **Verbrauchte Transaktions-IDs** (%) | `oneuptime.monitor.database.transaction.id.used.percent` | Wartung | PostgreSQL |
 | **Tote Tupel** | `oneuptime.monitor.database.dead.tuples` | Wartung | PostgreSQL |

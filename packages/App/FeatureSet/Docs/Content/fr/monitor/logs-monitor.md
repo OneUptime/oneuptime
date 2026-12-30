@@ -133,8 +133,8 @@ Un moniteur de journaux créé via l'API ou Terraform n'a que les critères que 
 
 | Critère | Filtre | Effet |
 | --- | --- | --- |
-| Check if … is offline | **Nombre de journaux** **Égal à** `0` | Passe le moniteur hors ligne et déclare un incident, résolu automatiquement |
-| Check if … is online | **Nombre de journaux** **Supérieur à** `0` | Passe le moniteur en ligne |
+| Vérifier si … est hors ligne | **Nombre de journaux** **Égal à** `0` | Passe le moniteur hors ligne et déclare un incident, résolu automatiquement |
+| Vérifier si … est en ligne | **Nombre de journaux** **Supérieur à** `0` | Passe le moniteur en ligne |
 
 ## Exemple : un pic d'erreurs
 

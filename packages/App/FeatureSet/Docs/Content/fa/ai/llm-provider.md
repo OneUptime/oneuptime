@@ -136,7 +136,7 @@ GLOBAL_LLM_PROVIDER_MODEL_NAME=gpt-5.1
    - `gpt-5.1` - پیش‌فرض توصیه‌شده، قوی در فراخوانی ابزار و بررسی‌های پیچیده
    - `gpt-5.1-mini` - سریع‌تر و کم‌هزینه‌تر
 
-```text title="Example configuration"
+```text title="نمونهٔ پیکربندی"
 Name: Production OpenAI
 LLM Provider: OpenAI
 API Key: sk-xxxxxxxxxxxxxxxxxxxx
@@ -155,7 +155,7 @@ OpenAI پرامپتی را که قبلاً دیده خودش در حافظهٔ �
    - `claude-opus-5-5` - تواناتر، برای دشوارترین بررسی‌ها
    - `claude-haiku-5-5` - سریع‌ترین و کم‌هزینه‌ترین
 
-```text title="Example configuration"
+```text title="نمونهٔ پیکربندی"
 Name: Production Anthropic
 LLM Provider: Anthropic
 API Key: sk-ant-xxxxxxxxxxxxxxxxxxxx
@@ -183,7 +183,7 @@ Ollama مدل‌های متن‌باز را روی ماشین‌های خود ش
 5. نشانی پایه را وارد کنید: نشانی سرور Ollama همان‌طور که سرور OneUptime به آن می‌رسد، مانند `http://ollama:11434` (OneUptime خودش `/api/chat` را اضافه می‌کند). `localhost` کار نمی‌کند: [انتخاب نشانی پایه برای یک مدل خودمیزبان](#انتخاب-نشانی-پایه-برای-یک-مدل-خودمیزبان) را ببینید
 6. نام مدلی را که دریافت کردید وارد کنید
 
-```text title="Ollama as a service named ollama on OneUptime's Docker Compose network"
+```text title="Ollama به‌صورت سرویسی به نام ollama در شبکهٔ Docker Compose متعلق به OneUptime"
 Name: Self-Hosted Ollama
 LLM Provider: Ollama
 Base URL: http://ollama:11434
@@ -239,7 +239,7 @@ OneUptime این شیء `options` را با گزینه‌هایی که به Olla
 4. **نام مدل** را وارد کنید یا خالی بگذارید: در این صورت OneUptime از سرور شما می‌پرسد چه مدل‌هایی ارائه می‌دهد و از نخستین مدل فهرستش استفاده می‌کند، که در vLLM همان مدلی است که ارائه می‌دهد. نامی که وارد می‌کنید باید با مدلی که سرور شما ارائه می‌دهد یکی باشد
 5. **کلید API** را فقط اگر سرور شما بخواهد وارد کنید؛ برای سرور بدون کلید آن را خالی بگذارید
 
-```text title="A keyless vLLM"
+```text title="یک vLLM بدون کلید"
 Name: Self-Hosted vLLM
 LLM Provider: OpenAI Compatible
 Base URL: http://vllm.internal:8000/v1
@@ -274,7 +274,7 @@ API Key: (leave blank)
 3. نام مدل را وارد کنید: شناسه کامل مدل در Hugging Face (یا `vllm.servedModelName` اگر آن را تعیین کرده‌اید)، یا آن را خالی بگذارید تا از مدلی که vLLM ارائه می‌دهد استفاده شود
 4. کلید API را فقط اگر `vllm.apiKey` را تعیین کرده‌اید وارد کنید؛ برای vLLM بدون کلید آن را خالی بگذارید
 
-```text title="The in-cluster vLLM"
+```text title="‏vLLM درون خوشه"
 Name: In-Cluster vLLM
 LLM Provider: OpenAI Compatible
 Base URL: http://oneuptime-vllm.default.svc.cluster.local:8000/v1

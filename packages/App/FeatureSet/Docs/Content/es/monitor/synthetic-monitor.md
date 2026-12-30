@@ -75,7 +75,7 @@ Seleccione las **Sondas** y un **Intervalo de monitoreo** —a los monitores sin
 
 El script es el cuerpo de una función `async`. `page` es una página compatible con Playwright que ya está abierta; manéjela, devuelva un resultado con `return` y haga fallar la ejecución con `throw` (o dejando que una llamada de Playwright agote su tiempo). Este ejemplo inicia sesión y comprueba que el panel se carga:
 
-```javascript title="Synthetic monitor script"
+```javascript title="Script de un monitor sintético"
 await page.goto("https://app.example.com/login");
 screenshots["login-page"] = await page.screenshot();
 

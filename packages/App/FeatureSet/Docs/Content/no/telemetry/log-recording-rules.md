@@ -73,7 +73,7 @@ Linjen nederst i editoren sier hva regelen kommer til å skrive, f.eks. `avg(lat
 
 En regel kan filtrere på høyst 10 attributter og 100 telemetritjenester.
 
-Two recording rules of a project cannot have the same output metric name, also when the other one reads metrics or traces: the name is refused where a rule is saved or turned on, with the rule that has it. Rules that shared a name before this was checked keep running, and their numbers mix in every chart. A notice above the rules list names them, so that you can give each one a name of its own.
+To opptaksregler i et prosjekt kan ikke ha det samme navnet på utdata-målingen, heller ikke når den andre leser målinger eller spor: navnet avvises når en regel lagres eller slås på, og avvisningen nevner regelen som har det. Regler som delte et navn før dette ble sjekket, fortsetter å kjøre, og tallene deres blandes i hvert diagram. En melding over regellisten nevner dem, så du kan gi hver av dem sitt eget navn.
 
 ### Aggregeringer
 

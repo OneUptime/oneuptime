@@ -142,7 +142,7 @@ flowchart TB
 
 **Click to set up**이라고 표시된 API 블록을 클릭합니다. **URL**에 엔드포인트를 넣습니다. **요청 본문**에 보낼 JSON을 쓰고, 필요한 곳에 **{ }** 로 인시던트의 필드를 삽입한 뒤 **저장**을 클릭합니다.
 
-```json title="Request Body"
+```json title="요청 본문"
 {
   "id": "{{local.components.incident-on-create-1.returnValues.model._id}}",
   "title": "{{local.components.incident-on-create-1.returnValues.model.title}}",

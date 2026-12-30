@@ -93,7 +93,7 @@ Med **Microsoft 365-auditlog** slået til importeres de poster, et sikkerhedstea
 | En tildelt postkassetilladelse, som `Add-MailboxPermission` | User Access Management (`3005`) | Low |
 | En fil delt i SharePoint eller OneDrive | File Hosting Activity (`6006`) | Low med en gæst eller et link, som alle kan åbne, med `microsoft365.sharedOutside` sat til `true` |
 | En administrator af en webstedssamling tilføjet eller fjernet | User Access Management (`3005`) | Low, når en tilføjes, Informational, når en fjernes |
-| Mail med malware eller phishing fundet af Microsoft Defender for Office 365 | Detection Finding (`2004`) | High for malware, Medium for phishing |
+| Mail med malware eller phishing fundet af Microsoft Defender for Office 365 | Detection Finding (`2004`) | High ved malware, Medium ved phishing |
 | En advarsel, som Microsoft 365 udløste | Detection Finding (`2004`) | Advarslens egen |
 | En app, en bot eller en connector tilføjet til et team | Application Lifecycle (`6002`) | Low |
 

@@ -160,8 +160,8 @@ Un monitor eccezioni creato tramite l'API o Terraform ha solo i criteri che gli 
 
 | Criterio | Filtro | Effetto |
 | --- | --- | --- |
-| Check if … has exceptions | **Numero di eccezioni** **Maggiore di** `0` | Mette il monitor offline e dichiara un incidente, risolto automaticamente |
-| Check if … has no exceptions | **Numero di eccezioni** **Uguale a** `0` | Mette il monitor online |
+| Verifica se … ha eccezioni | **Numero di eccezioni** **Maggiore di** `0` | Mette il monitor offline e dichiara un incidente, risolto automaticamente |
+| Verifica se … non ha eccezioni | **Numero di eccezioni** **Uguale a** `0` | Mette il monitor online |
 
 ## Eccezioni nuove, tornate e in aumento
 
