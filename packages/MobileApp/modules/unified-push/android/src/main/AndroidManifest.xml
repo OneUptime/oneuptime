@@ -1,0 +1,23 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <application>
+    <!--
+      Takes the place of the library's own receiver, which stands aside for one the app declares. It is open to other
+      apps because the push app is one. The library drops whatever does not carry this phone's secret token.
+    -->
+    <receiver
+      android:name=".PagePushReceiver"
+      android:exported="true">
+      <intent-filter>
+        <action android:name="org.unifiedpush.android.connector.MESSAGE" />
+        <action android:name="org.unifiedpush.android.connector.NEW_ENDPOINT" />
+        <action android:name="org.unifiedpush.android.connector.REGISTRATION_FAILED" />
+        <action android:name="org.unifiedpush.android.connector.UNREGISTERED" />
+      </intent-filter>
+      <!-- A push app that is removed cannot say so itself. -->
+      <intent-filter>
+        <action android:name="android.intent.action.PACKAGE_FULLY_REMOVED" />
+        <data android:scheme="package" />
+      </intent-filter>
+    </receiver>
+  </application>
+</manifest>
