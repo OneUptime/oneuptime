@@ -124,11 +124,20 @@ export function usePushNotifications(navigationRef: unknown): void {
    */
   const [returnsToForeground, setReturnsToForeground] = useState<number>(0);
 
+  /*
+   * Whether the person has been asked for notifications since the app started.
+   * They are asked once: whoever said no is not asked again by the next try
+   * for a token, nor by pulling Home down to refresh, which loads the projects
+   * again.
+   */
+  const wasAskedRef: React.MutableRefObject<boolean> = useRef<boolean>(false);
+
   // Registrations asked for (requestPushRegistration): each registers again.
   const [registrationRequests, setRegistrationRequests] = useState<number>(0);
 
   useEffect((): (() => void) => {
     const listener: RegistrationListener = (): void => {
+      wasAskedRef.current = false;
       setRegistrationRequests((count: number): number => {
         return count + 1;
       });
@@ -229,9 +238,8 @@ export function usePushNotifications(navigationRef: unknown): void {
     let cancelled: boolean = false;
 
     /*
-     * Starting the app, signing in and the projects loading ask for
-     * notification permission and retry a token that is not there yet, as
-     * they always did. Coming back to the app does neither
+     * Starting the app and signing in ask for notification permission and
+     * retry a token that is not there yet. Coming back to the app does neither
      * (requestPermissionsAndGetToken): a switch back must never bring the
      * prompt back, and the next return tries again.
      */
@@ -249,12 +257,8 @@ export function usePushNotifications(navigationRef: unknown): void {
 
       // Retry obtaining the push token
       while (!token && attempt < maxAttempts && !cancelled) {
-        /*
-         * Which push app to use is asked once: a person who dismissed the
-         * question is not asked again until the app starts.
-         */
-        const mayAsk: boolean =
-          askForPermission && !(isUnifiedPush && attempt > 0);
+        const mayAsk: boolean = askForPermission && !wasAskedRef.current;
+        wasAskedRef.current ||= mayAsk;
         token = await requestPermissionsAndGetToken({
           askForPermission: mayAsk,
         });
