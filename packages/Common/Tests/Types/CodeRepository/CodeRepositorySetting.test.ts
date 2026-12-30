@@ -18,7 +18,6 @@ import {
   CodeRepositorySetting,
   getCodeRepositorySettingsPath,
 } from "../../../Types/CodeRepository/CodeRepositorySetting";
-import { CodeRepositorySetting as DashboardCodeRepositorySetting } from "../../../../App/FeatureSet/Dashboard/src/Components/Code/CodeRepositorySettingsCopy";
 import RouteMap from "../../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
 import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
 import Route from "../../../Types/API/Route";
@@ -70,14 +69,6 @@ describe("the places of a repository's settings", () => {
       "commands",
       "branches",
     ]);
-  });
-
-  /*
-   * One list: the Dashboard's page and links read the same enum the server
-   * links with, never a copy that can drift.
-   */
-  test("the Dashboard's page names its settings with this one list", () => {
-    expect(DashboardCodeRepositorySetting).toBe(CodeRepositorySetting);
   });
 });
 

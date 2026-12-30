@@ -1,5 +1,5 @@
 import PageMap from "../../Utils/PageMap";
-import { CodeRepositorySetting } from "./CodeRepositorySettingsCopy";
+import { CodeRepositorySetting } from "Common/Types/CodeRepository/CodeRepositorySetting";
 import CodeFixTaskType from "Common/Types/AI/CodeFixTaskType";
 import {
   CodeTaskBlockerType,

@@ -3,6 +3,7 @@ import AppLink from "../AppLink/AppLink";
 import ProbeVersionElement from "../Probe/ProbeVersion";
 import RelativeTimeCell from "../SecurityEvents/RelativeTimeCell";
 import { FleetLoadResult, loadProjectFleet } from "./FleetDataLoader";
+import FleetShow from "./FleetShow";
 import FleetTroubleshootModal from "./FleetTroubleshootModal";
 import {
   DEFAULT_FLEET_SORT,
@@ -13,7 +14,6 @@ import {
   FleetCounts,
   FleetItem,
   FleetKind,
-  FleetShow,
   FleetSortColumn,
   canFleetItemUpgrade,
   doesFleetItemNeedAttention,

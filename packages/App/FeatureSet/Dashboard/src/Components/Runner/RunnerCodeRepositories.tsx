@@ -1,5 +1,5 @@
 import { getRepositorySettingsRoute } from "../Code/CodePaths";
-import { CodeRepositorySetting } from "../Code/CodeRepositorySettingsCopy";
+import { CodeRepositorySetting } from "Common/Types/CodeRepository/CodeRepositorySetting";
 import RunnerTakesNoCodeFixesText from "./RunnerTakesNoCodeFixesText";
 import CodeRepository from "Common/Models/DatabaseModels/CodeRepository";
 import IsNull from "Common/Types/BaseDatabase/IsNull";

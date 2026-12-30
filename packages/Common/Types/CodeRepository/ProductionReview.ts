@@ -24,31 +24,12 @@
  */
 
 import { LlmProviderActivity } from "../AI/LlmProviderChoice";
+import ProductionReviewPullRequestContent from "./ProductionReviewPullRequestContent";
 import {
   ProductionReviewSensitiveDataJSON,
   ProductionReviewSensitiveDataUtil,
   SensitiveDataPosting,
 } from "./ProductionReviewSensitiveData";
-
-/*
- * What a pull request's comment shows, a repository's choice
- * (CodeRepository.productionReviewPullRequestContent). Unset is Review.
- */
-export enum ProductionReviewPullRequestContent {
-  /*
-   * The review, in the pull request - on a public repository, only a link
-   * to it in OneUptime: anyone on the internet reads a public pull request.
-   */
-  Review = "Review",
-  // Only a link to the review in OneUptime, whatever the repository.
-  Link = "Link",
-  /*
-   * The review in the pull request, even on a public repository - an
-   * explicit choice, for a project that is happy to show its error counts
-   * and slow paths to everyone.
-   */
-  ReviewEvenIfPublic = "ReviewEvenIfPublic",
-}
 
 export const DEFAULT_PRODUCTION_REVIEW_PULL_REQUEST_CONTENT: ProductionReviewPullRequestContent =
   ProductionReviewPullRequestContent.Review;

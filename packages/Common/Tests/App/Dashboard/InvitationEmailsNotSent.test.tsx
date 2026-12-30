@@ -185,9 +185,9 @@ import {
   SERVER_EMAIL_COPY,
   ServerEmail,
 } from "../../../../App/FeatureSet/Dashboard/src/Utils/ServerEmail";
+import { INVITATION_LINK_COPY } from "../../../UI/Components/InvitationLink/InvitationLinkCopy";
 import {
   getInvitationLinkDescription,
-  INVITATION_LINK_COPY,
   INVITATION_LINK_ROUTE,
   InvitationLink,
 } from "../../../UI/Components/InvitationLink/InvitationLinkModal";

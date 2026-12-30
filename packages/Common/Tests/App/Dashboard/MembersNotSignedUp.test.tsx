@@ -159,8 +159,8 @@ import UserViewTeams from "../../../../App/FeatureSet/Dashboard/src/Pages/Users/
 import TeamViewMembers from "../../../../App/FeatureSet/Dashboard/src/Pages/Teams/View/Members";
 import { SERVER_EMAIL_COPY } from "../../../../App/FeatureSet/Dashboard/src/Utils/ServerEmail";
 import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/PageComponentProps";
+import { INVITATION_LINK_COPY } from "../../../UI/Components/InvitationLink/InvitationLinkCopy";
 import InvitationLinkModal, {
-  INVITATION_LINK_COPY,
   INVITATION_LINK_ROUTE,
   InvitationLink,
   getInvitationLinkDescription,

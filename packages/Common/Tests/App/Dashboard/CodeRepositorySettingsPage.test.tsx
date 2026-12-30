@@ -137,7 +137,8 @@ import {
   PRODUCTION_REVIEW_CONTENT_FIELD_KEY,
   PRODUCTION_REVIEW_SETTINGS_COPY,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Code/CodeProductionReviewCopy";
-import { ProductionReviewPullRequestContent } from "../../../Types/CodeRepository/ProductionReview";
+import { CodeRepositorySetting } from "../../../Types/CodeRepository/CodeRepositorySetting";
+import ProductionReviewPullRequestContent from "../../../Types/CodeRepository/ProductionReviewPullRequestContent";
 import {
   CodeRepositoryRunnerCopy,
   CodeRepositoryRunnerPicker,
@@ -151,7 +152,6 @@ import RepositoryConnectionStatus from "../../../../App/FeatureSet/Dashboard/src
 import {
   CODE_REPOSITORY_SETTINGS_COPY,
   CODE_REPOSITORY_SETTINGS_IN_ORDER,
-  CodeRepositorySetting,
   DEFAULT_GITHUB_TRIGGER_LABEL,
   getGitHubTriggerLabel,
   getPullRequestsCardCopy,

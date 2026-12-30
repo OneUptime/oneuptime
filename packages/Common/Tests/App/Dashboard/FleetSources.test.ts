@@ -12,11 +12,11 @@ import {
   INFRASTRUCTURE_AGENT_SILENT_AFTER_MINUTES,
   loadProjectFleet,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Fleet/FleetDataLoader";
+import FleetShow from "../../../../App/FeatureSet/Dashboard/src/Components/Fleet/FleetShow";
 import {
   FleetConnectionStatus,
   FleetItem,
   FleetKind,
-  FleetShow,
   getFleetCounts,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Fleet/FleetTypes";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";

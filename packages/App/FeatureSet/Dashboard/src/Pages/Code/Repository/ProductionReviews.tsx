@@ -6,7 +6,7 @@ import { CODE_COLUMN_CLASS_NAME } from "../../../Components/Code/CodeAskBox";
 import { getCodeHostName } from "../../../Components/Code/CodeHostCopy";
 import { getRepositorySettingsRoute } from "../../../Components/Code/CodePaths";
 import CodeProductionReviewAsk from "../../../Components/Code/CodeProductionReviewAsk";
-import { CodeRepositorySetting } from "../../../Components/Code/CodeRepositorySettingsCopy";
+import { CodeRepositorySetting } from "Common/Types/CodeRepository/CodeRepositorySetting";
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import Route from "Common/Types/API/Route";
