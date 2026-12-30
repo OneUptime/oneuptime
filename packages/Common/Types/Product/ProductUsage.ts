@@ -114,40 +114,6 @@ export const PRODUCTS_USED_BY_RECORDS: ReadonlyArray<ProductKey> = [
 ];
 
 /*
- * The tables beside the products' main records (ProductOfTable) whose
- * records a product counts to say it is in use (#7325) - the records its
- * first page counts. A first one created, or the last one deleted, changes
- * what the project uses (ProjectUsageCache). ProjectProductsService holds
- * the exact rule of each, which a test holds this to.
- */
-export const PRODUCT_USAGE_TABLES: Readonly<
-  Record<string, ReadonlyArray<ProductKey>>
-> = {
-  InventoryItem: [ProductKey.Inventory],
-  CloudResource: [ProductKey.AppPlatforms],
-  DataStore: [ProductKey.DataObservability, ProductKey.DataSecurity],
-  SecurityEventConnection: [ProductKey.SecurityEvents],
-  SecurityLogSource: [ProductKey.SecurityEvents],
-  SecurityTelemetrySource: [ProductKey.SecurityEvents],
-};
-
-// The products a table's records count for, beside its main record's.
-export const getProductsCountingTable: (
-  tableName: string | null | undefined,
-) => ReadonlyArray<ProductKey> = (
-  tableName: string | null | undefined,
-): ReadonlyArray<ProductKey> => {
-  if (
-    !tableName ||
-    !Object.prototype.hasOwnProperty.call(PRODUCT_USAGE_TABLES, tableName)
-  ) {
-    return [];
-  }
-
-  return PRODUCT_USAGE_TABLES[tableName] || [];
-};
-
-/*
  * The products with nothing to set up, where having nothing is no step left
  * undone: what happens to a project (incidents, alerts, maintenance windows)
  * or what OneUptime AI finds by itself (insights).
