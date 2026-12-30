@@ -10,6 +10,7 @@ use ou_db_pg::grant_ceiling::{
 };
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::{find_table, CreateBy, PlanType};
+use ou_model_hooks::global_config::adds_without_invitation;
 use ou_notifications::sending_settings::can_send_email;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
@@ -64,11 +65,37 @@ const INVITATIONS_TO_TEAM_LINE: &str =
     "They join the {{team}} team, and each gets an email to accept the invitation.";
 const INVITATIONS_JOIN_TEAM_LINE: &str = "They join the {{team}} team.";
 const INVITATIONS_WITHOUT_EMAIL_LINE: &str = "This server cannot send email yet, so they get no invitation email. The invitation is still created: ask your server's admin to set up email.";
+const JOIN_AT_ONCE_LINE: &str =
+    "They join the {{team}} team at once, and each gets an email that says so.";
+const JOIN_WITHOUT_EMAIL_LINE: &str = "This server cannot send email yet, so they get no email about it. They are still added: ask your server's admin to set up email.";
 const ALREADY_IN_PROJECT_LINE: &str = "Already in this project, so not invited: {{names}}.";
 
-const CITATION_INVITED: &str = "Invited to the {{team}} team";
-const CARD_LINE_INVITED: &str = "Invited to the {{team}} team, email sent";
-const CARD_LINE_INVITED_WITHOUT_EMAIL: &str = "Invited to the {{team}} team, no email sent";
+/// How a finished call is said on its citation and its card.
+struct Outcome {
+    title: &'static str,
+    kind: &'static str,
+    citation: &'static str,
+    line: &'static str,
+    line_without_email: &'static str,
+}
+
+/// They have an invitation to accept.
+const INVITED: Outcome = Outcome {
+    title: "People invited",
+    kind: "Invitation",
+    citation: "Invited to the {{team}} team",
+    line: "Invited to the {{team}} team, email sent",
+    line_without_email: "Invited to the {{team}} team, no email sent",
+};
+
+/// They are members already.
+const ADDED: Outcome = Outcome {
+    title: "People added",
+    kind: "Member",
+    citation: "Added to the {{team}} team",
+    line: "Added to the {{team}} team, email sent",
+    line_without_email: "Added to the {{team}} team, no email sent",
+};
 
 /// The Users page, where an invitation is seen, sent again, or its link read (`USERS_PAGE`).
 fn users_page_target() -> Value {
@@ -330,6 +357,64 @@ async fn can_send_invitation_email(ctx: &SetupActionContext) -> bool {
     }
 }
 
+/// Whether whoever is invited joins at once, as a self-hosted server's master admin can have it
+/// ([`adds_without_invitation`]): as if they had to accept while that cannot be read.
+async fn joins_at_once(ctx: &SetupActionContext) -> bool {
+    if ctx.billing_enabled {
+        return false;
+    }
+    match adds_without_invitation(&ctx.service).await {
+        Ok(at_once) => at_once,
+        Err(error) => {
+            tracing::warn!("Could not read whether people join without an invitation: {error}");
+            false
+        }
+    }
+}
+
+/// What the approval card says will happen to them.
+fn what_happens_to_them(team: &str, can_email: bool, joins_at_once: bool) -> Vec<Sentence> {
+    let of_team = |template| Sentence::of(template, vec![("team", text(team))]);
+    if can_email {
+        return vec![of_team(if joins_at_once {
+            JOIN_AT_ONCE_LINE
+        } else {
+            INVITATIONS_TO_TEAM_LINE
+        })];
+    }
+    vec![
+        of_team(INVITATIONS_JOIN_TEAM_LINE),
+        Sentence::plain(if joins_at_once {
+            JOIN_WITHOUT_EMAIL_LINE
+        } else {
+            INVITATIONS_WITHOUT_EMAIL_LINE
+        }),
+    ]
+}
+
+/// What the model is told of `people`, now on `team`.
+fn told_of_them(people: &[String], team: &str, can_email: bool, have_joined: bool) -> String {
+    let people = people.join(", ");
+    if have_joined {
+        let email_clause = if can_email {
+            "Each is emailed that they were added."
+        } else {
+            "This server cannot send email yet, so nobody was emailed about it: the server's admin can set up email."
+        };
+        return format!(
+            "Added {people} to this project, on the {team} team. This server adds people without an invitation: each is a member already, and there is nothing to accept. {email_clause}"
+        );
+    }
+    let email_clause = if can_email {
+        "Each is emailed an invitation to accept."
+    } else {
+        "This server cannot send email yet, so no invitation email went: the invitations are created, and the server's admin can set up email, or share each invitation's link from Users."
+    };
+    format!(
+        "Invited {people} to this project, on the {team} team. {email_clause} Until they accept, they are not paged: a policy that pages them reaches them once they join."
+    )
+}
+
 /// Checks SCIM Push Groups and seat/Free-plan limits before showing the approval card
 /// (`TeamMemberService.getInvitationRefusal`).
 async fn get_invitation_refusal(
@@ -533,10 +618,11 @@ impl SetupAction for InvitePeople {
             };
         }
 
-        let (team_res, in_project_res, can_email) = tokio::join!(
+        let (team_res, in_project_res, can_email, at_once) = tokio::join!(
             find_invite_team(ctx),
             read_addresses_in_project(ctx, &asked.emails),
             can_send_invitation_email(ctx),
+            joins_at_once(ctx),
         );
         let (Ok(team), Ok(in_project)) = (team_res, in_project_res) else {
             return Prepared {
@@ -556,18 +642,7 @@ impl SetupAction for InvitePeople {
         let mut description = Vec::new();
         if let Some(ref team) = team {
             if !to_invite.is_empty() {
-                if can_email {
-                    description.push(Sentence::of(
-                        INVITATIONS_TO_TEAM_LINE,
-                        vec![("team", text(&team.name))],
-                    ));
-                } else {
-                    description.push(Sentence::of(
-                        INVITATIONS_JOIN_TEAM_LINE,
-                        vec![("team", text(&team.name))],
-                    ));
-                    description.push(Sentence::plain(INVITATIONS_WITHOUT_EMAIL_LINE));
-                }
+                description.extend(what_happens_to_them(&team.name, can_email, at_once));
             }
         }
         if !in_project.is_empty() {
@@ -699,6 +774,7 @@ impl SetupAction for InvitePeople {
         props.tenant_id = Some(ctx.project_id.to_string());
 
         let mut invited = Vec::new();
+        let mut have_joined = true;
         let mut failed: Vec<(String, String)> = Vec::new();
 
         for email in &invitation.emails {
@@ -710,7 +786,10 @@ impl SetupAction for InvitePeople {
                 .misc_data_props
                 .insert("email".to_string(), json!(email));
             match ctx.service.create_with(descriptor, create).await {
-                Ok(_) => invited.push(email.clone()),
+                Ok(created) => {
+                    invited.push(email.clone());
+                    have_joined &= row_flag(&created.record, "hasAcceptedInvitation");
+                }
                 Err(err) => failed.push((email.clone(), err.to_string())),
             }
         }
@@ -727,11 +806,6 @@ impl SetupAction for InvitePeople {
         }
 
         let can_email = can_send_invitation_email(ctx).await;
-        let email_clause = if can_email {
-            " Each is emailed an invitation to accept."
-        } else {
-            " This server cannot send email yet, so no invitation email went: the invitations are created, and the server's admin can set up email, or share each invitation's link from Users."
-        };
         let failed_clause = if failed.is_empty() {
             String::new()
         } else {
@@ -742,28 +816,22 @@ impl SetupAction for InvitePeople {
                 .join("; ");
             format!(" Not invited: {parts}. Say exactly who was not invited, and why.")
         };
-        let text_for_llm = format!(
-            "Invited {} to this project, on the {} team.{email_clause} Until they accept, they are not paged: a policy that pages them reaches them once they join.{failed_clause}",
-            invited.join(", "),
-            invitation.team_name
-        );
+        let said = told_of_them(&invited, &invitation.team_name, can_email, have_joined);
+        let text_for_llm = format!("{said}{failed_clause}");
 
-        let citation = Sentence::of(
-            CITATION_INVITED,
-            vec![("team", text(&invitation.team_name))],
-        );
+        let outcome = if have_joined { &ADDED } else { &INVITED };
+        let of_team =
+            |template| Sentence::of(template, vec![("team", text(&invitation.team_name))]);
+        let citation = of_team(outcome.citation);
         let card = ActionCard {
-            title: "People invited",
+            title: outcome.title,
             heading: invited.join(", "),
-            kind: "Invitation",
-            line: vec![LinePart::Sentence(Sentence::of(
-                if can_email {
-                    CARD_LINE_INVITED
-                } else {
-                    CARD_LINE_INVITED_WITHOUT_EMAIL
-                },
-                vec![("team", text(&invitation.team_name))],
-            ))],
+            kind: outcome.kind,
+            line: vec![LinePart::Sentence(of_team(if can_email {
+                outcome.line
+            } else {
+                outcome.line_without_email
+            }))],
             facts: None,
             link: Some(users_page_target()),
             test_page: None,

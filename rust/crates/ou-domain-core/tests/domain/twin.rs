@@ -601,14 +601,23 @@ async fn clear(pool: &PgPool, settings: &Value) -> Result<(), sqlx::Error> {
     sqlx::query(r#"DELETE FROM "GlobalConfig""#)
         .execute(&mut *tx)
         .await?;
-    // As `oneuptime migrate` writes it into a new database.
-    sqlx::query(
-        r#"INSERT INTO "GlobalConfig"
-           SELECT * FROM jsonb_populate_record(NULL::"GlobalConfig",
+    // As `oneuptime migrate` writes it into a new database, where a column that a migration adds
+    // after it has its default.
+    let columns = settings
+        .as_object()
+        .into_iter()
+        .flat_map(|row| row.keys().map(String::as_str))
+        .chain(["instanceId", "createdAt", "updatedAt"])
+        .map(|column| format!("\"{column}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "GlobalConfig" ({columns})
+           SELECT {columns} FROM jsonb_populate_record(NULL::"GlobalConfig",
                $1::jsonb || jsonb_build_object('instanceId', COALESCE($2, gen_random_uuid()),
                                                'createdAt', now(),
-                                               'updatedAt', now()))"#,
-    )
+                                               'updatedAt', now()))"#
+    )))
     .bind(settings)
     .bind(instance)
     .execute(&mut *tx)

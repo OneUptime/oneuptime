@@ -21,7 +21,7 @@ flowchart TB
 ```
 
 - **Das Team bestimmt, was die Person tun darf.** Niemand hat eigene Berechtigungen: Eine Person darf, was die Teams erlauben, in denen sie ist. Siehe [Benutzer, Teams & Berechtigungen](/docs/permissions/index).
-- **Bis zur Annahme wird nichts gewährt.** Eine offene Einladung erscheint als **Einladung gesendet** und gibt keinen Zugriff auf das Projekt.
+- **Bis zur Annahme wird nichts gewährt.** Eine offene Einladung erscheint als **Einladung gesendet** und gibt keinen Zugriff auf das Projekt. Auf einem selbst gehosteten Server kann ein Master-Admin [Personen ohne Einladung beitreten lassen](#personen-ohne-einladung-hinzufügen).
 - **Eine Annahme gilt für das ganze Projekt.** Wer eine Einladung annimmt, nimmt alle anderen Einladungen in dasselbe Projekt mit an. Ein Mitglied, das Sie später einem weiteren Team hinzufügen, ist sofort darin, ohne etwas anzunehmen.
 
 ## Bevor Sie beginnen
@@ -75,6 +75,30 @@ Wer sich anmeldet oder auf anderem Weg registriert, nimmt an einer von zwei Stel
 | Schon in einem anderen Projekt | Die offene Einladung an der Glocke oben rechts, die **Projekteinladungen** öffnet | **Annehmen** oder **Ablehnen** |
 
 Mit der Annahme ist die Person sofort im Projekt, mit den Berechtigungen ihres Teams und der Benachrichtigungseinrichtung, mit der jedes Mitglied beginnt: siehe [Womit Sie beginnen](/docs/notifications/index#womit-sie-starten). Eine Ablehnung löscht die Einladung, ein späterer Beitritt braucht also eine neue.
+
+## Personen ohne Einladung hinzufügen
+
+Auf einem selbst gehosteten Server, den nur eine Organisation nutzt, kann ein Master-Admin alle sofort beitreten lassen: Wer einem Team hinzugefügt wird, ist in jedem Projekt gleich darin, ohne eine Einladung anzunehmen. Das ist ausgeschaltet, bis ein Master-Admin es einschaltet, und in OneUptime Cloud gibt es das nicht.
+
+:::steps
+### Die Anmeldeeinstellungen öffnen
+
+Gehen Sie im Admin Dashboard zu **Einstellungen → Authentifizierung**.
+
+### Die Einstellung einschalten
+
+Schalten Sie **Personen ohne Einladung zu Teams hinzufügen** ein und klicken Sie auf **Ohne Einladung hinzufügen**. OneUptime bittet Sie vorher, [zu bestätigen, dass Sie es sind](/docs/introduction/your-account#bestätigen-dass-sie-es-sind): Kein API-Schlüssel kann die Einstellung einschalten.
+:::
+
+Von da an gilt sie für alle, die einem Team hinzugefügt werden, im Dashboard, über die API, mit Terraform oder von KI fragen:
+
+- **Sie treten sofort bei.** Sie erscheinen als **Mitglied**, und eine E-Mail sagt ihnen, zu welchem Projekt sie hinzugefügt wurden. Wer innerhalb einer Stunde mehreren Teams eines Projekts hinzugefügt wird, bekommt eine einzige E-Mail.
+- **Ein Konto brauchen sie noch nicht.** OneUptime legt für die Adresse eines an und sendet ihr den Link, um es fertig einzurichten, auch wenn die Registrierung ausgeschaltet ist. Nur wer die E-Mails dieser Adresse lesen kann, kann das Konto nutzen.
+- **Alles andere gilt weiter.** Sie können Personen nur einem Team hinzufügen, dessen Berechtigungen Sie selbst haben, und ein Projekt, das SSO verlangt, verlangt es weiterhin, bevor es sie hineinlässt.
+- **Früher gesendete Einladungen warten weiter.** Die Person nimmt sie an wie bisher. Sie gelten auch als angenommen, wenn Sie die Person einem weiteren Team des Projekts hinzufügen.
+
+> [!WARNING]
+> Lassen Sie es ausgeschaltet, wenn der Server mehr als eine Organisation beherbergt. Sonst könnte jeder, der Personen zu einem Team hinzufügen darf, jedes Konto auf dem Server in sein Projekt holen, ohne dessen Inhaber zu fragen. Das Projekt sieht den Namen und das Bild dieser Person, und seine Anmelderegeln, etwa dass SSO Pflicht ist, gelten für sie.
 
 ## Sehen, wer im Projekt ist
 

@@ -21,7 +21,7 @@ flowchart TB
 ```
 
 - **Il team decide che cosa può fare.** Nessuno ha permessi propri: una persona può fare ciò che consentono i team di cui fa parte. Vedi [Utenti, team e autorizzazioni](/docs/permissions/index).
-- **Nulla viene concesso finché non accetta.** Un invito in sospeso compare come **Invito inviato** e non dà accesso al progetto.
+- **Nulla viene concesso finché non accetta.** Un invito in sospeso compare come **Invito inviato** e non dà accesso al progetto. Su un server self-hosted, un amministratore principale può [far entrare le persone senza invito](#aggiungere-persone-senza-invito).
 - **Un'accettazione vale per tutto il progetto.** Accettare un invito accetta tutti gli altri inviti che la persona ha nello stesso progetto. Un membro che aggiungi in seguito a un altro team ci entra subito, senza nulla da accettare.
 
 ## Prima di iniziare
@@ -75,6 +75,30 @@ Chi accede, o si registra in un altro modo, accetta in uno di due posti:
 | Già in un altro progetto | L'invito in sospeso sulla campanella in alto a destra, che apre **Inviti al progetto** | **Accetta**, oppure **Rifiuta** |
 
 Accettando entra subito nel progetto, con le autorizzazioni del suo team e la configurazione delle notifiche con cui parte ogni membro: vedi [Con che cosa inizi](/docs/notifications/index#con-cosa-partite). Rifiutare elimina l'invito, quindi per entrare più tardi ne serve uno nuovo.
+
+## Aggiungere persone senza invito
+
+Su un server self-hosted usato da una sola organizzazione, un amministratore principale può far entrare tutti subito: chi viene aggiunto a un team ne fa parte all'istante, in ogni progetto, senza alcun invito da accettare. È disattivato finché un amministratore principale non lo attiva, e OneUptime Cloud non lo prevede.
+
+:::steps
+### Aprire le impostazioni di accesso
+
+Nell'Admin Dashboard, vai in **Impostazioni → Autenticazione**.
+
+### Attivare l'opzione
+
+Attiva **Aggiungi persone ai team senza invito** e fai clic su **Aggiungi senza invito**. OneUptime ti chiede prima di [confermare che sei tu](/docs/introduction/your-account#confermare-che-sei-tu): nessuna chiave API può attivarla.
+:::
+
+Da quel momento vale per tutte le persone aggiunte a un team, dal pannello, tramite l'API, con Terraform o con Chiedi all'IA:
+
+- **Entrano subito.** Compaiono come **Membro**, e un'email dice loro a quale progetto sono state aggiunte. Chi viene aggiunto a più team di un progetto entro un'ora riceve una sola email.
+- **Non serve ancora un account.** OneUptime ne crea uno per l'indirizzo e gli invia il link per completarlo, anche quando la registrazione è disattivata. Solo chi può leggere le email di quell'indirizzo può usare l'account.
+- **Tutto il resto vale ancora.** Puoi aggiungere persone solo a un team di cui hai tu stesso le autorizzazioni, e un progetto che richiede l'SSO lo chiede comunque prima di farle entrare.
+- **Gli inviti già inviati restano in attesa.** La persona li accetta come prima. Risultano accettati anche quando la aggiungi a un altro team del progetto.
+
+> [!WARNING]
+> Lascia l'opzione disattivata se il server ospita più di un'organizzazione. Altrimenti chiunque possa aggiungere persone a un team potrebbe portare nel proprio progetto qualsiasi account del server senza chiedere al suo titolare. Il progetto vede il nome e la foto di quella persona, e le sue regole di accesso, come l'obbligo dell'SSO, valgono anche per lei.
 
 ## Vedere chi è nel progetto
 

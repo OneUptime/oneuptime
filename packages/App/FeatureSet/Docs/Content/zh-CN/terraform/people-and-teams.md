@@ -89,7 +89,7 @@ resource "oneuptime_monitor_user_owner" "api" {
 }
 ```
 
-`terraform apply` 通过电子邮件邀请 Alice，与从仪表板发出的邀请一样。如果她没有账户，OneUptime 会为她创建一个。在她接受之前，`has_accepted_invitation` 保持为 `false`，而她接受邀请不会成为计划中的变更。已在项目中的人会立即加入新团队。
+`terraform apply` 通过电子邮件邀请 Alice，与从仪表板发出的邀请一样。如果她没有账户，OneUptime 会为她创建一个。在她接受之前，`has_accepted_invitation` 保持为 `false`，而她接受邀请不会成为计划中的变更。已在项目中的人会立即加入新团队；在[无需邀请即可添加人员](/docs/permissions/inviting-people#无需邀请即可添加人员)的自托管服务器上，所有人都是如此。
 
 要让此配置邀请的人值班或成为所有者，请用 `user_id = oneuptime_team_member.<name>.user_id` 引用其成员资格：这样 Terraform 会先邀请此人，再在其他地方指定此人。项目里无人使用的地址，在计划中是警告，在 apply 中是错误。
 

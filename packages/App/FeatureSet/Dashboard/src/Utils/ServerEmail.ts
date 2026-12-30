@@ -60,8 +60,6 @@ export const SERVER_EMAIL_COPY: {
   createMonitorDescriptionForAdmin: string;
   onCallStepDescription: string;
   onCallStepDescriptionForAdmin: string;
-  inviteEmailDescription: string;
-  inviteEmailDescriptionForAdmin: string;
   invitedPill: string;
   notSignedUpPill: string;
   invitationLinkTitle: string;
@@ -91,11 +89,6 @@ export const SERVER_EMAIL_COPY: {
   onCallStepDescriptionForAdmin: translationKey(
     "Page the right person when an incident or alert opens. This server cannot send email yet, so until then nobody is told: set up email in the Admin Dashboard.",
   ),
-  inviteEmailDescription: translationKey(
-    "This server cannot send email yet, so they get no invitation email. The invitation is still created: ask your server's admin to set up email.",
-  ),
-  inviteEmailDescriptionForAdmin:
-    INVITATION_LINK_COPY.inviteDescriptionForAdmin,
   invitedPill: INVITATION_LINK_COPY.invitedPill,
   // Beside Member, for someone who has not signed up yet (#8191).
   notSignedUpPill: INVITATION_LINK_COPY.notSignedUpPill,

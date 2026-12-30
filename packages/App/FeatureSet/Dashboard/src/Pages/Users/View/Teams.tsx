@@ -35,6 +35,10 @@ import { canReadInvitationEmailsNotSent } from "../../../Utils/InvitationEmailsN
 import InvitationLinkModal, {
   getInvitationLinkRowAction,
 } from "Common/UI/Components/InvitationLink/InvitationLinkModal";
+import {
+  getAddToTeamDescription,
+  useJoinsWithoutInvitation,
+} from "Common/UI/Components/InvitationLink/JoinWithoutInvitation";
 import { getResendInvitationRowAction } from "Common/UI/Components/InvitationLink/ResendInvitation";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import {
@@ -59,6 +63,8 @@ const UserViewTeams: FunctionComponent<PageComponentProps> = (
    * Invite has added this person to another team (#8192).
    */
   const serverEmail: ServerEmail = useServerEmail();
+  // Whether people join at once here, with no invitation to accept (#14611).
+  const joinsWithoutInvitation: boolean = useJoinsWithoutInvitation();
   const [invitationLinkFor, setInvitationLinkFor] = React.useState<{
     teamMemberId: ObjectID;
     // Their latest invitation email was not sent, on a server that sends email.
@@ -111,6 +117,7 @@ const UserViewTeams: FunctionComponent<PageComponentProps> = (
         isDeleteable={true}
         name="Settings > User > Member"
         createVerb={"Invite"}
+        createdVerb={joinsWithoutInvitation ? "Add" : undefined}
         isCreateable={true}
         isViewable={false}
         query={{
@@ -172,11 +179,15 @@ const UserViewTeams: FunctionComponent<PageComponentProps> = (
              * form does (#8192): nobody is emailed, and a master admin is
              * handed the link once the invitation is made.
              */
-            description: cannotSendEmail(serverEmail)
-              ? serverEmail.isMasterAdmin
-                ? SERVER_EMAIL_COPY.inviteEmailDescriptionForAdmin
-                : SERVER_EMAIL_COPY.inviteEmailDescription
-              : "Select the team you would like to add this user to.",
+            description: getAddToTeamDescription({
+              joinsWithoutInvitation: joinsWithoutInvitation,
+              cannotSendEmail: cannotSendEmail(serverEmail),
+              isMasterAdmin: serverEmail.isMasterAdmin,
+              inviteDescription:
+                "Select the team you would like to add this user to.",
+              joinDescription:
+                "Select the team you would like to add this user to.",
+            }),
             fieldType: FormFieldSchemaType.Dropdown,
             dropdownModal: {
               type: Team,
