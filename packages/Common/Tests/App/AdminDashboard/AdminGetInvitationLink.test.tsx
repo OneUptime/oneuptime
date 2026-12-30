@@ -159,10 +159,8 @@ import ProjectUserView from "../../../../App/FeatureSet/AdminDashboard/src/Pages
 import ProjectTeamView from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Projects/View/TeamView";
 import UserProjects from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Users/View/Projects";
 import AdminModelAPI from "../../../../App/FeatureSet/AdminDashboard/src/Utils/ModelAPI";
-import {
-  INVITATION_LINK_COPY,
-  INVITATION_LINK_ROUTE,
-} from "../../../UI/Components/InvitationLink/InvitationLinkModal";
+import { INVITATION_LINK_COPY } from "../../../UI/Components/InvitationLink/InvitationLinkCopy";
+import { INVITATION_LINK_ROUTE } from "../../../UI/Components/InvitationLink/InvitationLinkModal";
 import API from "../../../UI/Utils/API/API";
 import Navigation from "../../../UI/Utils/Navigation";
 import TeamMember from "../../../Models/DatabaseModels/TeamMember";

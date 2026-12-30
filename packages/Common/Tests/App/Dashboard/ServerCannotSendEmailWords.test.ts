@@ -5,7 +5,7 @@ import { SERVER_EMAIL_COPY } from "../../../../App/FeatureSet/Dashboard/src/Util
 import { SERVER_SENDING_ALERT_COPY } from "../../../UI/Components/ServerSending/ServerSendingTopAlert";
 import { SERVER_EMAIL_NOT_SET_UP_MESSAGE } from "../../../Types/ServerSending/ServerSendingWords";
 import { PluralTemplate } from "../../../Types/Translator";
-import { INVITATION_LINK_COPY } from "../../../UI/Components/InvitationLink/InvitationLinkModal";
+import { INVITATION_LINK_COPY } from "../../../UI/Components/InvitationLink/InvitationLinkCopy";
 import { JOIN_WITHOUT_INVITATION_COPY } from "../../../UI/Components/InvitationLink/JoinWithoutInvitation";
 import { INVITATION_EMAIL_NOT_SENT_COPY } from "../../../UI/Components/InvitationLink/InvitationEmailNotSentPill";
 import { RESEND_INVITATION_COPY } from "../../../UI/Components/InvitationLink/ResendInvitation";

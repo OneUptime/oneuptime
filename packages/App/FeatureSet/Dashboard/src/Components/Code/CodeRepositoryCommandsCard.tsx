@@ -1,10 +1,10 @@
 import {
   CODE_REPOSITORY_SETTINGS_COPY,
-  CodeRepositorySetting,
   CodeRepositorySettingsValues,
   hasRepositoryCommands,
 } from "./CodeRepositorySettingsCopy";
 import CodeRepository from "Common/Models/DatabaseModels/CodeRepository";
+import { CodeRepositorySetting } from "Common/Types/CodeRepository/CodeRepositorySetting";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";

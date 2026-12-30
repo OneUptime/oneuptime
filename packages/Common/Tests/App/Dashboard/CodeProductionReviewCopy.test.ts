@@ -8,12 +8,12 @@ import {
   ProductionReviewAiNoteCode,
   ProductionReviewOperationMatch,
   ProductionReviewPosting,
-  ProductionReviewPullRequestContent,
   ProductionReviewSection,
   ProductionReviewSummaryJSON,
   ProductionReviewUtil,
   ProductionReviewWhere,
 } from "../../../Types/CodeRepository/ProductionReview";
+import ProductionReviewPullRequestContent from "../../../Types/CodeRepository/ProductionReviewPullRequestContent";
 import {
   createTranslator,
   Translator,

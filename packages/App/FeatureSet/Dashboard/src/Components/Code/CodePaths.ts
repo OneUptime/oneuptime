@@ -1,6 +1,6 @@
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
-import { CodeRepositorySetting } from "./CodeRepositorySettingsCopy";
+import { CodeRepositorySetting } from "Common/Types/CodeRepository/CodeRepositorySetting";
 import Route from "Common/Types/API/Route";
 import { CodeTaskRepositoryJSON } from "Common/Types/AI/CodeTask";
 import ObjectID from "Common/Types/ObjectID";

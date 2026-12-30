@@ -8,7 +8,7 @@ import {
   getRepositoryRoute,
   getRepositorySettingsRoute,
 } from "./CodePaths";
-import { CodeRepositorySetting } from "./CodeRepositorySettingsCopy";
+import { CodeRepositorySetting } from "Common/Types/CodeRepository/CodeRepositorySetting";
 import CodeProductionReview from "./CodeProductionReview";
 import {
   PRODUCTION_REVIEW_COPY,

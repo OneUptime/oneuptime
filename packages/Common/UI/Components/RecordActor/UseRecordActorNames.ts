@@ -1,12 +1,11 @@
-import ApiKey from "../../../Models/DatabaseModels/ApiKey";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
-import Workflow from "../../../Models/DatabaseModels/Workflow";
 import Select from "../../../Types/BaseDatabase/Select";
 import RecordActorType from "../../../Types/Database/RecordActor";
 import ModelAPI from "../../Utils/ModelAPI/ModelAPI";
 import PermissionGate from "../../Utils/PermissionGate";
 import RecordsById from "../../Utils/RecordsById";
 import { RecordActivityActor } from "../Detail/DetailRecordActivity";
+import { loadRecordCreators } from "../ModelTable/LazyRecordCreators";
 import { MutableRefObject, useEffect, useRef, useState } from "react";
 
 /*
@@ -19,6 +18,9 @@ import { MutableRefObject, useEffect, useRef, useState } from "react";
  * once, one request for the keys and one for the workflows - and kept for
  * as long as the list is there. A name that could not be read leaves the
  * kind, which is true by itself.
+ *
+ * The two models are loaded with the first row that names a key or a
+ * workflow (LazyRecordCreators).
  */
 export interface RecordActorNames {
   // The name of an API key or a workflow, by its id, once it is read.
@@ -31,10 +33,10 @@ export interface RecordActorNames {
 
 const NAMED_ACTORS: ReadonlyArray<{
   type: RecordActorType;
-  modelType: { new (): BaseModel };
+  model: "ApiKey" | "Workflow";
 }> = [
-  { type: RecordActorType.ApiKey, modelType: ApiKey },
-  { type: RecordActorType.Workflow, modelType: Workflow },
+  { type: RecordActorType.ApiKey, model: "ApiKey" },
+  { type: RecordActorType.Workflow, model: "Workflow" },
 ];
 
 const useRecordActorNames: (data: {
@@ -69,15 +71,23 @@ const useRecordActorNames: (data: {
   }, []);
 
   const readNamesOf: (
-    modelType: { new (): BaseModel },
+    model: "ApiKey" | "Workflow",
     ids: Array<string>,
   ) => Promise<void> = async (
-    modelType: { new (): BaseModel },
+    model: "ApiKey" | "Workflow",
     ids: Array<string>,
   ): Promise<void> => {
     let records: Array<BaseModel> = [];
 
     try {
+      const modelType: { new (): BaseModel } = (await loadRecordCreators())[
+        model
+      ];
+
+      if (!PermissionGate.canReadColumn(new modelType(), "name")) {
+        return;
+      }
+
       records = await RecordsById.read<BaseModel>({
         modelType: modelType,
         ids: ids,
@@ -123,11 +133,8 @@ const useRecordActorNames: (data: {
         }
       }
 
-      if (
-        ids.length > 0 &&
-        PermissionGate.canReadColumn(new named.modelType(), "name")
-      ) {
-        void readNamesOf(named.modelType, ids);
+      if (ids.length > 0) {
+        void readNamesOf(named.model, ids);
       }
     }
   };
