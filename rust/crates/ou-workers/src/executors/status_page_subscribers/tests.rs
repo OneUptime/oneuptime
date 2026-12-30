@@ -750,6 +750,7 @@ fn status_page_subscriber_report_template_renders_full_sections(
         translator: &english,
         period: &period_texts,
         report_timezone: "UTC",
+        service_hours_timezone: None,
         average_uptime_percent: "99.92%",
         total_downtime_in_hours_and_minutes: "0h 15m",
         total_incidents: 2,
@@ -778,6 +779,7 @@ fn status_page_subscriber_report_template_renders_full_sections(
         translator: &german,
         period: &period_texts,
         report_timezone: "UTC",
+        service_hours_timezone: None,
         average_uptime_percent: "99.92%",
         total_downtime_in_hours_and_minutes: "0h 15m",
         total_incidents: 2,
@@ -861,6 +863,7 @@ fn a_report_in_a_page_s_own_template_is_written_in_the_page_s_language(
         .ok_or("no such time")?;
     let period = resolve_status_page_report_period(Some("Rolling"), None, Some(7), None, sent_at);
     let report = ComputedStatusPageReport {
+        service_hours_timezone: None,
         total_resources: 0,
         total_incidents: 0,
         has_uptime: false,
@@ -2108,6 +2111,7 @@ fn report_periods_and_pure_helpers() {
     let g1 = Uuid::new_v4();
     let g2 = Uuid::new_v4();
     let cyclic = ComputedStatusPageReport {
+        service_hours_timezone: None,
         total_resources: 1,
         total_incidents: 0,
         has_uptime: false,
