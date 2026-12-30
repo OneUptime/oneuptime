@@ -11,13 +11,16 @@ import path from "path";
  * the setting folded away under More settings until somebody opens it, the
  * dialog's two answers and its minutes box, what a save sends, a 390px
  * phone, dark mode and German.
+ *
+ * On-Call Duty -> Settings -> SMS & Call Limits (issue #14381) is drawn from
+ * the same fixture (OnCallMessageLimits.spec.ts).
  */
 const port: string =
   process.env["ACKNOWLEDGEMENT_TIMEOUT_FIXTURE_PORT"] || "4241";
 
 export default defineConfig({
   testDir: "./AcknowledgementTimeout",
-  testMatch: ["AcknowledgementTimeout.spec.ts"],
+  testMatch: ["AcknowledgementTimeout.spec.ts", "OnCallMessageLimits.spec.ts"],
   fullyParallel: false,
   workers: 1,
   timeout: 90000,

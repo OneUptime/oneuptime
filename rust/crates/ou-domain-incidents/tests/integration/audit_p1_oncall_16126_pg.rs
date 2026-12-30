@@ -2001,7 +2001,8 @@ async fn r3_t7_07_test_page_rate_limits_policy_label_rbac_and_real_is_paid_pg() 
         .as_str()
         .is_some_and(|m| m.contains("Wait 5 minutes")));
 
-    // 3c. 20/project/hour (we already used 2 slots above -> next 18 distinct users succeed, 19th fails 429!).
+    // 3c. 20/sender/hour and 20/project/hour (we already used 2 slots above -> next 18 distinct
+    // users succeed, 19th fails 429: the sender's own limit first, and the project's for others).
     for uid in &extra_users[..18] {
         let (st, body) = send_router_json(
             &app,
@@ -2018,19 +2019,27 @@ async fn r3_t7_07_test_page_rate_limits_policy_label_rbac_and_real_is_paid_pg() 
             "expected slot under 20/hr to succeed: {body}"
         );
     }
-    let (st_cap, cap_body) = send_router_json(
-        &app,
-        Method::POST,
-        "/on-call-test-page/page-person",
-        &admin_jwt,
-        project_id,
-        test_of(severity, json!({ "userId": extra_users[18].to_string() })),
-    )
-    .await?;
-    assert_eq!(st_cap, StatusCode::TOO_MANY_REQUESTS, "{cap_body}");
-    assert!(cap_body["message"]
-        .as_str()
-        .is_some_and(|m| m.contains("20 test pages in the last hour")));
+    for (sender, says) in [
+        (&admin_jwt, "One person may send up to 20 tests an hour"),
+        (&staging_jwt, "20 test pages in the last hour"),
+    ] {
+        let (st_cap, cap_body) = send_router_json(
+            &app,
+            Method::POST,
+            "/on-call-test-page/page-person",
+            sender,
+            project_id,
+            test_of(severity, json!({ "userId": staging_member_id.to_string() })),
+        )
+        .await?;
+        assert_eq!(st_cap, StatusCode::TOO_MANY_REQUESTS, "{cap_body}");
+        assert!(
+            cap_body["message"]
+                .as_str()
+                .is_some_and(|m| m.contains(says)),
+            "{cap_body}"
+        );
+    }
 
     // 3d. Fail-closed when shared cache errors!
     state.set_cache(

@@ -499,11 +499,13 @@ work out, starts from a default for everything else, and folds what most people 
   and scrolling, where neither side has it all, and slid along inside the window's sides. A busy
   day's "+N more" list opened past a short window's top until it was drawn there too (#9911). Tab
   goes through a popup as if it sat after its control, Escape closes it and is spent there, and a
-  press outside closes it. A field's popup, such as a search's suggestions, is drawn there with
-  `isFieldPopup`, which leaves Tab, Escape and a press to the field. The popup's own classes are
-  its look only, never a place: no `absolute`, `top-full` or margin under its control. The popups
-  still drawn in place are listed with why each is not cut off today, and the list only shrinks
-  (#10162). Enforced by
+  press outside closes it. A list's filters, drawn in place, opened with the keyboard and did not
+  close with it (#22133). A popup opened from a control in another one, such as the calendar in a
+  date filter, is part of that one, and Escape closes the one on top first. A field's popup, such
+  as a search's suggestions, is drawn there with `isFieldPopup`, which leaves Tab, Escape and a
+  press to the field. The popup's own classes are its look only, never a place: no `absolute`,
+  `top-full` or margin under its control. The popups still drawn in place are listed with why each
+  is not cut off today, and the list only shrinks (#10162). Enforced by
   [HandRolledPopupsGuard](../../packages/Common/Tests/UI/Components/HandRolledPopupsGuard.test.ts).
 - **Nothing is pressed with a mouse alone.** Anything that does something on a click is a
   `<button type="button">` or a link, which Tab reaches, Enter and Space press, and which shows the
@@ -749,6 +751,16 @@ work out, starts from a default for everything else, and folds what most people 
   others (`foldsFirst`), so the list keeps every column it had: who acknowledged an alert goes under
   its state while its severity, duration, labels and owners stay side by side (#21627). Enforced by
   [TableFoldIntoGuard](../../packages/App/Tests/Dashboard/TableFoldIntoGuard.test.ts).
+- **Every list of records can say who created each one, and when** (#22020). The shared table offers
+  Created By and Created in the column picker, switched off, and a Created By filter in the Filter
+  dialog, so a page declares none of them. A list that names the creator in a cell of its own keeps
+  that one, and a list whose rows are not its records says so (`disableRecordCreator`). Switched on,
+  the two never make a list scroll sideways: where there is no room they are one small line under the
+  record's name, "Created Oct 14 by Ada Lovelace". Who created a record is for whoever may read the
+  record. Enforced by
+  [BaseModelTableRecordCreator](../../packages/Common/Tests/UI/Components/ModelTable/BaseModelTableRecordCreator.test.tsx)
+  and
+  [CreatorsReadLikeTheirRecords](../../packages/Common/Tests/Models/DatabaseModels/CreatorsReadLikeTheirRecords.test.ts).
 - **A phone's card keeps what the list is read for.** A phone draws each row as a card and leaves
   out the columns marked `hideOnMobile`: labels, owners, a second date. Never the fact people open
   the list for: an incident's card had no severity, beside an alert's that has one, and a maintenance

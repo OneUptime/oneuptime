@@ -10,6 +10,8 @@ use crate::escalation::TriggeredRecordKind;
 use crate::paging_feed::channels::ON_CALL_PAGE_CHANNELS;
 use crate::paging_feed::run_text::RUN_RECORD_HANDLED_MESSAGE_START;
 use chrono::Duration;
+use ou_notifications::held_messages::HELD;
+use ou_notifications::rules::FALLBACK_CLAIM_KEY;
 
 /// What tells whether only an answer ends a run.
 #[derive(Debug, Clone, Copy, Default)]
@@ -45,7 +47,7 @@ pub(crate) const IS_PAGE_OPEN_SQL: &str = r#"(page."acknowledgedAt" IS NULL
 
 /// Before `policies` are deleted, and what they paged with them: the pages of other runs that are
 /// left to theirs keep what those sent, and go on where they stopped. A page that failed counts as
-/// not sent.
+/// not sent, and so does a rule with a message that is held: that goes with its page.
 pub(crate) async fn keep_what_was_sent(
     pool: &sqlx::PgPool,
     policies: &[uuid::Uuid],
@@ -54,7 +56,14 @@ pub(crate) async fn keep_what_was_sent(
         r#"UPDATE "UserOnCallLog" AS page
            SET "executedNotificationRules" =
                    COALESCE(page."executedNotificationRules", '{}'::jsonb)
-                   || other."executedNotificationRules",
+                   || (SELECT COALESCE(jsonb_object_agg(rule."claim", rule."at"), '{}'::jsonb)
+                       FROM jsonb_each(other."executedNotificationRules") AS rule("claim", "at")
+                       WHERE NOT EXISTS (
+                           SELECT 1 FROM "UserOnCallLogTimeline" AS n
+                           WHERE n."userNotificationLogId" = other."_id" AND n."status" = $2
+                             AND n."deletedAt" IS NULL
+                             AND starts_with(rule."claim",
+                                             COALESCE(n."userNotificationRuleId"::text, $3)))),
                "updatedAt" = NOW()
            FROM "UserOnCallLog" AS other
            WHERE page."status" = 'Already Paged'
@@ -65,6 +74,8 @@ pub(crate) async fn keep_what_was_sent(
              AND other."executedNotificationRules" IS NOT NULL"#,
     )
     .bind(policies)
+    .bind(HELD)
+    .bind(FALLBACK_CLAIM_KEY)
     .execute(pool)
     .await
     .map(|_| ())

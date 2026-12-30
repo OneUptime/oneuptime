@@ -279,6 +279,7 @@ At gå tilbage til den udgivelse, du kørte før en opgradering, tager OneUptime
 En udgivelse, der endnu ikke kender følgende, behandler det anderledes. Tag hånd om det, før du går tilbage:
 
 - **Tilsidesættelser i én vagtplan** gælder i en udgivelse før 19.1.0 for alle politikker og alle vagtplaner: den, der dækker, får alle den fraværende persons tilkald, og en person, der springes over uden nogen til at dække, tilkaldes slet ikke, før tilsidesættelsen slutter. Slet dem, der ikke er slut endnu, under **Tilsidesættelser** i hver vagtplan, og tilføj i stedet dem, du stadig har brug for, i en politik.
+- **Sms'er og opkald, der venter på en opsummering**, i et projekt, der begrænser dem under **Vagt → Indstillinger → Sms- og opkaldsgrænser**, sendes ikke af en udgivelse før 19.1.0, som ikke kender opsummeringer. Slå grænsen fra en halv time, før du går tilbage, så ingen venter.
 
 #### Gå tilbage med Docker Compose
 

@@ -111,13 +111,40 @@ Noen tilkallinger fortsetter etter at den er bekreftet, til noen de har tilkalt,
 
 En policy som er startet manuelt, er en som er startet med **Kjør vaktpolicy**, eller av en tilkalling fra Slack eller Microsoft Teams som nevner den. Den tilkaller nivå for nivå som enhver kjøring, med samtaler og gjentatte push-varsler, og at noen andre bekrefter hendelsen, stopper den ikke: slik tilkaller du et annet team til en hendelse som noen allerede jobber med. Den den har tilkalt, svarer fra meldingen i tilkallingen sin, en samtale eller en SMS, eller ved selv å bekrefte hendelsen; når hendelsen er bekreftet, tilbyr siden til hendelsen vedkommende **Bekreft igjen**. **Eskaler** sender den videre til neste nivå. På en hendelse, et varsel eller en episode som er løst, startes ingenting, og du får vite hvorfor: dashbordet slår av **Kjør vaktpolicy** og viser årsaken. Varslene fra den sier hvem som startet hvilken policy, og har med meldingen som ble sendt med en tilkalling fra Slack eller Microsoft Teams.
 
+## Begrens SMS-er og anrop i en storm av varsler
+
+Når noe som mange tjenester deler, går ned, kan hundrevis av varsler tilkalle den samme personen i løpet av få minutter, hvert med sin egen SMS og sitt eget anrop. En prosjekteier eller prosjektadministrator kan si hvor mange som er nok: Gå til **Vakt → Innstillinger → SMS- og anropsgrenser**, og slå på **Begrens SMS-er og anrop til én person**. Det er slått av til noen gjør det, og starter med disse innstillingene:
+
+| Innstilling | Starter på | Hva den bestemmer |
+| --- | --- | --- |
+| **SMS** | 10 | Hvor mange SMS-er prosjektets tilkallinger sender til én person innenfor tidsvinduet, høyst 100. |
+| **Telefonanrop** | 5 | Hvor mange anrop personen får, telt for seg, høyst 100. |
+| **Tidsvindu** | 5 minutter | Innenfor hvor lang tid de telles, høyst 30 minutter. Det er også omtrent det lengste en tilbakeholdt tilkalling venter på oppsummeringen sin. |
+| **Alvorlighetsgrader som alltid kommer gjennom** | Den mest alvorlige for hendelser og for varsler | Tilkallinger med disse alvorlighetsgradene holdes aldri tilbake, uansett hvor mange det er. En tilkalling som allerede holdes tilbake, sendes for seg når hendelsen eller varselet heves til en av dem. |
+
+Flere SMS-er og anrop holdes tilbake, og ingen tilkalling går tapt:
+
+- **Én oppsummering sendes i stedet for dem**, på samme kanal, for eksempel «12 varsler til i løpet av de siste 5 minuttene.», med en lenke til personens **Vaktlogger** i en SMS. Deretter tilkalles det igjen som normalt. Handler alt som ble holdt tilbake, om én hendelse eller ett varsel, sendes selve tilkallingen i stedet, og den kan bekreftes som ellers.
+- **Alt annet fortsetter**: Push-varslinger, e-poster og chatmeldinger sendes med en gang, neste nivå tilkalles når ventetiden på dette er ute, og bekreftelse og eskalering virker som ellers.
+- **Ingen vekkes for det noen har tatt seg av**: Har noen bekreftet eller løst alle hendelsene og varslene som fikk tilkallingene holdt tilbake, sendes ingen oppsummering. Ellers teller den med alle sammen, også dem som løste seg selv.
+- **Oppsummeringen følger personen**: Den sendes til nummeret personen har da, eller på e-post hvis det ikke er noe nummer igjen, og den prøves på nytt hvis den ikke kunne sendes.
+
+En tilbakeholdt tilkalling står som **Holdt tilbake** og senere som **Sendt i oppsummering** i personens **Vaktlogger** og i [varslingsloggene](/docs/notifications/notification-logs), med når oppsummeringen sendes eller ble sendt, og hvor mange tilkallinger den sto for. På kjøringens **Tidslinje for utførelsen** står det **SMS holdt tilbake** eller **Anrop holdt tilbake** ved personen.
+
+Testtilkallinger, og tilkallinger som noen sender for hånd, holdes aldri tilbake. Når OneUptime ikke kan avgjøre hvor mange meldinger noen har fått, sendes tilkallingen. Nytt om det folk eier, og meldinger til abonnenter teller ikke med og holdes ikke tilbake.
+
+> [!TIP]
+> Et nytt prosjekt har to alvorlighetsgrader for varsler, **Høy** og **Lav**, så varslene med Høy kommer alltid gjennom. Er de fleste av varslene dine Høy, fjerner du den fra **Alvorlighetsgrader som alltid kommer gjennom**, slik at også en storm av dem holdes tilbake.
+
+I API-et er disse innstillingene prosjektets `limitOnCallSmsAndCalls`, `onCallSmsLimit`, `onCallPhoneCallLimit`, `onCallLimitMinutes` og `onCallLimitExemptSeverityIds`.
+
 ## Test en policy
 
 **Test denne policyen**, i eskaleringsreglene til en policy, kaller opp det første nivået som en test, uten en hendelse bak: det står TEST i hver melding, og ingen statusside, abonnent eller kanal får beskjed. Slå på **Gå gjennom hvert eskaleringsnivå** for å kalle opp hvert nivå etter tur, høyst 2 minutter fra hverandre, til noen bekrefter. Under **Alvorlighetsgrad** velger du hva testen står for: en hendelse, en hendelsesepisode, et varsel eller en varselepisode med en av alvorlighetsgradene. Den når hver person slik deres **Slik når man meg** sier for det. Før noe sendes, viser dialogen hvem testen kaller opp og hvordan, og hva den koster på OneUptime Cloud.
 
 **Send testoppkall** forblir slått av så lenge testen ikke ville nådd noen: alle den kaller opp, har valgt bort alvorlighetsgraden, har ingen regel for den og ingenting å falle tilbake på, eller har bare metoder som ikke er verifisert eller er slått av i prosjektet. En linje under listen sier hvorfor. Kan bare et senere nivå nås, tilbyr linjen **Gå gjennom hvert eskaleringsnivå** med ett klikk.
 
-Den som kalles opp, bekrefter testen fra hvilken som helst av meldingene sine: lenken i en e-post, en SMS eller en chatmelding, 1 i et anrop eller push-varslingen i OneUptime On-Call-appen, i versjoner nyere enn 1.6.0. En policy kan testes én gang hvert 5. minutt, og et prosjekt sender høyst 20 tester i timen.
+Den som kalles opp, bekrefter testen fra hvilken som helst av meldingene sine: lenken i en e-post, en SMS eller en chatmelding, 1 i et anrop eller push-varslingen i OneUptime On-Call-appen, i versjoner nyere enn 1.6.0. En policy kan testes én gang hvert 5. minutt, og et prosjekt sender høyst 20 tester i timen. Én person sender også høyst 20 i timen, på tvers av alle prosjektene sine, og test-SMS-ene og testanropene personen sender fra innstillingene, teller også med.
 
 ### Hold en beredskapsøvelse for en monitor
 
@@ -125,7 +152,7 @@ Den som kalles opp, bekrefter testen fra hvilken som helst av meldingene sine: l
 
 En øvelse kaller opp hver policys første nivå. Under **Flere felt** kan du slå på **Gå gjennom hvert eskaleringsnivå** for å kalle opp hver policys nivåer etter tur, høyst 2 minutter fra hverandre, til noen bekrefter: dialogen viser da hvert nivå hver policy når, og hva gjennomgangen høyst koster. Når ingen på de første nivåene kan nås, men et senere nivå kan, tilbyr linjen under listen **Gå gjennom hvert eskaleringsnivå** med ett klikk.
 
-**Start beredskapsøvelse** forblir slått av så lenge en av de policyene er en du ikke kan teste, fordi du ikke kan redigere den, eller så lenge ingen de kaller opp, kan nås. Hver policy i en øvelse teller som en egen test: en policy som er testet de siste 5 minuttene, stopper hele øvelsen, og en øvelse med tre policyer bruker tre av prosjektets 20 tester i timen.
+**Start beredskapsøvelse** forblir slått av så lenge en av de policyene er en du ikke kan teste, fordi du ikke kan redigere den, eller så lenge ingen de kaller opp, kan nås. Hver policy i en øvelse teller som en egen test: en policy som er testet de siste 5 minuttene, stopper hele øvelsen, og en øvelse med tre policyer bruker tre av prosjektets 20 tester i timen og tre av dine egne 20.
 
 Når dialogen er lukket, sier **Siste beredskapsøvelse** på kortet hvilken feil monitorens siste øvelse øvde på, når og av hvem den ble startet, og hvor mange av testene som ble bekreftet. **Vis detaljer** viser hver policys test: om den ble bekreftet, av hvem, hvordan og hvor raskt. Hver test blir værende i policyens utførelseslogger, merket som en beredskapsøvelse for monitoren. Resultatene av en øvelse vises for den som kan lese monitoren og hver av disse utførelsesloggene.
 

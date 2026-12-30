@@ -43,9 +43,11 @@ import NotificationLogKind from "./NotificationLogKind";
  *
  * Where a message stands, the colour the Dashboard draws it in:
  *
- *   - grey: handed over, and nothing has come back yet (Sending, Queued);
+ *   - grey: handed over, and nothing has come back yet (Sending, Queued) -
+ *     or held in an alert storm, for the summary that tells of it (Held);
  *   - blue: the provider took it, and is still to say how it ended - an SMS
- *     its carrier accepted (Sent), a call that is ringing (Calling);
+ *     its carrier accepted (Sent), a call that is ringing (Calling), one a
+ *     summary told of, whose own line says how that ended (Sent in Summary);
  *   - green: it reached them - Delivered, Read, an answered call - or the
  *     provider took it and will say nothing more, so this is its last
  *     status: an email the mail server accepted, an SMS the server's own
@@ -73,9 +75,9 @@ export { NotificationLogKind };
 
 // Where a message stands: the colour its status is drawn in.
 export enum NotificationLogStatusMeaning {
-  // Handed over; nothing has come back yet.
+  // Handed over, or held for a summary; nothing has come back yet.
   HandedOver = "HandedOver",
-  // The provider took it, and is still to say how it ended.
+  // The provider took it, or a summary that tells of it: how that ended is still to come.
   OnItsWay = "OnItsWay",
   /*
    * It reached them: the carrier, WhatsApp or Telegram said it was
@@ -92,6 +94,8 @@ export enum NotificationLogStatusMeaning {
   NeedsALook = "NeedsALook",
   // It did not reach them.
   NotSent = "NotSent",
+  // It was held, and did not have to go out any more.
+  NotNeeded = "NotNeeded",
   // A status OneUptime cannot place.
   Unknown = "Unknown",
 }
@@ -172,6 +176,10 @@ const QUEUED: string = translationKey("Queued");
  */
 const READ: string = translationKey("Read (message status)");
 const WARNING: string = translationKey("Warning");
+// Waiting for a summary: the bare Held is a figure's (Common/Types/MeaningKeys).
+export const HELD: string = translationKey("Held (message status)");
+export const SENT_IN_SUMMARY: string = translationKey("Sent in Summary");
+const SKIPPED: string = translationKey("Skipped");
 const DELETED: string = translationKey("Deleted");
 const NOT_VERIFIED: string = translationKey("Not Verified");
 const UNKNOWN: string = translationKey("Unknown");
@@ -225,6 +233,59 @@ function getLowBalanceWords(): NotificationLogStatusWords {
       "It was not sent: the project's balance was too low to pay for it.",
     ),
   );
+}
+
+/*
+ * What the log of an on-call page's SMS or call says once it was held, as
+ * its person had as many as the project lets its pages send somebody within
+ * a few minutes (#14381). The log's message says under which limit, and when
+ * its summary goes out or went out (OnCallHeldLine).
+ */
+function getHeldStatusWords(
+  status:
+    | SmsStatus.Held
+    | SmsStatus.SentInSummary
+    | SmsStatus.Skipped
+    | CallStatus.Held
+    | CallStatus.SentInSummary
+    | CallStatus.Skipped,
+): NotificationLogStatusWords {
+  const limitReached: string = translationKey(
+    "The person had reached the project's limit of on-call messages, so it was not sent on its own.",
+  );
+  const viewStatusMessageSaysWhen: string = translationKey(
+    "View Status Message says when.",
+  );
+
+  switch (status) {
+    case SmsStatus.Held:
+    case CallStatus.Held:
+      return wordsWithLogSentence(
+        HELD,
+        M.HandedOver,
+        viewStatusMessageSaysWhen,
+        limitReached,
+        translationKey("One summary goes out in place of all that are held."),
+      );
+    case SmsStatus.SentInSummary:
+    case CallStatus.SentInSummary:
+      return wordsWithLogSentence(
+        SENT_IN_SUMMARY,
+        M.OnItsWay,
+        viewStatusMessageSaysWhen,
+        limitReached,
+        translationKey("One summary told them of all that were held."),
+      );
+    case SmsStatus.Skipped:
+    case CallStatus.Skipped:
+      return wordsWithLogSentence(
+        SKIPPED,
+        M.NotNeeded,
+        VIEW_STATUS_MESSAGE_SAYS_WHY,
+        limitReached,
+        translationKey("No summary had to tell them of it."),
+      );
+  }
 }
 
 function getSmsStatusWords(
@@ -310,6 +371,10 @@ function getSmsStatusWords(
           "It was sent before OneUptime tracked delivery, so whether it was delivered is not known.",
         ),
       );
+    case SmsStatus.Held:
+    case SmsStatus.SentInSummary:
+    case SmsStatus.Skipped:
+      return getHeldStatusWords(status);
   }
 }
 
@@ -388,6 +453,10 @@ function getCallStatusWords(
       );
     case CallStatus.LowBalance:
       return getLowBalanceWords();
+    case CallStatus.Held:
+    case CallStatus.SentInSummary:
+    case CallStatus.Skipped:
+      return getHeldStatusWords(status);
   }
 }
 
@@ -913,12 +982,14 @@ export function readPageNotificationLogStatus(data: {
 /*
  * THE STATUSES EACH LOG'S STATUS FILTER OFFERS, IN THE ORDER A MESSAGE
  * MOVES THROUGH THEM: on its way, then how it ended, then why it did not
- * go. Every status OneUptime writes on the log, and the one it wrote before
- * delivery was tracked (an SMS's and a WhatsApp message's Success); none it
- * never writes - a Telegram message is never Read, nor a WhatsApp message
- * Not Verified. Each in its pill's word: a key, looked up in the menu and
- * the chip alike (FilterOptionLabelsGuard reads them here). Each is a
- * Dropdown's option to the Dashboard (NotificationLogStatus there).
+ * go, and last an SMS or a call that was held in an alert storm, and what
+ * became of it. Every status OneUptime writes on the log, and the one it
+ * wrote before delivery was tracked (an SMS's and a WhatsApp message's
+ * Success); none it never writes - a Telegram message is never Read, nor a
+ * WhatsApp message Not Verified. Each in its pill's word: a key, looked up
+ * in the menu and the chip alike (FilterOptionLabelsGuard reads them here).
+ * Each is a Dropdown's option to the Dashboard (NotificationLogStatus
+ * there).
  *
  * The filter had no choices at all on six of the eight logs: a Dropdown
  * filter that is handed none draws nothing.
@@ -947,6 +1018,9 @@ export const NOTIFICATION_LOG_STATUS_FILTER_OPTIONS: Readonly<
     { value: SmsStatus.Error, label: ERROR },
     { value: SmsStatus.LowBalance, label: LOW_BALANCE },
     { value: SmsStatus.Success, label: SUCCESS },
+    { value: SmsStatus.Held, label: HELD },
+    { value: SmsStatus.SentInSummary, label: SENT_IN_SUMMARY },
+    { value: SmsStatus.Skipped, label: SKIPPED },
   ],
   [NotificationLogKind.Call]: [
     { value: CallStatus.Calling, label: CALLING },
@@ -956,6 +1030,9 @@ export const NOTIFICATION_LOG_STATUS_FILTER_OPTIONS: Readonly<
     { value: CallStatus.Voicemail, label: VOICEMAIL },
     { value: CallStatus.Error, label: ERROR },
     { value: CallStatus.LowBalance, label: LOW_BALANCE },
+    { value: CallStatus.Held, label: HELD },
+    { value: CallStatus.SentInSummary, label: SENT_IN_SUMMARY },
+    { value: CallStatus.Skipped, label: SKIPPED },
   ],
   [NotificationLogKind.Push]: [
     { value: PushStatus.Success, label: SUCCESS },

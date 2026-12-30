@@ -176,13 +176,14 @@ describe("ActivationMilestone", () => {
   });
 
   describe("a delivered on-call notification", () => {
-    test("is one the provider accepted, one answered, passed on or a call that rang", () => {
+    test("is one the provider accepted, one answered, passed on, a call that rang, or one a summary told of", () => {
       expect([...DELIVERED_NOTIFICATION_STATUSES].sort()).toEqual(
         [
           UserNotificationStatus.Sent,
           UserNotificationStatus.Acknowledged,
           UserNotificationStatus.PassedOn,
           UserNotificationStatus.NotAnswered,
+          UserNotificationStatus.SentInSummary,
         ].sort(),
       );
 
@@ -191,9 +192,10 @@ describe("ActivationMilestone", () => {
       }
     });
 
-    test("is never one still on its way, one that failed or one skipped", () => {
+    test("is never one still on its way, one held, one that failed or one skipped", () => {
       for (const status of [
         UserNotificationStatus.Sending,
+        UserNotificationStatus.Held,
         UserNotificationStatus.Error,
         UserNotificationStatus.Skipped,
         "",
@@ -209,6 +211,7 @@ describe("ActivationMilestone", () => {
       const decided: Array<string> = [
         ...DELIVERED_NOTIFICATION_STATUSES,
         UserNotificationStatus.Sending,
+        UserNotificationStatus.Held,
         UserNotificationStatus.Error,
         UserNotificationStatus.Skipped,
       ];

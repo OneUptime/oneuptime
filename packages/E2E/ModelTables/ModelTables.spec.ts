@@ -5631,11 +5631,12 @@ test.describe("default columns per project", () => {
         {
           defaultTableColumns: {
             /*
-             * Labels, switched off here, and Resolved, off until someone
-             * turns it on (#13650): the project keeps both off.
+             * Labels, switched off here, and three that are off until
+             * someone turns them on: Resolved (#13650), and Created By and
+             * Created (#22020). The project keeps all four off.
              */
             "incidents-table": expect.objectContaining({
-              hidden: ["resolvedAt", "labels"],
+              hidden: ["resolvedAt", "labels", "createdByUser", "createdAt"],
             }),
           },
         },

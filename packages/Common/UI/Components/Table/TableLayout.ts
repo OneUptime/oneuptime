@@ -156,6 +156,51 @@ export const TABLE_HEADER_LONG_WORDS: LongWordHyphenation = {
 };
 
 /*
+ * ...and a name in Japanese or Chinese, which put no spaces between words,
+ * may break after any character: to make room for two more columns,
+ * "レスポンスタイム" (Response Time) stood eight lines tall over a column of
+ * dashes. While the table draws a column that folds rather than that
+ * (Column.foldsBeforeNamesBreak), a name keeps at least five characters to a
+ * line, and one of six or fewer stays whole: its last character would stand
+ * on a line alone. Not in any other table: one with nothing left to fold
+ * would scroll its rows sideways for it. A character of these scripts is as
+ * wide as two Latin letters. On one line neither class changes anything:
+ * the name is wider than that.
+ */
+const TABLE_HEADER_UNSPACED_CHARACTER: RegExp =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー]/u;
+
+const TABLE_HEADER_UNSPACED_WHOLE_NAME_LENGTH: number = 6;
+
+export const TABLE_HEADER_UNSPACED_SHORT_NAME_CLASS_NAME: string =
+  "whitespace-nowrap";
+
+export const TABLE_HEADER_UNSPACED_LONG_NAME_CLASS_NAME: string =
+  "min-w-[5.25em]";
+
+export const getTableHeaderUnspacedNameClassName: (name: string) => string = (
+  name: string,
+): string => {
+  let width: number = 0;
+  let isUnspaced: boolean = false;
+
+  for (const character of name) {
+    const isWide: boolean = TABLE_HEADER_UNSPACED_CHARACTER.test(character);
+
+    isUnspaced = isUnspaced || isWide;
+    width += isWide ? 1 : 0.5;
+  }
+
+  if (!isUnspaced) {
+    return "";
+  }
+
+  return width <= TABLE_HEADER_UNSPACED_WHOLE_NAME_LENGTH
+    ? TABLE_HEADER_UNSPACED_SHORT_NAME_CLASS_NAME
+    : TABLE_HEADER_UNSPACED_LONG_NAME_CLASS_NAME;
+};
+
+/*
  * The header row stays under the page's top bar (MasterPage publishes its
  * height as --app-header-height) while a long page scrolls - only while the
  * table is as wide as the card: when its rows scroll sideways the table is a

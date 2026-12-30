@@ -64,6 +64,7 @@ import OnCallDutyUserTimeLogs from "../Pages/OnCallDuty/OnCallDutyUserTimeLogs";
 import OnCallDutySettingsCustomFields from "../Pages/OnCallDuty/Settings/OnCallDutyPolicyCustomFields";
 import OnCallDutySettingsLabelRules from "../Pages/OnCallDuty/Settings/LabelRules";
 import OnCallDutySettingsOwnerRules from "../Pages/OnCallDuty/Settings/OwnerRules";
+import OnCallDutySettingsMessageLimits from "../Pages/OnCallDuty/Settings/MessageLimits";
 
 // Incoming Call Policies
 import IncomingCallPoliciesPage from "../Pages/OnCallDuty/IncomingCallPolicies";
@@ -495,6 +496,21 @@ const OnCallDutyRoutes: FunctionComponent<ComponentProps> = (
                 ] as Route
               }
               ruleViewModelType={IncomingCallPolicyOwnerRule}
+            />
+          }
+        />
+
+        <PageRoute
+          path={
+            OnCallDutyRoutePath[PageMap.ON_CALL_DUTY_SETTINGS_MESSAGE_LIMITS] ||
+            ""
+          }
+          element={
+            <OnCallDutySettingsMessageLimits
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.ON_CALL_DUTY_SETTINGS_MESSAGE_LIMITS] as Route
+              }
             />
           }
         />

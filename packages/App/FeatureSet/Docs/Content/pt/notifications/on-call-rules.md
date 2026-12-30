@@ -27,6 +27,8 @@ flowchart TB
 
 A maioria das mensagens pode confirmar o acionamento: e-mails, SMS e mensagens do WhatsApp, do Telegram, do Slack, do Microsoft Teams e do Mattermost trazem um link de confirmação, e uma chamada pede que você pressione 1. Se você não puder atender um acionamento, as mesmas mensagens permitem escaloná-lo, e uma chamada pede que você pressione 2: a política aciona o próximo nível na hora, e você não é mais acionado sobre isso. Veja [Escalonar um acionamento](/docs/on-call/escalation-rules#escalonar-um-acionamento). Cada acionamento que você recebe aparece em **Configurações do usuário → Acionamentos e chamadas → Registros de plantão**, onde **Ver linha do tempo** mostra cada mensagem enviada e o que aconteceu com ela, como o log de notificação dela diz: **Entregues** para um SMS que a operadora entregou, **Lido** para uma mensagem do WhatsApp que você abriu, e **Chamando** enquanto uma chamada ainda toca.
 
+Em uma tempestade de alertas, o seu projeto pode reter SMS e chamadas quando você já recebeu tantos quantos ele permite, e enviar a você um único resumo no lugar deles: consulte [Limitar SMS e chamadas em uma tempestade de alertas](/docs/on-call/policies#limitar-sms-e-chamadas-em-uma-tempestade-de-alertas).
+
 ### O que uma chamada diz
 
 Uma chamada diz de quem ela vem, o que aconteceu, qual a gravidade e o número, depois o que cada tecla faz e, por fim, o título. Você pode pressionar uma tecla a qualquer momento, mesmo enquanto a chamada ainda está falando. Se você não pressionar nenhuma, a chamada repete mais uma vez os detalhes e as teclas, espera 10 segundos e desliga, e o acionamento continua sem confirmação:

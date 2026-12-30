@@ -614,7 +614,7 @@ async fn the_feed_tells_of_the_first_failure_and_of_the_try_that_went_out() -> T
 }
 
 /// Ada sends herself a test page.
-async fn send_ada_a_test_page(w: &OnCallWorld) -> TestResult {
+pub(crate) async fn send_ada_a_test_page(w: &OnCallWorld) -> TestResult {
     let members = InMemoryAuthResolver::new("sent-again-test");
     members.add_project(ProjectAuthState {
         project_id: PROJECT.to_string(),

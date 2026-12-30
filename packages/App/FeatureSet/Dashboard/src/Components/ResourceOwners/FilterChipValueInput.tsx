@@ -1,7 +1,7 @@
 import IconProp from "Common/Types/Icon/IconProp";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Input, { InputType } from "Common/UI/Components/Input/Input";
-import useComponentOutsideClick from "Common/UI/Types/UseComponentOutsideClick";
+import { LayeredPopoverCloseReason } from "Common/UI/Components/Tooltip/LayeredPopover";
 import {
   FILTER_OPERATOR_LABELS,
   FilterOperator,
@@ -9,10 +9,9 @@ import {
   TEXT_FACET_OPERATORS,
   isValuelessOperator,
 } from "./FilterChipDropdownTypes";
-import { FILTER_CHIP_POPOVER_CLASSES } from "./FilterChipStyles";
 import FilterChipButton from "./FilterChipButton";
 import FilterChipOperatorPicker from "./FilterChipOperatorPicker";
-import useChipPopoverShift from "./useChipPopoverShift";
+import FilterChipPopover from "./FilterChipPopover";
 import {
   translatableTerm,
   Translator,
@@ -35,8 +34,9 @@ import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparato
  * selection re-runs the table's query, and a controlled input would do that per
  * keystroke — eight requests to type "payments", each one superseded. So the
  * input is local until the user commits with Enter, with the Apply button, or
- * by dismissing the popover; the committed value is the prop, and it is the
- * only thing the bar, the URL and the query ever see.
+ * by leaving the popover for the page; Escape leaves it without a commit. The
+ * committed value is the prop, and it is the only thing the bar, the URL and
+ * the query ever see.
  */
 
 export interface ComponentProps {
@@ -79,10 +79,9 @@ const FilterChipValueInput: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
-  const { ref, isComponentVisible, setIsComponentVisible } =
-    useComponentOutsideClick(false);
-  // Moves the open popover left where it would cross the screen's edge.
-  useChipPopoverShift(ref, isComponentVisible);
+  const [isOpen, setIsOpen] = React.useState<boolean>(false);
+  const chipRef: React.RefObject<HTMLButtonElement> =
+    React.useRef<HTMLButtonElement>(null);
 
   const committedValue: string = readCommittedValue(props.values);
   const operator: FilterOperator = props.operator || "is";
@@ -148,38 +147,49 @@ const FilterChipValueInput: FunctionComponent<ComponentProps> = (
   };
 
   /*
-   * Dismissing the popover commits, and it has to be done here rather than in
-   * the handlers: a click anywhere else on the page closes it through
-   * useComponentOutsideClick, which sets the flag directly. Committing only in
-   * the Apply / Enter paths would silently discard a value the user can still
-   * see in the box they typed it into.
+   * Every way out but Escape commits: Enter, Apply, the chip itself, a press
+   * beside the popover and Tab past the last thing in it. Committing only on
+   * Enter and Apply would silently discard a value the user can still see in
+   * the box they typed it into.
    */
-  const wasPopoverVisible: React.MutableRefObject<boolean> =
-    React.useRef<boolean>(false);
-
-  React.useEffect(() => {
-    const isClosing: boolean = wasPopoverVisible.current && !isComponentVisible;
-    wasPopoverVisible.current = isComponentVisible;
-
-    if (!isClosing || isValuelessOperator(operator)) {
-      return;
-    }
-
+  const commitAndClose: () => void = (): void => {
     /*
      * Only when it actually changed. An unchanged commit would re-run the
      * table's query comparison on every open-and-close of the popover.
      */
-    if (draft.trim() !== committedValue) {
+    if (!valueless && draft.trim() !== committedValue) {
       commit();
     }
-  }, [isComponentVisible]);
 
-  const closePopover: () => void = (): void => {
-    setIsComponentVisible(false);
+    setIsOpen(false);
+  };
+
+  // Pressed in the popover, which goes: the focus is the chip's again.
+  const applyFromPopover: () => void = (): void => {
+    chipRef.current?.focus({ preventScroll: true });
+    commitAndClose();
+  };
+
+  const onPopoverClose: (reason: LayeredPopoverCloseReason) => void = (
+    reason: LayeredPopoverCloseReason,
+  ): void => {
+    if (reason !== "escape") {
+      commitAndClose();
+      return;
+    }
+
+    // Never mind: the filter stays as it is, and the box says so when it opens again.
+    setDraft(committedValue);
+    setIsOpen(false);
   };
 
   const togglePopover: () => void = (): void => {
-    setIsComponentVisible(!isComponentVisible);
+    if (isOpen) {
+      commitAndClose();
+      return;
+    }
+
+    setIsOpen(true);
   };
 
   const summary: string = valueless
@@ -190,11 +200,11 @@ const FilterChipValueInput: FunctionComponent<ComponentProps> = (
       });
 
   return (
-    <div className="relative inline-block">
+    <div className="inline-block">
       <FilterChipButton
+        buttonRef={chipRef}
         isActive={isChipActive}
-        isExpanded={isComponentVisible}
-        popupKind="dialog"
+        isExpanded={isOpen}
         onToggle={togglePopover}
         clearLabel={translator.translateTemplate("Clear {{label}} filter", {
           label: translatableTerm(props.label),
@@ -238,11 +248,12 @@ const FilterChipValueInput: FunctionComponent<ComponentProps> = (
         )}
       </FilterChipButton>
 
-      {isComponentVisible && (
-        <div
-          ref={ref}
-          className={`${FILTER_CHIP_POPOVER_CLASSES} w-72`}
-          role="dialog"
+      {isOpen && (
+        <FilterChipPopover
+          chipRef={chipRef}
+          label={props.label}
+          widthClassName="w-72"
+          onClose={onPopoverClose}
         >
           {supportedOperators.length > 1 && (
             <FilterChipOperatorPicker
@@ -263,7 +274,7 @@ const FilterChipValueInput: FunctionComponent<ComponentProps> = (
                 onKeyDown={(e: React.KeyboardEvent) => {
                   if (e.key === "Enter") {
                     e.preventDefault();
-                    closePopover();
+                    applyFromPopover();
                   }
                 }}
               >
@@ -306,7 +317,7 @@ const FilterChipValueInput: FunctionComponent<ComponentProps> = (
                 </p>
                 <button
                   type="button"
-                  onClick={closePopover}
+                  onClick={applyFromPopover}
                   className="rounded border border-gray-200 bg-white px-2 py-0.5 text-xs font-medium text-gray-700 hover:border-gray-300 focus:outline-none focus:ring-1 focus:ring-indigo-400"
                 >
                   {translator.translateText("Apply")}
@@ -314,7 +325,7 @@ const FilterChipValueInput: FunctionComponent<ComponentProps> = (
               </div>
             </div>
           )}
-        </div>
+        </FilterChipPopover>
       )}
     </div>
   );

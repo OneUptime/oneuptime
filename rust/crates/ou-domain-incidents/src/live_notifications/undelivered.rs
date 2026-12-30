@@ -6,7 +6,9 @@ use super::{LiveNotificationDispatcher, LoadedPageRow};
 use crate::on_their_way;
 use crate::pg::PgOnCallStore;
 use crate::policy_runs::undelivered_level::UndeliveredLevels;
+use std::collections::BTreeSet;
 use std::sync::Arc;
+use uuid::Uuid;
 
 impl LiveNotificationDispatcher {
     /// The on-call store over this dispatcher's database, for whoever moves a run on or answers
@@ -25,15 +27,20 @@ impl LiveNotificationDispatcher {
         store
     }
 
-    /// Has the run that `page` belongs to move on to its next level, behind the pages that are on
-    /// their way, when nobody is left on its level whom a page can reach
+    /// Has the run that each of `pages` belongs to move on to its next level, behind the pages that
+    /// are on their way, when nobody is left on its level whom a page can reach
     /// ([`UndeliveredLevels`]). Nothing for a page of no level, and without the cache that says
     /// who pages a level or the feed that tells of it: the job that moves runs on looks too.
-    pub(super) fn look_at_level_of(&self, page: &LoadedPageRow) {
+    pub(super) fn look_at_levels_of<'a>(&self, pages: impl IntoIterator<Item = &'a LoadedPageRow>) {
         let (Some(cache), Some(feed)) = (&self.cache, &self.paging_feed) else {
             return;
         };
-        if page.is_test_page || page.escalation_rule_id.is_none() {
+        let runs: BTreeSet<Uuid> = pages
+            .into_iter()
+            .filter(|page| !page.is_test_page && page.escalation_rule_id.is_some())
+            .map(|page| page.execution_log_id)
+            .collect();
+        if runs.is_empty() {
             return;
         }
         let levels = UndeliveredLevels::new(
@@ -43,7 +50,7 @@ impl LiveNotificationDispatcher {
             Arc::new(self.clone()),
             feed.run_message_config(),
         );
-        let run_id = page.execution_log_id;
-        on_their_way::after_pages(async move { levels.check_runs(vec![run_id]).await });
+        let runs = runs.into_iter().collect();
+        on_their_way::after_pages(async move { levels.check_runs(runs).await });
     }
 }

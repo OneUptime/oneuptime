@@ -8,13 +8,14 @@
 //! exist are answered alike.
 //!
 //! It goes out from the number a real message to the same phone would, which the answer names, is
-//! kept in the project's log as one, and is never said to be sent when it was not.
+//! kept in the project's log as one, and is never said to be sent when it was not. One person may
+//! send only so many tests in an hour (`crate::test_send_limit`), as each may ring any phone.
 
 use super::alt_callbacks::{provider_kind_db_name, provider_kind_of, provider_label};
 use super::answers::{self, error_response, exception_answer};
 use super::auth::{
-    require_authenticated_project_member, tenant_holds_permission_group, ProjectRouteAccess,
-    TEST_NOTIFICATION_PERMISSION_MESSAGE,
+    require_a_test_left, require_authenticated_project_member, tenant_holds_permission_group,
+    ProjectRouteAccess, TEST_NOTIFICATION_PERMISSION_MESSAGE,
 };
 use super::stores::{NewCallLog, NewSmsLog, NotificationDataStore, ProjectCallSmsConfigRecord};
 use super::NotificationRouterState;
@@ -100,6 +101,8 @@ struct TestSend<'a> {
     state: &'a NotificationRouterState,
     store: &'a dyn NotificationDataStore,
     request_id: &'a str,
+    /// Who sends it.
+    user_id: String,
     project_id: String,
     config: ProjectCallSmsConfigRecord,
     to: String,
@@ -178,6 +181,7 @@ async fn test_send(
         state,
         store,
         request_id: &request_id,
+        user_id: caller.user_id,
         project_id: caller.project_id,
         config,
         to: phone(&to).map_err(|refusal| refused(&refusal))?,
@@ -256,6 +260,13 @@ impl TestSend<'_> {
         } else {
             format!("SMS not sent: SMS is off in this project. {who} it {place}")
         }))
+    }
+
+    /// Nothing but the provider is left to say no: the project has the channel on, and the person
+    /// who sends the test may send one more.
+    async fn check_it_may_go_out(&self) -> Result<(), Response> {
+        self.check_channel_is_on().await?;
+        require_a_test_left(self.state, &self.user_id, self.request_id).await
     }
 
     /// The project's log of the test, written before it goes out.
@@ -410,7 +421,7 @@ impl TestSend<'_> {
             Err(lacks) => return Err(self.lacks(&lacks)),
         };
         let from = sender.from.clone();
-        self.check_channel_is_on().await?;
+        self.check_it_may_go_out().await?;
         let log = self.log(Some(&from), "Twilio").await?;
         let base = self.state.twilio_public_base_url.trim();
         let base = base.trim_end_matches('/');
@@ -458,7 +469,7 @@ impl TestSend<'_> {
             Ok(_) => return Err(self.cannot_send(provider)),
             Err(lacks) => return Err(self.lacks(&lacks)),
         };
-        self.check_channel_is_on().await?;
+        self.check_it_may_go_out().await?;
         let from = config.sender_for_log(&self.to, self.calls);
         let from = from.as_deref();
         let log = self.log(from, provider_kind_db_name(provider)).await?;

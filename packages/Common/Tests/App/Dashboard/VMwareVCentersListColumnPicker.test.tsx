@@ -368,7 +368,8 @@ describe("All vCenters on a laptop", () => {
     expect(layout!["order"]).toEqual(
       expect.arrayContaining(["collectionMethod", "agentVersion"]),
     );
-    expect(layout!["hidden"]).toEqual([]);
+    // Off still: the two every list of records is offered last.
+    expect(layout!["hidden"]).toEqual(["createdByUser", "createdAt"]);
   });
 
   test("a viewer who switched them on finds them there when they come back", async () => {

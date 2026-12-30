@@ -140,10 +140,18 @@ describe("TableFoldedValues", () => {
     const held: Array<string> =
       TABLE_FOLDED_VALUE_WIDTH_THE_COLUMNS_CLASS_NAME.split(" ");
 
-    // The browser counts none of its words, but for a floor it can be read at.
+    /*
+     * The browser counts none of its words, but asks the column for room to
+     * read one. Never a least width of its own: in a column narrower than
+     * that, its words would run past the end and be cut off.
+     */
     expect(held).toEqual(
-      expect.arrayContaining(["[container-type:inline-size]", "min-w-[4rem]"]),
+      expect.arrayContaining([
+        "[container-type:inline-size]",
+        "[contain-intrinsic-inline-size:4rem]",
+      ]),
     );
+    expect(held.join(" ")).not.toContain("min-w-");
     expect(name).toHaveClass(...held);
     expect(name).not.toHaveClass("min-w-0");
     expect(severity).toHaveClass("min-w-0");

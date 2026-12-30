@@ -5,6 +5,10 @@ import {
 import OneUptimeDate from "Common/Types/Date";
 import { describeOnCallAcknowledgementTimeout } from "Common/Types/OnCallDutyPolicy/OnCallAcknowledgementTimeout";
 import {
+  OnCallHeldLine,
+  OnCallHeldOutcome,
+} from "Common/Types/OnCallDutyPolicy/OnCallHeldLine";
+import {
   OnCallLogLine,
   OnCallLogLineCode,
   readOnCallLogLine,
@@ -455,6 +459,59 @@ export const LOG_PAGE_LINE_SENTENCES: Readonly<{
 };
 
 /*
+ * A page whose SMS or call was held, as its person had as many as the
+ * project lets its pages send somebody within a few minutes (OnCallHeldLine,
+ * #14381): the limit they had reached, and what became of the page.
+ */
+export const LOG_HELD_REASON: Readonly<
+  Record<OnCallHeldLine["channel"], PluralTemplate>
+> = {
+  [OnCallPageChannel.SMS]: {
+    one: "SMS held: this person had reached the project's limit of {{count}} SMS message in {{duration}}.",
+    other:
+      "SMS held: this person had reached the project's limit of {{count}} SMS messages in {{duration}}.",
+  },
+  [OnCallPageChannel.Call]: {
+    one: "Call held: this person had reached the project's limit of {{count}} call in {{duration}}.",
+    other:
+      "Call held: this person had reached the project's limit of {{count}} calls in {{duration}}.",
+  },
+};
+
+export const LOG_HELD_SENT_IN_SUMMARY: PluralTemplate = {
+  one: "It went out at {{time}}, in one summary of {{count}} page.",
+  other: "It went out at {{time}}, in one summary of {{count}} pages.",
+};
+
+export const LOG_HELD_SENT_BY_EMAIL: PluralTemplate = {
+  one: "It went out by email at {{time}}, in one summary of {{count}} page, as no phone number was left to reach this person on.",
+  other:
+    "It went out by email at {{time}}, in one summary of {{count}} pages, as no phone number was left to reach this person on.",
+};
+
+export const LOG_HELD_SENTENCES: Readonly<{
+  waiting: string;
+  notSentYet: string;
+  sentItself: string;
+  notNeeded: string;
+  notDelivered: string;
+  sentInSummary: string;
+}> = {
+  waiting: translationKey("It goes out in one summary soon after {{time}}."),
+  notSentYet: translationKey(
+    "Its summary could not be sent yet. OneUptime tries again soon after {{time}}. Last try: {{error}}",
+  ),
+  sentItself: translationKey(
+    "There was nothing else to sum up, so the page itself went out at {{time}}.",
+  ),
+  notNeeded: translationKey(
+    "Nobody needed it any more once its summary was due, so it was not sent.",
+  ),
+  notDelivered: translationKey("Its summary was not delivered: {{error}}"),
+  sentInSummary: translationKey("It went out in one summary."),
+};
+
+/*
  * A person's page merged into their open page from another run
  * (OnCallPageMerge): which policy is paging them - or, for a line that names
  * none, another policy - who paged them directly from a chat, or which
@@ -701,6 +758,99 @@ function getProviderDeliverySentence(
   ]);
 }
 
+// What a provider said of the summary of a page whose message was held.
+function getHeldWords(translator: Translator, held: OnCallHeldLine): string {
+  return (
+    getOnCallLogNotificationLineWords(translator, {
+      statusMessage: held.words,
+      channel: held.channel,
+    }) ||
+    held.words ||
+    ""
+  );
+}
+
+// What became of a page whose message was held.
+function getHeldOutcomeSentence(
+  translator: Translator,
+  held: OnCallHeldLine,
+): string {
+  const time: string = held.at
+    ? OneUptimeDate.getDateAsUserFriendlyFormattedString(held.at)
+    : "";
+
+  switch (held.outcome) {
+    case OnCallHeldOutcome.Waiting:
+      return translator.translateTemplate(
+        LOG_HELD_SENTENCES.waiting,
+        { time: time },
+        { setsValuesApart: true },
+      );
+    case OnCallHeldOutcome.NotSentYet:
+      return translator.translateTemplate(
+        LOG_HELD_SENTENCES.notSentYet,
+        {
+          time: time,
+          error: errorInSentence(getHeldWords(translator, held)),
+        },
+        { setsValuesApart: true },
+      );
+    case OnCallHeldOutcome.SentInSummary:
+    case OnCallHeldOutcome.SentByEmail:
+      return translator.translatePlural(
+        held.outcome === OnCallHeldOutcome.SentByEmail
+          ? LOG_HELD_SENT_BY_EMAIL
+          : LOG_HELD_SENT_IN_SUMMARY,
+        held.pages || 0,
+        { time: time },
+        { setsValuesApart: true },
+      );
+    case OnCallHeldOutcome.SentItself:
+      return translator.translateTemplate(
+        LOG_HELD_SENTENCES.sentItself,
+        { time: time },
+        { setsValuesApart: true },
+      );
+    case OnCallHeldOutcome.NotNeeded:
+      return translator.translateTemplate(LOG_HELD_SENTENCES.notNeeded);
+    case OnCallHeldOutcome.NotDelivered:
+      return translator.translateTemplate(
+        LOG_HELD_SENTENCES.notDelivered,
+        { error: errorInSentence(getHeldWords(translator, held)) },
+        { setsValuesApart: true },
+      );
+    case OnCallHeldOutcome.NotAnswered:
+      return joinSentences([
+        translator.translateTemplate(LOG_HELD_SENTENCES.sentInSummary),
+        getHeldWords(translator, held),
+      ]);
+  }
+}
+
+/*
+ * The line of a page whose message was held: why, and what became of it.
+ * The log of SMS messages and that of calls say it too.
+ */
+export function getOnCallHeldSentence(
+  translator: Translator,
+  held: OnCallHeldLine,
+): string {
+  return joinSentences([
+    translator.translatePlural(
+      LOG_HELD_REASON[held.channel],
+      held.limit,
+      {
+        duration: translator.translatePlural(
+          { one: "{{count}} minute", other: "{{count}} minutes" },
+          held.minutes,
+        ),
+      },
+      { setsValuesApart: true },
+    ),
+    getHeldOutcomeSentence(translator, held),
+  ]);
+}
+
 // A person's page's or a notification's line from #8551, in the reader's words.
 function getPageLineSentence(
   translator: Translator,
@@ -822,6 +972,8 @@ function getPageLineSentence(
       return getProviderDeliverySentence(translator, line);
     case OnCallLogLineCode.CallEnded:
       return getCallEndedSentence(translator, line);
+    case OnCallLogLineCode.MessageHeld:
+      return line.held ? getOnCallHeldSentence(translator, line.held) : null;
     case OnCallLogLineCode.EmailSentWithoutImages:
       return line.words
         ? joinSentences([

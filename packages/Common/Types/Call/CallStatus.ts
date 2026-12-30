@@ -24,6 +24,16 @@ enum CallStatus {
    * failure, as a missed call is not.
    */
   Voicemail = "Voicemail",
+  /*
+   * An on-call page's call that was not placed when it was due: its person
+   * had had as many as the project lets its pages place to somebody within a
+   * few minutes (OnCallHeldLine). It waits for the one summary of all that
+   * are held, the summary told of it and has a log of its own, or no summary
+   * had to tell of it, and its message says why.
+   */
+  Held = "Held",
+  SentInSummary = "Sent in Summary",
+  Skipped = "Skipped",
 }
 
 /*

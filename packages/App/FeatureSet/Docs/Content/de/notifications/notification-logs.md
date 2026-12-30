@@ -17,10 +17,10 @@ Jeder Status ist eine Pille, deren Farbe zeigt, wo die Nachricht ist:
 
 | Farbe | Wo die Nachricht ist |
 | --- | --- |
-| Grau | Übergeben, und es ist noch nichts zurückgekommen, etwa **Wird gesendet**. |
+| Grau | Übergeben oder für eine Zusammenfassung zurückgehalten, und es ist noch nichts zurückgekommen, etwa **Wird gesendet**. |
 | Blau | Der Anbieter hat sie und muss noch sagen, wie sie endete, etwa **Gesendet** bei einer SMS oder **Wird angerufen** bei einem Anruf. |
 | Grün | Sie hat die Person erreicht, etwa **Zugestellt**, oder dies ist der letzte Status, den sie haben wird. |
-| Gelb | Sie hat das Telefon erreicht und niemand hat abgenommen, etwa **Verpasster Anruf**, oder sie ging mit einer Warnung hinaus. |
+| Gelb | Sie hat das Telefon erreicht und niemand hat abgenommen, etwa **Verpasster Anruf**, sie ging mit einer Warnung hinaus, oder sie wurde zurückgehalten und dann nicht mehr gebraucht. |
 | Rot | Sie hat die Person nicht erreicht, etwa **Nicht zugestellt**, **Fehlgeschlagen**, **Fehler** oder **Guthaben zu niedrig**. |
 
 Zeigen Sie auf einen Status, tippen Sie ihn an oder gehen Sie mit der Tabulatortaste zu ihm, und er sagt, was er bedeutet und was als Nächstes kommt. **Statusmeldung anzeigen** im Menü der Zeile zeigt, was der Anbieter gesagt hat, etwa die ID der Nachricht oder warum sie fehlschlug. Der Filter **Status** jedes Tabs listet jeden Status auf, den der Tab zeigen kann, in der Reihenfolge, in der eine Nachricht sie durchläuft. Die Tabs für SMS, Anrufe, WhatsApp, Telegram und Webhooks können außerdem eine Spalte **Versuche** zeigen: wie viele Versuche die Übergabe der Nachricht gebraucht hat. Ein Versuch, der den Anbieter nie erreicht hat, weil sein Name nicht aufgelöst wurde oder er die Verbindung abgelehnt hat, wird ein oder zwei Sekunden später wiederholt. Ein Versuch, der ihn erreicht haben könnte, wird nie wiederholt, damit keine Nachricht zweimal gesendet wird.
@@ -47,6 +47,9 @@ flowchart TB
 | **Fehler** | Sie wurde nicht gesendet, zum Beispiel weil SMS für das Projekt ausgeschaltet sind oder Twilio die Nummer abgelehnt hat. **Statusmeldung anzeigen** nennt den Grund. |
 | **Guthaben zu niedrig** | Sie wurde nicht gesendet: Das Guthaben des Projekts reichte dafür nicht aus. |
 | **Erfolg** | Sie wurde gesendet, bevor OneUptime die Zustellung verfolgte, und Twilio hat sie angenommen. |
+| **Zurückgehalten** | Die Person hatte das [Limit](/docs/on-call/policies#sms-und-anrufe-bei-einer-alarmflut-begrenzen) des Projekts erreicht, daher ging die Nachricht nicht einzeln hinaus. Statt aller zurückgehaltenen geht eine Zusammenfassung hinaus: **Statusmeldung anzeigen** sagt, wann. |
+| **In Zusammenfassung gesendet** | Die Nachricht wurde zurückgehalten, und eine Zusammenfassung hat die Person über alle zurückgehaltenen informiert. **Statusmeldung anzeigen** sagt, wann. |
+| **Übersprungen** | Die Nachricht wurde zurückgehalten, und keine Zusammenfassung musste davon berichten: Niemand brauchte sie mehr, oder die Alarmierung selbst ging stattdessen hinaus. |
 
 Eine SMS, die das eigene SMS- und Anruf-Gateway des Servers angenommen hat, bleibt **Gesendet**, in Grün: Das Gateway meldet keine Zustellung, also ist das ihr letzter Status.
 
@@ -90,6 +93,9 @@ Ein Code, der nicht von Twilio stammt, etwa der HTTP-Status, mit dem Ihr SMS- un
 | **Mailbox** | Die Mailbox hat einen Bereitschaftsanruf angenommen. **Statusmeldung anzeigen** zeigt, ob eine Nachricht hinterlassen wurde. |
 | **Fehler** | Der Anruf konnte nicht getätigt oder verbunden werden. |
 | **Guthaben zu niedrig** | Er wurde nicht getätigt: Das Guthaben des Projekts reichte dafür nicht aus. |
+| **Zurückgehalten** | Die Person hatte das [Limit](/docs/on-call/policies#sms-und-anrufe-bei-einer-alarmflut-begrenzen) des Projekts erreicht, daher wurde der Anruf nicht einzeln getätigt. Statt aller zurückgehaltenen geht eine Zusammenfassung hinaus: **Statusmeldung anzeigen** sagt, wann. |
+| **In Zusammenfassung gesendet** | Der Anruf wurde zurückgehalten, und eine Zusammenfassung hat die Person über alle zurückgehaltenen informiert. **Statusmeldung anzeigen** sagt, wann. |
+| **Übersprungen** | Der Anruf wurde zurückgehalten, und keine Zusammenfassung musste davon berichten: Niemand brauchte ihn mehr, oder die Alarmierung selbst ging stattdessen hinaus. |
 
 ## WhatsApp und Telegram
 

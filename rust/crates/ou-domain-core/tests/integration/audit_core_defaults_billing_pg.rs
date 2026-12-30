@@ -67,9 +67,9 @@ use ou_domain_core::project_defaults::{
     apply_call_voice_rules, apply_creator_checks_and_contact,
     assert_incoming_request_secret_can_turn_on, assert_kept_postmortem_statuses_are_the_projects,
     assert_project_telemetry_retention_within_limit, assert_public_note_approval_can_turn_on,
-    assert_require_on_call_policy_can_turn_on, check_numbers_start_above_highest,
-    check_security_case_ai_hold_priority, count_incoming_request_secrets,
-    end_on_call_time_logs_for_team, leave_project, LeftProject,
+    assert_require_on_call_policy_can_turn_on, assert_severities_let_through_are_the_projects,
+    check_numbers_start_above_highest, check_security_case_ai_hold_priority,
+    count_incoming_request_secrets, end_on_call_time_logs_for_team, leave_project, LeftProject,
 };
 use ou_domain_core::{
     build_router, CoreDomainConfig, CoreDomainState, DomainError, GitHubAppConfig, GitHubClient,
@@ -728,6 +728,40 @@ async fn async_guards_cover_call_voice_creator_approval_oncall_secrets_retention
         )]),
     );
     assert_kept_postmortem_statuses_are_the_projects(&svc, project_table, &mut upd_pm_ok).await?;
+
+    // 6b. assert_severities_let_through_are_the_projects
+    let (incident_severity, alert_severity, of_another_project) =
+        (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let other_project = insert_project(pool, "Beta").await?;
+    for (table, id, project) in [
+        ("IncidentSeverity", incident_severity, project_id),
+        ("AlertSeverity", alert_severity, project_id),
+        ("AlertSeverity", of_another_project, other_project),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r##"INSERT INTO "{table}" ("_id", "version", "projectId", "name", "slug", "color", "order")
+               VALUES ($1, 1, $2, 'Critical', 'critical-' || $1::text, '#ff0000', 1)"##
+        )))
+        .bind(id)
+        .bind(project)
+        .execute(pool)
+        .await?;
+    }
+    for (chosen, is_taken) in [
+        (vec![incident_severity, alert_severity], true),
+        (vec![], true),
+        (vec![incident_severity, of_another_project], false),
+        (vec![Uuid::new_v4()], false),
+    ] {
+        let chosen: Vec<String> = chosen.iter().map(Uuid::to_string).collect();
+        let mut update = make_update_by(
+            project_id,
+            PgRow::from_iter([("onCallLimitExemptSeverityIds".to_string(), json!(chosen))]),
+        );
+        let checked =
+            assert_severities_let_through_are_the_projects(&svc, project_table, &mut update).await;
+        assert_eq!(checked.is_ok(), is_taken, "{chosen:?}");
+    }
 
     // 7. check_numbers_start_above_highest
     sqlx::query(r#"UPDATE "Project" SET "incidentCounter" = 42 WHERE "_id" = $1"#)

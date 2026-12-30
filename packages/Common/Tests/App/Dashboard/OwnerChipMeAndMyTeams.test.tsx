@@ -314,9 +314,7 @@ const openChip: () => HTMLElement = (): HTMLElement => {
     fireEvent.click(chip);
   }
 
-  return chip
-    .closest('[data-testid="filter-chip"]')!
-    .parentElement!.querySelector('[role="dialog"]') as HTMLElement;
+  return screen.getByRole("dialog", { name: "Owner" });
 };
 
 // The option the open chip lists under this name.
@@ -347,18 +345,8 @@ const pick: (option: string) => Promise<void> = async (
 const setOperator: (operator: FilterOperator) => Promise<void> = async (
   operator: FilterOperator,
 ): Promise<void> => {
-  openChip();
-
-  const dialog: HTMLElement = await waitFor((): HTMLElement => {
-    const found: HTMLElement | null = ownerChip()
-      .closest('[data-testid="filter-chip"]')!
-      .parentElement!.querySelector('[role="dialog"]');
-    expect(found).not.toBeNull();
-    return found as HTMLElement;
-  });
-
   chooseDropdownOption(
-    within(dialog).getByRole("combobox", { name: "Owner operator" }),
+    within(openChip()).getByRole("combobox", { name: "Owner operator" }),
     FILTER_OPERATOR_LABELS[operator],
   );
   await act(async () => {});

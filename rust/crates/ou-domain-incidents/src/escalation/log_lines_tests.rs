@@ -34,6 +34,7 @@ use crate::policy_runs::stuck::{
 };
 use crate::policy_runs::user_on_call_pending::NO_LONGER_MEMBER_MESSAGE;
 use chrono::TimeZone;
+use ou_notifications::held_messages::{held_line, HeldBecame, LimitedChannel};
 use ou_notifications::rules::{
     get_on_call_page_merge_taken_over_message, get_on_call_page_merged_line, OnCallPageCoverKind,
     OnCallPageCoverName,
@@ -138,6 +139,35 @@ fn of_test_runs(failed: &FailedTries) -> Vec<String> {
     lines
 }
 
+/// What a page says whose SMS or call was held for a summary (#14381), and what became of it.
+fn of_held_pages() -> Vec<String> {
+    let at = DateTime::UNIX_EPOCH + Duration::days(20_000);
+    let of_channel = |(channel, pages, failure)| {
+        let held = held_line(channel, (10, 5), at);
+        let became = [
+            HeldBecame::NotSentYet {
+                due: at,
+                why: failure,
+            },
+            HeldBecame::SentInSummary { at, pages },
+            HeldBecame::SentByEmail { at, pages },
+            HeldBecame::SentItself { at },
+            HeldBecame::NotNeeded,
+            HeldBecame::NotDelivered(failure),
+            HeldBecame::NotAnswered("Call ID: CA1342fe. The call was not answered: it rang out."),
+        ];
+        let became = became.map(|became| became.line(&held));
+        [vec![held], became.into()].concat()
+    };
+    [
+        (LimitedChannel::Sms, 12, "Error sending SMS."),
+        (LimitedChannel::Call, 1, "Error making call."),
+    ]
+    .into_iter()
+    .flat_map(of_channel)
+    .collect()
+}
+
 /// The lines of a run's steps, and of the pages of the people they paged.
 fn of_steps(failed: &FailedTries) -> Vec<String> {
     let mut lines: Vec<String> = [
@@ -154,6 +184,7 @@ fn of_steps(failed: &FailedTries) -> Vec<String> {
     ]
     .map(str::to_string)
     .into();
+    lines.extend(of_held_pages());
     let skipped = [
         SkipReason::Away(DateTime::UNIX_EPOCH + Duration::days(20_000)),
         SkipReason::NotAProjectMember,
