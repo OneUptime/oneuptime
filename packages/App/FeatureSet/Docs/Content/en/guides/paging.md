@@ -57,7 +57,7 @@ Under **Who is paged first?**, you are already in **Paged first**. Click **Add t
 
 ![The step "What if nobody answers?", with "Save and continue" ringed](screen:paging-no-answer)
 
-Under **What if nobody answers?**, keep **Page someone else**, pick who under **Paged next**, and leave **Minutes to wait** at `30` or change it. Click **Save and continue**. On the Free plan, the step offers **Page the same people again** instead, with **Times to page again** at `2`.
+Under **What if nobody answers?**, keep **Page someone else**, leave **Minutes to wait** at `30` or change it, and pick who under **Paged next**. Click **Save and continue**. On the Free plan, the step offers **Page the same people again** instead, with **Times to page again** at `2`.
 
 ### Send a test page
 

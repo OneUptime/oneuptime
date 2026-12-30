@@ -57,7 +57,7 @@ Sous **Qui est alerté en premier ?**, vous êtes déjà dans **Alertés en prem
 
 ![L'étape « Et si personne ne répond ? », avec « Enregistrer et continuer » entouré](screen:paging-no-answer)
 
-Sous **Et si personne ne répond ?**, gardez **Alerter quelqu'un d'autre**, choisissez qui sous **Alertés ensuite**, et laissez **Minutes d'attente** à `30` ou choisissez une autre valeur. Cliquez sur **Enregistrer et continuer**. Avec le forfait Free, l'étape propose plutôt **Alerter à nouveau les mêmes personnes**, avec **Nombre de nouvelles alertes** à `2`.
+Sous **Et si personne ne répond ?**, gardez **Alerter quelqu'un d'autre**, laissez **Minutes d'attente** à `30` ou changez la valeur, et choisissez qui sous **Alertés ensuite**. Cliquez sur **Enregistrer et continuer**. Avec le forfait Free, l'étape propose plutôt **Alerter à nouveau les mêmes personnes**, avec **Nombre de nouvelles alertes** à `2`.
 
 ### Envoyer un appel de test
 

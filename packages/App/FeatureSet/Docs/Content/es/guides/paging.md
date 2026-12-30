@@ -57,7 +57,7 @@ En **¿A quién se avisa primero?**, ya estás en **Avisados primero**. Haz clic
 
 ![El paso «¿Y si nadie responde?», con «Guardar y continuar» resaltado](screen:paging-no-answer)
 
-En **¿Y si nadie responde?**, mantén **Avisar a otra persona**, elige a quién en **Avisados después** y deja **Minutos de espera** en `30` o cámbialo. Haz clic en **Guardar y continuar**. En el plan Free, el paso ofrece en su lugar **Volver a avisar a las mismas personas**, con **Veces que se vuelve a avisar** en `2`.
+En **¿Y si nadie responde?**, mantén **Avisar a otra persona**, deja **Minutos de espera** en `30` o cámbialo y elige a quién en **Avisados después**. Haz clic en **Guardar y continuar**. En el plan Free, el paso ofrece en su lugar **Volver a avisar a las mismas personas**, con **Veces que se vuelve a avisar** en `2`.
 
 ### Enviar un aviso de prueba
 

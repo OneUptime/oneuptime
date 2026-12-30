@@ -57,7 +57,7 @@ Unter **Wer wird zuerst alarmiert?** stehen Sie bereits in **Zuerst alarmiert**.
 
 ![Der Schritt „Was, wenn niemand antwortet?“, „Speichern und weiter“ ist markiert](screen:paging-no-answer)
 
-Behalten Sie unter **Was, wenn niemand antwortet?** die Option **Jemand anderen alarmieren** bei, wählen Sie unter **Als Nächstes alarmiert**, wer es sein soll, und lassen Sie **Wartezeit in Minuten** auf `30` oder ändern Sie den Wert. Klicken Sie auf **Speichern und weiter**. Im Free-Tarif bietet der Schritt stattdessen **Dieselben Personen erneut alarmieren** an, mit **Anzahl Wiederholungen** auf `2`.
+Behalten Sie unter **Was, wenn niemand antwortet?** die Option **Jemand anderen alarmieren** bei, lassen Sie **Wartezeit in Minuten** auf `30` oder ändern Sie den Wert, und wählen Sie unter **Als Nächstes alarmiert**, wer es sein soll. Klicken Sie auf **Speichern und weiter**. Im Free-Tarif bietet der Schritt stattdessen **Dieselben Personen erneut alarmieren** an, mit **Anzahl Wiederholungen** auf `2`.
 
 ### Eine Test-Alarmierung senden
 

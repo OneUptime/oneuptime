@@ -57,7 +57,7 @@ Under **Hvem tilkaldes først?** er du allerede med i **Tilkaldes først**. Klik
 
 ![Trinnet »Hvad hvis ingen svarer?«, med »Gem og fortsæt« fremhævet](screen:paging-no-answer)
 
-Under **Hvad hvis ingen svarer?** beholder du **Tilkald en anden**, vælger, hvem det skal være, under **Tilkaldes derefter** og lader **Minutter at vente** stå på `30` eller ændrer det. Klik på **Gem og fortsæt**. På Free-planen tilbyder trinnet i stedet **Tilkald de samme personer igen**, med **Antal nye tilkaldelser** på `2`.
+Under **Hvad hvis ingen svarer?** beholder du **Tilkald en anden**, lader **Minutter at vente** stå på `30` eller ændrer det og vælger, hvem det skal være, under **Tilkaldes derefter**. Klik på **Gem og fortsæt**. På Free-planen tilbyder trinnet i stedet **Tilkald de samme personer igen**, med **Antal nye tilkaldelser** på `2`.
 
 ### Send et testkald
 

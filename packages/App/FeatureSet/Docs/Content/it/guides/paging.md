@@ -57,7 +57,7 @@ In **Chi viene chiamato per primo?** sei già in **Chiamati per primi**. Fai cli
 
 ![Il passaggio «E se nessuno risponde?», con «Salva e continua» evidenziato](screen:paging-no-answer)
 
-In **E se nessuno risponde?**, mantieni **Chiama qualcun altro**, scegli chi in **Chiamati dopo** e lascia **Minuti di attesa** a `30` o cambia il valore. Fai clic su **Salva e continua**. Con il piano Free, il passaggio propone invece **Richiama le stesse persone**, con **Volte da richiamare** a `2`.
+In **E se nessuno risponde?**, mantieni **Chiama qualcun altro**, lascia **Minuti di attesa** a `30` o cambia il valore e scegli chi in **Chiamati dopo**. Fai clic su **Salva e continua**. Con il piano Free, il passaggio propone invece **Richiama le stesse persone**, con **Volte da richiamare** a `2`.
 
 ### Inviare una chiamata di test
 

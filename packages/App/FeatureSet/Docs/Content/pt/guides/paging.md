@@ -57,7 +57,7 @@ Em **Quem é acionado primeiro?**, você já está em **Acionados primeiro**. Cl
 
 ![O passo "E se ninguém responder?", com "Salvar e continuar" destacado](screen:paging-no-answer)
 
-Em **E se ninguém responder?**, mantenha **Acionar outra pessoa**, escolha quem em **Acionados em seguida** e deixe **Minutos de espera** em `30` ou mude o valor. Clique em **Salvar e continuar**. No plano Free, o passo oferece em vez disso **Acionar as mesmas pessoas de novo**, com **Vezes para acionar de novo** em `2`.
+Em **E se ninguém responder?**, mantenha **Acionar outra pessoa**, deixe **Minutos de espera** em `30` ou mude o valor e escolha quem em **Acionados em seguida**. Clique em **Salvar e continuar**. No plano Free, o passo oferece em vez disso **Acionar as mesmas pessoas de novo**, com **Vezes para acionar de novo** em `2`.
 
 ### Enviar um acionamento de teste
 

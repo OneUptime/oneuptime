@@ -57,7 +57,7 @@ Onder **Wie wordt als eerste opgeroepen?** staat u al bij **Eerst opgeroepen**. 
 
 ![De stap "Wat als niemand antwoordt?", met "Opslaan en doorgaan" omcirkeld](screen:paging-no-answer)
 
-Laat onder **Wat als niemand antwoordt?** de optie **Iemand anders oproepen** geselecteerd, kies onder **Daarna opgeroepen** wie dat is, en houd **Minuten wachten** op `30` of wijzig de waarde. Klik op **Opslaan en doorgaan**. Op het Free-abonnement biedt de stap in plaats daarvan **Dezelfde mensen opnieuw oproepen** aan, met **Aantal keer opnieuw oproepen** op `2`.
+Laat onder **Wat als niemand antwoordt?** de optie **Iemand anders oproepen** geselecteerd, houd **Minuten wachten** op `30` of wijzig de waarde, en kies onder **Daarna opgeroepen** wie er wordt opgeroepen. Klik op **Opslaan en doorgaan**. Op het Free-abonnement biedt de stap in plaats daarvan **Dezelfde mensen opnieuw oproepen** aan, met **Aantal keer opnieuw oproepen** op `2`.
 
 ### Een testoproep sturen
 
