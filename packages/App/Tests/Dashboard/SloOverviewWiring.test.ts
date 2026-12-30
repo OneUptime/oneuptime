@@ -108,6 +108,8 @@ function getOverviewModules(): Map<string, string> {
 
 const OVERVIEW_MODULES: Map<string, string> = getOverviewModules();
 
+const TYPESCRIPT_FILE: RegExp = /\.tsx?$/;
+
 // Every TypeScript file of the Dashboard.
 function getDashboardSources(directory: string = DASHBOARD_SRC): Array<string> {
   return fs
@@ -119,7 +121,7 @@ function getDashboardSources(directory: string = DASHBOARD_SRC): Array<string> {
         return getDashboardSources(entryPath);
       }
 
-      return /\.tsx?$/.test(entry.name) ? [entryPath] : [];
+      return TYPESCRIPT_FILE.test(entry.name) ? [entryPath] : [];
     });
 }
 
