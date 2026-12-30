@@ -134,8 +134,9 @@ release run failed for them, do it in the release branch.
 
 ## What they weigh
 
-Drawn at twice their CSS size and encoded by Chromium as WebP (quality 0.8), so text stays sharp
-on a high-density screen. Measured on 2026-11-12, with 19 shots in 17 languages (323 pictures):
+Drawn at twice their CSS size and encoded by Chromium as WebP (quality 0.75), so text stays sharp
+on a high-density screen. Until 2026-12-30 the quality was 0.8, which weighs a seventh more and
+looks no better (#22147). Measured on 2026-11-12, with 19 shots in 17 languages (323 pictures):
 
 | | |
 | --- | --- |
@@ -144,8 +145,8 @@ on a high-density screen. Measured on 2026-11-12, with 19 shots in 17 languages 
 | Added to the repository only | 0.3 MB of fingerprints (`packages/E2E` is not in the App image) |
 | The same crop as PNG at the same ratio | about 2.4 times as much (95 KB against 40 KB on the shot measured first) |
 
-Measured again on 2026-11-18, with 22 shots in 17 languages: 374 pictures, from 17 KB to 137 KB
-(66 KB on average), 24.1 MB of pictures, a 25 KB manifest and 0.5 MB of fingerprints.
+Measured again on 2026-12-30, with 28 shots in 17 languages: 476 pictures, from 11 KB to 165 KB
+(58 KB on average), 27.1 MB of pictures, a 32 KB manifest and 0.6 MB of fingerprints.
 
 That is well under 0.1% of a clone, and a docs page loads only its own pictures, lazily.
 `DocsScreenFiles.test.ts` fails a picture over 200 KB (a crop too loose) and a total over 28 MB
