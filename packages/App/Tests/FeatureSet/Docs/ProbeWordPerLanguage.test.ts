@@ -11,6 +11,11 @@ import {
   ProbeWords,
 } from "../../Dashboard/ProbeWords";
 import {
+  SetupGuidePiece,
+  setupGuideFiles,
+  setupGuidePiecesOf,
+} from "../../Dashboard/SetupGuidePieces";
+import {
   DocsBlock,
   PairedBlock,
   blocksOf,
@@ -83,61 +88,19 @@ const LOCALE_DIRS: Readonly<Record<string, string>> = {
   "Docs navigation": path.join(APPS_DIR, "Docs/Locales"),
 };
 
-/*
- * Every setup guide's words: each product's Help > Documentation guide holds,
- * per language, each piece of its English markdown and the language's words
- * for it. Every product's folder is read, so a guide is read the day it lands.
- */
-const DASHBOARD_PAGES: string = path.join(APPS_DIR, "Dashboard/src/Pages");
-
-// A fenced block of a guide's piece: code, not words.
-const FENCED_BLOCK: RegExp = /```[\s\S]*?```/g;
-
-function setupGuideFiles(language: string): Array<string> {
-  return fs
-    .readdirSync(DASHBOARD_PAGES)
-    .map((product: string): string => {
-      return path.join(
-        DASHBOARD_PAGES,
-        product,
-        "DocumentationTranslations",
-        `${language}.ts`,
-      );
-    })
-    .filter((file: string): boolean => {
-      return fs.existsSync(file);
-    });
-}
-
 // The pieces of a language's setup guides that say another word, by guide and English piece.
 async function setupGuideSightings(language: string): Promise<Array<string>> {
-  const sightings: Array<string> = [];
-
-  for (const file of setupGuideFiles(language)) {
-    const pieces: Record<string, string> = (
-      (await import(file)) as { default: Record<string, string> }
-    ).default;
-
-    for (const [english, text] of Object.entries(pieces)) {
-      if (text === english) {
-        continue;
-      }
-
+  return (await setupGuidePiecesOf(language)).flatMap(
+    (piece: SetupGuidePiece): Array<string> => {
       const says: string | null = otherProbeWordIn(
         language,
-        english,
-        text.replace(FENCED_BLOCK, " "),
+        piece.english,
+        piece.words,
       );
 
-      if (says) {
-        sightings.push(
-          `${path.relative(DASHBOARD_PAGES, file)} ${JSON.stringify(english.slice(0, 70))}: ${says}`,
-        );
-      }
-    }
-  }
-
-  return sightings;
+      return says ? [`${piece.guide}: ${says}`] : [];
+    },
+  );
 }
 
 // The Dashboard's word for a probe, and for probes, in each language.
