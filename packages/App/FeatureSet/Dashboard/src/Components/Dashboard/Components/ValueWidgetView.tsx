@@ -1026,8 +1026,12 @@ const STATE_WITH_REASON_ROOM_IN_PX: number =
   STATE_MESSAGE_ROOM_IN_PX +
   3 * STATE_MESSAGE_LINE_HEIGHT_IN_PX;
 
-// "No data" on a line of its own.
-const NARROWEST_STATE_MESSAGE_IN_PX: number = 56;
+/*
+ * The first words of a state's sentence on one line, "There is no" or "Click
+ * to". With less, on a tile under 82px, a sign says it (isStateSaidInWords):
+ * "There is no metric called ..." got as far as "There is no metri...".
+ */
+const NARROWEST_STATE_MESSAGE_IN_PX: number = 65;
 
 // The figures a number keeps on a tile too narrow for all of it: the most that fit.
 const FEWER_FIGURES: ReadonlyArray<number> = [3, 2, 1];
