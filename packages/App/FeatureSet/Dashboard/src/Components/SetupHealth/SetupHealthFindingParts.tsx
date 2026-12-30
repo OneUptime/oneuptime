@@ -6,10 +6,8 @@ import {
   SERVER_FIX_WORDS,
   SETUP_HEALTH_WORDS_PAGE,
   SetupHealthFixLink,
-  SetupHealthSentenceValues,
   getSetupHealthFixLink,
   getSetupHealthSentence,
-  getSetupHealthSentenceValues,
 } from "./SetupHealthWords";
 import { ProductEventName } from "Common/Types/Analytics/ProductEvent";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -22,26 +20,20 @@ import { IconColorClasses } from "Common/UI/Components/Navbar/NavBarMenuModal";
 import Link from "Common/UI/Components/Link/Link";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import TextArea from "Common/UI/Components/TextArea/TextArea";
-import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import API from "Common/UI/Utils/API/API";
 import ProductEvents from "Common/UI/Utils/ProductEvents";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import User from "Common/UI/Utils/User";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import React, {
-  FunctionComponent,
-  ReactElement,
-  ReactNode,
-  useState,
-} from "react";
+import React, { FunctionComponent, ReactElement, useState } from "react";
 
 /*
  * ONE FINDING, DRAWN THE SAME WHEREVER IT IS SAID (#6812, #8135, #7297): on
  * the Setup Health page and in the line at the top of the record it is
  * about. Its icon in its level's colours, its sentence with the project's
- * names in bold, the button that opens its fix, and the dialog that
- * dismisses it for everyone - one of each, so the page and the line can
- * never say a finding two ways.
+ * names in bold (SetupHealthFindingSentence), the button that opens its fix,
+ * and the dialog that dismisses it for everyone - one of each, so the page
+ * and the line can never say a finding two ways.
  */
 
 /*
@@ -67,44 +59,6 @@ export const FindingIcon: FunctionComponent<{
     >
       <Icon icon={props.icon} className={`h-4 w-4 ${props.colors.text}`} />
     </span>
-  );
-};
-
-/*
- * A finding's sentence in the reader's language, the project's names in
- * bold. Only the names the sentence holds are drawn apart: a name it does
- * not hold would leave the sentence unable to draw whole.
- */
-export const FindingSentence: FunctionComponent<{
-  finding: SetupHealthFinding;
-}> = (props: { finding: SetupHealthFinding }): ReactElement => {
-  const sentence: SetupHealthSentenceValues = getSetupHealthSentenceValues(
-    props.finding,
-  );
-  const slots: Record<string, ReactNode> = {};
-  const values: SetupHealthSentenceValues["values"] = { ...sentence.values };
-
-  for (const [key, name] of Object.entries(sentence.names)) {
-    if (props.finding.words.includes(`{{${key}}}`)) {
-      slots[key] = (
-        <span
-          className="font-semibold text-gray-900"
-          data-testid="setup-health-name"
-        >
-          {name}
-        </span>
-      );
-    } else {
-      values[key] = name;
-    }
-  }
-
-  return (
-    <TranslatedSentence
-      template={props.finding.words}
-      slots={slots}
-      values={values}
-    />
   );
 };
 

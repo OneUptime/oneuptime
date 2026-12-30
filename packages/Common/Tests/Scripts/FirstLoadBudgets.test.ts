@@ -1838,7 +1838,7 @@ describe("the pages' ceilings", () => {
       }
     }
 
-    // Under the ceiling's 2%, either could come back unnoticed: the run fails on it instead.
+    // Under the ceiling's 2%, any of them could come back unnoticed: the run fails on it instead.
     expect(
       Budgets.PAGES.find((page: Page): boolean => {
         return page.page === "a project's home (/dashboard/:projectId/home)";
@@ -1847,6 +1847,9 @@ describe("the pages' ceilings", () => {
       "Common/Types/ServerSetup/ServerSetupChecklist.ts",
       // Which a code repository's model brought to every page until 2026-12-30.
       "Common/Types/DataSecurity/DataSecurityCheckCatalog.ts",
+      // Which Home brought to everybody until then: a dialog of an invited member's, and who may dismiss a finding (#22229).
+      "App/FeatureSet/Dashboard/src/Components/OnCallTestPage/SendTestPageModal.tsx",
+      "App/FeatureSet/Dashboard/src/Components/SetupHealth/SetupHealthDismissalGate.ts",
     ]);
   });
 

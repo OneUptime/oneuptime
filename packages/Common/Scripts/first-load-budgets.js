@@ -313,11 +313,19 @@ const PAGES = [
      * LazyServerSetupCard.tsx): some 13 KiB, under the ceiling's 2%, were a
      * module of the entry to import it again (#13475). And Data Security's
      * catalog of checks, some 15 KiB with its catalog of data types: until
-     * 2026-12-30 a code repository's model brought it to every page.
+     * 2026-12-30 a code repository's model brought it to every page. And
+     * two of some 25 KiB each, which came with Home until #22229: the
+     * dialog of a test page, which an invited member's first steps ask for
+     * as they draw (src/Components/Home/MemberFirstSteps/
+     * MemberFirstSteps.tsx), and who may dismiss a finding, read from some
+     * thirty models, of which Home says the sentence alone
+     * (src/Components/SetupHealth/SetupHealthFindingSentence.tsx).
      */
     leavesOut: [
       "Common/Types/ServerSetup/ServerSetupChecklist.ts",
       "Common/Types/DataSecurity/DataSecurityCheckCatalog.ts",
+      "App/FeatureSet/Dashboard/src/Components/OnCallTestPage/SendTestPageModal.tsx",
+      "App/FeatureSet/Dashboard/src/Components/SetupHealth/SetupHealthDismissalGate.ts",
     ],
   },
   {
