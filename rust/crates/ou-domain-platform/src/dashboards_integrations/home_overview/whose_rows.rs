@@ -205,7 +205,7 @@ mod tests {
             .await?;
 
         let responders = InTeam(Some(project.team));
-        let (id, member) = (project.id.to_string(), project.reader("ProjectMember"));
+        let (id, member) = (project.id.to_string(), project.reader_here("ProjectMember"));
         let reader = Reader::new(&id, &member, Some(&responders));
         let alerts = part(&project, "activeAlerts", &reader).await?;
         let shown = [
@@ -238,7 +238,10 @@ mod tests {
         let own = whose(&alerts, picked_up[2]);
         assert_eq!(own["isYours"], true);
         assert_eq!(own["owners"][0]["kind"], "user");
-        assert_eq!(own["owners"][0]["user"]["email"], "ana@example.test");
+        assert_eq!(
+            own["owners"][0]["user"]["email"]["value"],
+            "ana@example.test"
+        );
         // Only of the rows shown.
         assert_eq!(whose(&alerts, picked_up[0]), &Value::Null);
         Ok(())
@@ -273,7 +276,7 @@ mod tests {
         project.add("MonitorOwnerTeam", &owner).await?;
 
         let responders = InTeam(Some(project.team));
-        let (id, member) = (project.id.to_string(), project.reader("ProjectMember"));
+        let (id, member) = (project.id.to_string(), project.reader_here("ProjectMember"));
         let reader = Reader::new(&id, &member, Some(&responders));
         let monitors = part(&project, "notOperationalMonitors", &reader).await?;
         assert_eq!(listed(&monitors), [json!(monitor.to_string())]);
@@ -297,13 +300,13 @@ mod tests {
         let answers = InTeam(Some(project.team));
         let cannot_tell = InTeam(None);
 
-        let alerts_alone = project.reader("ReadAlert");
+        let alerts_alone = project.reader_here("ReadAlert");
         let reader = Reader::new(&id, &alerts_alone, Some(&answers));
         let alerts = part(&project, "activeAlerts", &reader).await?;
         assert_eq!(listed(&alerts), [json!(alert.to_string())]);
         assert_eq!(whose(&alerts, alert), &json!({ "isYours": true }));
 
-        let member = project.reader("ProjectMember");
+        let member = project.reader_here("ProjectMember");
         let key = InteractionProps {
             api_key_name: Some("Deploy bot".to_string()),
             ..member.clone()
