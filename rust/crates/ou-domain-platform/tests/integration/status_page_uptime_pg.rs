@@ -634,7 +634,7 @@ impl ShopPage {
         let reader = json!({ "timezone": timezone });
         let answer = send_json(&self.page.router, Method::POST, &uri, &[], &reader).await?;
         assert_eq!(answer.status, StatusCode::OK, "{}", answer.text()?);
-        Ok(answer.json()?)
+        answer.json()
     }
 
     fn days_of_the_shop(&self, overview: &Value) -> TestResult<Vec<Value>> {
