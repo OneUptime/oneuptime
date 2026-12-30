@@ -91,9 +91,13 @@ const LINK_CLASS_NAME: string =
  * stays lit while its list is open, so the reader sees which Add or Assign
  * the list under it belongs to. Its colours are one set or the other, never
  * both: the Dashboard's Tailwind would let whichever rule it wrote last win.
+ * It may be as wide as its box and the 0.25rem it reaches back past it, as
+ * the commander's name below: held to the box alone, "Add" stood on two
+ * lines in Swedish, where it is two words, and in Japanese, which may break
+ * a line anywhere.
  */
 export const EVENT_EMPTY_PLACE_ACTION_CLASS_NAME: string =
-  "group -my-0.5 -ms-1 inline-flex max-w-full items-center gap-1.5 rounded-full py-0.5 pe-2.5 ps-1 font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2";
+  "group -my-0.5 -ms-1 inline-flex max-w-[calc(100%+0.25rem)] items-center gap-1.5 rounded-full py-0.5 pe-2.5 ps-1 font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2";
 
 export const EVENT_EMPTY_PLACE_ACTION_IDLE_CLASS_NAME: string =
   "text-gray-700 hover:bg-indigo-50 hover:text-indigo-700";

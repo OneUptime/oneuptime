@@ -399,6 +399,12 @@ describe("the commander", () => {
     expect(within(assign).getByTestId("event-empty-place")).toHaveClass(
       "border-indigo-500",
     );
+    /*
+     * As wide as its box and the 0.25rem it reaches back past it: held to
+     * the box alone, its words broke onto two lines in Swedish and Japanese.
+     */
+    expect(assign).toHaveClass("-ms-1", "max-w-[calc(100%+0.25rem)]");
+    expect(assign).not.toHaveClass("max-w-full");
   });
 
   test("a person picked is given the role, and the list closes with the keyboard where it was", async () => {
