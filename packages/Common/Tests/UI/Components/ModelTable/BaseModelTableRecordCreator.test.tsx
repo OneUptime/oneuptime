@@ -1,3 +1,4 @@
+// UX rule: Docs/ux/README.md#lists
 import "@testing-library/jest-dom";
 import {
   act,

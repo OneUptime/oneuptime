@@ -749,6 +749,16 @@ work out, starts from a default for everything else, and folds what most people 
   others (`foldsFirst`), so the list keeps every column it had: who acknowledged an alert goes under
   its state while its severity, duration, labels and owners stay side by side (#21627). Enforced by
   [TableFoldIntoGuard](../../packages/App/Tests/Dashboard/TableFoldIntoGuard.test.ts).
+- **Every list of records can say who created each one, and when** (#22020). The shared table offers
+  Created By and Created in the column picker, switched off, and a Created By filter in the Filter
+  dialog, so a page declares none of them. A list that names the creator in a cell of its own keeps
+  that one, and a list whose rows are not its records says so (`disableRecordCreator`). Switched on,
+  the two never make a list scroll sideways: where there is no room they are one small line under the
+  record's name, "Created Oct 14 by Ada Lovelace". Who created a record is for whoever may read the
+  record. Enforced by
+  [BaseModelTableRecordCreator](../../packages/Common/Tests/UI/Components/ModelTable/BaseModelTableRecordCreator.test.tsx)
+  and
+  [CreatorsReadLikeTheirRecords](../../packages/Common/Tests/Models/DatabaseModels/CreatorsReadLikeTheirRecords.test.ts).
 - **A phone's card keeps what the list is read for.** A phone draws each row as a card and leaves
   out the columns marked `hideOnMobile`: labels, owners, a second date. Never the fact people open
   the list for: an incident's card had no severity, beside an alert's that has one, and a maintenance
