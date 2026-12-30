@@ -418,6 +418,7 @@ fn newest_migrations() -> Vec<SqlMigration> {
         migration!(timestamp: 1_809_359_120_000, name: "KeepWhenHealthOfChecksChanged"),
         migration!(timestamp: 1_809_359_160_000, name: "KeepSinceWhenWorkflowsFail"),
         migration!(timestamp: 1_809_359_180_000, name: "KeepProblemsOfVSphereObjects"),
+        migration!(timestamp: 1_809_359_190_000, name: "OwnersAndPrivacyByMonitorType"),
     ]
 }
 

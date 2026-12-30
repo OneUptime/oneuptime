@@ -1528,6 +1528,21 @@ async fn alert_and_episode_previews_read_what_their_forms_hold() -> TestResult {
     // Without the monitor, the rule does not match.
     let (_, _, body) = w.preview("/alert", json!({ "title": "CPU" })).await?;
     assert_eq!(body, json!({ "rules": [] }));
+    // One for a type of monitor is for the alert of a monitor of that type (#22162).
+    for (monitor_type, rules) in [("SSL Certificate", 0), ("Website", 1)] {
+        sqlx::query(r#"UPDATE "AlertOwnerRule" SET "monitorType" = $1 WHERE "_id" = $2"#)
+            .bind(monitor_type)
+            .bind(alert_rule)
+            .execute(&w.pool)
+            .await?;
+        let draft = json!({ "title": "CPU", "monitorIds": [monitor.to_string()] });
+        let (_, _, body) = w.preview("/alert", draft).await?;
+        assert_eq!(
+            body["rules"].as_array().map(Vec::len),
+            Some(rules),
+            "{monitor_type}: {body}"
+        );
+    }
     // An alert has one monitor at most.
     let other = w.monitor_owned_by(w.next_holder).await?;
     let (status, _, body) = w

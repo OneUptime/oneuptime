@@ -196,6 +196,7 @@ const INHERITED_OWNER_SOURCES: [(&str, &str, &str, &str, &str); 6] = [
 /// first), with what each matches on and adds.
 async fn load_owner_rules(
     pool: &PgPool,
+    kind: RuleRecordKind,
     spec: &OwnerRuleTableSpec,
     project_id: Uuid,
     only: Option<Uuid>,
@@ -217,7 +218,8 @@ async fn load_owner_rules(
     let sql = format!(
         r#"SELECT "_id", "name", "criteria", COALESCE("notifyOwners", TRUE) AS "notifyOwners",
                   "{title}" AS "titlePattern",
-                  "{desc}" AS "descPattern"
+                  "{desc}" AS "descPattern",
+                  {monitor_type}
                   {extra_cols}
            FROM "{table}"
            WHERE "projectId" = $1
@@ -227,6 +229,7 @@ async fn load_owner_rules(
            ORDER BY "createdAt" ASC, "_id" ASC"#,
         title = spec.title_col,
         desc = spec.desc_col,
+        monitor_type = kind.monitor_type_column(),
         table = spec.rule_table,
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
@@ -313,6 +316,7 @@ async fn load_owner_rules(
                 .ok()
                 .flatten()
                 .filter(|s| !s.trim().is_empty()),
+            monitor_type: row.try_get("monitorType").ok().flatten(),
             ..LegacyRuleFilter::default()
         };
         let mut inherits = [false; 6];
@@ -527,7 +531,7 @@ pub async fn plan_owner_rules_for_subject(
     subject: &RuleSubject,
 ) -> Result<OwnerRulePlan, DomainError> {
     let spec = OwnerRuleTableSpec::for_kind(kind);
-    let rules = load_owner_rules(pool, &spec, subject.project_id, None).await?;
+    let rules = load_owner_rules(pool, kind, &spec, subject.project_id, None).await?;
     plan_owner_rules(pool, &spec, &rules, subject).await
 }
 
@@ -610,7 +614,7 @@ pub(crate) async fn apply_chosen_owner_rules(
 ) -> Result<RuleOutcome, DomainError> {
     let mut outcome = RuleOutcome::default();
     let spec = OwnerRuleTableSpec::for_kind(kind);
-    let rules = load_owner_rules(pool, &spec, project_id, chosen.only).await?;
+    let rules = load_owner_rules(pool, kind, &spec, project_id, chosen.only).await?;
     if rules.is_empty() {
         return Ok(outcome);
     }

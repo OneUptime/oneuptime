@@ -69,7 +69,7 @@ As condições de uma regra decidem sobre quais alertas ela atua, e se leem como
 | Condição                                                      | Compara com                                                                                                    |
 | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | **Monitores**, **Severidades dos alertas**, **Rótulos de alerta**, **Rótulos do Monitor** | **Tem algum de**, **Tem todos os** ou **Não tem nenhum de** os valores que você escolher.         |
-| **Tipo de monitor**, nas regras de rótulos e de agrupamento | **Igual a** ou **Diferente de**, em relação ao tipo que você escolher. |
+| **Tipo de monitor**, nas regras de rótulos, de proprietário, de privacidade e de agrupamento | **Igual a** ou **Diferente de**, em relação ao tipo que você escolher. |
 | **Título do alerta**, **Descrição do alerta**, **Nome do Monitor**, **Descrição do Monitor** | **Contém**, **Não contém**, **Igual a**, **Diferente de**, **Começa com**, **Termina com**, sem diferenciar maiúsculas, ou **Corresponde ao padrão** e **Não corresponde ao padrão**, para uma expressão regular ou um curinga `*`. |
 
 Com duas ou mais condições, escolha **Corresponder a todas**, em que todas precisam valer, ou **Corresponder a qualquer**, em que uma basta. As regras de episódio correspondem, em vez disso, à gravidade, aos rótulos, ao título e à descrição de um episódio.

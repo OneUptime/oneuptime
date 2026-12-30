@@ -69,7 +69,7 @@ En regels betingelser afgør, hvilke advarsler den handler på, og læses som s�
 | Betingelse                                                    | Sammenligner med                                                                                               |
 | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | **Monitorer**, **Alvorlighedsgrader for advarsler**, **Advarselsmærkater**, **Monitoretiketter** | **Har en af**, **Har alle** eller **Har ingen af** de værdier, du vælger.                    |
-| **Monitortype**, i etiket- og grupperingsregler | **Er lig med** eller **Er ikke lig med** den type, du vælger. |
+| **Monitortype**, i etiket-, ejer-, privatlivs- og grupperingsregler | **Er lig med** eller **Er ikke lig med** den type, du vælger. |
 | **Advarselstitel**, **Beskrivelse af advarsel**, **Monitornavn**, **Monitorbeskrivelse** | **Indeholder**, **Indeholder ikke**, **Er lig med**, **Er ikke lig med**, **Starter med**, **Slutter med**, uden hensyn til store og små bogstaver, eller **Matcher mønster** og **Matcher ikke mønster** for et regulært udtryk eller et `*`-jokertegn. |
 
 Med to eller flere betingelser vælger du **Alle skal matche**, hvor hver skal holde, eller **Én skal matche**, hvor én er nok. Episoderegler matcher i stedet en episodes alvorsgrad, etiketter, titel og beskrivelse.

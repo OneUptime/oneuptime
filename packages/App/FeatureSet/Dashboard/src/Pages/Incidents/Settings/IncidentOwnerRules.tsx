@@ -8,6 +8,7 @@ import {
   getOwnerRuleFormSteps,
   getOwnerRuleOwningTeamsFields,
 } from "../../../Utils/Form/ResourceRuleForm";
+import getMonitorTypeConditionField from "../../../Utils/Form/MonitorTypeConditionField";
 import Route from "Common/Types/API/Route";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import ObjectID from "Common/Types/ObjectID";
@@ -218,6 +219,7 @@ const IncidentRulesTable: FunctionComponent<RulesTableProps> = (
           required: false,
           placeholder: "Select Monitor Labels",
         },
+        getMonitorTypeConditionField<IncidentOwnerRule>(),
         {
           field: { incidentTitlePattern: true },
           title: "Incident Title",

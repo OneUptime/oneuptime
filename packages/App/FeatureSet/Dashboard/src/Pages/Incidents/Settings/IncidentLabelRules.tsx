@@ -7,11 +7,10 @@ import {
   getLabelRuleActionFields,
   getLabelRuleFormSteps,
 } from "../../../Utils/Form/ResourceRuleForm";
+import getMonitorTypeConditionField from "../../../Utils/Form/MonitorTypeConditionField";
 import Route from "Common/Types/API/Route";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
-import MonitorType from "Common/Types/Monitor/MonitorType";
 import ObjectID from "Common/Types/ObjectID";
-import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import LabelRuleTable from "Common/UI/Components/LabelRule/LabelRuleTable";
 import { ModalWidth } from "Common/UI/Components/Modal/Modal";
@@ -185,19 +184,7 @@ const IncidentRulesTable: FunctionComponent<RulesTableProps> = (
           required: false,
           placeholder: "Select Monitor Labels",
         },
-        {
-          field: { monitorType: true },
-          title: "Monitor Type",
-          stepId: "match-criteria",
-          fieldType: FormFieldSchemaType.Dropdown,
-          dropdownOptions: Object.values(MonitorType).map(
-            (monitorType: MonitorType): DropdownOption => {
-              return { label: monitorType, value: monitorType };
-            },
-          ),
-          required: false,
-          placeholder: "Select Monitor Type",
-        },
+        getMonitorTypeConditionField<IncidentLabelRule>(),
         {
           field: { incidentTitlePattern: true },
           title: "Incident Title",
