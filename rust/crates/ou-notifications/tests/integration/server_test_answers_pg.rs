@@ -4,6 +4,7 @@
 //! (`RustServerTestSendAnswers.test.tsx`): of one it does not know, it says that the server did
 //! not say how the test went. `UPDATE_SERVER_TEST_ANSWERS_FIXTURE=1` writes them anew.
 
+use std::error::Error;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,6 +12,7 @@ use axum::http::StatusCode;
 use axum::Router;
 use ou_config::EnvSource;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::email_service::MailService;
 use ou_notifications::email_settings::ServerEmailEnvironmentReading;
 use ou_notifications::email_store::PgEmailStore;
@@ -20,6 +22,7 @@ use ou_notifications::router::stores::PgNotificationDataStore;
 use ou_notifications::router::NotificationRouterState;
 use ou_notifications::saved_telephony::save_server_telephony;
 use ou_notifications::server_test_sends::SmsDeliveryWait;
+use ou_notifications::UnifiedPushDeviceKeys;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
@@ -88,8 +91,8 @@ struct Buttons {
 }
 
 impl Buttons {
-    /// Presses the button of `channel`, for a test that ends like this.
-    async fn press(&mut self, channel: &str, to: &str, ends: &str) -> TestResult {
+    /// What the button of `channel` is answered.
+    async fn answer(&self, channel: &str, to: &str) -> Result<Value, Box<dyn Error>> {
         let body = match channel {
             "email" => json!({ "toEmail": to }),
             "push" => json!({}),
@@ -103,8 +106,13 @@ impl Buttons {
         let path = format!("/server-test/{channel}");
         let reply = post_json_with_headers(&self.app, &path, &headers, &body).await?;
         assert_eq!(reply.status, StatusCode::OK, "{path}: {}", reply.text());
-        let key = format!("{channel}, {ends}");
-        self.answers.insert(key, reply.json()?);
+        Ok(reply.json()?)
+    }
+
+    /// Presses the button of `channel`, for a test that ends like this.
+    async fn press(&mut self, channel: &str, to: &str, ends: &str) -> TestResult {
+        let answer = self.answer(channel, to).await?;
+        self.answers.insert(format!("{channel}, {ends}"), answer);
         Ok(())
     }
 }
@@ -252,12 +260,44 @@ async fn each_test_send_answers_how_it_went_in_words_the_dashboard_knows() -> Te
     let env = EnvSource::from_pairs([("VAPID_PUBLIC_KEY", "half a pair")]);
     let state = NotificationRouterState {
         data_store: Some(Arc::new(
-            PgNotificationDataStore::new(pool.clone(), service).with_env(env),
+            PgNotificationDataStore::new(pool.clone(), Arc::clone(&service)).with_env(env),
         )),
         ..NotificationRouterState::default()
     };
     buttons.app = router(state.with_auth_resolver(buttons.admin.resolver.clone()));
     buttons.press("push", "", "no keys for a browser").await?;
+
+    // The browser at an address that is none of its maker's, on a server whose webhooks may go to
+    // private networks. No page goes there, so no test does (#22237).
+    let push_service = FakeProvider::start(StatusCode::CREATED, "").await?;
+    let keys = UnifiedPushDeviceKeys::generate()?;
+    let subscription = json!({
+        "endpoint": format!("{}/push/ada", push_service.base_url),
+        "keys": { "p256dh": keys.p256dh, "auth": keys.auth },
+    });
+    sqlx::query(r#"UPDATE "UserPush" SET "deviceToken" = $1"#)
+        .bind(subscription.to_string())
+        .execute(&pool)
+        .await?;
+    let state = NotificationRouterState {
+        webhook_ssrf_policy: SsrfPolicy {
+            allow_private_networks: true,
+            allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
+            ..SsrfPolicy::default()
+        },
+        ..NotificationRouterState::default()
+    }
+    .with_auth_resolver(buttons.admin.resolver.clone())
+    .with_pg_stores(pool.clone(), service, None);
+    buttons.app = router(state);
+    let answer = buttons.answer("push", "").await?;
+    assert_eq!(answer["result"], "refused", "{answer}");
+    let why = answer["message"].as_str().unwrap_or_default();
+    assert!(
+        why.contains("is not on an allowed browser push service host"),
+        "{why}"
+    );
+    assert!(push_service.requests().is_empty());
 
     let answers = Value::Object(buttons.answers);
     let path = concat!(

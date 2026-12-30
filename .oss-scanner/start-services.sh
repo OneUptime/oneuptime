@@ -5,7 +5,7 @@
 #
 #   Postgres 15        localhost:5400
 #   Valkey (Redis 7)   localhost:6310
-#   ClickHouse 26.7    localhost:8123 (HTTP) and localhost:9000 (native)
+#   ClickHouse 26.8    localhost:8123 (HTTP) and localhost:9000 (native)
 #
 # config.env at the repository root, written when the image was built, points
 # the test suites and the App at them (with their passwords). A datastore that

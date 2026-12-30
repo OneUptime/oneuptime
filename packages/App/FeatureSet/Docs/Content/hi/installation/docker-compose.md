@@ -50,7 +50,7 @@ flowchart TB
 | `browser-runner` | `oneuptime/browser-runner` | वे ब्राउज़र जिनमें `probe-1` सिंथेटिक मॉनिटर चलाता है: Chromium और Firefox। इस तक सिर्फ़ `probe-1` पहुँचता है। जो प्रोब आप खुद चलाते हैं, उसे अपना अलग `browser-runner` चाहिए: [सिंथेटिक मॉनिटर चलाएँ](/docs/probe/custom-probe#सिंथेटिक-मॉनिटर-चलाएँ) देखें। |
 | `global-runner` | `oneuptime/runner` | साथ आने वाला ग्लोबल Runner, जो हर प्रोजेक्ट के लिए रनबुक के JavaScript चरण और OneUptime AI के कोड सुधार चलाता है। |
 | `postgres` | `postgres:17` | कॉन्फ़िगरेशन और स्थिति: मॉनिटर, घटनाएं, उपयोगकर्ता। `postgres` वॉल्यूम में रखा जाता है। |
-| `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | टेलीमेट्री: लॉग, मेट्रिक्स, ट्रेस और एक्सेप्शन। `clickhouse` वॉल्यूम में रखी जाती है। |
+| `clickhouse` | `clickhouse/clickhouse-server:26.8.80.15` | टेलीमेट्री: लॉग, मेट्रिक्स, ट्रेस और एक्सेप्शन। `clickhouse` वॉल्यूम में रखी जाती है। |
 | `valkey` | `valkey/valkey:9.1-alpine` | एक कैश, जिसे कई OneUptime सर्वर साझा करते हैं। अकेली `app` अपना कैश अपनी ही प्रोसेस में रखती है, इसलिए यह सेवा अपने आप शुरू नहीं होती: इसे `COMPOSE_PROFILES` की `ha` प्रोफ़ाइल शुरू करती है, और स्केल ओवरले की कोई भी प्रोफ़ाइल भी। |
 
 नया इंस्टॉल `postgres:17` चलाता है: PostgreSQL के पहली बार शुरू होने से पहले `npm start` `config.env` में `POSTGRES_VERSION=17` सेट करता है। जिस इंस्टॉल की `config.env` में `POSTGRES_VERSION` नहीं है, वह `postgres:15` चलाता है, जब तक `npm run upgrade-postgres` उसे PostgreSQL 17 और `postgres-17` वॉल्यूम पर नहीं ले जाता, जैसा [PostgreSQL को नए मेजर संस्करण पर ले जाएँ](#postgresql-को-नए-मेजर-संस्करण-पर-ले-जाएँ) में बताया गया है। स्टैंडअलोन त्वरित शुरुआत `postgres:15` चलाती है।
