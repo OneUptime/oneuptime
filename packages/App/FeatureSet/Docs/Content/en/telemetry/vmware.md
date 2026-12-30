@@ -249,7 +249,7 @@ The receiver sends no power-state metric for a VM. It sends `vcenter.vm.cpu.*` *
 
 ## The vCenter in OneUptime
 
-![The vCenter overview showing datacenter, cluster, ESXi host, virtual machine and datastore counts alongside host CPU, host memory, datastore usage and VM CPU ready](/docs/static/images/VMwareVCenterOverview.png)
+![The top of a vCenter's Overview: it is connected but Unhealthy, with its counts and what needs attention, the most urgent first](screen:vcenter-overview)
 
 The **Overview** answers "is this vCenter healthy" first. Its header says whether data is arriving and how the vCenter is: **Healthy**, **Degraded** while something needs a look, **Unhealthy** while something needs someone now, or **Health Unknown** while the vCenter is disconnected, since its last report is no longer the truth. Its chips count the datacenters, the clusters, the ESXi hosts vCenter can reach out of all of them, the VMs powered on out of all of them, the templates and the datastores, and all but the datacenters open their list.
 
@@ -328,8 +328,6 @@ Rule by rule, the most specific override wins: a VM's over its host's, a host's 
 
 ### ESXi hosts
 
-![The Hosts page listing every ESXi host with its cluster, datacenter, CPU and memory utilization](/docs/static/images/VMwareHosts.png)
-
 The **Hosts** list gives each host's status, with why it needs a look under it, and its CPU and memory, amber past 90%. Select a host to open its page. It answers what a host's page outside VMware answers, with what vCenter knows about a hypervisor:
 
 - **Overview**: **Needs attention** for the host and the VMs it runs; CPU, memory, the slowest disk's latency and network throughput over the time range you pick, as tiles and charts (drag across a chart to zoom in); the incidents and alerts open on the host; its busiest virtual machines, with the ones waiting for a physical CPU marked; its physical network adapters and storage devices, with packet errors and slow disks marked; which host alerts are on; and the host's details.
@@ -343,17 +341,13 @@ The six host alerts (a host not responding, CPU and memory saturation, high disk
 
 ### Virtual machines
 
-![The Virtual Machines page listing every VM with its host, power state, cluster, resource pool, CPU ready, CPU and memory](/docs/static/images/VMwareVirtualMachines.png)
-
-Powered-off virtual machines and templates are listed too. vCenter reports CPU counters only for powered-on VMs, so their CPU columns read N/A rather than a misleading zero.
+The **Virtual Machines** list gives each machine's status, its host, cluster and resource pool, and its CPU ready, CPU, memory and storage. Powered-off virtual machines and templates are listed too. vCenter reports CPU counters only for powered-on VMs, so their CPU columns read N/A rather than a misleading zero.
 
 A VM's page says what it is doing (**Running**, **Powered off**, **Template**, or **Disconnected** while vCenter cannot reach its host) and where it runs, its host and cluster one step away. Its **Overview** has **Needs attention** for the VM, its CPU, CPU ready, memory and disk, the incidents and alerts open on it, which of the eight VM alerts are on, and its details, with how much of its memory is swapped and whether the host is moving it now (**Swapping Now**). **Metrics** has its charts.
 
 ### Datastores
 
-![The Datastores page listing each datastore with used and total capacity and a utilization bar](/docs/static/images/VMwareDatastores.png)
-
-A datastore's page says how full it is, red past 90% and amber past 80%, how much is free and, while it grows, how many days are left until it is full. It lists the incidents and alerts open on it, and which of its two capacity alerts are on.
+The **Datastores** list gives each datastore's datacenter, its capacity and how much of it is used. A datastore's page says how full it is, red past 90% and amber past 80%, how much is free and, while it grows, how many days are left until it is full. It lists the incidents and alerts open on it, and which of its two capacity alerts are on.
 
 ### Clusters
 

@@ -43,7 +43,7 @@ Fluent Bit हर रिकॉर्ड को एक OpenTelemetry एनवे
 
 नई कुंजी अपने पेज पर खुलती है। उसकी **सीक्रेट कुंजी** कॉपी करें: यही नीचे की कॉन्फ़िगरेशन में `YOUR_TELEMETRY_INGESTION_TOKEN` है।
 
-![टेलीमेट्री इंजेशन कुंजी का पेज, जिसमें उसकी सीक्रेट कुंजी दिख रही है](/docs/static/images/TelemetryIngestionKeyView.png)
+![नई कुंजी का पेज, "सीक्रेट कुंजी" के नीचे "दिखाने के लिए क्लिक करें" घेरा हुआ](screen:ingestion-key-server)
 :::
 
 ## Fluent Bit कॉन्फ़िगर करें

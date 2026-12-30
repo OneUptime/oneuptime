@@ -348,15 +348,11 @@ Everything is ready. Begin running and processing data.
 
 雲端的**概覽**會告訴你它的資料是否已送達 OneUptime、最先需要注意什麼，以及各個服務的狀況：
 
-![OpenStack 雲端的概覽：資料是否已連線、它回報的各項數量、需要注意的失敗執行個體與磁碟區，以及它的 API、虛擬化主機、vCPU、記憶體與儲存空間](/docs/static/images/OpenStackCloudOverview.png)
+![OpenStack 雲端概覽的頂部：已連線但不健康，顯示各項數量以及需要注意的內容，最緊急的排在最前面](screen:openstack-cloud-overview)
 
-**虛擬化主機**會告訴你 Nova 與 Placement 在每個運算主機上承諾了什麼：
+**虛擬化主機**會列出每個運算主機，包含它的狀態、主機集合與區域，以及 Nova 與 Placement 在其上承諾的 vCPU、記憶體與磁碟。
 
-![虛擬化主機頁面，列出一個運算主機，包含其狀態、其上配置的 vCPU、記憶體與磁碟、它的主機集合與它的區域](/docs/static/images/OpenStackHypervisors.png)
-
-**執行個體**會列出每個執行個體，包含以 Nova 自己的用詞表示的狀態、它的專案、規格與虛擬化主機：
-
-![執行個體頁面，列出五個執行個體及其狀態、專案、規格、虛擬化主機與區域，其中一個處於 ERROR，一個為 SHUTOFF](/docs/static/images/OpenStackInstances.png)
+**執行個體**會列出每個執行個體，包含以 Nova 自己的用詞表示的狀態、它的專案、規格與虛擬化主機。
 
 ## 環境變數
 
@@ -737,9 +733,9 @@ Ceilometer 的讀數只會在每個輪詢週期（預設為五分鐘）變動一
 
 超過 5,000 個部分時，地圖讀取的是什麼已經失敗以及它連帶影響什麼，而不是全部，並在失敗的主機上開啟，且說明它省略了什麼。**需要注意**會把它縮小到其餘的全部。[基礎設施](/docs/telemetry/topology)會把雲端與你的主機和叢集畫在一起。
 
-在主機上的 `nova-compute` 停止時，主機會變紅，其執行個體在下方，頁面會計算開啟的事件和警示：
+在主機上的 `nova-compute` 停止時，**需要注意**會以紅色顯示該主機及其執行個體，並顯示已停止的服務：
 
-![nova-compute 停止時的拓撲頁面：主機為紅色並顯示已停機，其執行個體在下方且需要注意，並有一個事件和一個警示處於開啟狀態](/docs/static/images/OpenStackTopologyComputeDown.png)
+![縮小到「需要注意」的拓撲頁面：主機為紅色且已停機，其執行個體需要注意，nova-compute 也已停止](screen:openstack-topology-compute-down)
 
 某個部分的影響範圍是它連帶影響的對象，以數量和專案表示：
 
@@ -1319,8 +1315,6 @@ workers = 1
 OpenStack-Helm 的 Nova chart 已經把兩者設為 1，並透過 Pod 來擴展。
 
 ### 追蹤請求
-
-![雲端的追蹤頁面：最後一個 span 何時抵達、哪些服務曾出現在追蹤中而哪些沒有，以及在這個雲端上簽署請求的命令](/docs/static/images/OpenStackTraces.png)
 
 在你的雲端的**追蹤**頁面上，**追蹤請求**提供適用於這個雲端的命令。它們會在不回顯的情況下要求你的金鑰，這樣可以避免它留在你 shell 的歷史記錄和機器的處理程序清單中：
 

@@ -45,7 +45,7 @@ Klik på **Opret indtagelsesnøgle**. Dialogen har allerede nøglens navn udfyld
 
 Den nye nøgle åbner på sin egen side. Kopiér dens **Hemmelig nøgle**: det er det indtagelsestoken, som eksemplerne nedenfor kalder `YOUR_ONEUPTIME_INGESTION_TOKEN`.
 
-![Siden for en telemetri-indtagelsesnøgle med dens hemmelige nøgle](/docs/static/images/TelemetryIngestionKeyView.png)
+![Siden for den nye nøgle, med »Klik for at vise« fremhævet under »Hemmelig nøgle«](screen:ingestion-key-server)
 :::
 
 ## Indlæsnings-endpoint

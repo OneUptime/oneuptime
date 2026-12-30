@@ -6,6 +6,13 @@ const fs = require("fs");
 const http = require("http");
 const path = require("path");
 const { createConfig } = require("../../../Common/UI/esbuild-config.js");
+const {
+  serveDashboardLocale,
+} = require("../../SuiteHelpers/FixtureLocalesBuild.js");
+const {
+  arabicScriptFontFace,
+  serveInterSubset,
+} = require("../../SuiteHelpers/InterSubsets.js");
 const esbuild = require("../../../Common/node_modules/esbuild");
 const repository = path.resolve(__dirname, "../../../..");
 const output = path.join(
@@ -46,12 +53,6 @@ const readingDirection = path.join(
 );
 // Production imports Theme.css from src/Index.tsx; serve the same file.
 const theme = path.join(repository, "packages/Common/UI/Styles/Theme.css");
-// The Dashboard's locales, which the page fetches for ?lang=.
-const locales = path.join(
-  repository,
-  "packages/App/FeatureSet/Dashboard/src/Locales",
-);
-const LOCALE_PATH = /^\/locales\/([a-zA-Z]{2}(?:-[a-zA-Z]{2})?)\.json$/;
 /*
  * The same tailwind.config production sets in
  * App/FeatureSet/Dashboard/views/index.ejs, so class-based dark mode and the
@@ -59,8 +60,9 @@ const LOCALE_PATH = /^\/locales\/([a-zA-Z]{2}(?:-[a-zA-Z]{2})?)\.json$/;
  */
 const tailwindConfig = `tailwind.config={darkMode:"class",theme:{extend:{fontFamily:{display:["Inter","sans-serif"],body:["Inter","sans-serif"]}}}};`;
 /*
- * Inter, as production serves it: index.ejs declares the font and gives
- * EVERY element Inter with a universal `*` rule. Without it the page falls
+ * Inter, as production serves it: index.ejs declares the font, with Arabic
+ * and Persian letters in Vazirmatn, and gives EVERY element Inter with a
+ * universal `*` rule. Without it the page falls
  * back to the machine's font (DejaVu on a CI runner), and the screenshots do
  * not show the product's.
  */
@@ -80,7 +82,7 @@ if (!universalRule) {
   );
 }
 
-const fontRules = `@font-face{font-family:"Inter";font-style:normal;font-weight:100 900;font-display:swap;src:url("/fonts/InterVariable.woff2") format("woff2");}${universalRule[0]}`;
+const fontRules = `@font-face{font-family:"Inter";font-style:normal;font-weight:100 900;font-display:swap;src:url("/fonts/InterVariable.woff2") format("woff2");}${arabicScriptFontFace()}${universalRule[0]}`;
 /*
  * The role cards load avatars from /api/user/profile-picture/:userId and probe
  * icons come from /image/:fileId. Answer both with small generated SVGs so the
@@ -140,15 +142,12 @@ async function main() {
       fs.createReadStream(inter).pipe(response);
       return;
     }
-    const locale = LOCALE_PATH.exec(url.pathname);
-    if (locale) {
-      const file = path.join(locales, `${locale[1]}.json`);
-      if (!fs.existsSync(file)) {
-        response.writeHead(404).end();
-        return;
-      }
-      response.setHeader("Content-Type", "application/json");
-      fs.createReadStream(file).pipe(response);
+    // Arabic and Persian letters, in the product's Vazirmatn.
+    if (serveInterSubset(url.pathname, response)) {
+      return;
+    }
+    // The Dashboard's locales, which the page fetches for ?lang=.
+    if (serveDashboardLocale(url.pathname, response)) {
       return;
     }
     if (url.pathname.startsWith("/dist/")) {

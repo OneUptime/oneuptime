@@ -56,7 +56,7 @@ flowchart TB
 
 La nouvelle clé s'ouvre sur sa propre page. Copiez sa **Clé secrète** — c'est le jeton que vous envoyez dans `x-oneuptime-token`.
 
-![La page d'une clé d'ingestion de télémétrie, avec sa clé secrète](/docs/static/images/TelemetryIngestionKeyView.png)
+![La page de la nouvelle clé, avec « Cliquez pour afficher » entouré sous « Clé secrète »](screen:ingestion-key-server)
 
 ### Définir les variables d'environnement OpenTelemetry
 

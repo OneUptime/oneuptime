@@ -638,6 +638,7 @@ import {
   leaveIsolatesOutOfCopiedText,
   setCodeApartWith,
 } from "Common/UI/Utils/CodeReadsAsWritten";
+import { languageOf, localeResources } from "../../SuiteHelpers/FixtureLocales";
 import { answerRecordAccess } from "../../SuiteHelpers/RecordAccessAnswers";
 
 /*
@@ -646,29 +647,8 @@ import { answerRecordAccess } from "../../SuiteHelpers/RecordAccessAnswers";
  * ---------------------------------------------------------------------------
  */
 const params = new URLSearchParams(window.location.search);
-// Every language the Dashboard has besides English (Dashboard/src/Locales).
-const LANGUAGES = [
-  "ar",
-  "da",
-  "de",
-  "es",
-  "fa",
-  "fr",
-  "hi",
-  "it",
-  "ja",
-  "ko",
-  "nl",
-  "no",
-  "pt",
-  "ru",
-  "sv",
-  "zh-CN",
-  "zh-TW",
-];
-const language = LANGUAGES.includes(params.get("lang"))
-  ? params.get("lang")
-  : "en";
+// Any language of the Dashboard, by its locale file's name (Dashboard/src/Locales).
+const language = languageOf(params.get("lang"));
 const stateMode = ["ongoing", "created"].includes(params.get("state"))
   ? params.get("state")
   : "resolved";
@@ -678,6 +658,14 @@ const ownStatesMode = ["one", "many", "certificates", "german"].includes(
 )
   ? params.get("states")
   : "default";
+/*
+ * What a record's first state is called: "Created" in the tests, and
+ * "Identified" with ?states=new-project, as in a project whose states nobody
+ * renamed (project_defaults in the server). The docs' pictures ask for it: a
+ * reader compares them with a project of their own (#21832).
+ */
+const FIRST_STATE =
+  params.get("states") === "new-project" ? "Identified" : "Created";
 // ?labels=certificate: the records under test have the label those states are for.
 const isCertificateRecord = params.get("labels") === "certificate";
 const aiMode = params.get("ai") || "report";
@@ -1733,7 +1721,7 @@ function eventStates(modelType, prefixId) {
     modelType,
     prefixId,
     {
-      created: { name: "Created", color: "#ef4444", isCreatedState: true },
+      created: { name: FIRST_STATE, color: "#ef4444", isCreatedState: true },
       acknowledged: {
         name: "Acknowledged",
         color: "#f59e0b",
@@ -2014,7 +2002,7 @@ function defineIncident(spec) {
     });
   });
 
-  let created = `#### 🚨 Incident #${spec.number} Created:\n\n**${spec.title}**:\n\n${spec.description}\n\n🔴 **Incident State**: Created \n\n⚠️ **Severity**: ${spec.severity.name} \n\n`;
+  let created = `#### 🚨 Incident #${spec.number} Created:\n\n**${spec.title}**:\n\n${spec.description}\n\n🔴 **Incident State**: ${FIRST_STATE} \n\n⚠️ **Severity**: ${spec.severity.name} \n\n`;
   if ((spec.monitors || []).length > 0) {
     created += "🌎 **Resources Affected**:\n";
     for (const item of spec.monitors) {
@@ -2761,7 +2749,7 @@ function defineAlert(spec) {
   insert(AlertFeed, {
     alertId,
     alertFeedEventType: AlertFeedEventType.AlertCreated,
-    feedInfoInMarkdown: `#### 🔔 Alert #${spec.number} Created:\n\n**${spec.title}**:\n\n${spec.description}\n\n🔴 **Alert State**: Created \n\n⚠️ **Severity**: ${spec.severity.name} \n\n${spec.monitor ? `🌎 **Monitor**: [${spec.monitor.name}](${monitorLink(spec.monitor)})\n\n` : ""}`,
+    feedInfoInMarkdown: `#### 🔔 Alert #${spec.number} Created:\n\n**${spec.title}**:\n\n${spec.description}\n\n🔴 **Alert State**: ${FIRST_STATE} \n\n⚠️ **Severity**: ${spec.severity.name} \n\n${spec.monitor ? `🌎 **Monitor**: [${spec.monitor.name}](${monitorLink(spec.monitor)})\n\n` : ""}`,
     displayColor: new Color("#ef4444"),
     postedAt: spec.createdAt,
     createdAt: spec.createdAt,
@@ -10853,27 +10841,6 @@ API.refreshSession = async () => {
 };
 
 /*
- * ?lang=: the Dashboard's words in another language, as it ships them: the
- * locale file is fetched (server.js serves the Dashboard's Locales folder)
- * rather than bundled. The Dashboard looks every string up by its English
- * text, so the separators i18next reads in a key (the "." and ":" of a
- * sentence) are off, as in the Dashboard's own setup.
- */
-async function loadTranslation(lang) {
-  if (lang === "en") {
-    return {};
-  }
-
-  const response = await fetch(`/locales/${lang}.json`);
-
-  if (!response.ok) {
-    throw new Error(`The ${lang} locale could not be loaded.`);
-  }
-
-  return response.json();
-}
-
-/*
  * Dates follow the page's language, as the Dashboard's own setup has them
  * (Dashboard/src/Utils/i18n): "vor 2 Monaten" on a German page, never
  * "2 months ago" in the middle of German words. Handed the instance before
@@ -10894,15 +10861,20 @@ followLanguageForDates(i18next);
 setCodeApartWith(setCodeApartInSentence);
 leaveIsolatesOutOfCopiedText();
 
+/*
+ * ?lang=: the Dashboard's words in another language: its locale file is
+ * fetched (server.js serves the Dashboard's Locales folder) rather than
+ * bundled. The Dashboard looks every string up by its English text, so the
+ * separators i18next reads in a key (the "." and ":" of a sentence) are
+ * off, as in the Dashboard's own setup.
+ */
 await i18next
   .use(initReactI18next)
   .use(codeReadsAsWrittenPostProcessor)
   .init({
     lng: language,
     fallbackLng: language,
-    resources: {
-      [language]: { translation: await loadTranslation(language) },
-    },
+    resources: await localeResources({ language, fetchFrom: "/locales/" }),
     postProcess: [CODE_READS_AS_WRITTEN_POST_PROCESSOR],
     interpolation: { escapeValue: false },
     keySeparator: false,

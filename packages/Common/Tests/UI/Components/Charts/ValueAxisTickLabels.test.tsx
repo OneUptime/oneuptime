@@ -2,6 +2,7 @@ import "@testing-library/jest-dom";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import { act, cleanup, render } from "@testing-library/react";
 import * as React from "react";
+import { setDateDisplayLanguage } from "../../../../Types/DateLanguage";
 import ValueFormatter from "../../../../Utils/ValueFormatter";
 import {
   ValueAxisFormatter,
@@ -76,6 +77,7 @@ const NBSP: string = "\u00A0";
 afterEach(() => {
   cleanup();
   chartBox.height = 320;
+  setDateDisplayLanguage("en");
 });
 
 function unitFormatter(unit: string, language?: string): ValueAxisFormatter {
@@ -292,6 +294,39 @@ describe("a single axis over a narrow range", () => {
       expect(ticks![ticks!.length - 1]).toContain(last);
     },
   );
+
+  test("bars drawn to a hundred percent: the page's digits and percent sign (#22160)", () => {
+    const sharesIn: (language: string) => Array<string> | undefined = (
+      language: string,
+    ): Array<string> | undefined => {
+      setDateDisplayLanguage(language);
+
+      const { container, unmount } = render(
+        <BarChart
+          data={rowsOf({ ok: [3, 1, 2], failed: [1, 3, 2] })}
+          index={CHART_DATA_POINT_X_AXIS_KEY}
+          categories={["ok", "failed"]}
+          type="percent"
+          showLegend={false}
+        />,
+      );
+      const [ticks] = valueAxesIn(container);
+
+      unmount();
+
+      return ticks;
+    };
+
+    expect(sharesIn("en")).toEqual(["0%", "25%", "50%", "75%", "100%"]);
+    expect(sharesIn("de")).toEqual([
+      `0${NBSP}%`,
+      `25${NBSP}%`,
+      `50${NBSP}%`,
+      `75${NBSP}%`,
+      `100${NBSP}%`,
+    ]);
+    expect(sharesIn("fa")).toEqual(["۰٪", "۲۵٪", "۵۰٪", "۷۵٪", "۱۰۰٪"]);
+  });
 
   test("the axis is as wide as its widest tick: the plot starts after it", () => {
     const { container } = render(

@@ -1,5 +1,6 @@
+import { formatReaderFigure } from "../../Types/DateLanguage";
 import MetricUnitUtil from "../MetricUnitUtil";
-import ValueFormatter from "../ValueFormatter";
+import ValueFormatter, { ValueFormatterOptions } from "../ValueFormatter";
 
 /*
  * How a metric sample is written into alert / incident notification text.
@@ -172,11 +173,15 @@ export default class MetricValueFormatter {
    *   format({ value: 1500, unit: "{restarts}" })          → "1500"
    *   format({ value: 1500, unit: "{errors/s}" })          → "1500"
    *   format({ value: 3.14159 })                           → "3.14"
+   *
+   * In `language`, the page's when left out, as ValueFormatter writes:
+   *   format({ value: 5400, unit: "s", language: "de" })   → "1,5 Stunden"
    */
   public static format(input: {
     value: number;
     unit?: string | null | undefined;
     metricName?: string | null | undefined;
+    language?: string | undefined;
   }): string {
     if (!Number.isFinite(input.value)) {
       return String(input.value);
@@ -186,12 +191,13 @@ export default class MetricValueFormatter {
     const metricName: string | undefined = input.metricName || undefined;
 
     if (!MetricValueFormatter.hasDisplayableUnit(unit, metricName)) {
-      return MetricValueFormatter.formatBareNumber(input.value);
+      return MetricValueFormatter.formatBareNumber(input.value, input.language);
     }
 
-    const formatOptions: { metricName?: string } = metricName
-      ? { metricName: metricName }
-      : {};
+    const formatOptions: ValueFormatterOptions = {
+      ...(metricName ? { metricName: metricName } : {}),
+      language: input.language,
+    };
 
     /*
      * Percent first. ValueFormatter renders "%" and the fraction-metric
@@ -235,7 +241,7 @@ export default class MetricValueFormatter {
     const unitSymbol: string =
       ValueFormatter.getCompactUnit(unit, formatOptions) || unit;
 
-    return `${MetricValueFormatter.formatBareNumber(input.value)}\u00A0${unitSymbol}`;
+    return `${MetricValueFormatter.formatBareNumber(input.value, input.language)}\u00A0${unitSymbol}`;
   }
 
   /**
@@ -396,11 +402,14 @@ export default class MetricValueFormatter {
    * value without a scale ladder keeps it exactly, so a counter's digits
    * survive the trip to the inbox.
    */
-  private static formatBareNumber(value: number): string {
-    if (Number.isInteger(value)) {
-      return value.toString();
-    }
-
-    return Number(value.toFixed(2)).toString();
+  private static formatBareNumber(
+    value: number,
+    language: string | undefined,
+  ): string {
+    return formatReaderFigure(value, {
+      decimals: 2,
+      dropTrailingZeros: true,
+      language: language,
+    });
   }
 }

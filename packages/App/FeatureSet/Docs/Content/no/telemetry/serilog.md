@@ -43,7 +43,7 @@ Klikk på **Opprett inntaksnøkkel**. Dialogen har allerede fylt inn navnet på 
 
 Den nye nøkkelen åpnes på sin egen side. Kopier **Hemmelig nøkkel**: Det er `YOUR_TELEMETRY_INGESTION_TOKEN` i eksemplene nedenfor.
 
-![Siden for en inntaksnøkkel for telemetri, med den hemmelige nøkkelen](/docs/static/images/TelemetryIngestionKeyView.png)
+![Siden til den nye nøkkelen, med «Klikk for å vise» uthevet under «Hemmelig nøkkel»](screen:ingestion-key-server)
 :::
 
 ## Det du trenger fra OneUptime

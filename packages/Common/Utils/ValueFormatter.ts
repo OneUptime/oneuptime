@@ -11,6 +11,7 @@
  */
 
 import {
+  getDateDisplayLanguage,
   getNumberLocale,
   getTimeSeparator,
   getUnitAmountParts,
@@ -28,11 +29,14 @@ export interface FormattedValue {
 export interface ValueFormatterOptions {
   metricName?: string;
   /*
-   * The reader's language ("de", "fa"): the number is written the way it
-   * writes numbers (writeNumberInLanguage), a big one in the language's own
-   * scale ("1,2 Mio.", "۱٫۲ هزار"), and a span of time in its own words
-   * ("6,91 Stunden", "۶٫۹۱ ساعت"). None, or English, writes it exactly as
-   * it always was.
+   * The language to write it in ("de", "fa"): the page's
+   * (getDateDisplayLanguage) when left out, as formatReaderFigure's, so no
+   * chart, tile or row has to think of it (#22160). The number is written
+   * the way the language writes numbers (writeNumberInLanguage), a big one
+   * in its own scale ("1,2 Mio.", "۱٫۲ هزار"), and a span of time in its own
+   * words ("6,91 Stunden", "۶٫۹۱ ساعت"). English writes it exactly as it
+   * always was. An export that stays English says so: "en", or
+   * inEnglishDates around it.
    */
   language?: string | undefined;
   /*
@@ -649,8 +653,8 @@ function getNumberDecimals(value: number): number {
  * written with, in that language's digits, decimal sign and minus: "73,40"
  * in German, "۷۳٫۴۰" in Persian, Latin digits in Arabic (getNumberLocale).
  * A percentage takes the language's own percent sign and spacing, as the
- * SLO tiles write theirs: "73,40 %", "۷۳٫۴۰٪". No language, or English,
- * writes every number exactly as before.
+ * SLO tiles write theirs: "73,40 %", "۷۳٫۴۰٪". English writes every number
+ * exactly as before.
  */
 
 // A number as formatNumber and formatPercent write it: "73.40", "-1.5", "119.25B".
@@ -706,7 +710,7 @@ function getLanguageNumberFormat(
  * words ("6.91 hours", "2 min") is named in the language's words, in the
  * form its number takes: "6,91 Stunden", "1 Stunde", "۶٫۹۱ ساعت". The
  * symbols every language writes alike - ms, MB/s, %, °C - stay as they
- * are. English, and no language, read exactly as before.
+ * are. English reads exactly as before.
  */
 
 // What each scale letter formatLargeNumber writes stands for.
@@ -1477,6 +1481,8 @@ function formatValueParts(
   unitStyle: UnitStyle,
 ): FormattedValue {
   const trimmedUnit: string = (unit || "").trim();
+  // The page's when the caller names none, as every figure is written (#22160).
+  const language: string = options?.language ?? getDateDisplayLanguage();
   // The step of the axis the value is written on, when it handed one over (#10079).
   const step: number | undefined =
     typeof options?.step === "number" &&
@@ -1489,7 +1495,7 @@ function formatValueParts(
     partValue: string,
     partUnit: string,
   ): FormattedValue => {
-    // In the reader's language, when one is given (#7094).
+    // In the reader's language (#7094).
     const inLanguage: {
       value: string;
       percentSign: string;
@@ -1497,7 +1503,7 @@ function formatValueParts(
     } | null = writeNumberInLanguage(
       partValue,
       partUnit === "%",
-      options?.language,
+      language,
       step !== undefined,
     );
 
@@ -1521,7 +1527,7 @@ function formatValueParts(
         isBefore: boolean;
       } | null =
         unitStyle === "readable"
-          ? writeTimeWordInLanguage(partValue, partUnit, options?.language)
+          ? writeTimeWordInLanguage(partValue, partUnit, language)
           : null;
 
       if (timeWord) {
@@ -1612,7 +1618,7 @@ function formatValueParts(
         seconds: seconds,
         stepInSeconds: stepInSeconds,
         largestInSeconds: largestInSeconds,
-        language: options?.language,
+        language: language,
         isCompact: unitStyle === "compact",
       });
 

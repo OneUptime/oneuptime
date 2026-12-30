@@ -43,7 +43,7 @@ Clique em **Criar chave de ingestão**. A janela já vem com o nome da chave pre
 
 A nova chave abre na própria página. Copie a **Chave secreta** dela: esse é o `YOUR_TELEMETRY_INGESTION_TOKEN` da configuração abaixo.
 
-![A página de uma chave de ingestão de telemetria, com a chave secreta](/docs/static/images/TelemetryIngestionKeyView.png)
+![A página da nova chave, com "Clique para mostrar" destacado em "Chave secreta"](screen:ingestion-key-server)
 :::
 
 ## Configurar o Fluent Bit

@@ -21,6 +21,10 @@ const { createConfig } = require("../../../Common/UI/esbuild-config.js");
 const {
   resolveEnterpriseBuild,
 } = require("../../../Common/UI/esbuild-enterprise.js");
+const {
+  arabicScriptFontFace,
+  serveInterSubset,
+} = require("../../SuiteHelpers/InterSubsets.js");
 
 /*
  * THE BUILD'S MEMORY, HELD NEAR WHAT IT USES (#13170). The two bundles are
@@ -130,10 +134,10 @@ const blankProfilePicture = path.join(
 /*
  * The head the Dashboard's views/index.ejs writes: the Tailwind runtime and
  * the reading-direction config after it, class-based dark mode, Inter as
- * @font-face and the `*` rule that draws every element in it. HOST is a
- * made-up domain: nothing is ever fetched from it, and the spec aborts any
- * request that leaves this server. The Admin Dashboard runs on self-hosted
- * installations, with billing off.
+ * @font-face (Arabic and Persian letters in Vazirmatn) and the `*` rule
+ * that draws every element in it. HOST is a made-up domain: nothing is ever
+ * fetched from it, and the spec aborts any request that leaves this server.
+ * The Admin Dashboard runs on self-hosted installations, with billing off.
  */
 /*
  * What the page is told before its bundle runs. The fixture's query
@@ -165,7 +169,7 @@ const BOOT = `(function () {
 })();`;
 
 function html(bundle, title) {
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><script>${BOOT}</script><script src="/tailwind.js"></script><script src="/tailwind-reading-direction.js"></script><script>tailwind.config={darkMode:"class",theme:{extend:{fontFamily:{display:["Inter","sans-serif"],body:["Inter","sans-serif"]}}}};</script><style>@font-face{font-family:'Inter';font-style:normal;font-weight:100 900;font-display:block;src:url('/fonts/InterVariable.woff2') format('woff2');}html,body{margin:0;background-color:#f9fafb}html.dark,html.dark body{background-color:#0f172a}html.dark{color:#f8fafc}*{box-sizing:border-box;font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}</style></head><body class="h-full bg-gray-50"><div id="root"></div><script type="module" src="/dist/${bundle}/${bundle === "dashboard" ? "Dashboard" : "Admin"}.js"></script></body></html>`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><script>${BOOT}</script><script src="/tailwind.js"></script><script src="/tailwind-reading-direction.js"></script><script>tailwind.config={darkMode:"class",theme:{extend:{fontFamily:{display:["Inter","sans-serif"],body:["Inter","sans-serif"]}}}};</script><style>@font-face{font-family:'Inter';font-style:normal;font-weight:100 900;font-display:block;src:url('/fonts/InterVariable.woff2') format('woff2');}${arabicScriptFontFace()}html,body{margin:0;background-color:#f9fafb}html.dark,html.dark body{background-color:#0f172a}html.dark{color:#f8fafc}*{box-sizing:border-box;font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}</style></head><body class="h-full bg-gray-50"><div id="root"></div><script type="module" src="/dist/${bundle}/${bundle === "dashboard" ? "Dashboard" : "Admin"}.js"></script></body></html>`;
 }
 
 function serveFile(response, file, contentType) {
@@ -258,6 +262,10 @@ async function main() {
     }
     if (url.pathname === "/fonts/InterVariable.woff2") {
       serveFile(response, font, "font/woff2");
+      return;
+    }
+    // Arabic and Persian letters, in the product's Vazirmatn.
+    if (serveInterSubset(url.pathname, response)) {
       return;
     }
     if (url.pathname.startsWith("/dist/")) {
