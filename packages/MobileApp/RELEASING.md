@@ -414,6 +414,22 @@ ships it, and before any release that changes it, go through
 [the module's device checks](modules/unified-push/README.md#on-a-device) on a
 phone or an emulator without Google.
 
+### iPhone: pages that arrive while the app opens
+
+Since the release after 1.8.0 iPhone builds link
+`modules/foreground-notifications`. While the app is open, iOS asks it how to
+show each notification that arrives, and the module answers. Up to 1.8.0 the
+app's JavaScript did, and a page that came before it ran, or while it was busy
+for 3 seconds, was lost (#22228).
+
+The **MobileApp iOS Modules** workflow pages the app on a simulator for every
+change to the module. Start it by hand before a release with a newer
+`expo-notifications`. If it says that a page was lost, do not publish. It cannot
+see the banner or hear the sound: before the first release that ships the
+module, and before any release that changes it,
+[do that once yourself](modules/foreground-notifications/README.md#on-a-simulator).
+Without the module's folder the app's JavaScript answers again, as up to 1.8.0.
+
 ### Foldables: Xcode 27.1, the scene life cycle and Android continuity
 
 Since the foldables release (October 2026) two build settings matter for
