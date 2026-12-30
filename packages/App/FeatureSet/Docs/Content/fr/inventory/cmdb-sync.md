@@ -59,7 +59,7 @@ Ouvrez **Paramètres du projet → Avancé → Clés API** et cliquez sur **Cré
 
 ### Ne lui donner que le nécessaire
 
-Un export en lecture seule n'a besoin que d'une autorisation, **Read Inventory Item** : l'inventaire partage les autorisations de télémétrie au lieu d'avoir les siennes. Sur la page de la clé, cliquez sur **Ajouter une permission** et choisissez-la. Pour réécrire des valeurs, ajoutez aussi **Edit Inventory Item**.
+Un export en lecture seule n'a besoin que d'une autorisation, **Read Inventory Item**. Sur la page de la clé, cliquez sur **Ajouter une permission** et choisissez-la. Pour réécrire des valeurs, ajoutez aussi **Edit Inventory Item**.
 
 ### Copier la clé
 

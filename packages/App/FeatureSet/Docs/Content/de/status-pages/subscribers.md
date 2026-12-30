@@ -363,7 +363,7 @@ Jede Abonnentenbenachrichtigung hat einen eigenen Status neben dem, worum es geh
 | **Benachrichtigungen werden gesendet** | **Abonnenten werden benachrichtigt** | Der Job arbeitet die Abonnenten ab. Die Meldung sagt, wie viele bisher gesendet wurden. |
 | **Gesendete Benachrichtigungen** | **Abonnenten benachrichtigt** | Sie ist rausgegangen. Was das heißt, steht unten. |
 | **Fehlgeschlagen** | **Benachrichtigung fehlgeschlagen** | Nicht jeder Abonnent hat sie bekommen, oder der Versand hat aufgehört. Die Meldung sagt, was verschickt wurde und was **Wiederholen** tut. |
-| **Benachrichtigungen übersprungen.** | **Abonnenten nicht benachrichtigt** | Es sollte nichts verschickt werden, zum Beispiel weil der Vorfall auf Statusseiten ausgeblendet ist. Die Meldung sagt, warum. |
+| **Benachrichtigungen übersprungen.** | **Abonnenten nicht benachrichtigt** | Es wurde nichts verschickt, zum Beispiel weil der Vorfall auf Statusseiten ausgeblendet ist, keine Statusseite ihn aufführt oder kein Abonnent passte. Die Meldung sagt, warum. |
 
 ### Wie ein Versand gezählt wird
 

@@ -61,7 +61,7 @@ flowchart TB
 
 ### 규칙을 어떤 방법으로 만들든
 
-API, Terraform, 워크플로 또는 [레이블 규칙 가져오기](/docs/configuration/label-rule-import-export) 로 만든 규칙에도 똑같이 적용됩니다. OneUptime은 아무것도 추가하지 않는 새 규칙을 거부하고, 채워야 할 필드를 알려 주는 메시지를 반환합니다. 이 메시지는 모든 언어에서 영어로 표시됩니다.
+API, Terraform, 워크플로 또는 [레이블 규칙 가져오기](/docs/configuration/label-rule-import-export) 로 만든 규칙에도 똑같이 적용됩니다. OneUptime은 아무것도 추가하지 않는 새 규칙을 거부하고, 채워야 할 필드를 알려 주는 메시지를 반환합니다.
 
 | 규칙 | 메시지 |
 | --- | --- |

@@ -137,7 +137,7 @@ La lista de **Sobre qué alertar** enumera estas plantillas, agrupadas por categ
 | Plantilla | Categoría | Se dispara cuando | Gravedad |
 | --- | --- | --- | --- |
 | Cluster Stopped Reporting | Disponibilidad | No llegan datos del agente del clúster durante 10 minutos | Crítico |
-| CrashLoopBackOff Detection | Carga de trabajo | Un contenedor se reinició en 15 minutos y estuvo listo menos de la mitad de ese tiempo | Crítico |
+| CrashLoopBackOff Detection | Carga de trabajo | Un contenedor se reinició más de una vez en 15 minutos y estuvo listo menos de la mitad de ese tiempo | Crítico |
 | Pod Stuck in Pending | Programación | Algún pod está en la fase Pending en cada muestra de una ventana de 15 minutos | Advertencia |
 | Node Not Ready | Nodo | Un nodo informa NotReady o deja de informar su estado (Unknown) | Crítico |
 | Node Under Pressure | Nodo | Un nodo informa MemoryPressure, DiskPressure o PIDPressure durante 10 minutos | Advertencia |
@@ -206,7 +206,7 @@ Los clústeres se registran solos a partir de los datos del agente, con el `clus
 :::
 
 :::details CrashLoopBackOff Detection no se disparó con un reinicio
-La plantilla se dispara cuando un contenedor se reinicia en 15 minutos mientras estuvo listo menos de la mitad de ese tiempo, así que un contenedor que se reinició una vez y volvió enseguida no avisa. Lee `k8s.container.restarts.increase`, que un agente antiguo no envía: [actualice el agente](/docs/monitor/kubernetes-agent#actualización). Un monitor creado con la plantilla antes de eso lee cuánto creció `k8s.container.restarts` entre dos muestras del mismo minuto, y pasa por alto los reinicios entre las muestras de dos minutos: elimínelo y vuelva a crear la plantilla. Si `filters.metrics.include` enumera las métricas que envía el agente, añada `k8s.container.restarts.increase`. Un monitor limitado a una carga de trabajo necesita además los nombres de las cargas de trabajo en `k8s.container.restarts.increase`, que un agente antiguo envía sin ellos: [actualice el agente](/docs/monitor/kubernetes-agent#actualización).
+La plantilla se dispara cuando un contenedor se reinicia más de una vez en 15 minutos mientras estuvo listo menos de la mitad de ese tiempo, así que un reinicio aislado (o un contenedor que se reinició y volvió enseguida) no avisa. Lee `k8s.container.restarts.increase`, que un agente antiguo no envía: [actualice el agente](/docs/monitor/kubernetes-agent#actualización). Un monitor creado con la plantilla antes de eso lee cuánto creció `k8s.container.restarts` entre dos muestras del mismo minuto, y pasa por alto los reinicios entre las muestras de dos minutos: elimínelo y vuelva a crear la plantilla. Si `filters.metrics.include` enumera las métricas que envía el agente, añada `k8s.container.restarts.increase`. Un monitor limitado a una carga de trabajo necesita además los nombres de las cargas de trabajo en `k8s.container.restarts.increase`, que un agente antiguo envía sin ellos: [actualice el agente](/docs/monitor/kubernetes-agent#actualización).
 :::
 
 :::details Job Failures no se disparó con un Job fallido

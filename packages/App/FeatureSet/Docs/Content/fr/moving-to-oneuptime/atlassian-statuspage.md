@@ -69,7 +69,7 @@ Les composants sont importés comme opérationnels. L'aperçu nomme chacun de ce
 
 ## Limites
 
-Un import crée au plus 2 000 enregistrements : au plus 1 000 moniteurs et 50 pages de statut. Les abonnés ne comptent pas dans ce total : un import reprend au plus 5 000 abonnés. Tout ce qui dépasse une limite est affiché comme non importé. Relancez l'import pour reprendre le reste.
+Un import crée au plus 2 000 enregistrements : au plus 1 000 moniteurs et 50 pages de statut. Les abonnés ne comptent pas dans ce total : un import reprend au plus 5 000 abonnés, et passe ceux que des imports précédents ont déjà repris, sans les lister à nouveau. Tout ce qui dépasse une limite est affiché comme non importé. Relancez l'import pour reprendre le reste.
 
 Sur OneUptime Cloud, les pages de statut et les abonnés pour lesquels votre offre n'a plus de place sont affichés comme non importés, avec ce qu'il leur faut.
 

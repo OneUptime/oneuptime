@@ -41,7 +41,7 @@ Apri **Cloud → Spesa → Gruppi di costi**. A un progetto senza viste vengono 
 | **Per tag** | Un gruppo per ogni valore di un tag dei tuoi costi, come `team` o `cost-center`. |
 | **I tuoi gruppi** | Una vista vuota. Scrivi tu le regole di ogni gruppo. |
 
-OneUptime crea i gruppi di una vista per tag o per team proprietario quando la salvi, poi ogni ora man mano che compaiono nuovi valori di tag e proprietari. Puoi rinominare questi gruppi, collegarli a un team o condividerli. Le loro regole restano di OneUptime. Per creare subito i gruppi mancanti, apri la vista e premi **Crea gruppi ora**. Così vengono creati anche quelli che hai eliminato, che OneUptime non ricrea da solo.
+OneUptime crea i gruppi di una vista per tag o per team proprietario quando la salvi. In seguito, una vista per team proprietario riceve entro un'ora un gruppo per ogni nuovo proprietario. Una vista per tag ne riceve uno per ogni nuovo valore di tag entro un'ora dalla lettura dei tuoi costi, che è quando arrivano i nuovi valori. Puoi rinominare questi gruppi, collegarli a un team o condividerli. Le loro regole restano di OneUptime. Per creare subito i gruppi mancanti, apri la vista e premi **Crea gruppi ora**. Così vengono creati anche quelli che hai eliminato, che OneUptime non ricrea da solo.
 
 Per ordinare in base a un altro tag, cambia la **Chiave del tag** della vista, oppure i suoi **Gruppi** tra un tag e i team proprietari. OneUptime mette i gruppi del nuovo tag, o dei team, al posto di quelli che aveva creato prima. I gruppi creati da te mantengono il loro posto e le loro regole. OneUptime non toglie nessun gruppo modificato dopo la creazione, né uno nominato da un budget, una voce, un report, una dashboard o dalle percentuali di un gruppo condiviso. Finché la vista ne ha uno, la modifica viene rifiutata: crea invece una nuova vista. Se cambi **Gruppi** in **Gruppi che scrivi tu**, i gruppi creati da OneUptime restano e puoi modificarne le regole.
 
@@ -157,7 +157,7 @@ Un costo conserva i tag che aveva quando è stato letto: le etichette di un'espo
 :::
 
 :::details A una vista per tag o per team proprietario manca un gruppo
-OneUptime crea i gruppi mancanti ogni ora: uno per ogni valore di tag dei costi degli ultimi 400 giorni, o per ogni team proprietario di risorse cloud, fino a 500 gruppi. Premi **Crea gruppi ora** nella pagina della vista per crearli subito.
+OneUptime crea da solo i gruppi mancanti, fino a 500. Una vista per team proprietario ne riceve uno, ogni ora, per ogni team proprietario di risorse cloud. Una vista per tag ne riceve uno per ogni valore di tag dei costi degli ultimi 400 giorni, entro un'ora dalla lettura dei tuoi costi. Premi **Crea gruppi ora** nella pagina della vista per crearli subito.
 :::
 
 :::details Le cifre escludono un account

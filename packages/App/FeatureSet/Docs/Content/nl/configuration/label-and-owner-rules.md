@@ -61,7 +61,7 @@ Een nieuwe regel moet iets toevoegen: minstens één label (of eigenaar) of, bij
 
 ### Hoe de regel ook wordt gemaakt
 
-Hetzelfde geldt voor een regel die via de API, Terraform, een workflow of een [import van labelregels](/docs/configuration/label-rule-import-export) wordt gemaakt: OneUptime weigert een nieuwe regel die niets toevoegt, met een melding die de in te vullen velden noemt. Deze meldingen zijn in elke taal Engels.
+Hetzelfde geldt voor een regel die via de API, Terraform, een workflow of een [import van labelregels](/docs/configuration/label-rule-import-export) wordt gemaakt: OneUptime weigert een nieuwe regel die niets toevoegt, met een melding die de in te vullen velden noemt.
 
 | Regel | Melding |
 | --- | --- |

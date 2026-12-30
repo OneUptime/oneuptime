@@ -41,7 +41,7 @@ flowchart TB
 | **Etter en tagg** | En gruppe for hver verdi av en tagg kostnadene dine har, for eksempel `team` eller `cost-center`. |
 | **Dine egne grupper** | En tom visning. Du skriver selv reglene for hver gruppe. |
 
-OneUptime oppretter gruppene i en visning etter tagg eller etter eierteam når du lagrer den, og deretter hver time etter hvert som nye taggverdier og eiere dukker opp. Du kan gi disse gruppene nye navn, knytte dem til et team eller dele dem. Reglene deres forblir OneUptimes. For å opprette de manglende gruppene nå åpner du visningen og klikker på **Opprett grupper nå**. Da opprettes også de du har slettet, som OneUptime ikke oppretter på nytt av seg selv.
+OneUptime oppretter gruppene i en visning etter tagg eller etter eierteam når du lagrer den. Etter det får en visning etter eierteam en gruppe for hver ny eier innen en time. En visning etter tagg får én for hver ny taggverdi innen en time etter at kostnadene dine er lest, for det er da nye verdier kommer. Du kan gi disse gruppene nye navn, knytte dem til et team eller dele dem. Reglene deres forblir OneUptimes. For å opprette de manglende gruppene nå åpner du visningen og klikker på **Opprett grupper nå**. Da opprettes også de du har slettet, som OneUptime ikke oppretter på nytt av seg selv.
 
 Vil du sortere etter en annen tagg, endrer du visningens **Taggnøkkel** eller bytter dens **Grupper** mellom en tagg og eierteam. OneUptime setter gruppene for den nye taggen, eller for teamene, i stedet for dem den opprettet før. Grupper du selv har opprettet, beholder plassen og reglene sine. OneUptime fjerner ingen gruppe som er endret siden den ble opprettet, eller som et budsjett, en post, en rapport, et dashbord eller prosentene til en delt gruppe nevner. Så lenge visningen har en slik gruppe, blir endringen avvist: opprett en ny visning i stedet. Endrer du **Grupper** til **Grupper du skriver selv**, blir gruppene som OneUptime har opprettet, og du kan endre reglene deres.
 
@@ -157,7 +157,7 @@ En kostnad beholder taggene den hadde da den ble lest: etikettene i en faktureri
 :::
 
 :::details En visning etter tagg eller etter eierteam mangler en gruppe
-OneUptime oppretter de manglende gruppene hver time: én for hver taggverdi i kostnadene de siste 400 dagene, eller for hvert team som eier skyressurser, opptil 500 grupper. Klikk på **Opprett grupper nå** på siden til visningen for å opprette dem med en gang.
+OneUptime oppretter selv de manglende gruppene, opptil 500. En visning etter eierteam får hver time én for hvert team som eier skyressurser. En visning etter tagg får én for hver taggverdi i kostnadene de siste 400 dagene, innen en time etter at kostnadene dine er lest. Klikk på **Opprett grupper nå** på siden til visningen for å opprette dem med en gang.
 :::
 
 :::details Tallene utelater en konto

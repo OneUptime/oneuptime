@@ -137,7 +137,7 @@ flowchart TB
 | テンプレート | カテゴリ | 発火する条件 | 重大度 |
 | --- | --- | --- | --- |
 | Cluster Stopped Reporting | 可用性 | クラスターのエージェントから 10 分間データが届かない | 重大 |
-| CrashLoopBackOff Detection | ワークロード | コンテナが 15 分以内に再起動し、その半分未満しか準備完了でなかった | 重大 |
+| CrashLoopBackOff Detection | ワークロード | コンテナが 15 分以内に 2 回以上再起動し、その半分未満しか準備完了でなかった | 重大 |
 | Pod Stuck in Pending | スケジューリング | 15 分間のすべてのサンプルで、いずれかの Pod が Pending フェーズにある | 警告 |
 | Node Not Ready | ノード | ノードが NotReady を報告した、またはステータスの報告が止まった (Unknown) | 重大 |
 | Node Under Pressure | ノード | ノードが MemoryPressure、DiskPressure、PIDPressure のいずれかを 10 分間報告している | 警告 |
@@ -206,7 +206,7 @@ flowchart TB
 :::
 
 :::details 再起動で CrashLoopBackOff Detection が発火しなかった
-このテンプレートは、コンテナが 15 分以内に再起動し、かつその半分未満しか準備完了でなかったときに発火します。そのため、1 回再起動してすぐに戻ったコンテナでは通知されません。読むのは `k8s.container.restarts.increase` で、古いエージェントはこれを送りません。[エージェントをアップグレード](/docs/monitor/kubernetes-agent#アップグレード)してください。それ以前にテンプレートから作成したモニターは、`k8s.container.restarts` が同じ分の 2 つのサンプル間でどれだけ増えたかを読むため、2 つの分にまたがるサンプル間の再起動を見逃します。削除してテンプレートから作り直してください。`filters.metrics.include` でエージェントが送るメトリクスを列挙している場合は、`k8s.container.restarts.increase` を追加してください。ワークロードに絞り込んだモニターには `k8s.container.restarts.increase` のワークロード名も必要ですが、古いエージェントはそれを付けずに送ります。[エージェントをアップグレード](/docs/monitor/kubernetes-agent#アップグレード)してください。
+このテンプレートは、コンテナが 15 分以内に 2 回以上再起動し、かつその半分未満しか準備完了でなかったときに発火します。そのため、1 回だけの再起動 (または再起動してすぐに戻ったコンテナ) では通知されません。読むのは `k8s.container.restarts.increase` で、古いエージェントはこれを送りません。[エージェントをアップグレード](/docs/monitor/kubernetes-agent#アップグレード)してください。それ以前にテンプレートから作成したモニターは、`k8s.container.restarts` が同じ分の 2 つのサンプル間でどれだけ増えたかを読むため、2 つの分にまたがるサンプル間の再起動を見逃します。削除してテンプレートから作り直してください。`filters.metrics.include` でエージェントが送るメトリクスを列挙している場合は、`k8s.container.restarts.increase` を追加してください。ワークロードに絞り込んだモニターには `k8s.container.restarts.increase` のワークロード名も必要ですが、古いエージェントはそれを付けずに送ります。[エージェントをアップグレード](/docs/monitor/kubernetes-agent#アップグレード)してください。
 :::
 
 :::details 失敗した Job で Job Failures が発火しなかった

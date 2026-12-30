@@ -137,7 +137,7 @@ Unter **Worüber benachrichtigt wird** stehen diese Vorlagen, gruppiert nach Kat
 | Vorlage | Kategorie | Löst aus, wenn | Schweregrad |
 | --- | --- | --- | --- |
 | Cluster Stopped Reporting | Verfügbarkeit | Vom Agent des Clusters 10 Minuten lang keine Daten eintreffen | Kritisch |
-| CrashLoopBackOff Detection | Workload | Ein Container innerhalb von 15 Minuten neu gestartet ist und weniger als die Hälfte davon bereit war | Kritisch |
+| CrashLoopBackOff Detection | Workload | Ein Container innerhalb von 15 Minuten mehr als einmal neu gestartet ist und weniger als die Hälfte davon bereit war | Kritisch |
 | Pod Stuck in Pending | Planung | Ein Pod in jedem Messwert eines 15-Minuten-Zeitfensters in der Phase Pending ist | Warnung |
 | Node Not Ready | Knoten | Ein Knoten NotReady meldet oder seinen Status nicht mehr meldet (Unknown) | Kritisch |
 | Node Under Pressure | Knoten | Ein Knoten 10 Minuten lang MemoryPressure, DiskPressure oder PIDPressure meldet | Warnung |
@@ -206,7 +206,7 @@ Cluster registrieren sich selbst aus den Daten des Agents, unter dem `clusterNam
 :::
 
 :::details CrashLoopBackOff Detection hat bei einem Neustart nicht ausgelöst
-Die Vorlage löst aus, wenn ein Container innerhalb von 15 Minuten neu startet, während er weniger als die Hälfte davon bereit war; ein Container, der einmal neu gestartet hat und sofort wieder da war, löst also keine Benachrichtigung aus. Sie liest `k8s.container.restarts.increase`, das ein älterer Agent nicht sendet: [Aktualisieren Sie den Agenten](/docs/monitor/kubernetes-agent#upgrade). Ein Monitor, der vorher aus der Vorlage erstellt wurde, liest, wie stark `k8s.container.restarts` zwischen zwei Messungen derselben Minute gewachsen ist, und übersieht die Neustarts zwischen den Messungen zweier Minuten: Löschen Sie ihn und erstellen Sie die Vorlage neu. Wenn `filters.metrics.include` die Metriken aufzählt, die der Agent sendet, nehmen Sie `k8s.container.restarts.increase` mit auf. Ein Monitor, der auf einen Workload eingegrenzt ist, braucht außerdem die Workload-Namen an `k8s.container.restarts.increase`, die ein älterer Agent nicht mitsendet: [Aktualisieren Sie den Agenten](/docs/monitor/kubernetes-agent#upgrade).
+Die Vorlage löst aus, wenn ein Container innerhalb von 15 Minuten mehr als einmal neu startet, während er weniger als die Hälfte davon bereit war. Ein einzelner Neustart (oder ein Container, der neu gestartet hat und sofort wieder da war) löst also keine Benachrichtigung aus. Sie liest `k8s.container.restarts.increase`, das ein älterer Agent nicht sendet: [Aktualisieren Sie den Agenten](/docs/monitor/kubernetes-agent#upgrade). Ein Monitor, der vorher aus der Vorlage erstellt wurde, liest, wie stark `k8s.container.restarts` zwischen zwei Messungen derselben Minute gewachsen ist, und übersieht die Neustarts zwischen den Messungen zweier Minuten: Löschen Sie ihn und erstellen Sie die Vorlage neu. Wenn `filters.metrics.include` die Metriken aufzählt, die der Agent sendet, nehmen Sie `k8s.container.restarts.increase` mit auf. Ein Monitor, der auf einen Workload eingegrenzt ist, braucht außerdem die Workload-Namen an `k8s.container.restarts.increase`, die ein älterer Agent nicht mitsendet: [Aktualisieren Sie den Agenten](/docs/monitor/kubernetes-agent#upgrade).
 :::
 
 :::details Job Failures hat bei einem fehlgeschlagenen Job nicht ausgelöst

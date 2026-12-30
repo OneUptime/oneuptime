@@ -137,7 +137,7 @@ Listan under **Vad som ska larmas om** visar de här mallarna, grupperade efter 
 | Mall | Kategori | Utlöses när | Allvarlighetsgrad |
 | --- | --- | --- | --- |
 | Cluster Stopped Reporting | Tillgänglighet | Inga data kommer från klustrets agent på 10 minuter | Kritisk |
-| CrashLoopBackOff Detection | Arbetsbelastning | En container startades om inom 15 minuter och var redo mindre än hälften av dem | Kritisk |
+| CrashLoopBackOff Detection | Arbetsbelastning | En container startades om mer än en gång inom 15 minuter och var redo mindre än hälften av dem | Kritisk |
 | Pod Stuck in Pending | Schemaläggning | Någon podd är i fasen Pending i varje mätning under ett fönster på 15 minuter | Varning |
 | Node Not Ready | Nod | En nod rapporterar NotReady eller slutar rapportera sin status (Unknown) | Kritisk |
 | Node Under Pressure | Nod | En nod rapporterar MemoryPressure, DiskPressure eller PIDPressure i 10 minuter | Varning |
@@ -206,7 +206,7 @@ Kluster registrerar sig själva utifrån agentens data, under det `clusterName` 
 :::
 
 :::details CrashLoopBackOff Detection utlöstes inte vid en omstart
-Mallen utlöses när en container startar om inom 15 minuter medan den var redo mindre än hälften av dem, så en container som startade om en gång och kom tillbaka direkt larmar inte. Den läser `k8s.container.restarts.increase`, som en äldre agent inte skickar: [uppgradera agenten](/docs/monitor/kubernetes-agent#uppgradering). En monitor som skapades från mallen innan dess läser hur mycket `k8s.container.restarts` växte mellan två mätningar i samma minut, och missar omstarterna mellan två minuters mätningar: ta bort den och skapa mallen igen. Om `filters.metrics.include` listar de mätvärden agenten skickar, lägg till `k8s.container.restarts.increase`. En monitor som är avgränsad till en arbetsbelastning behöver också arbetsbelastningsnamnen på `k8s.container.restarts.increase`, som en äldre agent skickar utan dem: [uppgradera agenten](/docs/monitor/kubernetes-agent#uppgradering).
+Mallen utlöses när en container startar om mer än en gång inom 15 minuter medan den var redo mindre än hälften av dem, så en enstaka omstart (eller en container som startade om och kom tillbaka direkt) larmar inte. Den läser `k8s.container.restarts.increase`, som en äldre agent inte skickar: [uppgradera agenten](/docs/monitor/kubernetes-agent#uppgradering). En monitor som skapades från mallen innan dess läser hur mycket `k8s.container.restarts` växte mellan två mätningar i samma minut, och missar omstarterna mellan två minuters mätningar: ta bort den och skapa mallen igen. Om `filters.metrics.include` listar de mätvärden agenten skickar, lägg till `k8s.container.restarts.increase`. En monitor som är avgränsad till en arbetsbelastning behöver också arbetsbelastningsnamnen på `k8s.container.restarts.increase`, som en äldre agent skickar utan dem: [uppgradera agenten](/docs/monitor/kubernetes-agent#uppgradering).
 :::
 
 :::details Job Failures utlöstes inte vid ett misslyckat Job

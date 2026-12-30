@@ -363,7 +363,7 @@ Ogni notifica agli iscritti ha un proprio stato, accanto a ciò di cui parla. Pe
 | **Notifications Being Sent** | **Notifica agli iscritti in corso** | Il job sta scorrendo gli iscritti. Il messaggio dice quanti ne sono stati inviati finora. |
 | **Notifiche inviate** | **Iscritti avvisati** | È partita. Vedete sotto che cosa significa. |
 | **Non riuscito** | **Notifica non riuscita** | Non è stata inviata a tutti gli iscritti, o l'invio si è fermato. Il messaggio dice che cosa è stato inviato e che cosa fa **Riprova**. |
-| **Notifications skipped.** | **Iscritti non avvisati** | Non c'era nulla da inviare, per esempio perché l'incidente è nascosto dalle pagine di stato. Il messaggio dice perché. |
+| **Notifications skipped.** | **Iscritti non avvisati** | Non è stato inviato nulla, per esempio perché l'incidente è nascosto dalle pagine di stato, nessuna pagina di stato lo elenca o nessun iscritto corrispondeva. Il messaggio dice perché. |
 
 ### Come si conta un invio
 

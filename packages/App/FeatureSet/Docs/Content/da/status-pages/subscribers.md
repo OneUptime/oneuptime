@@ -363,7 +363,7 @@ Hver abonnentnotifikation har sin egen status ved siden af det, den handler om. 
 | **Notifications Being Sent** | **Giver abonnenter besked** | Jobbet arbejder sig gennem abonnenterne. Meddelelsen siger, hvor mange der er sendt indtil nu. |
 | **Notifikationer sendt** | **Abonnenter har fået besked** | Den er sendt. Se nedenfor, hvad det betyder. |
 | **Mislykkedes** | **Notifikation mislykkedes** | Ikke alle abonnenter fik den, eller afsendelsen stoppede. Beskeden siger, hvad der blev sendt, og hvad **Prøv igen** gør. |
-| **Notifications skipped.** | **Abonnenter har ikke fået besked** | Der skulle ikke sendes noget, for eksempel fordi hændelsen er skjult på statussider. Beskeden siger hvorfor. |
+| **Notifications skipped.** | **Abonnenter har ikke fået besked** | Der blev ikke sendt noget, for eksempel fordi hændelsen er skjult på statussider, ingen statusside viser den, eller ingen abonnent passede. Beskeden siger hvorfor. |
 
 ### Sådan tælles en afsendelse
 

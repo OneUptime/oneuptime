@@ -137,7 +137,7 @@ Listen under **Hvad der skal advares om** viser disse skabeloner, grupperet efte
 | Skabelon | Kategori | Udløses, når | Alvorlighed |
 | --- | --- | --- | --- |
 | Cluster Stopped Reporting | Tilgængelighed | Der kommer ingen data fra klyngens agent i 10 minutter | Kritisk |
-| CrashLoopBackOff Detection | Arbejdsbyrde | En container genstartede inden for 15 minutter og var klar i mindre end halvdelen af dem | Kritisk |
+| CrashLoopBackOff Detection | Arbejdsbyrde | En container genstartede mere end én gang inden for 15 minutter og var klar i mindre end halvdelen af dem | Kritisk |
 | Pod Stuck in Pending | Planlægning | En pod er i fasen Pending i hver måling i et vindue på 15 minutter | Advarsel |
 | Node Not Ready | Node | En node melder NotReady eller holder op med at melde sin status (Unknown) | Kritisk |
 | Node Under Pressure | Node | En node melder MemoryPressure, DiskPressure eller PIDPressure i 10 minutter | Advarsel |
@@ -206,7 +206,7 @@ Klynger registrerer sig selv ud fra agentens data under det `clusterName`, agent
 :::
 
 :::details CrashLoopBackOff Detection udløstes ikke ved en genstart
-Skabelonen udløses, når en container genstarter inden for 15 minutter, mens den var klar i mindre end halvdelen af dem, så en container, der genstartede én gang og straks kom tilbage, sender ingen besked. Den læser `k8s.container.restarts.increase`, som en ældre agent ikke sender: [opgradér agenten](/docs/monitor/kubernetes-agent#opgradering). En monitor, der blev oprettet fra skabelonen før da, læser, hvor meget `k8s.container.restarts` voksede mellem to metrikker i samme minut, og overser genstarterne mellem to minutters metrikker: slet den, og opret skabelonen igen. Hvis `filters.metrics.include` angiver de metrikker, agenten sender, så føj `k8s.container.restarts.increase` til listen. En monitor, der er afgrænset til en arbejdsbyrde, skal også have arbejdsbyrdenavnene på `k8s.container.restarts.increase`, som en ældre agent sender uden dem: [opgradér agenten](/docs/monitor/kubernetes-agent#opgradering).
+Skabelonen udløses, når en container genstarter mere end én gang inden for 15 minutter, mens den var klar i mindre end halvdelen af dem, så en enkelt genstart (eller en container, der genstartede og straks kom tilbage) sender ingen besked. Den læser `k8s.container.restarts.increase`, som en ældre agent ikke sender: [opgradér agenten](/docs/monitor/kubernetes-agent#opgradering). En monitor, der blev oprettet fra skabelonen før da, læser, hvor meget `k8s.container.restarts` voksede mellem to metrikker i samme minut, og overser genstarterne mellem to minutters metrikker: slet den, og opret skabelonen igen. Hvis `filters.metrics.include` angiver de metrikker, agenten sender, så føj `k8s.container.restarts.increase` til listen. En monitor, der er afgrænset til en arbejdsbyrde, skal også have arbejdsbyrdenavnene på `k8s.container.restarts.increase`, som en ældre agent sender uden dem: [opgradér agenten](/docs/monitor/kubernetes-agent#opgradering).
 :::
 
 :::details Job Failures udløstes ikke ved et fejlet Job

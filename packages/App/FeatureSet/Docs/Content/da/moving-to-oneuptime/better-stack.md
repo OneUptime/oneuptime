@@ -78,7 +78,7 @@ Hver monitor kontrolleres fra dit projekts sonder, ligesom en, du selv opretter.
 
 ## Grænser
 
-Én import opretter højst 2.000 poster: højst 1.000 monitorer og 50 statussider. Abonnenter tæller ikke med i det: Én import overfører højst 5.000 abonnenter. Alt over en grænse vises som ikke overført. Kør importen igen for at overføre resten.
+Én import opretter højst 2.000 poster: højst 1.000 monitorer og 50 statussider. Abonnenter tæller ikke med i det: Én import overfører højst 5.000 abonnenter og springer dem over, som tidligere importer allerede har overført, uden at vise dem igen. Alt over en grænse vises som ikke overført. Kør importen igen for at overføre resten.
 
 I OneUptime Cloud kræver monitorer, der udfører kontroller, en betalingsmetode, og det, dit abonnement ikke har plads til, vises som ikke overført, med det, det kræver.
 

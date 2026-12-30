@@ -3,7 +3,7 @@
 Niemand betreibt „OpenStack“. Man betreibt ein Tool, das es bereitstellt, und jedes Tool hat seine eigenen Pfade, seine eigenen Protokolle und seine eigene Vorstellung davon, was schon läuft. Diese Seite gibt wieder, was die Einrichtungsanleitung in OneUptime für jedes davon sagt: Öffnen Sie **OpenStack → Dokumentation** und beantworten Sie **Wie stellen Sie OpenStack bereit?**
 
 :::cards
-- [Wie weit jede Anleitung getestet wurde](#wie-weit-jede-anleitung-getestet-wurde): Lesen Sie das zuerst. Die für Kolla-Ansible wurde auf einer echten Bereitstellung ausgeführt, bis auf eine Warnung. Die für OpenStack-Ansible wurde teilweise ausgeführt. Die anderen nicht.
+- [Wie weit jede Anleitung getestet wurde](#wie-weit-jede-anleitung-getestet-wurde): Lesen Sie das zuerst. Die für Kolla-Ansible und die für OpenStack-Ansible wurden auf echten Bereitstellungen ausgeführt. Die anderen nicht.
 - [Weiterleiten, was bereits ausgelöst wird](#weiterleiten-was-bereits-ausgelöst-wird): Vorfälle ab der ersten Stunde, ohne Agent.
 - [Kolla-Ansible](#kolla-ansible): Die Exporter lesen, die es bereits betreibt.
 - [OpenStack-Ansible](#openstack-ansible): Journald-Protokolle und Overrides in `user_variables.yml`.

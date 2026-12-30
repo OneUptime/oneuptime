@@ -59,7 +59,7 @@ En synkronisering behöver en API-nyckel som får läsa inventariet. I OneUptime
 
 ### Ge den bara det den behöver
 
-En skrivskyddad export behöver en enda behörighet, **Read Inventory Item**: inventariet delar telemetribehörigheterna i stället för att ha egna. Klicka på **Lägg till behörighet** på nyckelns sida och välj den. För att skriva tillbaka värden lägger du också till **Edit Inventory Item**.
+En skrivskyddad export behöver en enda behörighet, **Read Inventory Item**. Klicka på **Lägg till behörighet** på nyckelns sida och välj den. För att skriva tillbaka värden lägger du också till **Edit Inventory Item**.
 
 ### Kopiera nyckeln
 

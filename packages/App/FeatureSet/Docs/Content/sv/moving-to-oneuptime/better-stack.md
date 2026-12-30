@@ -78,7 +78,7 @@ Varje monitor kontrolleras från projektets sonder, precis som en du skapar sjä
 
 ## Gränser
 
-En import skapar högst 2 000 poster: högst 1 000 monitorer och 50 statussidor. Prenumeranter räknas inte in i det: en import för över högst 5 000 prenumeranter. Allt över en gräns visas som inte överfört. Kör importen igen för att föra över resten.
+En import skapar högst 2 000 poster: högst 1 000 monitorer och 50 statussidor. Prenumeranter räknas inte in i det: en import för över högst 5 000 prenumeranter och hoppar över dem som tidigare importer redan har fört över, utan att lista dem igen. Allt över en gräns visas som inte överfört. Kör importen igen för att föra över resten.
 
 I OneUptime Cloud behöver monitorer som kör kontroller en betalningsmetod, och det ditt abonnemang inte har plats för visas som inte överfört, med det som krävs.
 
