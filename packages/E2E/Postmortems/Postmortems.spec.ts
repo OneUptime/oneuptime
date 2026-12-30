@@ -1,5 +1,6 @@
 import { expect, Locator, Page, Route, test } from "@playwright/test";
 import { escapeRegExp } from "Common/Utils/RegExpEscape";
+import { randomUUID } from "crypto";
 import fs from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
@@ -2042,25 +2043,21 @@ test.describe("an incident's Postmortem page", () => {
     });
   }
 
-  // The rich postmortem's picture, held on its way until the test lets it come.
-  async function holdThePicture(page: Page): Promise<() => void> {
-    let letItCome: () => void = (): void => {};
-    const held: Promise<void> = new Promise<void>(
-      (resolve: () => void): void => {
-        letItCome = resolve;
-      },
-    );
+  /*
+   * The rich postmortem's picture, held on its way until the test lets it
+   * come: by the fixture's server, which says why.
+   */
+  async function holdThePicture(page: Page): Promise<() => Promise<void>> {
+    const name: string = randomUUID();
 
-    await page.route(
-      "**/pictures/disk-usage.svg",
-      async (route: Route): Promise<void> => {
-        await held;
-        await route.continue();
-      },
-    );
+    await page
+      .context()
+      .addCookies([
+        { name: "held-picture", value: name, domain: "127.0.0.1", path: "/" },
+      ]);
 
-    return (): void => {
-      letItCome();
+    return async (): Promise<void> => {
+      await page.request.get(`/pictures/let-come?name=${name}`);
     };
   }
 
@@ -2444,7 +2441,7 @@ test.describe("an incident's Postmortem page", () => {
   }: {
     page: Page;
   }) => {
-    const letThePictureCome: () => void = await holdThePicture(page);
+    const letThePictureCome: () => Promise<void> = await holdThePicture(page);
 
     await openTab(page, "&incident=1&note=rich");
     await expect(editor(page)).toContainText("ran out of disk space");
@@ -2455,7 +2452,7 @@ test.describe("an incident's Postmortem page", () => {
     // Its picture is on its way: the dialog waits for it.
     expect(await printDialogsOpened(page)).toBe(0);
 
-    letThePictureCome();
+    await letThePictureCome();
 
     await expect
       .poll(async (): Promise<number> => {
@@ -2473,7 +2470,7 @@ test.describe("an incident's Postmortem page", () => {
   }: {
     page: Page;
   }) => {
-    const letThePictureCome: () => void = await holdThePicture(page);
+    const letThePictureCome: () => Promise<void> = await holdThePicture(page);
 
     await openTab(page, "&incident=1&note=rich");
     await expect(editor(page)).toContainText("ran out of disk space");
@@ -2499,8 +2496,7 @@ test.describe("an incident's Postmortem page", () => {
     // The rest of the postmortem prints all the same.
     await expect(printout(page)).toContainText("ran out of disk space");
 
-    letThePictureCome();
-    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await letThePictureCome();
   });
 
   test("printed in the reader's language: German, and Persian right to left", async ({
