@@ -106,6 +106,10 @@ export const getDocumentTitleText: (
     })
     .filter((part: string): boolean => {
       return part.length > 0;
+    })
+    // The same words are said once: a project can be called OneUptime too.
+    .filter((part: string, index: number, all: Array<string>): boolean => {
+      return part !== all[index - 1];
     });
 
   const direction: ReadingDirection =

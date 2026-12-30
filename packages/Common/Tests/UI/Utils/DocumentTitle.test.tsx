@@ -189,6 +189,12 @@ describe("the project is said by its name", () => {
     );
   });
 
+  test("once, where it goes by the product's name", () => {
+    expect(titleOf([PROJECT, INCIDENTS], { projectName: "OneUptime" })).toBe(
+      "Incidents | OneUptime",
+    );
+  });
+
   test("the project's own page is the project", () => {
     render(pageOf([PROJECT]));
     setDocumentTitleProject("Payments");
