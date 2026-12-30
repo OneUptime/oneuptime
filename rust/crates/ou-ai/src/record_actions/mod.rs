@@ -190,6 +190,16 @@ impl SetupAction for RecordAction {
         false
     }
 
+    /// High-impact external/execution actions (running runbooks or security playbooks, publishing
+    /// external status page updates, and paging on-call policies) always require responder approval
+    /// even when a conversation runs in AutoRun mode.
+    fn asks_in_every_mode(&self, _args: &Map<String, Value>, _words: &CardWords) -> bool {
+        matches!(
+            self,
+            Self::RunRunbook | Self::RunPlaybook | Self::PostStatusUpdate | Self::PagePolicy
+        )
+    }
+
     fn title(&self, args: &Map<String, Value>) -> Sentence {
         self.title_with(args, &RecordNames::default())
     }

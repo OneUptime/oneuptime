@@ -765,7 +765,7 @@
     },
     {
       "input": "cookie: a=b; c=d",
-      "output": "cookie: [REDACTED]; c=d"
+      "output": "cookie: [REDACTED]"
     },
     {
       "input": "set-cookie:session=abc",
@@ -1005,7 +1005,7 @@
     },
     {
       "input": "redis://:secret@host",
-      "output": "redis://:secret@host"
+      "output": "redis://:[REDACTED]@host"
     },
     {
       "input": "HTTPS://Admin:Pa:ss@Example.com",

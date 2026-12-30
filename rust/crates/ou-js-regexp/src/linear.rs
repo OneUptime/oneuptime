@@ -976,6 +976,12 @@ impl Compiler {
         else {
             return None;
         };
+        // A `{0}` repetition never executes its body: skip emitting it so nested bounded
+        // repetitions around `{0}` cannot exceed LinearReader's step cap while regex-syntax
+        // folds them to empty.
+        if *max == Some(0) {
+            return Some(());
+        }
         let forgets = (out.finds_the_match() && capture_start <= capture_end)
             .then_some(Step::Forget(2 * capture_start, 2 * capture_end + 1));
         for _ in 0..*min {
