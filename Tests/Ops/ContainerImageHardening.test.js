@@ -1032,10 +1032,14 @@ describe("tini is started from where the image's package manager installs it", (
 describe("Browser runner", () => {
   const TEMPLATE = "packages/BrowserRunner/Dockerfile.tpl";
   const stages = stagesOf(TEMPLATE, "production");
-  const final = stages[stages.length - 1];
-  const build = stages.find((stage) => {
-    return stage.name === "build";
-  });
+  const stageNamed = (name) => {
+    return stages.find((stage) => {
+      return stage.name === name;
+    });
+  };
+  const build = stageNamed("build");
+  // What ships: the last stage is this one, as it is.
+  const final = stageNamed("runner");
 
   const INSTALL =
     "RUN --mount=type=cache,target=/tmp/npm npm ci --prefer-offline";
@@ -1061,15 +1065,33 @@ describe("Browser runner", () => {
   }
 
   test("has a build stage of Node.js's image, and an image of the Debian that is built on", () => {
-    expect(build).toBeDefined();
-    expect(stages).toHaveLength(2);
+    expect(
+      stages.map(({ name }) => {
+        return name;
+      }),
+    ).toEqual(["build", "runner", "test", null]);
     expect(build.from).toBe(
       "public.ecr.aws/docker/library/node:26-bookworm-slim",
     );
     expect(final.from).toBe(
       "public.ecr.aws/docker/library/debian:bookworm-slim",
     );
-    expect(final.name).toBeNull();
+  });
+
+  test("ships the runner as it is, without the tools its tests are given in a stage of their own (#22166)", () => {
+    const last = stages[stages.length - 1];
+    const tests = stageNamed("test");
+
+    expect(last.from).toBe("runner");
+    expect(last.instructions).toEqual([]);
+    expect(tests.from).toBe("runner");
+    expect(tests.instructions.flatMap(installedPackagesIn)).toEqual([
+      "gcc",
+      "libc6-dev",
+      "strace",
+    ]);
+    // On CI a test that lacks its tool fails, and is not skipped.
+    expect(tests.instructions).toContain("ENV CI=true");
   });
 
   test("the toolchain is installed in the build stage only, before its first npm install", () => {
