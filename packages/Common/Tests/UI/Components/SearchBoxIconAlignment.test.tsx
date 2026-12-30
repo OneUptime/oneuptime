@@ -26,6 +26,12 @@ import { listScanRoots, listSourceFiles } from "../../ForeignHiddenRuleGuard";
  * normal flex flow beside a transparent input. And any `type="search"` input
  * that renders its own clear button must hide WebKit's native cancel button
  * so browsers do not draw two overlapping clear controls.
+ *
+ * The shared Input has a box of its own that is `relative`, so one that comes
+ * after the icon is painted over it, white field and all: a status page's
+ * groups and resources, the project picker and a pod's environment variables
+ * kept the room for the icon and never showed it (seen in #22181). Over an
+ * Input the icon's box says z-10 as well.
  */
 
 const REPOSITORY_ROOT: string = path.resolve(
@@ -39,6 +45,52 @@ const REPOSITORY_ROOT: string = path.resolve(
 
 const ICON_TAG_REGEX: RegExp = /<Icon\b[\s\S]*?\/>/g;
 const ABSOLUTE_CLASS_REGEX: RegExp = /\babsolute\b/;
+
+const INPUT_REGEX: RegExp = /<Input\b/g;
+// A box laid over what follows it, which cannot be pressed.
+const LAID_OVER_REGEX: RegExp =
+  /className=(?:"|\{`|\{")([^"`]*\bpointer-events-none\b[^"`]*\babsolute\b[^"`]*)/g;
+const STANDS_ABOVE_REGEX: RegExp = /(?:^|\s)z-(?:\d|\[)/;
+// How far back from the <Input> its icon's box opens.
+const NEARBY: number = 700;
+
+// Its own box is not positioned, or it has no paper to paint over the icon.
+function letsTheIconThrough(input: string): boolean {
+  const box: string | undefined = /outerDivClassName="([^"]*)"/.exec(
+    input,
+  )?.[1];
+
+  return (
+    (box !== undefined && !/\brelative\b/.test(box)) ||
+    /\bbg-transparent\b/.test(input)
+  );
+}
+
+// The lines of the <Input>s whose icon is painted over.
+function linesOfHiddenIcons(source: string): Array<number> {
+  return Array.from(source.matchAll(INPUT_REGEX)).flatMap(
+    (match: RegExpMatchArray): Array<number> => {
+      const start: number = match.index!;
+      const before: string = source.slice(Math.max(0, start - NEARBY), start);
+      const icon: RegExpMatchArray | undefined = Array.from(
+        before.matchAll(LAID_OVER_REGEX),
+      ).pop();
+      const input: string = source.slice(start, source.indexOf("/>", start));
+
+      if (
+        !icon ||
+        // It belongs to a field in between.
+        /<(?:Input|input)\b/.test(before.slice(icon.index)) ||
+        STANDS_ABOVE_REGEX.test(icon[1]!) ||
+        letsTheIconThrough(input)
+      ) {
+        return [];
+      }
+
+      return [source.slice(0, start).split("\n").length];
+    },
+  );
+}
 
 afterEach(() => {
   cleanup();
@@ -76,6 +128,71 @@ describe("Search box icon alignment across frontends (#13130)", () => {
     }
 
     expect(violations).toEqual([]);
+  });
+
+  test("an icon laid over the shared Input stands above the field's own box", () => {
+    const hidden: Array<string> = listScanRoots(REPOSITORY_ROOT)
+      .flatMap(listSourceFiles)
+      .flatMap((file: string): Array<string> => {
+        return linesOfHiddenIcons(fs.readFileSync(file, "utf8")).map(
+          (line: number): string => {
+            return `${path
+              .relative(REPOSITORY_ROOT, file)
+              .split(path.sep)
+              .join("/")}:${line}`;
+          },
+        );
+      });
+
+    expect(hidden).toEqual([]);
+  });
+
+  test("an icon that is painted over is found, and the others are left alone", () => {
+    const field: (icon: string, input: string) => string = (
+      icon: string,
+      input: string,
+    ): string => {
+      return [
+        '<div className="relative">',
+        `  <span aria-hidden="true" className="${icon}">`,
+        "    <Icon icon={IconProp.Search} />",
+        "  </span>",
+        `  <${input}`,
+        "    onChange={(value: string) => {",
+        "      setText(value);",
+        "    }}",
+        "  />",
+        "</div>",
+      ].join("\n");
+    };
+    const laidOver: string = "pointer-events-none absolute inset-y-0 start-0";
+
+    // Input's own box is relative unless it is told otherwise.
+    expect(linesOfHiddenIcons(field(laidOver, "Input"))).toEqual([5]);
+    expect(
+      linesOfHiddenIcons(
+        field(laidOver, 'Input outerDivClassName="relative w-full"'),
+      ),
+    ).toEqual([5]);
+
+    for (const [icon, input] of [
+      [`${laidOver} z-10`, "Input"],
+      // Nothing of the field's is painted over it.
+      [laidOver, 'Input outerDivClassName="w-full"'],
+      [laidOver, 'Input className="bg-transparent ps-9"'],
+      // A plain input is not positioned.
+      [laidOver, "input"],
+      // No icon's box: it can be pressed, or it stands in line.
+      ["absolute inset-y-0 end-0", "Input"],
+      ["pointer-events-none flex", "Input"],
+    ] as Array<[string, string]>) {
+      expect(linesOfHiddenIcons(field(icon, input))).toEqual([]);
+    }
+
+    // The icon of the field before it.
+    expect(
+      linesOfHiddenIcons(`${field(laidOver, "input")}\n<Input value={text} />`),
+    ).toEqual([]);
   });
 
   test("Theme.css remaps group-focus-within:text-indigo-500 for focused search icons in dark mode", () => {

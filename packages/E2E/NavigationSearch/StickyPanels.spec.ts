@@ -147,6 +147,10 @@ const PANELS: Array<StickyPanel> = [
 
 const pageErrors: Map<Page, Array<string>> = new Map();
 
+// react-beautiful-dnd's warning about defaultProps, not these pages' doing.
+const DRAG_LIBRARY_WARNING: string =
+  "Support for defaultProps will be removed from memo components";
+
 // The widths are set here, on the desktop project.
 test.skip(({ isMobile }: { isMobile: boolean }): boolean => {
   return isMobile;
@@ -159,7 +163,10 @@ test.beforeEach(async ({ page }: { page: Page }) => {
     errors.push(error.message);
   });
   page.on("console", (message: { type: () => string; text: () => string }) => {
-    if (message.type() === "error") {
+    if (
+      message.type() === "error" &&
+      !message.text().includes(DRAG_LIBRARY_WARNING)
+    ) {
       errors.push(message.text());
     }
   });
@@ -242,6 +249,28 @@ async function reachesItsEnd(panel: Locator): Promise<boolean> {
   });
 }
 
+/*
+ * Whether an icon laid over a field is what one sees there, and not the
+ * field's own paper. It lets the pointer through, so for a moment it does not.
+ */
+async function isDrawnOverItsField(icon: Locator): Promise<boolean> {
+  return icon.evaluate((svg: Element): boolean => {
+    const box: HTMLElement = svg.closest<HTMLElement>(".pointer-events-none")!;
+    const place: DOMRect = svg.getBoundingClientRect();
+
+    box.style.pointerEvents = "auto";
+
+    const seen: Element | null = document.elementFromPoint(
+      place.x + place.width / 2,
+      place.y + place.height / 2,
+    );
+
+    box.style.pointerEvents = "";
+
+    return box.contains(seen);
+  });
+}
+
 async function screenshot(page: Page, name: string): Promise<void> {
   fs.mkdirSync(SCREENSHOTS, { recursive: true });
   await page.screenshot({
@@ -306,6 +335,58 @@ test.describe("what stays in sight as its page scrolls", () => {
         });
       }
     }
+  }
+});
+
+/*
+ * A third of a phone's screen, under a bar that takes a sixth: it goes with
+ * the page there, and the bar says whose page it is.
+ */
+test("whose on-call set-up is being edited scrolls away on a phone, where the top bar names them", async ({
+  page,
+}: {
+  page: Page;
+}) => {
+  await open(page, `${PROJECT_PATH}/users/${PAGE_ID}/on-call-readiness`, {
+    pages: "panels",
+    width: 390,
+    height: PHONE_HEIGHT,
+  });
+
+  const banner: Locator = page.getByTestId("on-behalf-of-banner");
+
+  await expect(banner).toContainText(
+    "You are editing on behalf of Ada Lovelace",
+  );
+  await scrollTo(page, FAR_DOWN);
+  await settle(page);
+  await expect(banner).not.toBeInViewport();
+  await expect(topSection(page)).toContainText("Ada Lovelace");
+  await expectNoSidewaysScroll(page);
+  await screenshot(page, "users-on-call-readiness-390");
+});
+
+// The field's own box was painted over them.
+test("the search fields of a status page's resources show their magnifier", async ({
+  page,
+}: {
+  page: Page;
+}) => {
+  await open(page, `${PROJECT_PATH}/status-pages/${PAGE_ID}/resources`, {
+    pages: "panels",
+    width: 1280,
+  });
+
+  for (const field of [
+    "status-page-resource-group-search",
+    "status-page-resource-panel-search",
+  ]) {
+    const icon: Locator = page
+      .locator(`div.relative:has(> div [data-testid="${field}"])`)
+      .locator("> .pointer-events-none svg");
+
+    await expect(icon).toHaveCount(1);
+    expect(await isDrawnOverItsField(icon), field).toBe(true);
   }
 });
 

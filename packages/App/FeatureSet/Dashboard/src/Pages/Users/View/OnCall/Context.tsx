@@ -572,9 +572,14 @@ export function OnBehalfOfBanner(props: {
   }
 
   return (
+    /*
+     * In sight for as long as somebody else's paging is on the page. Not on
+     * a phone, where it would hold a third of the screen: it goes with the
+     * page there, and the top bar names whose page it is.
+     */
     <div
       data-testid="on-behalf-of-banner"
-      className="sticky top-[calc(var(--app-header-height,0px)+0.5rem)] z-20 mb-5 rounded-xl border border-amber-300 bg-amber-50 p-4 shadow-sm"
+      className="mb-5 rounded-xl border border-amber-300 bg-amber-50 p-4 shadow-sm md:sticky md:top-[calc(var(--app-header-height,0px)+0.5rem)] md:z-20"
     >
       <div className="flex items-start gap-2.5">
         <Icon
