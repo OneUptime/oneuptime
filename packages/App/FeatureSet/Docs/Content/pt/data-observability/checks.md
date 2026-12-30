@@ -23,7 +23,7 @@ Cada verificação roda a cada 15 minutos, hora, 6 horas ou dia, como uma única
 
 ## Verificações sugeridas
 
-**Verificações sugeridas**, na mesma aba, oferece as verificações que as colunas de uma tabela pedem, só a partir dos nomes e tipos delas: um id é único, um `customer_id` tem uma linha correspondente em `customers`, um e-mail tem formato de e-mail, um valor não é negativo, um status mantém os seus valores habituais, e uma tabela dividida por tenant é contada por tenant. Uma coluna que a Segurança de dados sabe que contém um endereço de e-mail, um número de telefone ou um endereço IP é mantida nesse formato, qualquer que seja o nome dela. Adicione uma, adicione todas ou descarte uma de vez.
+**Verificações sugeridas**, na mesma aba, oferece as verificações que as colunas de uma tabela pedem, só a partir dos nomes e tipos delas: um id é único, um `customer_id` tem uma linha correspondente em `customers`, um e-mail tem formato de e-mail, um valor não é negativo, um status mantém os seus valores habituais, e uma tabela dividida por tenant é contada por tenant. Uma coluna que a Segurança de dados sabe que contém um endereço de e-mail, um número de telefone ou um endereço IP é mantida nesse formato, qualquer que seja o nome dela. Adicione uma, adicione todas ou dispense uma de vez.
 
 ## Uma verificação a partir de uma frase
 

@@ -75,7 +75,7 @@ describe("Network > Settings > Address Names", () => {
     expect(addressNames).toBeGreaterThan(siteTypes);
     expect(oidTemplates).toBeGreaterThan(addressNames);
     expect(menu).toContain(
-      "RouteMap[PageMap.NETWORK_DEVICE_SETTINGS_ADDRESS_NAMES] as Route, ), }, icon: IconProp.Label,",
+      "RouteMap[PageMap.NETWORK_DEVICE_SETTINGS_ADDRESS_NAMES] as Route, ), }, icon: IconProp.MapPin,",
     );
   });
 

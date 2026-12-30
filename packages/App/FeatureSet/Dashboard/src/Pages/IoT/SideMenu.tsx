@@ -68,7 +68,7 @@ const IoTSideMenu: FunctionComponent = (): ReactElement => {
               RouteMap[PageMap.IOT_SETTINGS_RULES_AUDIT_LOGS] as Route,
             ),
           },
-          icon: IconProp.List,
+          icon: IconProp.ClipboardDocumentList,
         },
       ],
     },

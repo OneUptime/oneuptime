@@ -68,7 +68,7 @@ const PodmanSideMenu: FunctionComponent = (): ReactElement => {
               RouteMap[PageMap.PODMAN_SETTINGS_RULES_AUDIT_LOGS] as Route,
             ),
           },
-          icon: IconProp.List,
+          icon: IconProp.ClipboardDocumentList,
         },
       ],
     },

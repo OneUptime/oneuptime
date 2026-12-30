@@ -232,7 +232,7 @@ Elke plek die een apparaat toont — de lijst Apparaten, de Apparaten-pagina van
 | **Bewaking uit** | De bewaking van de gekoppelde monitor staat uit, dus het apparaat toont **In behandeling** in plaats van de status waarin de monitor is blijven staan. | Zet de bewaking van de monitor weer aan, of koppel een andere monitor. |
 | **Monitor gearchiveerd** | De gekoppelde monitor is gearchiveerd, dus het apparaat toont **In behandeling** in plaats van de status waarin de monitor is blijven staan. | Haal de monitor uit het archief, of koppel een andere monitor. |
 
-De lijst **Apparaten** heeft een filter **SNMP** met drie waarden: **OK** (de laatste walk is gelukt), **Mislukt** (de laatste walk is mislukt) en **Not configured** (alleen ping, geen inloggegevens, of nooit gepolld). "Welke apparaten hebben inloggegevens die niet meer werken" is één klik. De kolom **Interfaces (Up / Down)** van de lijst toont **Geen SNMP** in plaats van `0 / 0` voor een apparaat dat gepingd en nooit gewalkt wordt: nul werkende poorten zou een andere bewering zijn, en een onjuiste. De kolom toont **Niet gelezen** als **Walk Interfaces** uit staat, en een streepje als niemand het apparaat pollt.
+De lijst **Apparaten** heeft een filter **SNMP** met drie waarden: **OK** (de laatste walk is gelukt), **Mislukt** (de laatste walk is mislukt) en **Not configured** (alleen ping, geen inloggegevens, of nooit gepolld). "Welke apparaten hebben inloggegevens die niet meer werken" is één klik. De kolom **Interfaces (online / uitgevallen)** van de lijst toont **Geen SNMP** in plaats van `0 / 0` voor een apparaat dat gepingd en nooit gewalkt wordt: nul werkende poorten zou een andere bewering zijn, en een onjuiste. De kolom toont **Niet gelezen** als **Walk Interfaces** uit staat, en een streepje als niemand het apparaat pollt.
 
 ## SNMP-inloggegevens en inloggegevensprofielen
 
@@ -291,7 +291,7 @@ Een sonde van vóór de SNMPv3-contexten zou in plaats daarvan de standaardconte
 
 ## Standaardinstellingen voor monitoring van een locatie
 
-Een [netwerklocatie](/docs/monitor/network-sites#monitoringstandaarden) heeft twee standaarden voor haar apparaten. Haar **Default Probe** wordt gekopieerd naar een apparaat dat in de locatie wordt aangemaakt, of ernaartoe wordt verplaatst, zonder eigen sonde. Haar **Default SNMP Credential Profile** wordt bij elke poll gelezen van een apparaat in de locatie dat geen eigen inloggegevens heeft. Stel beide in op een locatie en een apparaat daar kan met alleen zijn adres worden toegevoegd, en wordt vanaf zijn eerste poll gepingd en gewalkt. De handleiding over locaties vertelt hoe ver elke standaard in de locatieboom omlaag reikt.
+Een [netwerklocatie](/docs/monitor/network-sites#monitoringstandaarden) heeft twee standaarden voor haar apparaten. Haar **Standaardsonde** wordt gekopieerd naar een apparaat dat in de locatie wordt aangemaakt, of ernaartoe wordt verplaatst, zonder eigen sonde. Haar **Standaardprofiel voor SNMP-inloggegevens** wordt bij elke poll gelezen van een apparaat in de locatie dat geen eigen inloggegevens heeft. Stel beide in op een locatie en een apparaat daar kan met alleen zijn adres worden toegevoegd, en wordt vanaf zijn eerste poll gepingd en gewalkt. De handleiding over locaties vertelt hoe ver elke standaard in de locatieboom omlaag reikt.
 
 ## De override met gekoppelde monitor
 
@@ -1024,7 +1024,7 @@ snmp-server host <probe-ip> traps version 2c <community>
 
 ### SNMPv3-traps en -informs
 
-Een SNMPv3-trap is ondertekend, en meestal versleuteld, met de sleutels van een gebruiker, dus een sonde neemt er alleen een aan van een gebruiker die ze kent: de SNMPv3-inloggegevens van de apparaten die aan haar zijn toegewezen, en het standaard-inloggegevensprofiel van elke locatie waarvan ze de **Default Probe** is. De eigen SNMP-inloggegevens van elk apparaat, zijn inloggegevensprofiel en de standaard van zijn locatie tellen allemaal, dus een apparaat dat via v2c wordt gepold, kan zijn traps toch als de SNMPv3-gebruiker van de locatie sturen, en een apparaat dat nog niet is toegevoegd, kan zijn traps sturen als die van zijn locatie. Op de sonde stel je niets in:
+Een SNMPv3-trap is ondertekend, en meestal versleuteld, met de sleutels van een gebruiker, dus een sonde neemt er alleen een aan van een gebruiker die ze kent: de SNMPv3-inloggegevens van de apparaten die aan haar zijn toegewezen, en het standaard-inloggegevensprofiel van elke locatie waarvan ze de **Standaardsonde** is. De eigen SNMP-inloggegevens van elk apparaat, zijn inloggegevensprofiel en de standaard van zijn locatie tellen allemaal, dus een apparaat dat via v2c wordt gepold, kan zijn traps toch als de SNMPv3-gebruiker van de locatie sturen, en een apparaat dat nog niet is toegevoegd, kan zijn traps sturen als die van zijn locatie. Op de sonde stel je niets in:
 
 1. Geef het apparaat, zijn inloggegevensprofiel of zijn locatie de SNMPv3-gebruiker waarmee het apparaat zijn traps stuurt: gebruikersnaam, beveiligingsniveau en de authenticatie- en privacyprotocollen met hun wachtwoordzinnen (zie [SNMP-inloggegevens en inloggegevensprofielen](#snmp-inloggegevens-en-inloggegevensprofielen)).
 2. Richt de SNMPv3-traps van het apparaat op de sonde. Op Cisco IOS bijvoorbeeld:
@@ -1045,7 +1045,7 @@ Elke gebruiker komt met de adressen van de apparaten die hem dragen, en de sonde
 | --- | --- |
 | De eigen SNMPv3-inloggegevens van een apparaat | De sonde waaraan het apparaat is toegewezen. |
 | Het inloggegevensprofiel dat een apparaat noemt | De sonde waaraan het apparaat is toegewezen. |
-| Het standaard-inloggegevensprofiel van een locatie | De sonde van elk apparaat op de locatie, en de eigen **Default Probe** van de locatie, al voordat er een apparaat op de locatie is toegevoegd. |
+| Het standaard-inloggegevensprofiel van een locatie | De sonde van elk apparaat op de locatie, en de eigen **Standaardsonde** van de locatie, al voordat er een apparaat op de locatie is toegevoegd. |
 
 De overige inloggegevensprofielen van een project, de standaard van een andere locatie en de standaard van een locatie die haar sonde alleen van een bovenliggende locatie erft, bereiken geen enkele sonde. De gebruikers van het ene project bereiken nooit de sonde van een ander project. Een globale sonde krijgt de gebruikers van elk project dat haar gebruikt, elk met de projecten die hem hebben, en een trap die met een ervan is ondertekend, wordt alleen bewaard in een project waarvan de eigen inloggegevens hem hebben ondertekend: de apparaten van het ene project krijgen nooit de traps van een ander project, vanaf welk adres ze ook sturen.
 

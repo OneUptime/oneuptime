@@ -584,7 +584,7 @@ describe("an image that starts no npm ships none", () => {
       "COPY --from=build /usr/local/bin/node /usr/local/bin/node",
       "COPY --from=build /usr/src /usr/src",
       "COPY --from=build /usr/lib/oneuptime-probe /usr/lib/oneuptime-probe",
-      "RUN node node_modules/playwright/cli.js install --with-deps chromium firefox",
+      "RUN node node_modules/playwright/cli.js install --with-deps --no-shell chromium firefox",
       'CMD [ "node", "--enable-source-maps", "Index.js" ]',
     ]) {
       expect({
@@ -1069,7 +1069,7 @@ describe("Browser runner", () => {
   const COMPILE_AND_PRUNE =
     "RUN npm run compile && npm prune --omit=dev --offline --no-audit --no-fund && node -e \"for (const name of ['ts-node', 'typescript']) { let found = ''; try { found = require.resolve(name, { paths: ['/usr/src/app'] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }\" && rm -rf /usr/src/app/src /usr/src/app/tsconfig.json /usr/src/app/package-lock.json && chmod -R a+rX /usr/src/app";
   const BROWSERS =
-    "RUN apt-get update && node node_modules/playwright/cli.js install --with-deps chromium firefox && apt-get purge -y --auto-remove libavcodec59 xvfb xserver-common && rm -rf /var/lib/apt/lists/* && chmod -R a+rX /ms-playwright-browsers";
+    "RUN apt-get update && node node_modules/playwright/cli.js install --with-deps --no-shell chromium firefox && apt-get purge -y --auto-remove libavcodec59 xvfb xserver-common && rm -rf /var/lib/apt/lists/* && chmod -R a+rX /ms-playwright-browsers";
   const NATIVE_CHECK =
     "RUN { /usr/lib/oneuptime-probe/synthetic-process-memory 2>/dev/null; test $? -eq 2; }";
 

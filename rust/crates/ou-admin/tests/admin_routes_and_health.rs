@@ -2125,6 +2125,12 @@ async fn cluster_key_doctor_support_bundle_backup_host_checks_and_address_check(
                 "findings": [
                     { "id": "disk-low", "level": "warn", "component": "disk", "title": "Disk low", "details": ["secret log line"] },
                     { "id": "ok-check", "level": "ok", "component": "docker", "title": "Docker ok" }
+                ],
+                "skipped": [
+                    { "id": "certificate-unchecked", "source": "host", "component": "certificate", "title": "openssl is not installed, so the certificate was not checked", "fix": "Install openssl." },
+                    { "id": "containers-unchecked", "source": "host", "component": null },
+                    { "id": "migrations", "source": "server", "component": "Database migrations", "title": "Could not be checked.", "fix": null },
+                    { "source": "host", "title": "No id" }
                 ]
             }
         })),
@@ -2165,6 +2171,23 @@ async fn cluster_key_doctor_support_bundle_backup_host_checks_and_address_check(
     assert_eq!(seen["hostChecks"][0]["source"], "host");
     assert_eq!(seen["hostChecks"][0]["everyMinutes"], 15);
     assert_eq!(seen["hostChecks"][0]["isOverdue"], false);
+    // The checks the doctor could not make, with why and the fix (#22232): its own alone, and
+    // one its report only names too. By name alone for a page of a release before 19.1.
+    assert_eq!(
+        seen["hostChecks"][0]["skippedChecks"],
+        json!([
+            {
+                "name": "certificate",
+                "title": "openssl is not installed, so the certificate was not checked.",
+                "fix": "Install openssl."
+            },
+            { "name": "containers-unchecked", "title": null, "fix": null }
+        ])
+    );
+    assert_eq!(
+        seen["hostChecks"][0]["skipped"],
+        json!(["certificate", "containers-unchecked"])
+    );
     // The doctors that ask check the host themselves: they are not told it twice.
     let (st_asked, _, asked) = send(
         &router,

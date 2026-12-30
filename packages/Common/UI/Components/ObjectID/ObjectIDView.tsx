@@ -72,6 +72,7 @@ const ObjectIDView: FunctionComponent<ComponentProps> = (
     >
       <Tooltip
         text={copied ? "Copied!" : failed ? "Copy failed" : "Click to copy"}
+        isAnswerToPress={copied || failed}
       >
         <div
           className={`inline-flex items-center gap-2 px-2.5 py-1.5 rounded-md font-mono text-sm transition-all duration-200 ${pillClassName}`}

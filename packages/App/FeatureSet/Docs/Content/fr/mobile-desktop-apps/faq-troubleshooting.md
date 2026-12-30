@@ -50,7 +50,7 @@ L'application ne parle à votre OneUptime qu'en HTTPS. Votre connexion est gard�
 :::
 
 :::details L'application fonctionne-t-elle hors ligne ?
-Non. Sans connexion, elle affiche **No internet connection** en haut de l'écran, et reprend dès que la connexion revient.
+En partie seulement. Sans connexion, elle affiche **No internet connection** en haut de l'écran et ne peut rien charger de nouveau. Ce que vous faites pendant ce temps avec **Acknowledge**, **Resolve** ou **Add Note** est gardé sur le téléphone et envoyé dès que la connexion revient.
 :::
 
 ## Questions sur l'application de bureau

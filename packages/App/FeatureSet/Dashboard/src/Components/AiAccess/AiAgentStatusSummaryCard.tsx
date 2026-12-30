@@ -111,7 +111,7 @@ const AiAgentStatusSummaryCard: FunctionComponent<ComponentProps> = (
         className="inline-flex items-center gap-1.5 rounded-md border border-gray-300 bg-white px-3 py-2 text-sm font-medium text-gray-700 shadow-sm hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2"
       >
         <Icon
-          icon={IconProp.Automation}
+          icon={IconProp.Brain}
           className="h-4 w-4 flex-shrink-0 text-gray-500"
         />
         <span>{translate(AI_AGENT_STATUS_SUMMARY_OPEN_TEXT)}</span>
@@ -170,7 +170,7 @@ const AiAgentStatusSummaryCard: FunctionComponent<ComponentProps> = (
 
         <AiAccessRows>
           <AiAccessRow
-            icon={IconProp.Automation}
+            icon={IconProp.Brain}
             title={translate(AI_AGENT_CONNECTION_ROW_TITLE)}
             badge={translateBadge(summary.connection)}
             sentence={translate(summary.connectionSentence)}

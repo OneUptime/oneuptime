@@ -36,7 +36,7 @@ const MetricsAISideMenu: FunctionComponent = (): ReactElement => {
               RouteMap[PageMap.METRICS_AI_LOGS] as Route,
             ),
           },
-          icon: IconProp.QueueList,
+          icon: IconProp.Bolt,
         },
         {
           link: {

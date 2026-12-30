@@ -77,6 +77,8 @@ grype sbom:app-14.0.102-linux-amd64.cdx.json
 
 보안 수정 사항은 새 릴리스로 제공됩니다. OneUptime은 [GitHub](https://github.com/OneUptime/oneuptime/security/advisories)에 보안 권고를 게시하며, 실행 중인 버전에 영향을 주는 권고가 있으면 [업데이트 확인](/docs/self-hosted/update-checks)이 마스터 관리자에게 알립니다.
 
+`oneuptime/browser-runner` 이미지를 스캔하면 더 새로운 Firefox나 Chromium에서 수정된 취약점도 나올 수 있습니다. [합성 모니터](/docs/monitor/synthetic-monitor)는 이 브라우저에서 실행되며, 브라우저는 Playwright와 함께 제공됩니다. OneUptime은 Playwright에 더 새로운 브라우저가 들어온 뒤에야 이를 제공할 수 있는데, Mozilla나 Google이 출시하고 몇 주가 지난 뒤인 경우가 많으며, 그때 다음 릴리스에서 제공합니다. 이 브라우저는 직접 만든 합성 모니터가 방문하는 것만 엽니다. Kubernetes에서 합성 모니터가 없는 프로브는 이 이미지 없이도 실행할 수 있습니다. Helm 값에서 `probes.<name>.browserRunner.enabled`를 `false`로 설정하세요.
+
 ## 반입한 후 번들 확인하기
 
 `air-gap.sh push`는 무엇이든 푸시하기 전에 번들의 모든 파일을 `SHA256SUMS`와 대조하므로, 반입하는 도중에 바뀐 파일을 잡아냅니다. 직접 확인하려면:

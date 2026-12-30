@@ -487,10 +487,12 @@ describe("a status pill", () => {
 });
 
 describe("Japanese Dismiss", () => {
-  test("reads 非表示 (Hide): it closes error banners and sets suggestions aside", () => {
+  test("reads 非表示 (Hide): it closes error banners and puts notices away", () => {
     expect(valueOf("ja", "Dismiss")).toBe("非表示");
     // Never Close, nor Reject, which an error banner's Dismiss is not.
     expect(valueOf("ja", "Dismiss")).not.toBe(valueOf("ja", "Close"));
     expect(valueOf("ja", "Dismiss")).not.toBe("却下");
+    // That is the word of what turns a suggestion down, a key of its own (#22202).
+    expect(valueOf("ja", "Dismiss (turn down)")).toBe("却下");
   });
 });

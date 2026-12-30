@@ -140,7 +140,11 @@ describe("a case's side menu", () => {
           "SECURITY_CASE_VIEW_CUSTOM_FIELDS",
           IconProp.ViewColumns,
         ],
-        ["Audit Logs", "SECURITY_CASE_VIEW_AUDIT_LOGS", IconProp.List],
+        [
+          "Audit Logs",
+          "SECURITY_CASE_VIEW_AUDIT_LOGS",
+          IconProp.ClipboardDocumentList,
+        ],
         ["Delete Case", "SECURITY_CASE_VIEW_DELETE", IconProp.Trash],
       ],
     ]);

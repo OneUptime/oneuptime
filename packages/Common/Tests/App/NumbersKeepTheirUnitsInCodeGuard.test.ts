@@ -2305,18 +2305,18 @@ describe("a helper handed a duration's word holds it to its figure (#8823)", () 
     }
   });
 
-  test("the helpers the issue named are found, and the page's call to one is held", () => {
+  test("a helper of the shared code and one of a page are found, and a call that hands one another word is let be", () => {
     const { findings, helpers } = readAllPluralHelperCalls();
+    const pageHelpers: string =
+      "packages/App/FeatureSet/Dashboard/src/Components/Topology/Export/ExportText.ts";
 
     expect(helpers["packages/Common/Types/AI/AIAgentRunLimits.ts"]).toContain(
       "plural",
     );
-    expect(helpers["packages/Common/Utils/Slo/SloOverviewText.ts"]).toContain(
-      "pluralize",
-    );
+    expect(helpers[pageHelpers]).toContain("pluralize");
     expect(
       findings.filter((finding: UnitFinding): boolean => {
-        return finding.file === "packages/Common/Utils/Slo/SloOverviewText.ts";
+        return finding.file === pageHelpers;
       }),
     ).toEqual([]);
   });

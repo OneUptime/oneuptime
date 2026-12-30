@@ -232,7 +232,7 @@ Hvert sted, der viser en enhed — listen Enheder, en lokations Enheder-side, ov
 | **Overvågning slået fra** | Overvågningen af den bundne monitor er slået fra, så enheden viser **Afventer** i stedet for den status, monitoren blev efterladt med. | Slå overvågningen af monitoren til igen, eller bind en anden monitor. |
 | **Monitor arkiveret** | Den bundne monitor er arkiveret, så enheden viser **Afventer** i stedet for den status, monitoren blev efterladt med. | Gendan monitoren fra arkivet, eller bind en anden monitor. |
 
-Listen **Enheder** har et filter **SNMP** med tre værdier: **OK** (det seneste walk lykkedes), **Fejler** (det seneste walk fejlede) og **Not configured** (kun ping, ingen loginoplysninger eller aldrig pollet). "Hvilke enheder har loginoplysninger, der er holdt op med at virke" er ét klik væk. Listens kolonne **Interfaces (Up / Down)** viser **Ingen SNMP** i stedet for `0 / 0` for en enhed, der pinges og aldrig walkes: nul fungerende porte ville være en anden påstand, og en forkert. Den viser **Ikke læst**, når **Walk Interfaces** er slået fra, og en streg, når ingen poller enheden.
+Listen **Enheder** har et filter **SNMP** med tre værdier: **OK** (det seneste walk lykkedes), **Fejler** (det seneste walk fejlede) og **Not configured** (kun ping, ingen loginoplysninger eller aldrig pollet). "Hvilke enheder har loginoplysninger, der er holdt op med at virke" er ét klik væk. Listens kolonne **Interfaces (oppe / nede)** viser **Ingen SNMP** i stedet for `0 / 0` for en enhed, der pinges og aldrig walkes: nul fungerende porte ville være en anden påstand, og en forkert. Den viser **Ikke læst**, når **Walk Interfaces** er slået fra, og en streg, når ingen poller enheden.
 
 ## SNMP-loginoplysninger og loginprofiler
 
@@ -291,7 +291,7 @@ En sonde fra før SNMPv3-kontekster ville forespørge standardkonteksten i stede
 
 ## Lokationens standarder for overvågning
 
-En [netværkslokation](/docs/monitor/network-sites#overvågningsstandarder) har to standarder for enhederne i den. Dens **Default Probe** kopieres til en enhed, der oprettes i lokationen, eller flyttes ind i den, uden egen sonde. Dens **Default SNMP Credential Profile** læses ved hver polling af en enhed i lokationen, der ikke har egne loginoplysninger. Sæt begge på en lokation, så kan en enhed dér tilføjes alene med sin adresse og derefter pinges og walkes fra sin første polling. Vejledningen om lokationer fortæller, hvor langt ned i lokationstræet hver standard rækker.
+En [netværkslokation](/docs/monitor/network-sites#overvågningsstandarder) har to standarder for enhederne i den. Dens **Standardsonde** kopieres til en enhed, der oprettes i lokationen, eller flyttes ind i den, uden egen sonde. Dens **Standardprofil for SNMP-legitimation** læses ved hver polling af en enhed i lokationen, der ikke har egne loginoplysninger. Sæt begge på en lokation, så kan en enhed dér tilføjes alene med sin adresse og derefter pinges og walkes fra sin første polling. Vejledningen om lokationer fortæller, hvor langt ned i lokationstræet hver standard rækker.
 
 ## Tilsidesættelsen med bundet monitor
 
@@ -1024,7 +1024,7 @@ snmp-server host <probe-ip> traps version 2c <community>
 
 ### SNMPv3-traps og -informs
 
-En SNMPv3-trap er signeret, og som regel krypteret, med en brugers nøgler, så en sonde tager kun imod en fra en bruger, den kender: SNMPv3-loginoplysningerne for de enheder, der er tildelt den, og standard-loginprofilen for hver lokation, som den er **Default Probe** for. Hver enheds egne SNMP-loginoplysninger, dens loginprofil og dens lokations standard tæller alle, så en enhed, der polles over v2c, kan stadig sende sine traps som lokationens SNMPv3-bruger, og en enhed, der ikke er tilføjet endnu, kan sende sine traps som sin lokations. Der skal ikke sættes noget op på sonden:
+En SNMPv3-trap er signeret, og som regel krypteret, med en brugers nøgler, så en sonde tager kun imod en fra en bruger, den kender: SNMPv3-loginoplysningerne for de enheder, der er tildelt den, og standard-loginprofilen for hver lokation, som den er **Standardsonde** for. Hver enheds egne SNMP-loginoplysninger, dens loginprofil og dens lokations standard tæller alle, så en enhed, der polles over v2c, kan stadig sende sine traps som lokationens SNMPv3-bruger, og en enhed, der ikke er tilføjet endnu, kan sende sine traps som sin lokations. Der skal ikke sættes noget op på sonden:
 
 1. Giv enheden, dens loginprofil eller dens lokation den SNMPv3-bruger, som enheden sender sine traps som: brugernavn, sikkerhedsniveau og protokoller til godkendelse og privatliv med deres adgangsfraser (se [SNMP-loginoplysninger og loginprofiler](#snmp-loginoplysninger-og-loginprofiler)).
 2. Peg enhedens SNMPv3-traps mod sonden. På Cisco IOS for eksempel:
@@ -1045,7 +1045,7 @@ Hver bruger følger med adresserne på de enheder, der har den, og sonden prøve
 | --- | --- |
 | En enheds egne SNMPv3-loginoplysninger | Den sonde, enheden er tildelt. |
 | Den loginprofil, en enhed angiver | Den sonde, enheden er tildelt. |
-| En lokations standard-loginprofil | Sonden for hver enhed på lokationen og lokationens egen **Default Probe**, allerede før en enhed på lokationen er tilføjet. |
+| En lokations standard-loginprofil | Sonden for hver enhed på lokationen og lokationens egen **Standardsonde**, allerede før en enhed på lokationen er tilføjet. |
 
 Et projekts øvrige loginprofiler, en anden lokations standard og standarden for en lokation, der kun arver sin sonde fra en overordnet lokation, når ingen sonde. Et projekts brugere når aldrig et andet projekts sonde. En global sonde får brugerne fra hvert projekt, der bruger den, hver med de projekter, der har den, og en trap, der er signeret med en af dem, gemmes kun i et projekt, hvis egne loginoplysninger signerede den: et projekts enheder får aldrig et andet projekts traps, uanset hvilken adresse de sender fra.
 

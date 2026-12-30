@@ -1079,7 +1079,7 @@ const AIInsightView: FunctionComponent = (): ReactElement => {
                 }}
               />
               <Button
-                title="Dismiss"
+                title="Dismiss (turn down)"
                 icon={IconProp.Close}
                 buttonStyle={ButtonStyleType.HOVER_DANGER_OUTLINE}
                 buttonSize={ButtonSize.Small}

@@ -12,6 +12,7 @@ import WorkerController from "../../src/SyntheticRuntime/WorkerController";
 import SyntheticEgressProxy from "../../src/SyntheticRuntime/SyntheticEgressProxy";
 import { SandboxExecutionResult } from "../../src/SyntheticRuntime/RpcProtocol";
 import { approveOnLoopback } from "./Fixtures/OutboundProxyFixture";
+import launchRunnerBrowser from "./Fixtures/RunnerBrowser";
 import SelfSignedCertificate from "./Fixtures/SslTestCertificates";
 
 /*
@@ -39,7 +40,7 @@ describe("SyntheticRuntime proxy contract", () => {
   let browser: Browser;
 
   beforeAll(async () => {
-    browser = await chromium.launch({ headless: true });
+    browser = await launchRunnerBrowser(chromium);
   });
 
   afterAll(async () => {

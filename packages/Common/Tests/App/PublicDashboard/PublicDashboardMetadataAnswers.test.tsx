@@ -36,29 +36,33 @@ jest.mock("axios", () => {
  * are stand-ins; the not-found and access-denied pages are the real ones.
  */
 jest.mock(
-  "../../../../App/FeatureSet/PublicDashboard/src/Pages/AllPages",
+  "../../../../App/FeatureSet/PublicDashboard/src/Pages/DashboardView/DashboardViewPage",
   () => {
     const ReactInMock: typeof import("react") = jest.requireActual(
       "react",
     ) as typeof import("react");
 
     return {
-      DashboardViewPage: (): React.ReactElement => {
+      __esModule: true,
+      default: (): React.ReactElement => {
         return ReactInMock.createElement("div", null, "The dashboard itself");
       },
-      MasterPassword: (): React.ReactElement => {
+    };
+  },
+);
+
+jest.mock(
+  "../../../../App/FeatureSet/PublicDashboard/src/Pages/MasterPassword/MasterPassword",
+  () => {
+    const ReactInMock: typeof import("react") = jest.requireActual(
+      "react",
+    ) as typeof import("react");
+
+    return {
+      __esModule: true,
+      default: (): React.ReactElement => {
         return ReactInMock.createElement("div", null, "The password prompt");
       },
-      NotFoundPage: (
-        jest.requireActual(
-          "../../../../App/FeatureSet/PublicDashboard/src/Pages/NotFound/NotFound",
-        ) as { default: React.FunctionComponent }
-      ).default,
-      ForbiddenPage: (
-        jest.requireActual(
-          "../../../../App/FeatureSet/PublicDashboard/src/Pages/Forbidden/Forbidden",
-        ) as { default: React.FunctionComponent }
-      ).default,
     };
   },
 );

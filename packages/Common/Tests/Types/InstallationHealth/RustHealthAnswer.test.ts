@@ -80,12 +80,21 @@ describe("the Rust server's OneUptime Health answer", () => {
         receivedAt: "2026-12-16T08:45:00.000Z",
         everyMinutes: 15,
         isOverdue: true,
-        skipped: ["disk-space"],
+        // The check it could not make, with why and the fix (#22232).
+        skippedChecks: [
+          {
+            name: "disk-space",
+            title: "df could not run, so how full the disk is was not checked.",
+            fix: "Run df -h on the server: it says why.",
+          },
+        ],
       },
     ]);
     expect(HostChecksUtil.readLines(raw.hostChecks)).toEqual(
       answer?.hostChecks,
     );
+    // A page of a release before 19.1 reads its name, as it always did.
+    expect(raw.hostChecks).toMatchObject([{ skipped: ["disk-space"] }]);
     // Each kind the doctor found is the doctor's own, under its source.
     expect(
       answer?.findings

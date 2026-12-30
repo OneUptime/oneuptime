@@ -63,7 +63,7 @@ import Permission from "../../Types/Permission";
   tableName: "AlertMeasurement",
   singularName: "Alert Measurement",
   pluralName: "Alert Measurements",
-  icon: IconProp.Clock,
+  icon: IconProp.Gauge,
   tableDescription:
     "A named duration between two points in an alert's life, computed automatically for every alert",
 })

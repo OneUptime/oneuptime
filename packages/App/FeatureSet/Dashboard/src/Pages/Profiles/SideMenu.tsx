@@ -19,7 +19,7 @@ const DashboardSideMenu: FunctionComponent = (): ReactElement => {
               RouteMap[PageMap.PROFILES] as Route,
             ),
           },
-          icon: IconProp.Bolt,
+          icon: IconProp.ChartBar,
         },
         {
           link: {
@@ -59,7 +59,7 @@ const DashboardSideMenu: FunctionComponent = (): ReactElement => {
               RouteMap[PageMap.PROFILES_AI_LOGS] as Route,
             ),
           },
-          icon: IconProp.QueueList,
+          icon: IconProp.Bolt,
         },
         {
           link: {

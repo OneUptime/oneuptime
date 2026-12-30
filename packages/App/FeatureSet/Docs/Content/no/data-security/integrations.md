@@ -156,7 +156,7 @@ Spør AI gjør det knappene i Datasikkerhet gjør, hver ved å gjøre nøyaktig 
 | `save_data_security_rule` | Lagrer en residens-, eier- eller etikettregel laget fra setningen din, og bruker en eier- eller etikettregel på datalagrene den treffer i dag | I alle moduser |
 | `respond_on_data_store` | En responshandling gjennom datalagerets skytilkobling, som **Blokker offentlig tilgang** | I alle moduser |
 | `fix_data_security_issue_with_ai` | **Fiks med AI**: en pull-forespørsel som noen går gjennom og fletter. En retting som allerede er på vei, startes ikke to ganger | I **Spør før handling** |
-| `decide_data_security_proposal` | **Godkjenn** eller **Skjul** på det OneUptime AI foreslår. En funnet datatype legges til via skjemaet i **Innstillinger → Datatyper**, så her kan den bare avvises | I alle moduser |
+| `decide_data_security_proposal` | **Godkjenn** eller **Avvis** på det OneUptime AI foreslår. En funnet datatype legges til via skjemaet i **Innstillinger → Datatyper**, så her kan den bare avvises | I alle moduser |
 
 Hver handling viser først et kort som med enkle ord sier hva som endres, hva som slutter å virke og hva det koster. I **Spør før handling** tillater eller hopper du over hver handling. I **Kjør automatisk** venter handlingene ovenfor som spør i alle moduser, fortsatt på deg: De endrer hvem som kan nå dataene dine, får et funn eller et problem til å slutte å telle, endrer hvem som får beskjed om et datalager, eller ville latt OneUptime AI godkjenne sitt eget forslag. Navn på datalagre, plasseringer av funn og bevis kommer fra skyene dine og fra alle som skriver til dem, så Spør AI handler aldri fordi en slik tekst ber om det, og hver handling sjekkes på nytt, med dine tillatelser, når den kjører.
 

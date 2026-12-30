@@ -47,7 +47,7 @@ export const DATA_SECURITY_ISSUE_MENU: Array<IssueViewMenuSection> = [
       {
         page: PageMap.DATA_SECURITY_ISSUE_VIEW_AUDIT_LOGS,
         title: "Audit Logs",
-        icon: IconProp.List,
+        icon: IconProp.ClipboardDocumentList,
       },
       {
         page: PageMap.DATA_SECURITY_ISSUE_VIEW_DELETE,
