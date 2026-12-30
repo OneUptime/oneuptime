@@ -247,7 +247,9 @@ push restarts the pull request's checks with all fixes so far.
   `Scripts/Security/image-vulnerability-exceptions.json` with a reason, an
   `expires` date at most 90 days ahead, and the issue that tracks it; the
   header of `Scripts/Security/ImageVulnerabilities.js` says how. A finding
-  with no fix yet never fails the gate.
+  with no fix yet never fails the gate. A fix that Debian or Alpine published
+  since the images were built needs no upgrade: run the workflow again, as the
+  summary then says (`gh run rerun <run id>`, all of it).
 - After every push to the release branch, merge the branch into `main`:
 
   ```bash
@@ -470,6 +472,15 @@ Keep `PrioritizeReleaseRuns.sh` running through it. The release is out when
   runs the same fixable-vulnerability gate as `Build / Vulnerability gate`
   (`Scripts/Security/ImageVulnerabilities.js gate`). A finding with no fix yet
   never fails it.
+  - A fix that Debian or Alpine published after the images were built, in a
+    package that no Dockerfile pins (OpenSSL's library, for example): nothing
+    has to be changed. Once the run has ended, run all of it again:
+    `gh run rerun <run id>`, without `--failed`, which would scan the same
+    images again. Each image takes its distribution's newest packages when it is
+    built, distroless's libraries too, before Google has built distroless again
+    (`Scripts/Docker/NewerDebianLibraries.sh`). The run's summary says so where
+    this is enough. The version has no GitHub release yet, so the run goes
+    ahead, and what the first one published stays as it is.
   - A fixable critical, high or known exploited vulnerability (for example an
     `arm64`-only finding or an advisory published after the release pull
     request passed): its run summary names what to upgrade, the Dockerfile or
