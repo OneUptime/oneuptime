@@ -126,7 +126,7 @@ export const CLOSED_LOOP_COPY: {
     "{{received}}/{{required}} approvals",
   ),
   approveButton: translationKey("Approve"),
-  dismissButton: translationKey("Dismiss"),
+  dismissButton: translationKey("Dismiss (turn down)"),
   openLink: translationKey("Open"),
   approvalApprovedToast: translationKey("Approval recorded"),
   approvalDismissedToast: translationKey("Approval dismissed"),

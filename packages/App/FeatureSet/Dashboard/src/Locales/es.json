@@ -5409,7 +5409,7 @@
   "Approval Step": "Paso de aprobación",
   "Approval Steps": "Pasos de aprobación",
   "Approval blocked": "Aprobación bloqueada",
-  "Approval dismissed": "Aprobación rechazada",
+  "Approval dismissed": "Solicitud de aprobación descartada",
   "Approval recorded": "Aprobación registrada",
   "Approvals": "Aprobaciones",
   "Approvals Asked": "Solicitudes de aprobación",
@@ -70925,5 +70925,6 @@
   "Past 6 Hours": "Últimas 6 horas",
   "Past 60 Days": "Últimos 60 días",
   "Past 7 Days": "Últimos 7 días",
-  "Past 90 Days": "Últimos 90 días"
+  "Past 90 Days": "Últimos 90 días",
+  "Dismiss (turn down)": "Descartar"
 }
