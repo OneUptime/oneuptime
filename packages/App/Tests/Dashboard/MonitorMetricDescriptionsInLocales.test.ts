@@ -419,6 +419,11 @@ const NAMES: ReadonlyArray<string> = [
  */
 const VALUE_AFTER_EQUALS: RegExp = /[=]\s*([A-Z][A-Za-z]*)\b/g;
 const VALUE_LIST: RegExp = /"?[a-z][a-z_]*"?(?:\s*\|\s*"?[a-z][a-z_]*"?)+/g;
+/*
+ * A list may say what each value stands for ("red = critical | yellow =
+ * warning"): a filter is typed with "red", and "critical" is worded.
+ */
+const VALUE_AND_MEANING: RegExp = /\b([a-z][a-z_]*)\s*=\s*[a-z]+/g;
 const UPPER_SNAKE_CASE: RegExp = /\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b/g;
 /*
  * A service's own process or a series' head, as OpenStack, OVN, Kubernetes
@@ -431,7 +436,9 @@ const PROCESS_NAME: RegExp =
 const printedValuesIn: (text: string) => Array<string> = (
   text: string,
 ): Array<string> => {
-  const words: string = text.replace(/`[^`]*`/g, " ");
+  const words: string = text
+    .replace(/`[^`]*`/g, " ")
+    .replace(VALUE_AND_MEANING, "$1");
 
   return unique([
     ...Array.from(
