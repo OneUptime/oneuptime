@@ -468,6 +468,28 @@ describe(`${TEST_RELEASE}: a started run finishes`, () => {
   });
 });
 
+/*
+ * 19.0.0 keeps the browsers' seccomp profile in packages/BrowserRunner, and the
+ * release before it in packages/Probe. The job took a list of that release's
+ * folders, the list had followed the move, and 18.7.6's probe could not start.
+ * No list here can know where another release has its files.
+ */
+describe(`${RELEASE}: an earlier release is checked out whole`, () => {
+  const jobs = new Map(jobsOfRun(RELEASE));
+
+  test.each(Object.keys(EARLIER_RELEASE_CHECKOUTS[RELEASE]))("%s", (label) => {
+    const job = jobs.get(label);
+    const checkouts = job.steps.filter((step) => {
+      return (
+        checksOutThisRepository(step) && checksOutAnEarlierRelease(job, step)
+      );
+    });
+
+    expect(checkouts).toHaveLength(1);
+    expect(checkouts[0].with).not.toHaveProperty("sparse-checkout");
+  });
+});
+
 describe.each([TEST_RELEASE, RELEASE])(
   "%s: every job builds the commit that triggered the run",
   (workflow) => {

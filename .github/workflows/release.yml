@@ -2923,18 +2923,14 @@ jobs:
           echo "PREVIOUS_RELEASE=${PREVIOUS}" >> "$GITHUB_ENV"
           THIS_RELEASE="${{needs.read-version.outputs.major_minor}}"
           echo "THIS_RELEASE_TAG=${THIS_RELEASE//+/-}-amd64" >> "$GITHUB_ENV"
-      # Its compose files, config template, status checks and specs, in a
-      # folder beside this checkout, which the job runs from.
+      # In a folder beside this checkout, which the job runs from, and whole: a
+      # list here would name folders as this release has them. 18.7.6's compose
+      # files read the browsers' seccomp profile in packages/Probe, which
+      # 19.0.0 keeps in packages/BrowserRunner, so its probe did not start.
       - uses: actions/checkout@v4
         with:
           ref: ${{ steps.previous.outputs.version }}
           path: previous-release
-          sparse-checkout: |
-            Clickhouse
-            Scripts/Install
-            Tests/Scripts
-            packages/E2E
-            packages/BrowserRunner
       # config.env as its `npm run prerun` writes it: its template, with a
       # random value for each secret.
       - name: Configure the release before
