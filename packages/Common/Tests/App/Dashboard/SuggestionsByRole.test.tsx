@@ -556,15 +556,12 @@ describe("connecting a database nobody suggested", () => {
   });
 
   test("is locked for exactly who the server refuses", () => {
-    const allowed: RegExpExecArray | null =
-      /const DATA_OBSERVABILITY_CONNECT: &\[&str\] = &\[([^\]]+)\]/.exec(
-        readRustModuleSource(
-          path.resolve(
-            __dirname,
-            "../../../../../rust/crates/ou-domain-platform/src/security_data",
-          ),
-        ),
-      );
+    const allowed: RegExpMatchArray | null = readRustModuleSource(
+      path.resolve(
+        __dirname,
+        "../../../../../rust/crates/ou-domain-platform/src/security_data",
+      ),
+    ).match(/const DATA_OBSERVABILITY_CONNECT: &\[&str\] = &\[([^\]]+)\]/);
 
     expect([...new DataAsset().getCreatePermissions()].sort()).toEqual(
       Array.from(

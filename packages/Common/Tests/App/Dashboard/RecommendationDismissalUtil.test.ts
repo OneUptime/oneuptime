@@ -310,8 +310,8 @@ describe("what the server and the Dashboard both know", () => {
   );
 
   test("every resource monitors are recommended for, and the table it is kept in", () => {
-    const listed: string = /const MONITORED: [^=]+ = \[([\s\S]*?)\n\];/.exec(
-      SERVER,
+    const listed: string = SERVER.match(
+      /const MONITORED: [^=]+ = \[([\s\S]*?)\n\];/,
     )![1]!;
     const tables: Record<string, string> = {};
 
