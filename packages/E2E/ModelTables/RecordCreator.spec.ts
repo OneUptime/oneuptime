@@ -31,6 +31,8 @@ const ADA_EMAIL: string = "ada@acme-commerce.example";
 const LONG_NAME: string =
   "Maximiliana Alexandrina Featherstonehaugh-Cholmondeley of the Platform Reliability Guild";
 const NOT_RECORDED: null = null;
+// The two columns, by their ids.
+const BOTH_COLUMNS: Array<string> = ["createdByUser", "createdAt"];
 
 /*
  * Windows in which this page, which draws no side menu, gives a list the
@@ -297,11 +299,17 @@ async function openPicker(
 }
 
 // Switches both columns on, as a person does: in the column picker.
-async function switchOn(page: Page, language: string = "en"): Promise<void> {
+async function switchOn(
+  page: Page,
+  language: string = "en",
+  columns: Array<string> = BOTH_COLUMNS,
+): Promise<void> {
   const picker: Locator = await openPicker(page, language);
 
-  await picker.getByTestId("column-toggle-createdByUser").check();
-  await picker.getByTestId("column-toggle-createdAt").check();
+  for (const column of columns) {
+    await picker.getByTestId(`column-toggle-${column}`).check();
+  }
+
   await screenshot(page, "record-creator-picker");
   await picker.getByTestId("modal-footer-submit-button").click();
   await expect(picker).toHaveCount(0);
@@ -493,12 +501,13 @@ test.describe("who created each monitor, and when", () => {
    * a list sideways, or further, for them.
    */
   for (const language of ["en", "de", "ja"]) {
-    for (const list of [
-      "monitors?data=creators&names=long",
-      "incidents?data=long",
-      "alerts?data=long",
-      "status-pages?data=long",
-    ]) {
+    for (const [list, columns] of [
+      ["monitors?data=creators&names=long", BOTH_COLUMNS],
+      ["incidents?data=long", BOTH_COLUMNS],
+      // It has a "Created" of its own, which is always on.
+      ["alerts?data=long", ["createdByUser"]],
+      ["status-pages?data=long", BOTH_COLUMNS],
+    ] as Array<[string, Array<string>]>) {
       test(`switched on, they make no list scroll sideways on a laptop: ${list} in ${language}`, async ({
         page,
       }: {
@@ -512,7 +521,7 @@ test.describe("who created each monitor, and when", () => {
 
         const without: Array<number> = await pastTheCard(page);
 
-        await switchOn(page, language);
+        await switchOn(page, language, columns);
 
         const withThem: Array<number> = await pastTheCard(page);
 
@@ -646,7 +655,7 @@ test.describe("who created each monitor, and when", () => {
    * switched on, and squeezes the names to the width of a short word: there
    * the line stood wider than its column, every word cut off at its end.
    */
-  for (const shown of [["createdByUser", "createdAt"], ["createdAt"]]) {
+  for (const shown of [BOTH_COLUMNS, ["createdAt"]]) {
     test(`in the narrowest column, no word of the line is cut off: ${shown.join(" and ")}`, async ({
       page,
     }: {
