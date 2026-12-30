@@ -1,4 +1,5 @@
 import PageComponentProps from "../PageComponentProps";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import { getFigure } from "Common/UI/Components/EmptyFigure/EmptyFigure";
 import AppLink from "../../Components/AppLink/AppLink";
@@ -52,13 +53,15 @@ export function formatBytesBilled(bytes: number | null | undefined): string {
     unit++;
   }
 
-  return `${scaled >= 100 || unit === 0 ? Math.round(scaled) : scaled.toFixed(1)}\u00A0${units[unit]}`;
+  return `${formatReaderFigure(scaled, {
+    decimals: scaled >= 100 || unit === 0 ? 0 : 1,
+  })}\u00A0${units[unit]}`;
 }
 
 export function formatCredits(credits: number | null | undefined): string {
   const value: number = Number(credits) || 0;
 
-  return value >= 100 ? value.toFixed(0) : value.toFixed(2);
+  return formatReaderFigure(value, { decimals: value >= 100 ? 0 : 2 });
 }
 
 const Stat: FunctionComponent<{

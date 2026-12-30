@@ -1,4 +1,8 @@
-import { getReaderNumberLocale } from "../../../Types/DateLanguage";
+import {
+  formatReaderFigure,
+  getReaderNumberLocale,
+} from "../../../Types/DateLanguage";
+
 /*
  * How a facet value's count reads in a telemetry sidebar.
  *
@@ -7,7 +11,9 @@ import { getReaderNumberLocale } from "../../../Types/DateLanguage";
  * a checked service cut to "one...". So a row shows the count the way the
  * explorer's own chart labels its axis - "999", "1.2K", "38K", "2.4M" - never
  * more than four characters, which also keeps every row's bar in line with
- * the others. The exact count stays a hover (and a screen reader) away.
+ * the others - in the reader's digits, as the axis is ("1,2K" in German,
+ * "۱٫۲K" in Persian, #22160). The exact count stays a hover (and a screen
+ * reader) away.
  *
  * Kept free of React so it is unit-testable on its own.
  */
@@ -34,7 +40,7 @@ export const formatFacetCount: (count: number) => string = (
   const whole: number = toWholeCount(count);
 
   if (whole < 1000) {
-    return String(whole);
+    return formatReaderFigure(whole, { decimals: 0 });
   }
 
   let scaled: number = whole / 1000;
@@ -45,10 +51,10 @@ export const formatFacetCount: (count: number) => string = (
     unit++;
   }
 
-  const shown: number =
-    scaled < DECIMAL_BELOW ? Math.round(scaled * 10) / 10 : Math.round(scaled);
-
-  return `${shown}${SUFFIXES[unit]}`;
+  return `${formatReaderFigure(scaled, {
+    decimals: scaled < DECIMAL_BELOW ? 1 : 0,
+    dropTrailingZeros: true,
+  })}${SUFFIXES[unit]}`;
 };
 
 // The count in full, as the reader's browser writes numbers: "2,417,585".

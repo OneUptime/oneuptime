@@ -492,7 +492,7 @@ export const OsdStateCellView: FunctionComponent<{
       className={`rounded-lg p-4 ring-1 ring-inset ${props.cell.className}`}
     >
       <div className="text-2xl font-semibold leading-none">
-        {props.cell.count}
+        {formatInt(props.cell.count)}
       </div>
       <div className="mt-1 flex text-sm font-medium">
         <WordsWithInfoTooltip
@@ -1397,7 +1397,10 @@ const CephClusterOverview: FunctionComponent<
         const amounts: { used: string; total: string; nearfull: string } = {
           used: CephResourceUtils.formatBytes(capacity.usedBytes),
           total: CephResourceUtils.formatBytes(capacity.totalBytes),
-          nearfull: `${CEPH_CLUSTER_NEARFULL_PERCENT}%`,
+          nearfull: formatReaderFigure(CEPH_CLUSTER_NEARFULL_PERCENT, {
+            decimals: 0,
+            isPercent: true,
+          }),
         };
         if (capacity.daysToNearfull === null) {
           return translator.translateTemplate("{{used}} of {{total}}", amounts);
@@ -1460,7 +1463,11 @@ const CephClusterOverview: FunctionComponent<
           description={CEPH_METRIC_DESCRIPTIONS.osdsUp}
           icon={IconProp.Database}
           iconColor="emerald"
-          value={osdTotal > 0 ? `${osdUp}/${osdTotal}` : undefined}
+          value={
+            osdTotal > 0
+              ? `${formatInt(osdUp)}/${formatInt(osdTotal)}`
+              : undefined
+          }
           sublabel={
             osdTotal > 0
               ? translator.translateTemplate("{{in}} in", {
@@ -1480,9 +1487,9 @@ const CephClusterOverview: FunctionComponent<
           iconColor="sky"
           value={
             monsTotal !== null
-              ? `${monsInQuorum || 0}/${monsTotal}`
+              ? `${formatInt(monsInQuorum || 0)}/${formatInt(monsTotal)}`
               : cluster.monCount
-                ? String(cluster.monCount)
+                ? formatInt(cluster.monCount)
                 : undefined
           }
           sublabel="monitor daemons"

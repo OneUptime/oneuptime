@@ -111,7 +111,10 @@ import {
 import TraceScopedFlamegraph from "../TraceScopedFlamegraph";
 import TraceProfilerLink from "./TraceProfilerLink";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
-import { getReaderNumberLocale } from "Common/Types/DateLanguage";
+import {
+  formatReaderFigure,
+  getReaderNumberLocale,
+} from "Common/Types/DateLanguage";
 
 export type CorrelatedSignalTab = "logs" | "exceptions" | "metrics" | "profile";
 
@@ -220,7 +223,7 @@ export function formatTraceMetricValue(value: number): string {
   if (Number.isInteger(value)) {
     return value.toLocaleString(getReaderNumberLocale());
   }
-  return value.toFixed(2);
+  return formatReaderFigure(value, { decimals: 2 });
 }
 
 /*
