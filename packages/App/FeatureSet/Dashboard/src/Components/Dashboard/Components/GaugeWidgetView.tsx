@@ -16,9 +16,7 @@ import {
   computeGaugeValueFontPx,
   gaugeAngleForPercentage,
 } from "./GaugeArcData";
-import DashboardWidgetLine, {
-  getWidgetPageLanguage,
-} from "./DashboardWidgetLine";
+import DashboardWidgetLine from "./DashboardWidgetLine";
 import { getNumberSpacingClassName } from "./DashboardWidgetDigits";
 import { getLineDirection } from "Common/UI/Utils/LineDirection";
 import { ReadingDirection } from "Common/Types/ReadingDirection";
@@ -368,7 +366,7 @@ const GaugeWidgetView: FunctionComponent<GaugeWidgetViewProps> = (
    */
   const centreDirection: ReadingDirection | undefined = getLineDirection(
     displayUnit,
-    getWidgetPageLanguage(translator.language),
+    translator.language,
   );
 
   /*

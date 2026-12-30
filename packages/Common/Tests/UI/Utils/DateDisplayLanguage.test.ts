@@ -110,4 +110,20 @@ describe("each translated frontend follows its language", () => {
       expect(source).toContain("followLanguageForDates(i18n);");
     },
   );
+
+  // A public dashboard's: its widgets are in its visitor's language (#22102).
+  test("PublicDashboard's starts its visitor's language, which hands its instance over", () => {
+    expect(
+      fs.readFileSync(
+        path.join(FEATURE_SETS, "PublicDashboard", "src", "Utils", "i18n.ts"),
+        "utf8",
+      ),
+    ).toContain("startVisitorTranslation(");
+    expect(
+      fs.readFileSync(
+        path.resolve(__dirname, "../../../UI/Utils/VisitorLanguage.ts"),
+        "utf8",
+      ),
+    ).toContain("followLanguageForDates(i18n);");
+  });
 });

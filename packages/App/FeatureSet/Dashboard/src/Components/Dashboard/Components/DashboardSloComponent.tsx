@@ -17,9 +17,7 @@ import DashboardWidgetTimeRangeZoom, {
   DashboardWidgetTimeRangeZoomHandlers,
 } from "../Utils/DashboardWidgetTimeRangeZoom";
 import DashboardWidgetZoomHint from "./DashboardWidgetZoomHint";
-import DashboardWidgetLine, {
-  getWidgetPageLanguage,
-} from "./DashboardWidgetLine";
+import DashboardWidgetLine from "./DashboardWidgetLine";
 import { getNumberSpacingClassName } from "./DashboardWidgetDigits";
 import SloWidgetData from "../Utils/SloWidgetData";
 import ServiceLevelObjective from "Common/Models/DatabaseModels/ServiceLevelObjective";
@@ -178,7 +176,7 @@ const SloWidgetTitle: FunctionComponent<{
   sentence: SloWidgetTitleSentence | null;
   look: SloWidgetTitleLook;
 }): ReactElement => {
-  const language: string = getWidgetPageLanguage(useTranslator().language);
+  const language: string = useTranslator().language;
   const sentence: SloWidgetTitleSentence | null = props.sentence;
 
   if (!sentence || !getLineDirection(sentence.name, language)) {

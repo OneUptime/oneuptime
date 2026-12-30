@@ -14,20 +14,22 @@ import { Mock, SpyInstance } from "jest-mock";
 import path from "path";
 import React, { FunctionComponent, ReactElement } from "react";
 import { I18nextProvider } from "react-i18next";
+import PoweredByFooter from "../../../../App/FeatureSet/PublicDashboard/src/Components/PoweredByFooter";
 import ErrorBoundary from "../../../UI/Components/ErrorBoundary";
 import NewVersion, {
   NewVersionAudience,
 } from "../../../UI/Utils/NewVersion/NewVersion";
 import { FetchFunction } from "../../../UI/Utils/NewVersion/ServerBuildCheck";
 import UnsavedChanges from "../../../UI/Utils/NewVersion/UnsavedChanges";
+import { withoutIsolateMarks } from "../../Helpers/IsolateMarks";
 
 /*
  * "The Public Dashboard's strings are English only" - the maintainer, of
  * what a public dashboard's visitor reads while the page moves onto a new
  * version of OneUptime or cannot load (#5254). The Public Dashboard now has
  * locale files of its own, as every frontend has, and starts its
- * translation before its first render in its visitor's language - the
- * browser's, as nothing on the page picks one
+ * translation before its first render in its visitor's language - the one
+ * they picked in the toolbar, else the browser's
  * (PublicDashboard/src/Utils/i18n.ts, Common/UI/Utils/VisitorLanguage).
  *
  * The module is loaded as the browser loads it, in a fresh module registry
@@ -202,6 +204,47 @@ describe("the visitor's language", () => {
       expect(loaded.i18n.language).toBe(language);
       expect(loaded.i18n.t("Loading the latest version")).toBe(
         readLocale(language)["Loading the latest version"],
+      );
+    },
+  );
+});
+
+/*
+ * The line under every public dashboard was English in every language
+ * (#22102). It is one sentence, so each language puts the product's name
+ * where its grammar does.
+ */
+describe("the footer, in the visitor's language", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  test.each<[string, string]>([
+    ["en-US", "Powered by OneUptime"],
+    ["de-DE", "Bereitgestellt von OneUptime"],
+    ["ja-JP", "OneUptime によって提供"],
+    ["fa-IR", "قدرت گرفته از OneUptime"],
+  ])(
+    "a browser in %s reads %s",
+    async (browserLanguage: string, line: string) => {
+      const loaded: LoadedModule = await loadPublicDashboardI18n([
+        browserLanguage,
+      ]);
+
+      render(
+        <I18nextProvider i18n={loaded.i18n}>
+          <PoweredByFooter />
+        </I18nextProvider>,
+      );
+
+      expect(
+        withoutIsolateMarks(
+          screen.getByTestId("public-dashboard-powered-by").textContent || "",
+        ),
+      ).toBe(line);
+      expect(screen.getByRole("link", { name: "OneUptime" })).toHaveAttribute(
+        "href",
+        expect.stringContaining("oneuptime.com"),
       );
     },
   );

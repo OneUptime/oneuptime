@@ -1,7 +1,10 @@
 import { MORE_WAYS_TO_SIGN_IN_OPEN_KEY } from "../../../Types/Accounts/MoreWaysToSignIn";
 import { REMEMBERED_SSO_PROVIDER_KEY } from "../../../Types/Accounts/RememberedSsoProvider";
 import { COOKIE_CONSENT_STORAGE_KEY } from "../../../Types/Analytics/CookieConsent";
-import { DASHBOARD_LANGUAGE_STORAGE_KEY } from "../../../Types/Dashboard/DashboardLanguage";
+import {
+  DASHBOARD_LANGUAGE_STORAGE_KEY,
+  PUBLIC_DASHBOARD_LANGUAGE_STORAGE_KEY,
+} from "../../../Types/Dashboard/DashboardLanguage";
 import { DASHBOARD_VISITOR_THEME_STORAGE_KEY } from "../../../Types/Dashboard/DashboardTheme";
 import {
   STATUS_PAGE_LANGUAGE_STORAGE_KEY,
@@ -87,6 +90,23 @@ describe("every key on the list is the key its page reads", () => {
     );
     expect(i18n).toContain("STATUS_PAGE_LANGUAGE_USER_CHOICE_KEY;");
     expect(i18n).toContain("lookupLocalStorage: LANGUAGE_STORAGE_KEY");
+  });
+
+  test("a public dashboard's visitor: the language they picked in the toolbar (#22102)", () => {
+    expect(featureSet("PublicDashboard", "src", "Utils", "i18n.ts")).toContain(
+      "storageKey: PUBLIC_DASHBOARD_LANGUAGE_STORAGE_KEY,",
+    );
+    expect(
+      featureSet(
+        "PublicDashboard",
+        "src",
+        "Components",
+        "LanguageSwitcher.tsx",
+      ),
+    ).toContain("setItem(PUBLIC_DASHBOARD_LANGUAGE_STORAGE_KEY, code);");
+    expect(featureSet("PublicDashboard", "views", "index.ejs")).toContain(
+      `languageStorageKey: '${PUBLIC_DASHBOARD_LANGUAGE_STORAGE_KEY}'`,
+    );
   });
 
   test("the docs' own theme switch", () => {
@@ -191,6 +211,7 @@ describe("what the list may hold", () => {
         STATUS_PAGE_LANGUAGE_STORAGE_KEY,
         STATUS_PAGE_LANGUAGE_USER_CHOICE_KEY,
         DASHBOARD_VISITOR_THEME_STORAGE_KEY,
+        PUBLIC_DASHBOARD_LANGUAGE_STORAGE_KEY,
         DOCS_THEME_STORAGE_KEY,
         API_REFERENCE_THEME_STORAGE_KEY,
         COOKIE_CONSENT_STORAGE_KEY,

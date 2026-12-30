@@ -13,6 +13,15 @@ export const DEFAULT_DASHBOARD_LANGUAGE: string = "en";
  */
 export const DASHBOARD_LANGUAGE_STORAGE_KEY: string = "oneuptimeLang";
 
+/*
+ * Where a visitor's browser keeps the language they picked on a public
+ * dashboard: one key for every public dashboard on an address, as for the
+ * theme they picked (DashboardTheme.ts). Not the key above: on an address
+ * they share, a customer's pick is not the language someone works in.
+ */
+export const PUBLIC_DASHBOARD_LANGUAGE_STORAGE_KEY: string =
+  "public-dashboard-language";
+
 export const SUPPORTED_DASHBOARD_LANGUAGES: Array<DashboardLanguage> = [
   { code: "en", nativeName: "English", englishName: "English" },
   { code: "de", nativeName: "Deutsch", englishName: "German" },
