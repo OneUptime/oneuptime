@@ -114,6 +114,18 @@ const desktopMenu: () => Locator = (): Locator => {
 };
 
 /*
+ * What the trail ends with: which of the exception's pages is open, and on its
+ * own page, the Overview, which exception it is (#22183).
+ */
+const endOfTrail: (detailPage: ExceptionDetailPage) => string = (
+  detailPage: ExceptionDetailPage,
+): string => {
+  return detailPage.suffix === ""
+    ? `${EXCEPTION_TYPE}: ${EXCEPTION_MESSAGE}`
+    : detailPage.title;
+};
+
+/*
  * Rarely used side-menu sections (here Manage, which holds Settings) start
  * folded down to their titles: their rows are hidden until the section is
  * opened, or until one of its pages is the one open. Opens one if it is
@@ -536,7 +548,7 @@ test.describe("Exception detail pages", () => {
       await expect(
         ctx.page
           .getByRole("navigation", { name: "Breadcrumb" })
-          .getByText(detailPage.title, { exact: true }),
+          .getByText(endOfTrail(detailPage), { exact: true }),
       ).toBeVisible();
       await assertPageSpecificContent(detailPage);
 
@@ -549,7 +561,7 @@ test.describe("Exception detail pages", () => {
       await expect(
         ctx.page
           .getByRole("navigation", { name: "Breadcrumb" })
-          .getByText(detailPage.title, { exact: true }),
+          .getByText(endOfTrail(detailPage), { exact: true }),
       ).toBeVisible();
       await assertPageSpecificContent(detailPage);
     }
