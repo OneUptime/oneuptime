@@ -311,7 +311,8 @@ async fn one_within_its_budget_counts_once_and_nothing_when_it_cannot_be_read() 
 async fn one_that_is_stored_counts_the_rows_it_became() -> TestResult {
     let gate = Arc::new(NotingGate::default());
     let (state, _) = server_of(gate.clone());
-    let state = state.with_otlp_service(Pipeline::in_memory()?.service);
+    let pipeline = Pipeline::in_memory()?;
+    let state = state.with_otlp_service(pipeline.service.clone());
     for sender in senders() {
         let long = (sender.request)(MANY);
         let (status, ..) = answer_to(&state, &sender, &long).await?;

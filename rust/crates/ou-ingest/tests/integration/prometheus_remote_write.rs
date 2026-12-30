@@ -42,13 +42,13 @@ pub(crate) struct Entry {
     pub(crate) labels: Labels,
     /// Its value and its time.
     pub(crate) sample: Option<(f64, i64)>,
-    histogram: Option<Vec<u8>>,
+    pub(crate) histogram: Option<Vec<u8>>,
     /// Its labels and its time.
-    exemplar: Option<(Labels, i64)>,
+    pub(crate) exemplar: Option<(Labels, i64)>,
     /// Its family and its type: 1.0 has a list of them, 2.0 writes the type with the entry.
-    family: Option<(&'static str, &'static str)>,
+    pub(crate) family: Option<(&'static str, &'static str)>,
     /// When the series began, which 2.0 alone writes.
-    created: i64,
+    pub(crate) created: i64,
 }
 
 pub(crate) fn message(write: impl FnOnce(&mut ProtoWriter)) -> Vec<u8> {
