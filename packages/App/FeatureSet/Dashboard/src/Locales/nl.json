@@ -46043,7 +46043,6 @@
   "Show which workers and why": "Show which workers and why",
   "Show which workloads and why": "Show which workloads and why",
   "Show whichever SLO is picked in this dashboard variable — a Telemetry Attribute variable on the sloName key. Ignored while an SLO is pinned above. On a public dashboard, viewers can pick any active SLO in the project.": "De SLO tonen die in deze dashboardvariabele is gekozen, een variabele van het type Telemetrie-attribuut op de sleutel sloName. Wordt genegeerd zolang hierboven een SLO is vastgezet. Op een openbaar dashboard kunnen kijkers elke actieve SLO van het project kiezen.",
-  "Show who was notified": "Tonen wie een melding kreeg",
   "Show whole map": "Hele kaart tonen",
   "Show why": "Toon waarom",
   "Show {{count}}": "Tonen ({{count}})",
@@ -70930,5 +70929,6 @@
   "There was nothing else to sum up, so the page itself went out at {{time}}.": "Er viel verder niets samen te vatten, dus is de oproep zelf op {{time}} verstuurd.",
   "Those past the limit are held, and one summary goes out in their place. Escalation, acknowledgement, push, email and chat are not affected.": "Wat boven de limiet komt, wordt vastgehouden, en in plaats daarvan gaat er één samenvatting uit. Escalatie, bevestiging, push, e-mail en chat veranderen niet.",
   "View Status Message says when.": "\"Statusbericht bekijken\" vertelt wanneer.",
-  "Its summary could not be sent yet. OneUptime tries again soon after {{time}}. Last try: {{error}}": "De samenvatting ervan kon nog niet worden verstuurd. OneUptime probeert het kort na {{time}} opnieuw. Laatste poging: {{error}}"
+  "Its summary could not be sent yet. OneUptime tries again soon after {{time}}. Last try: {{error}}": "De samenvatting ervan kon nog niet worden verstuurd. OneUptime probeert het kort na {{time}} opnieuw. Laatste poging: {{error}}",
+  "Show owners": "Eigenaren tonen"
 }

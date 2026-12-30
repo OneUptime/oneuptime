@@ -1020,8 +1020,11 @@ const isAiHoldMode = params.get("hold") === "1";
  * Slack message, with the quote and the file the message carried, a
  * callout, links to another incident and to the docs, and the note's
  * attachment (see "Links and quotes in a note" below).
+ * ?feed=owners-told: two notifications to incident #1042's owners, as the
+ * server writes their entries (owner_words.rs) - one that did not reach
+ * each of them, and one that reached nobody (#21996).
  */
-const FEED_MODES = ["oncall-run", "links-and-quotes"];
+const FEED_MODES = ["oncall-run", "links-and-quotes", "owners-told"];
 const feedMode = FEED_MODES.includes(params.get("feed"))
   ? params.get("feed")
   : "default";
@@ -2528,6 +2531,31 @@ if (feedMode === "oncall-run") {
     50,
     `**${sam}** acknowledged the page from on-call policy **${checkoutPolicy}** at **First responders** (Level 1 of 3, schedule **EU days**) via SMS.`,
     "#22c55e",
+  );
+}
+if (feedMode === "owners-told") {
+  const ownersTold = (time, color, headline, details) => {
+    insert(IncidentFeed, {
+      incidentId: mainIncident.id,
+      incidentFeedEventType: IncidentFeedEventType.OwnerNotificationSent,
+      feedInfoInMarkdown: headline,
+      moreInformationInMarkdown: details,
+      displayColor: new Color(color),
+      postedAt: at(time),
+      createdAt: at(time),
+    });
+  };
+  ownersTold(
+    "18:02",
+    "#ffbf53",
+    "Owners were notified that this incident was created.",
+    `- ${people.maya.name.toString()}\n\nNot notified again, as the on-call page reached them: ${people.sam.name.toString()}.\n\nNot notified, as this notification is off in their settings: ${people.alex.name.toString()}, ${people.jordan.name.toString()}.\n`,
+  );
+  ownersTold(
+    "18:06",
+    "#3b82f6",
+    "No owners were notified that this incident is now **Acknowledged**, as this notification is off in their settings.",
+    `Not notified, as this notification is off in their settings: ${people.alex.name.toString()}, ${people.jordan.name.toString()}, ${people.maya.name.toString()}, ${people.sam.name.toString()}.\n`,
   );
 }
 insert(IncidentFeed, {

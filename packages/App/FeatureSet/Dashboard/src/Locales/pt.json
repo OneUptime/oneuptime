@@ -46043,7 +46043,6 @@
   "Show which workers and why": "Show which workers and why",
   "Show which workloads and why": "Show which workloads and why",
   "Show whichever SLO is picked in this dashboard variable — a Telemetry Attribute variable on the sloName key. Ignored while an SLO is pinned above. On a public dashboard, viewers can pick any active SLO in the project.": "Mostrar o SLO escolhido nesta variável do painel — uma variável do tipo Atributo de telemetria na chave sloName. É ignorada enquanto houver um SLO fixado acima. Em um painel público, quem vê pode escolher qualquer SLO ativo do projeto.",
-  "Show who was notified": "Mostrar quem foi notificado",
   "Show whole map": "Mostrar o mapa inteiro",
   "Show why": "Mostrar o motivo",
   "Show {{count}}": "Mostrar ({{count}})",
@@ -70930,5 +70929,6 @@
   "There was nothing else to sum up, so the page itself went out at {{time}}.": "Não havia mais nada para resumir, então o próprio acionamento saiu em {{time}}.",
   "Those past the limit are held, and one summary goes out in their place. Escalation, acknowledgement, push, email and chat are not affected.": "Os que passam do limite são retidos, e um único resumo sai no lugar deles. Escalonamento, confirmação, push, e-mail e chat não mudam.",
   "View Status Message says when.": "\"Ver mensagem de status\" informa quando.",
-  "Its summary could not be sent yet. OneUptime tries again soon after {{time}}. Last try: {{error}}": "O seu resumo ainda não pôde ser enviado. O OneUptime tenta novamente logo após {{time}}. Última tentativa: {{error}}"
+  "Its summary could not be sent yet. OneUptime tries again soon after {{time}}. Last try: {{error}}": "O seu resumo ainda não pôde ser enviado. O OneUptime tenta novamente logo após {{time}}. Última tentativa: {{error}}",
+  "Show owners": "Mostrar proprietários"
 }

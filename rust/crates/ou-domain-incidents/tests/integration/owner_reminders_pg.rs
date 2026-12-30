@@ -586,10 +586,8 @@ async fn an_incident_reminder_tells_its_owner_writes_its_card_and_posts_it_as_th
     assert_eq!(
         notified.as_deref(),
         Some(
-            format!(
-                "**Notified:** [Ana Owner](https://app.example.com/dashboard/{project_id}/users/{ana})\n"
-            )
-            .as_str()
+            format!("- [Ana Owner](https://app.example.com/dashboard/{project_id}/users/{ana})\n")
+                .as_str()
         )
     );
     let posted = channels.posted();

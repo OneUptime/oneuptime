@@ -46043,7 +46043,6 @@
   "Show which workers and why": "Show which workers and why",
   "Show which workloads and why": "Show which workloads and why",
   "Show whichever SLO is picked in this dashboard variable — a Telemetry Attribute variable on the sloName key. Ignored while an SLO is pinned above. On a public dashboard, viewers can pick any active SLO in the project.": "显示此仪表板变量中选中的 SLO——即 sloName 键上的“遥测属性”变量。上面固定了 SLO 时会忽略此项。在公开仪表板上，查看者可以选择项目中任意活跃的 SLO。",
-  "Show who was notified": "显示通知了谁",
   "Show whole map": "显示整个地图",
   "Show why": "显示原因",
   "Show {{count}}": "显示（{{count}}）",
@@ -70930,5 +70929,6 @@
   "There was nothing else to sum up, so the page itself went out at {{time}}.": "没有其他内容需要汇总，因此呼叫本身已于 {{time}} 发出。",
   "Those past the limit are held, and one summary goes out in their place. Escalation, acknowledgement, push, email and chat are not affected.": "超出上限的会被扣留，改为发出一条摘要。升级、确认、推送、电子邮件和聊天不受影响。",
   "View Status Message says when.": "时间见“查看状态消息”。",
-  "Its summary could not be sent yet. OneUptime tries again soon after {{time}}. Last try: {{error}}": "其摘要尚未能发送。OneUptime 将在 {{time}} 之后不久重试。上次尝试：{{error}}"
+  "Its summary could not be sent yet. OneUptime tries again soon after {{time}}. Last try: {{error}}": "其摘要尚未能发送。OneUptime 将在 {{time}} 之后不久重试。上次尝试：{{error}}",
+  "Show owners": "显示所有者"
 }

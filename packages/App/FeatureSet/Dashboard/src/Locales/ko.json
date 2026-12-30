@@ -46043,7 +46043,6 @@
   "Show which workers and why": "Show which workers and why",
   "Show which workloads and why": "Show which workloads and why",
   "Show whichever SLO is picked in this dashboard variable — a Telemetry Attribute variable on the sloName key. Ignored while an SLO is pinned above. On a public dashboard, viewers can pick any active SLO in the project.": "이 대시보드 변수에서 선택한 SLO를 표시합니다. sloName 키의 텔레메트리 속성 변수입니다. 위에서 SLO를 고정한 동안에는 무시됩니다. 공개 대시보드에서는 보는 사람이 프로젝트의 활성 SLO를 자유롭게 고를 수 있습니다.",
-  "Show who was notified": "알림 받은 사람 보기",
   "Show whole map": "전체 지도 표시",
   "Show why": "이유 보기",
   "Show {{count}}": "보기 ({{count}})",
@@ -70930,5 +70929,6 @@
   "There was nothing else to sum up, so the page itself went out at {{time}}.": "더 요약할 것이 없어 {{time}}에 호출 자체가 발송되었습니다.",
   "Those past the limit are held, and one summary goes out in their place. Escalation, acknowledgement, push, email and chat are not affected.": "한도를 넘은 것은 보류되고, 대신 하나의 요약이 발송됩니다. 에스컬레이션, 인지, 푸시, 이메일, 채팅은 영향을 받지 않습니다.",
   "View Status Message says when.": "시각은 \"상태 메시지 보기\"에 나옵니다.",
-  "Its summary could not be sent yet. OneUptime tries again soon after {{time}}. Last try: {{error}}": "요약을 아직 보내지 못했습니다. OneUptime이 {{time}} 직후 다시 시도합니다. 마지막 시도: {{error}}"
+  "Its summary could not be sent yet. OneUptime tries again soon after {{time}}. Last try: {{error}}": "요약을 아직 보내지 못했습니다. OneUptime이 {{time}} 직후 다시 시도합니다. 마지막 시도: {{error}}",
+  "Show owners": "소유자 보기"
 }

@@ -46043,7 +46043,6 @@
   "Show which workers and why": "نمایش اینکه کدام ورکرها و چرا",
   "Show which workloads and why": "نمایش اینکه کدام بارهای کاری و چرا",
   "Show whichever SLO is picked in this dashboard variable — a Telemetry Attribute variable on the sloName key. Ignored while an SLO is pinned above. On a public dashboard, viewers can pick any active SLO in the project.": "SLOای را که در این متغیر داشبورد انتخاب شده است نشان دهید؛ یک متغیر از نوع ویژگی تله‌متری روی کلید sloName. تا وقتی بالا یک SLO ثابت شده باشد نادیده گرفته می‌شود. در داشبورد عمومی، بینندگان می‌توانند هر SLO فعال پروژه را انتخاب کنند.",
-  "Show who was notified": "نمایش کسانی که مطلع شدند",
   "Show whole map": "نمایش کل نقشه",
   "Show why": "نمایش علت",
   "Show {{count}}": "نمایش ({{count}})",
@@ -70930,5 +70929,6 @@
   "There was nothing else to sum up, so the page itself went out at {{time}}.": "چیز دیگری برای خلاصه کردن نبود، پس خود فراخوان در {{time}} فرستاده شد.",
   "Those past the limit are held, and one summary goes out in their place. Escalation, acknowledgement, push, email and chat are not affected.": "آنچه از حد بگذرد نگه داشته می‌شود و به‌جای آن یک خلاصه فرستاده می‌شود. تشدید، تأیید، اعلان فشاری، ایمیل و گفت‌وگو تغییری نمی‌کنند.",
   "View Status Message says when.": "«مشاهده پیام وضعیت» می‌گوید چه زمانی.",
-  "Its summary could not be sent yet. OneUptime tries again soon after {{time}}. Last try: {{error}}": "خلاصهٔ آن هنوز فرستاده نشده است. OneUptime کمی پس از {{time}} دوباره تلاش می‌کند. آخرین تلاش: {{error}}"
+  "Its summary could not be sent yet. OneUptime tries again soon after {{time}}. Last try: {{error}}": "خلاصهٔ آن هنوز فرستاده نشده است. OneUptime کمی پس از {{time}} دوباره تلاش می‌کند. آخرین تلاش: {{error}}",
+  "Show owners": "نمایش مالکان"
 }

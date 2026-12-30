@@ -46043,7 +46043,6 @@
   "Show which workers and why": "إظهار أي العمّال ولماذا",
   "Show which workloads and why": "إظهار أي أحمال العمل ولماذا",
   "Show whichever SLO is picked in this dashboard variable — a Telemetry Attribute variable on the sloName key. Ignored while an SLO is pinned above. On a public dashboard, viewers can pick any active SLO in the project.": "عرض هدف SLO المختار في متغير لوحة المعلومات هذا — متغير من نوع سمة القياس عن بُعد على المفتاح sloName. يُتجاهل ما دام هدف SLO مثبتًا أعلاه. في لوحة معلومات عامة يستطيع المشاهدون اختيار أي هدف SLO نشط في المشروع.",
-  "Show who was notified": "عرض من أُشعر",
   "Show whole map": "إظهار الخريطة كاملة",
   "Show why": "إظهار السبب",
   "Show {{count}}": "إظهار ({{count}})",
@@ -70930,5 +70929,6 @@
   "There was nothing else to sum up, so the page itself went out at {{time}}.": "لم يكن هناك شيء آخر لتلخيصه، لذا أُرسل الاستدعاء نفسه في {{time}}.",
   "Those past the limit are held, and one summary goes out in their place. Escalation, acknowledgement, push, email and chat are not affected.": "يُحتجز ما يتجاوز الحد، ويُرسل ملخص واحد بدلًا منه. لا يتأثر التصعيد والإقرار والإشعارات الفورية والبريد الإلكتروني والدردشة.",
   "View Status Message says when.": "يوضح «عرض رسالة الحالة» متى.",
-  "Its summary could not be sent yet. OneUptime tries again soon after {{time}}. Last try: {{error}}": "تعذّر إرسال ملخصه حتى الآن. يعيد OneUptime المحاولة بعد {{time}} بقليل. آخر محاولة: {{error}}"
+  "Its summary could not be sent yet. OneUptime tries again soon after {{time}}. Last try: {{error}}": "تعذّر إرسال ملخصه حتى الآن. يعيد OneUptime المحاولة بعد {{time}} بقليل. آخر محاولة: {{error}}",
+  "Show owners": "إظهار المالكين"
 }

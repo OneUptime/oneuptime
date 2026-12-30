@@ -15156,6 +15156,58 @@ test.describe("the feed, as a timeline", () => {
 
 /*
  * ---------------------------------------------------------------------------
+ * Whom an owner notification reached
+ * ---------------------------------------------------------------------------
+ *
+ * The feed said that owners were notified, and named owners who had turned
+ * the notification off (#21996). ?feed=owners-told adds two entries to
+ * incident #1042's feed, in the server's words: one that reached Maya and
+ * nobody else, and one that reached nobody.
+ */
+test.describe("whom an owner notification reached", () => {
+  test("the feed names the owners it reached, and says why it did not reach the others", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openReady(page, INCIDENT_PAGE, "feed=owners-told");
+
+    const feed: Locator = card(page, "Incident Feed");
+    const told: Locator = feedEntry(
+      feed,
+      "Owners were notified that this incident was created.",
+    );
+    const nobody: Locator = feedEntry(
+      feed,
+      "No owners were notified that this incident is now Acknowledged, as this notification is off in their settings.",
+    );
+    await expect(told).toHaveCount(1);
+    await expect(nobody).toHaveCount(1);
+    await expect(told).not.toContainText("Jordan Patel");
+
+    await told.getByRole("button", { name: "Show owners" }).click();
+    await expect(told.getByRole("listitem")).toHaveText(["Maya Chen"]);
+    await expect(told).toContainText(
+      "Not notified again, as the on-call page reached them: Sam Rivera.",
+    );
+    await expect(told).toContainText(
+      "Not notified, as this notification is off in their settings: Alex Kim, Jordan Patel.",
+    );
+
+    await nobody.getByRole("button", { name: "Show owners" }).click();
+    await expect(nobody.getByRole("listitem")).toHaveCount(0);
+    await expect(nobody).toContainText(
+      "Not notified, as this notification is off in their settings: Alex Kim, Jordan Patel, Maya Chen, Sam Rivera.",
+    );
+    await expect(
+      nobody.getByRole("button", { name: "Hide details" }),
+    ).toHaveAttribute("aria-expanded", "true");
+    await expectNoSidewaysScroll(page, { tolerance: 1 });
+  });
+});
+
+/*
+ * ---------------------------------------------------------------------------
  * Links and quotes in a note
  * ---------------------------------------------------------------------------
  *

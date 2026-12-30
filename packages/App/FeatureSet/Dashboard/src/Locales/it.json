@@ -46043,7 +46043,6 @@
   "Show which workers and why": "Show which workers and why",
   "Show which workloads and why": "Show which workloads and why",
   "Show whichever SLO is picked in this dashboard variable — a Telemetry Attribute variable on the sloName key. Ignored while an SLO is pinned above. On a public dashboard, viewers can pick any active SLO in the project.": "Mostra lo SLO scelto in questa variabile della dashboard, una variabile di tipo Attributo di telemetria sulla chiave sloName. Viene ignorata finché sopra è fissato uno SLO. Su una dashboard pubblica chi guarda può scegliere qualsiasi SLO attivo del progetto.",
-  "Show who was notified": "Mostra chi è stato avvisato",
   "Show whole map": "Mostra tutta la mappa",
   "Show why": "Mostra perché",
   "Show {{count}}": "Mostra ({{count}})",
@@ -70930,5 +70929,6 @@
   "There was nothing else to sum up, so the page itself went out at {{time}}.": "Non c'era altro da riepilogare, quindi la chiamata di reperibilità stessa è partita il {{time}}.",
   "Those past the limit are held, and one summary goes out in their place. Escalation, acknowledgement, push, email and chat are not affected.": "Quelli oltre il limite vengono trattenuti e al loro posto parte un unico riepilogo. Escalation, riconoscimento, push, email e chat restano invariati.",
   "View Status Message says when.": "«Visualizza messaggio di stato» indica quando.",
-  "Its summary could not be sent yet. OneUptime tries again soon after {{time}}. Last try: {{error}}": "Non è stato ancora possibile inviare il suo riepilogo. OneUptime riprova poco dopo il {{time}}. Ultimo tentativo: {{error}}"
+  "Its summary could not be sent yet. OneUptime tries again soon after {{time}}. Last try: {{error}}": "Non è stato ancora possibile inviare il suo riepilogo. OneUptime riprova poco dopo il {{time}}. Ultimo tentativo: {{error}}",
+  "Show owners": "Mostra proprietari"
 }
