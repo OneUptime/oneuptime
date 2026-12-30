@@ -180,6 +180,7 @@ OneUptime은 직접 운영하는 것을 가리키지 않는 한 자체 PostgreSQ
 
 | 릴리스 | 데이터 저장소 | 설치 | 이전 | 이후 |
 | --- | --- | --- | --- | --- |
+| 19.1.0 | ClickHouse | Docker Compose와 Helm | `26.7.38.18` | `26.8.80.15` |
 | 18.1.0 | PostgreSQL | Helm | `latest` | `15` |
 | 18.1.0 | PostgreSQL | CloudNativePG를 쓰는 Helm | `latest` | `17` |
 | 17.1.0 | ClickHouse | Docker Compose와 Helm | `26.7` | `26.7.38.18` |
@@ -199,7 +200,7 @@ Helm에서 Altinity 오퍼레이터의 ClickHouse는 차트 자체의 ClickHouse
 데이터 저장소가 옮겨지는 것이 업그레이드와 되돌리기에 갖는 의미는 다음과 같습니다:
 
 - PostgreSQL은 다른 메이저 버전이 만든 데이터로는 그 버전이 이전이든 이후이든 시작하지 않습니다. 메이저 버전을 옮기려면 덤프와 복원이 필요한데 어떤 릴리스도 이를 대신 해 주지 않으므로, 그런 이동을 거슬러 되돌아가려면 이동 전의 백업이 필요합니다. Docker Compose는 7.0.738부터 15를 실행해 왔습니다.
-- ClickHouse는 이전 ClickHouse가 쓴 것을 읽지만, 이전 ClickHouse는 새 ClickHouse가 쓴 것을 읽지 못할 수 있습니다. 11.6.1에서 그 이전 릴리스로 가는 것처럼 새 버전으로의 이동을 거슬러 되돌아가려면 업그레이드 전의 ClickHouse 백업이 필요할 수 있습니다. `26.7.38.18`에서 `26.7`로 되돌아가는 것은 한 버전 안에 머뭅니다.
+- ClickHouse는 이전 ClickHouse가 쓴 것을 읽지만, 이전 ClickHouse는 새 ClickHouse가 쓴 것을 읽지 못할 수 있습니다. 11.6.1에서 그 이전 릴리스로 가는 것처럼 새 버전으로의 이동을 거슬러 되돌아가려면 업그레이드 전의 ClickHouse 백업이 필요할 수 있습니다. `26.7.38.18`에서 `26.7`로 되돌아가는 것은 한 버전 안에 머뭅니다. `26.8.80.15`에서 `26.7.38.18`로도 되돌아갈 수 있습니다. 이전 버전이 새 버전이 쓴 것을 모두 읽습니다.
 - Valkey는 레코드가 아니라 캐시된 값을, 19.0.0 이전 릴리스에서는 작업 큐도 보관하며, [OneUptime 12 → 13 업그레이드](#oneuptime-12-13-업그레이드)에서 설명하듯 엔진이 바뀌면 비어 있는 상태로 시작합니다. 이전 엔진으로 되돌아가면 보관하던 작업을 잃을 뿐 그 이상은 없습니다.
 
 `npm run rollback`과 `helm rollback`은 데이터 저장소 이미지도 나머지와 함께 되돌리므로, 표의 한 행을 거슬러 되돌아가면 새 이미지가 남긴 데이터로 이전 이미지가 시작됩니다.
@@ -226,7 +227,7 @@ CloudNativePG에서는 클러스터의 프라이머리에서 `psql`로 `SHOW ser
 
 #### 직접 운영하는 데이터 저장소
 
-OneUptime이 자체 데이터 저장소 대신 연결하는 외부 PostgreSQL, ClickHouse, Valkey(Helm에서는 `externalPostgres`, `externalClickhouse`, `externalValkey`)는 OneUptime과 함께 옮겨지지 않습니다. 표의 가장 최근 행이 지정하는 버전을 실행하십시오. PostgreSQL 15 이상, ClickHouse `26.7.38.18` 또는 그 이후의 26.7, 그리고 Valkey 9.1, 또는 [직접 운영하는 캐시를 쓰는 경우](#직접-운영하는-캐시를-쓰는-경우)에서 설명하는 Redis나 관리형 캐시입니다. 업그레이드가 내장 데이터 저장소를 옮기면, 업그레이드하기 전에 직접 운영하는 것도 옮기십시오.
+OneUptime이 자체 데이터 저장소 대신 연결하는 외부 PostgreSQL, ClickHouse, Valkey(Helm에서는 `externalPostgres`, `externalClickhouse`, `externalValkey`)는 OneUptime과 함께 옮겨지지 않습니다. 표의 가장 최근 행이 지정하는 버전을 실행하십시오. PostgreSQL 15 이상, ClickHouse `26.8.80.15` 또는 그 이후의 26.8, 그리고 Valkey 9.1, 또는 [직접 운영하는 캐시를 쓰는 경우](#직접-운영하는-캐시를-쓰는-경우)에서 설명하는 Redis나 관리형 캐시입니다. 업그레이드가 내장 데이터 저장소를 옮기면, 업그레이드하기 전에 직접 운영하는 것도 옮기십시오.
 
 #### 지원되는 버전
 
@@ -235,11 +236,11 @@ OneUptime 상태는 OneUptime 자체의 데이터 저장소와 직접 운영하�
 | 데이터 저장소 | OneUptime이 실행되는 가장 오래된 버전 | 테스트된 최신 버전 | 새 설치가 실행하는 버전 |
 | --- | --- | --- | --- |
 | PostgreSQL | 15 | 17 | 17 |
-| ClickHouse | 26.7 | 26.7 | 26.7 |
+| ClickHouse | 26.7 | 26.8 | 26.8 |
 | Valkey | 7.2 | 9.1 | 9.1 |
 
 - 가장 오래된 버전보다 오래된 버전은 고쳐야 할 것입니다. OneUptime 상태가 그 버전과 OneUptime이 실행되는 가장 오래된 버전을 알려 줍니다.
-- 버전의 지원 종료일, 곧 그 프로젝트가 버전을 더 이상 고치지 않는 날의 6개월 전부터 OneUptime 상태가 그날과 옮겨 갈 버전을 알려 주며 경고하고, 그날이 지난 뒤에도 경고합니다. [PostgreSQL의 버전 정책](https://www.postgresql.org/support/versioning/)에 따르면 PostgreSQL 15는 2027년 11월 11일, 16은 2028년 11월 9일, 17은 2029년 11월 8일에 지원이 종료됩니다.
+- 버전의 지원 종료일, 곧 그 프로젝트가 버전을 더 이상 고치지 않는 날의 6개월 전부터 OneUptime 상태가 그날과 옮겨 갈 버전을 알려 주며 경고하고, 그날이 지난 뒤에도 경고합니다. [PostgreSQL의 버전 정책](https://www.postgresql.org/support/versioning/)에 따르면 PostgreSQL 15는 2027년 11월 11일, 16은 2028년 11월 9일, 17은 2029년 11월 8일에 지원이 종료됩니다. ClickHouse는 2026년 10월 24일에 26.7 수정을 중단했습니다. ClickHouse가 수정하는 버전은 [ClickHouse의 보안 정책](https://github.com/ClickHouse/ClickHouse/blob/master/SECURITY.md)에 나와 있습니다.
 - 테스트된 최신 버전보다 새로운 버전은 알아 둘 만한 것일 뿐 고쳐야 할 것은 아닙니다. 알려진 바로는 OneUptime이 그 버전에서도 동작합니다.
 
 Valkey 대신 쓰는 Redis나 관리형 캐시는 Valkey 버전을 알리지 않으므로, OneUptime 상태도 그에 대해 아무것도 알리지 않습니다.
@@ -249,6 +250,8 @@ PostgreSQL을 더 새로운 메이저 버전으로 옮기려면 덤프와 복원
 - Docker Compose에서는 [PostgreSQL을 더 새로운 메이저 버전으로 옮기기](/docs/installation/docker-compose#postgresql을-더-새로운-메이저-버전으로-옮기기) 에 나온 대로 `npm run upgrade-postgres` 가 OneUptime 자체의 PostgreSQL을 15에서 17로 옮기고 기존 데이터를 보관합니다. 새 설치는 처음부터 17을 실행합니다. PostgreSQL이 처음 시작되기 전에 `npm start` 가 `config.env` 에 `POSTGRES_VERSION=17` 을 설정합니다.
 - Kubernetes에서는 데이터가 있는 설치의 경우 차트 자체의 PostgreSQL이 15에 머뭅니다. PostgreSQL 17은 그 데이터로 시작되지 않기 때문입니다. `postgresOperator.cnpg.migrateFrom: standalone` 으로 17을 실행하는 CloudNativePG로 옮기면 덤프와 복원으로 복사하므로, 메이저 버전을 넘어서도 옮겨집니다. [차트의 가이드](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) 를 참고하십시오. 새 설치는 처음 시작하기 전에 `postgresql.image.tag: "17"` 을 설정할 수 있습니다.
 - 직접 운영하는 PostgreSQL은 제공업체가 설명하는 대로 옮기십시오. 먼저 백업하십시오.
+
+직접 운영하는 ClickHouse를 26.7에서 26.8로 옮기려면 먼저 백업한 다음, 26.7이 남긴 데이터에서 26.8을 시작하십시오. 복제본은 하나씩 옮기십시오. 덤프도 복원도 필요하지 않으며, 되돌아가야 하면 26.7이 그 데이터에서 다시 시작됩니다.
 
 ### 릴리스 채널
 
@@ -434,6 +437,7 @@ OneUptime 19는 서버, 프로브, Runner, CLI, 에이전트를 Node.js 대신 R
 - **19.1.0부터 Helm 차트는 컨테이너에 필요하지 않은 것을 빼앗습니다.** 컨테이너는 root가 아니라 자체 사용자로 실행되고, 권한을 더 얻지 않으며, 사용하는 capability만 유지하고, `RuntimeDefault` seccomp 프로필 아래 읽기 전용 루트 파일 시스템에서 실행되며, Kubernetes API 토큰을 갖지 않습니다. PostgreSQL과 ClickHouse는 기존 데이터를 자체 사용자에게 넘기기 위해 여전히 root로 시작합니다. 업그레이드는 데이터베이스를 한 번 다시 시작하며 데이터를 옮기지 않습니다. 직접 설정한 값은 그대로 남습니다. 이 파드에 무언가를 추가한 경우에만 할 일이 있습니다. Kubernetes API를 사용하는 컨테이너에는 `automountServiceAccountToken: true`를, OneUptime 이미지에 쓰는 것에는 `<service>.containerSecurityContext.readOnlyRootFilesystem: false`를 설정하십시오. `platform.preset: none`은 이전 릴리스의 파드로 되돌립니다. [각 컨테이너가 할 수 있는 일](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#what-each-container-may-do)에 모든 컨테이너가 나와 있습니다.
 - **19.1.0부터 프로브 이미지에는 프로브가 시작하는 프로그램만 들어 있습니다.** 셸, 패키지 관리자, `dig`, `nslookup`, `kinit`, `klist`가 더 이상 없으므로 취약점 스캐너가 이들과 함께 들어오던 항목을 더는 나열하지 않습니다. Windows 통합 인증을 사용하는 SQL Server의 확인을 포함해 모든 확인은 이전과 같이 작동합니다. 프로브의 컨테이너에서 명령을 실행하거나 그 이미지를 기반으로 직접 이미지를 만드는 경우에만 할 일이 있습니다. [프로브 안에서 테스트하기](/docs/probe/custom-probe#프로브-안에서-테스트하기)에 그곳에서 작동하는 명령이 나와 있습니다. `oneuptime lookup`이 `nslookup`을 대신합니다. 직접 만드는 이미지의 Dockerfile은 여전히 파일을 복사할 수 있지만 명령은 더 이상 실행할 수 없습니다. 인증 기관의 인증서는 `/etc/ssl/certs/`에 복사하십시오.
 - **19.1.0부터 ingress는 주소에 들어 있는 키를 로그에 남기지 않습니다.** 하트비트, 워크플로의 웹훅, 비밀번호 재설정 링크는 주소만 알면 누구나 사용할 수 있는데, ingress는 그 주소를 액세스 로그에, 그리고 앱이 응답하지 않을 때는 오류 로그에도 그대로 기록했습니다. 이제 액세스 로그는 키 대신 `[REDACTED]`를 기록하고, 오류 로그는 이런 주소를 생략합니다. 업그레이드 전의 로그에는 키가 그대로 남아 있습니다. 키를 가져서는 안 되는 사람이 그 로그를 읽을 수 있었다면 키를 교체하십시오. OneUptime 앞단에 둔 자체 프록시, WAF, CDN은 기록하지 않도록 설정하지 않는 한 전체 주소를 계속 기록합니다.
+- **19.1.0부터 OneUptime 자체의 ClickHouse는 장기 지원 버전인 26.8을 실행합니다.** ClickHouse는 26.8을 1년 동안 수정하며, 26.7은 10월에 수정을 중단했습니다. 할 일은 없습니다. 업그레이드는 ClickHouse를 기존 데이터에서 한 번 다시 시작하며, 이전 릴리스로 되돌아갈 수 있습니다. 이제 ClickHouse는 멈추기 전에 실행 중인 쿼리가 끝나기를 Docker Compose에서는 최대 45초, Kubernetes에서는 최대 90초 동안 기다리므로, 다시 시작해도 저장 중인 데이터가 끊기지 않습니다. ClickHouse 자체의 메트릭을 `system.asynchronous_metrics`나 Prometheus 엔드포인트에서 읽는다면 CPU 코어, 디스크, 네트워크 인터페이스별 메트릭의 이름이 새로 바뀝니다. 설정에서 `asynchronous_metrics_key_values_mode`를 `legacy_names`로 두면 이전 이름이 유지됩니다. 직접 운영하는 ClickHouse는 직접 옮길 때까지 그대로입니다. [직접 운영하는 데이터 저장소](#직접-운영하는-데이터-저장소)를 참조하십시오.
 - **19.0.0부터 시각에 시간대가 없는 syslog 메시지는, 그 시각과 도착한 시각이 5분 넘게 차이 나면 도착한 시각으로 저장됩니다.** `/syslog/v1/logs`로 보낸 RFC 3164 메시지(`Feb  5 17:32:18`)가 그렇습니다. 18.7까지는 그 시각을 UTC로 읽어, 현지 시각으로 설정된 장치의 로그가 몇 시간 어긋나게 저장되었습니다. 장치의 시각은 `syslog.deviceTime`에 남습니다. 자체 릴레이가 메시지를 쓴 지 5분이 지난 뒤에 보낸다면, RFC 5424로 보내게 하십시오. 그 시각에는 시간대가 있어 그대로 유지됩니다.
 - **2026년 12월의 `enterprise-test` 이미지를 감사 로그 내보내기를 켠 채로 실행했다면, 워크플로의 키와 토큰을 바꾸십시오.** 2026년 12월 14일부터 그 이미지는 워크플로의 단계를 입력된 그대로 헤더, 본문, 주소, 스크립트와 함께 감사 로그에 기록했고, Runbook 단계가 출력한 내용도 기록했습니다. 내보내기는 그 모두를 보냈습니다. 정식 릴리스가 그렇게 한 적은 없습니다. 이제 감사 로그는 어떤 단계가 바뀌었는지만 알리고 단계에 무엇이 입력되었는지는 절대 알리지 않으며, 그 이미지가 기록한 항목도 그 내용 없이 보냅니다. 단계에 입력된 모든 키, 토큰, 비밀번호를 교체하고, 새 값은 비밀 [워크플로우 변수](/docs/workflows/variables)에 보관하고, 대상에 있는 그 기간의 데이터를 삭제하십시오.
 - **2026년 12월의 `enterprise-test` 이미지가 감사 로그 내보내기용으로 쓴 파일은 이름이 다릅니다.** 그 이미지는 파일 이름을 `audit-<first entry id>-<16 characters>.ndjson`으로 지었고, 압축하지 않았으며, 시간별 폴더 없이 날짜별로 저장했습니다. 정식 릴리스가 그렇게 한 적은 없습니다. 파일은 [감사 로그 내보내기](/docs/configuration/audit-log-export)의 설명대로 이름이 지어지고 압축되며, 내보내기는 마지막으로 보낸 항목 다음부터 이어집니다. 어떤 작업이 파일을 이름으로 불러온다면, 그 기간의 파일을 그 이름으로 한 번 더 불러오게 하십시오.

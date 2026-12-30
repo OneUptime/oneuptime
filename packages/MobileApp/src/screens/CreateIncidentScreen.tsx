@@ -23,6 +23,7 @@ import { getFriendlyErrorMessage } from "../utils/error";
 import { useProject } from "../hooks/useProject";
 import { useHaptics } from "../hooks/useHaptics";
 import { useScreenPadding } from "../hooks/useScreenPadding";
+import { useScreenTop } from "../layout/appTop";
 import { useContentGutters } from "../layout/WindowLayoutProvider";
 import type { ContentGutters } from "../layout/windowLayout";
 import { countTypingAsActivity } from "../auth/userActivity";
@@ -73,6 +74,7 @@ export default function CreateIncidentScreen({
 }: Props): React.JSX.Element {
   const { theme } = useTheme();
   const bottomPadding: number = useScreenPadding();
+  const screenTop: number = useScreenTop();
   const gutters: ContentGutters = useContentGutters();
   const queryClient: QueryClient = useQueryClient();
   const { projectList: projects, activeProject: selectedProject } =
@@ -626,6 +628,7 @@ export default function CreateIncidentScreen({
     <KeyboardAvoidingView
       style={{ flex: 1, backgroundColor: theme.colors.backgroundPrimary }}
       behavior={Platform.OS === "ios" ? "padding" : "height"}
+      keyboardVerticalOffset={screenTop}
     >
       <ScrollView
         testID="create-incident-scroll"

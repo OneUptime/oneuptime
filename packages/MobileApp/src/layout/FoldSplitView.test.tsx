@@ -19,6 +19,7 @@ import {
 } from "./WindowLayoutProvider";
 import { TABLETOP_FOLD_GAP } from "./windowLayout";
 import type { FoldSplit } from "./foldSplit";
+import { AppTopContext } from "./appTop";
 import { useScreenPadding } from "../hooks/useScreenPadding";
 import { getScreenBottomPadding } from "../theme/layout";
 import { spacing } from "../theme/tokens";
@@ -99,6 +100,7 @@ function SplitScreen(): React.JSX.Element {
 async function renderWith(
   source: TestPostureSource,
   headerHeight: number | null = BAR,
+  appTop: number = 0,
 ): Promise<void> {
   await render(
     <SafeAreaInsetsContext.Provider value={INSETS}>
@@ -106,9 +108,11 @@ async function renderWith(
         {headerHeight === null ? (
           <SplitScreen />
         ) : (
-          <HeaderHeightContext.Provider value={headerHeight}>
-            <SplitScreen />
-          </HeaderHeightContext.Provider>
+          <AppTopContext.Provider value={appTop}>
+            <HeaderHeightContext.Provider value={headerHeight}>
+              <SplitScreen />
+            </HeaderHeightContext.Provider>
+          </AppTopContext.Provider>
         )}
       </WindowLayoutProvider>
     </SafeAreaInsetsContext.Provider>,
@@ -123,6 +127,19 @@ describe("useFoldSplit", () => {
     expect(
       flat(screen.getByTestId("screen-fold-above").props.style).height,
     ).toBe(442 - TABLETOP_FOLD_GAP / 2 - BAR);
+  });
+
+  test("a line above the app, that it is offline, leaves the split on the fold", async () => {
+    setWindowSize(SIZE);
+    await renderWith(
+      createTestPostureSource(tabletopReport(SIZE, 442)),
+      BAR,
+      60,
+    );
+
+    expect(
+      flat(screen.getByTestId("screen-fold-above").props.style).height,
+    ).toBe(442 - TABLETOP_FOLD_GAP / 2 - BAR - 60);
   });
 
   test("flat, or nothing reporting a posture: one scroll", async () => {

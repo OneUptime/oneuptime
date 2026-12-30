@@ -1,10 +1,13 @@
+import { SkippedCheckRow } from "./UncheckedChecks";
 import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
 import HostChecksUtil, {
   HOST_CHECKS_LINES,
+  HOST_CHECKS_SKIPPED,
   HOST_CHECKS_TITLES,
   HostChecksSource,
   InstallationHealthHostChecksLine,
+  InstallationHealthSkippedCheck,
 } from "Common/Types/InstallationHealth/HostChecks";
 import { InstallationHealthFinding } from "Common/Types/InstallationHealth/InstallationHealth";
 import { composedValue, TemplateValues } from "Common/Types/Translator";
@@ -19,11 +22,22 @@ import React, { FunctionComponent, ReactElement } from "react";
  * What the scheduled doctor last reported: `npm run doctor -- --report` on
  * the Docker Compose server, and the Helm chart's doctor CronJob in the
  * cluster. Under each view's heading: when its last report came and how
- * often its check runs, the checks it could not run, and what it found,
- * worst first, in the rows OneUptime Health lists its own findings in - or
- * that it found nothing. That its reports stopped is one of those findings.
- * The card's verdict counts them with the server's own.
+ * often its check runs, then what it found, worst first, in the rows
+ * OneUptime Health lists its own findings in - or that it found nothing.
+ * That its reports stopped is one of those findings. Last, how many checks
+ * it could not make, and a row of each with why and how to let it run
+ * (#22232, UncheckedChecks): while there is one, "Nothing to fix or to look
+ * at." is not said, as nobody knows. The card's verdict counts both with
+ * the server's own.
  */
+
+/*
+ * A part of the card under another - a view of a doctor's, what cleared in
+ * the last 24 hours: set apart by a line, but for the first under the
+ * verdict's band, which has nothing over it to be set apart from.
+ */
+export const HEALTH_CARD_PART_CLASS_NAME: string =
+  "mt-4 border-t border-gray-100 pt-4 first:mt-0 first:border-t-0 first:pt-0";
 
 export interface HostChecksFindings {
   // The findings OneUptime Health makes itself, and this browser's: listed as before.
@@ -108,6 +122,45 @@ export const HostChecksLastReport: FunctionComponent<{
   );
 };
 
+// The checks a view's doctor could not make: how many, then a row of each.
+const SkippedChecks: FunctionComponent<{
+  checks: Array<InstallationHealthSkippedCheck>;
+  isNothingFound: boolean;
+}> = (props: {
+  checks: Array<InstallationHealthSkippedCheck>;
+  isNothingFound: boolean;
+}): ReactElement => {
+  const translator: Translator = useTranslator();
+
+  return (
+    <>
+      <p
+        className={`text-sm text-gray-700${props.isNothingFound ? "" : " pt-2"}`}
+        data-testid="installation-health-host-checks-skipped"
+      >
+        {translator.translatePlural(
+          props.isNothingFound
+            ? HOST_CHECKS_SKIPPED.nothingFound
+            : HOST_CHECKS_SKIPPED.afterFindings,
+          props.checks.length,
+        )}
+      </p>
+      <ul className="divide-y divide-gray-100 rounded-md border border-gray-200">
+        {props.checks.map(
+          (
+            check: InstallationHealthSkippedCheck,
+            index: number,
+          ): ReactElement => {
+            return (
+              <SkippedCheckRow key={`${index}-${check.name}`} check={check} />
+            );
+          },
+        )}
+      </ul>
+    </>
+  );
+};
+
 export const HostChecksGroups: FunctionComponent<{
   lines: Array<InstallationHealthHostChecksLine>;
   bySource: HostChecksFindings["bySource"];
@@ -130,28 +183,20 @@ export const HostChecksGroups: FunctionComponent<{
           return (
             <div
               key={line.source}
-              className="mt-4 space-y-2 border-t border-gray-100 pt-4"
+              className={`space-y-2 ${HEALTH_CARD_PART_CLASS_NAME}`}
               data-testid={`installation-health-host-checks-${line.source}`}
             >
               <h3 className="text-sm font-semibold text-gray-900">
                 {translator.translateTemplate(HOST_CHECKS_TITLES[line.source])}
               </h3>
               <HostChecksLastReport line={line} />
-              {line.skipped.length > 0 ? (
-                <p
-                  className="break-words text-xs text-gray-500"
-                  data-testid="installation-health-host-checks-skipped"
-                >
-                  {translator.translateTemplate(HOST_CHECKS_LINES.skipped, {
-                    checks: HostChecksUtil.getSkippedNames(line),
-                  })}
-                </p>
-              ) : (
-                <></>
-              )}
-              {findings.length > 0 ? (
-                props.renderFindings(findings)
-              ) : (
+              {findings.length > 0 ? props.renderFindings(findings) : <></>}
+              {line.skippedChecks.length > 0 ? (
+                <SkippedChecks
+                  checks={line.skippedChecks}
+                  isNothingFound={findings.length === 0}
+                />
+              ) : findings.length === 0 ? (
                 <div
                   className="flex items-center gap-2 text-sm text-gray-700"
                   data-testid="installation-health-host-checks-nothing-found"
@@ -163,6 +208,8 @@ export const HostChecksGroups: FunctionComponent<{
                   />
                   {translator.translateTemplate(HOST_CHECKS_LINES.nothingFound)}
                 </div>
+              ) : (
+                <></>
               )}
             </div>
           );

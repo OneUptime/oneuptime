@@ -428,7 +428,7 @@ Deze tools zoeken uit wat er in je project is gebeurd, aan de hand van zijn tele
 
 Een tool leest wat de API-sleutel of de aangemelde persoon in het dashboard mag lezen, en niets meer. Zijn antwoord laat geheimen weg, en ook persoonsgegevens, behalve die van de beveiligingsgebeurtenissen, en linkt naar de pagina in het dashboard die hetzelfde toont. Maak verbinding met `?toolsets=sre` om al deze tools in de lijst te krijgen.
 
-De tool **`confirm_or_dismiss_insight`** doet wat de knoppen **Bevestigen** en **Verbergen** van een inzicht doen: `verdict: "Confirmed"` zegt dat de bevinding het melden waard was, en `verdict: "Dismissed"` zegt dat ze dat niet was en sluit het inzicht. Een verborgen inzicht bevestigen opent het weer. Je antwoorden vertellen OneUptime welke van zijn bevindingen helpen. De tool wijzigt het inzicht, dus een alleen-lezen verbinding kan hem niet gebruiken; maak verbinding met `?toolsets=closed-loop` om hem in de lijst te krijgen.
+De tool **`confirm_or_dismiss_insight`** doet wat de knoppen **Bevestigen** en **Negeren** van een inzicht doen: `verdict: "Confirmed"` zegt dat de bevinding het melden waard was, en `verdict: "Dismissed"` zegt dat ze dat niet was en sluit het inzicht. Een genegeerd inzicht bevestigen opent het weer. Je antwoorden vertellen OneUptime welke van zijn bevindingen helpen. De tool wijzigt het inzicht, dus een alleen-lezen verbinding kan hem niet gebruiken; maak verbinding met `?toolsets=closed-loop` om hem in de lijst te krijgen.
 
 De tool **`start_code_task`** vraagt AI om in een repository te werken, zoals het vraagvak in **Code** doet: `message` zegt wat er moet worden onderzocht of hersteld, en een `incidentId`, `alertId` of `aiInsightId` geeft mee waar je naar kijkt. Voor de tool geldt hetzelfde als voor een verzoek in **Code**: het abonnement van het project, toestemming om de repository te bewerken, AI ingeschakeld in het project, de verbinding van de repository, een LLM-provider, de daglimieten en een Runner die online is. De taak begint vanaf de hoofdbranch van de repository, of vanaf `baseBranch`, en opent een pull request als ze code wijzigt; `list_code_tasks` laat zien hoe het ermee gaat. De tool zet werk in gang, dus een alleen-lezen verbinding kan hem niet gebruiken; maak verbinding met `?toolsets=closed-loop` om hem in de lijst te krijgen.
 
@@ -467,7 +467,7 @@ De server heeft ook [de Gegevensbeveiligingsacties van AI vragen](/docs/data-sec
 - **`save_data_security_rule`**: een regel die `draft_data_security_rule` heeft opgesteld
 - **`respond_on_data_store`**: een reactieactie via de cloudverbinding van de gegevensopslag, zoals **Openbare toegang blokkeren**
 - **`fix_data_security_issue_with_ai`**: **Oplossen met AI**, een pull request die iemand beoordeelt en samenvoegt
-- **`decide_data_security_proposal`**: **Goedkeuren** of **Verbergen** voor een voorstel
+- **`decide_data_security_proposal`**: **Goedkeuren** of **Negeren** voor een voorstel
 
 AI vragen vraagt een persoon vóór sommige hiervan in elke modus, op een kaart die zegt wat er verandert, wat niet meer werkt en wat het kost: reageren op een gegevensopslag, **Niet gevoelig**, **Risico accepteren**, **Geen probleem**, de eigenaren van een gegevensopslag wijzigen, een regel opslaan, over een voorstel beslissen, een opschoning die iets leest, en **Bevestigen** in een project dat iemand alarmeert bij een kritiek probleem. Deze server kan u die kaart niet tonen, dus weigert hij die, zegt waarom en noemt de pagina in OneUptime waar u de wijziging doorvoert. Niets draait ooit zonder die kaart.
 

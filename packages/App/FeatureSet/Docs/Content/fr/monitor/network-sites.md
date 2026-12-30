@@ -39,9 +39,9 @@ Le statut de chaque site vient de chaque équipement et de chaque moniteur de so
 
 ## La hiérarchie
 
-Les sites forment une arborescence. Chaque site a un **Type de site** et un site parent facultatif. Les types de site sont la liste propre au projet, sous **Réseau → Paramètres → Types de site**, et un nouveau projet commence avec Account Type, Region, Franchisee, Market et Unit, dans cet ordre en partant du haut, plus Data Center et Other. Les types forment leur propre hiérarchie (**Parent Site Type**), qui décide quels sites peuvent être le parent d'un site. Un type marqué **Niveau unité** est le dernier niveau de votre parc, le magasin ou l'agence : ses sites contiennent des équipements et des moniteurs, pas d'autres sites.
+Les sites forment une arborescence. Chaque site a un **Type de site** et un site parent facultatif. Les types de site sont la liste propre au projet, sous **Réseau → Paramètres → Types de site**, et un nouveau projet commence avec Account Type, Region, Franchisee, Market et Unit, dans cet ordre en partant du haut, plus Data Center et Other. Les types forment leur propre hiérarchie (**Type de site parent**), qui décide quels sites peuvent être le parent d'un site. Un type marqué **Niveau unité** est le dernier niveau de votre parc, le magasin ou l'agence : ses sites contiennent des équipements et des moniteurs, pas d'autres sites.
 
-Le type, le nom, la description, le parent et l'emplacement d'un site se modifient à un seul endroit : la carte **Site Settings** de la page **Paramètres** du site. L'aperçu du site les affiche avec un lien **Modifier dans les paramètres**, et la liste **Sites** ajoute des sites mais ne les modifie pas.
+Le type, le nom, la description, le parent et l'emplacement d'un site se modifient à un seul endroit : la carte **Paramètres du site** de la page **Paramètres** du site. L'aperçu du site les affiche avec un lien **Modifier dans les paramètres**, et la liste **Sites** ajoute des sites mais ne les modifie pas.
 
 Les sites qui ne contiennent rien partent en une fois : **Supprimer les sites vides**, dans le menu en haut de la liste **Sites**, liste chaque site sans équipements ni moniteurs (archivés compris), sans sites en dessous et sans point de terminaison, lien, règle ou événement de maintenance qui l’utilise. Il nomme les dix premiers et supprime, une fois que vous confirmez, exactement les sites listés : un site qui reçoit un équipement ou un moniteur entre-temps est conservé. Il est réservé à qui peut supprimer des sites.
 
@@ -59,10 +59,10 @@ Un équipement ou un moniteur est rattaché à un seul site à la fois. Le sous-
 Allez dans **Réseau → Sites** et cliquez sur **Ajouter : Site**.
 
 ### Dire ce qu'est le site
-À l'étape **Site Details**, choisissez le **Type de site** (le genre de lieu : une région, un magasin, un centre de données) et saisissez un **Nom**. Le **Code du site**, la description, l'adresse postale, et la latitude et la longitude qui placent le site sur la carte sont repliés sous **Plus de champs** : remplissez-les maintenant ou plus tard. Un code de site est un code court, comme un numéro de magasin ou d'établissement (`1216`) ; les [règles de nommage](/docs/monitor/network-device-monitor#nommer-les-équipements-selon-votre-convention-de-nommage) l'insèrent dans le nom des équipements avec `{site.code}`.
+À l'étape **Détails du site**, choisissez le **Type de site** (le genre de lieu : une région, un magasin, un centre de données) et saisissez un **Nom**. Le **Code du site**, la description, l'adresse postale, et la latitude et la longitude qui placent le site sur la carte sont repliés sous **Plus de champs** : remplissez-les maintenant ou plus tard. Un code de site est un code court, comme un numéro de magasin ou d'établissement (`1216`) ; les [règles de nommage](/docs/monitor/network-device-monitor#nommer-les-équipements-selon-votre-convention-de-nommage) l'insèrent dans le nom des équipements avec `{site.code}`.
 
 ### Le placer dans l'arborescence
-À l'étape **Hiérarchie**, choisissez le **Parent Site** si le site se trouve sous un autre. Laissez-le vide pour garder le site au premier niveau.
+À l'étape **Hiérarchie**, choisissez le **Site parent** si le site se trouve sous un autre. Laissez-le vide pour garder le site au premier niveau.
 
 ### Définir ses valeurs par défaut
 À l'étape **Valeurs par défaut de surveillance**, choisissez la [sonde et le profil d'identifiants par défaut](#valeurs-par-défaut-de-surveillance) des équipements ajoutés au site, puis cliquez sur **Ajouter : Site**.
@@ -136,7 +136,7 @@ Un projet sans sites a quand même une carte : la carte montre alors la topologi
 
 ## Valeurs par défaut de surveillance
 
-Un site est aussi l'endroit où vous dites, une fois, comment ses équipements sont surveillés. **Modifier les paramètres** sur la carte **Site Settings** a une étape **Valeurs par défaut de surveillance** avec deux champs :
+Un site est aussi l'endroit où vous dites, une fois, comment ses équipements sont surveillés. **Modifier les paramètres** sur la carte **Paramètres du site** a une étape **Valeurs par défaut de surveillance** avec deux champs :
 
 | Paramètre | Effet |
 | --- | --- |
@@ -157,7 +157,7 @@ Ils ne descendent pas non plus aussi loin dans l'arborescence :
 
 ## Comment la santé d'un parent est calculée
 
-Chaque site choisit l'une de deux politiques d'agrégation, dans la carte **Agrégation de santé** de sa page **Paramètres** (**Rollup Policy**).
+Chaque site choisit l'une de deux politiques d'agrégation, dans la carte **Agrégation de santé** de sa page **Paramètres** (**Politique d'agrégation**).
 
 ### Pire statut (par défaut)
 

@@ -162,7 +162,7 @@ Os dois campos são **Nome do Grupo** (`name`) e **Grupo pai** (`parentStatusPag
   - **Descrição do Grupo** (`description`): markdown opcional, mostrado abaixo do cabeçalho. Uma imagem nele é mostrada a todos os visitantes.
   - **Expandir na Página de status por padrão** (`isExpandedByDefault`): ativado por padrão; define se a seção começa aberta ou recolhida para os visitantes.
   - **Mostrar status atual do grupo** (`showCurrentStatus`): ativado por padrão. Mostra um status ao lado do cabeçalho do grupo.
-  - **Agregação de status** (`statusAggregation`): **Pior status** por padrão; define como o grupo resume o status de seus recursos (**Pior status**, **Interrupção parcial**, **Limite de offline** ou **Melhor status**), com **Offline Threshold (%)** (`offlineThresholdPercent`) quando **Limite de offline** é selecionado.
+  - **Agregação de status** (`statusAggregation`): **Pior status** por padrão; define como o grupo resume o status de seus recursos (**Pior status**, **Interrupção parcial**, **Limite de offline** ou **Melhor status**), com **Limite de offline (%)** (`offlineThresholdPercent`) quando **Limite de offline** é selecionado.
   - **Mostrar % de tempo de atividade** (`showUptimePercent`): desativado por padrão, com **Selecionar Precisão de Disponibilidade** quando está ativado.
 
 Para alterar um grupo, use **Editar grupo** no cabeçalho do painel, ou **Edit group** no menu da linha do navegador: **Editar grupo da página de status** se abre, com um botão **Salvar alterações**. O cabeçalho do painel mostra etiquetas para as configurações ativadas (**Grade**, **Recolhido por padrão**, **Disponibilidade %**), para você ver como um grupo está configurado sem abrir o formulário.

@@ -75,8 +75,8 @@ jest.mock("../../../UI/Config", () => {
   return mockedConfig;
 });
 
+import { FINDING_ROW_COPY } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/FindingFold";
 import InstallationHealthSummary, {
-  FINDING_ROW_COPY,
   INSTALLATION_HEALTH_API_ROUTE,
   INSTALLATION_HEALTH_COPY,
   INSTALLATION_HEALTH_DESCRIPTION_ON_INSTALL,

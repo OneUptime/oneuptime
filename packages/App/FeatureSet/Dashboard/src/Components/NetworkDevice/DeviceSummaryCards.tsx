@@ -104,6 +104,7 @@ const DeviceSummaryCards: FunctionComponent<ComponentProps> = (
     >
       {DEVICE_SUMMARY_TILES.map((tile: DeviceSummaryTile) => {
         const count: number = counts?.[tile.countField] || 0;
+        const figure: string = translator.formatNumber(count);
         const isSelected: boolean = isFacetTileSelectionApplied(
           tile.selection,
           props.facetSelections,
@@ -137,11 +138,11 @@ const DeviceSummaryCards: FunctionComponent<ComponentProps> = (
               isSelected
                 ? translator.translateTemplate(
                     "{{label}}: {{count}}. Filtering the list below — activate to remove this filter.",
-                    { label: translatableTerm(tile.label), count: count },
+                    { label: translatableTerm(tile.label), count: figure },
                   )
                 : translator.translateTemplate(
                     "{{label}}: {{count}}. Activate to filter the list below by this.",
-                    { label: translatableTerm(tile.label), count: count },
+                    { label: translatableTerm(tile.label), count: figure },
                   )
             }
             value={
@@ -160,7 +161,7 @@ const DeviceSummaryCards: FunctionComponent<ComponentProps> = (
                         : tile.allClearClassName
                     }`}
                   >
-                    {count}
+                    {figure}
                   </div>
                   <div className="mt-2 text-sm text-gray-500">
                     {tile.caption}

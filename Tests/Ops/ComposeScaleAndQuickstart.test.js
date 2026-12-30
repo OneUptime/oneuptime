@@ -810,6 +810,7 @@ describeWithCompose(
           "clickhouse_distributed_insert_tuning",
           "clickhouse_logger",
           "clickhouse_memory_and_concurrency",
+          "clickhouse_shutdown",
           "clickhouse_system_log_ttl",
         ]);
       } finally {

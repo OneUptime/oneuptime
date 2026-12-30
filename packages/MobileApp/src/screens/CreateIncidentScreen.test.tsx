@@ -1,5 +1,6 @@
 import React from "react";
-import { Alert } from "react-native";
+import { Alert, Platform, type ViewStyle } from "react-native";
+import { HeaderHeightContext } from "@react-navigation/elements";
 import {
   fireEvent,
   render,
@@ -11,6 +12,8 @@ import {
   createTestQueryClient,
   makeColor,
 } from "../__tests__/testSupport";
+import { styleAboveKeyboard } from "../__tests__/keyboard";
+import { AppTopContext } from "../layout/appTop";
 import CreateIncidentScreen from "./CreateIncidentScreen";
 import type { QueryClient } from "@tanstack/react-query";
 import type { ProjectItem } from "../api/types";
@@ -105,11 +108,11 @@ describe("CreateIncidentScreen", () => {
   const mockReplace: jest.Mock = jest.fn();
   const mockGoBack: jest.Mock = jest.fn();
 
-  function renderScreen(
+  function createScreen(
     params?: React.ComponentProps<
       typeof CreateIncidentScreen
     >["route"]["params"],
-  ): ReturnType<typeof render> {
+  ): React.ReactElement {
     const client: QueryClient = createTestQueryClient();
     const Wrapper: React.ComponentType<{ children: React.ReactNode }> =
       createQueryWrapper(client);
@@ -125,11 +128,17 @@ describe("CreateIncidentScreen", () => {
       },
     } as unknown as React.ComponentProps<typeof CreateIncidentScreen>;
 
-    return render(
+    return (
       <Wrapper>
         <CreateIncidentScreen {...props} />
-      </Wrapper>,
+      </Wrapper>
     );
+  }
+
+  function renderScreen(
+    ...params: Parameters<typeof createScreen>
+  ): ReturnType<typeof render> {
+    return render(createScreen(...params));
   }
 
   beforeEach(() => {
@@ -166,6 +175,23 @@ describe("CreateIncidentScreen", () => {
       _id: "inc-new-1",
       title: "Checkout 503 outage",
     });
+  });
+
+  test("leaves none of the form under the keyboard, whatever stands above it", async () => {
+    // A line that the app is offline, then the bar: the form is from 160 to 760.
+    const style: ViewStyle = await styleAboveKeyboard(
+      <AppTopContext.Provider value={60}>
+        <HeaderHeightContext.Provider value={100}>
+          {createScreen()}
+        </HeaderHeightContext.Provider>
+      </AppTopContext.Provider>,
+      "create-incident-scroll",
+      { height: 600, keysTop: 460 },
+    );
+
+    expect(style).toMatchObject(
+      Platform.OS === "ios" ? { paddingBottom: 300 } : { height: 300 },
+    );
   });
 
   test("declares an incident with title, description, severity, and optional policy & monitor", async () => {

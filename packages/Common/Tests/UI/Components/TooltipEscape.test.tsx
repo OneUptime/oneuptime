@@ -271,7 +271,8 @@ describe("Escape closes a tooltip, however it was opened", () => {
     tabTo(screen.getByTestId("copy"));
     expect(await tooltipsShown()).toEqual(["Copies the link"]);
 
-    fireEvent.keyDown(screen.getByTestId("copy"), { key: "Enter" });
+    // Not Enter or Space: they press the button (TooltipPress).
+    fireEvent.keyDown(screen.getByTestId("copy"), { key: "ArrowDown" });
     fireEvent.keyDown(screen.getByTestId("copy"), { key: "Esc" });
     expect(pressEscape({ isComposing: true })).toBe(true);
 

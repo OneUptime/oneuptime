@@ -428,7 +428,7 @@ curl https://oneuptime.com/mcp/tools
 
 工具只能读取 API 密钥或已登录的人在仪表板中有权读取的内容，不会更多。它的回答不包含密钥，也不包含个人数据（安全事件中的除外），并附有链接，指向显示相同内容的仪表板页面。要列出所有这些工具，请使用 `?toolsets=sre` 连接。
 
-**`confirm_or_dismiss_insight`** 工具的作用与洞察的 **确认** 和 **隐藏** 按钮相同：`verdict: "Confirmed"` 表示该发现值得提出，`verdict: "Dismissed"` 表示它不值得提出，并关闭该洞察。确认一条已隐藏的洞察会重新打开它。你的回答会让 OneUptime 知道它的哪些发现有用。它会更改洞察，因此只读连接不能使用它；要让它出现在工具列表中，请使用 `?toolsets=closed-loop` 连接。
+**`confirm_or_dismiss_insight`** 工具的作用与洞察的 **确认** 和 **忽略** 按钮相同：`verdict: "Confirmed"` 表示该发现值得提出，`verdict: "Dismissed"` 表示它不值得提出，并关闭该洞察。确认一条已忽略的洞察会重新打开它。你的回答会让 OneUptime 知道它的哪些发现有用。它会更改洞察，因此只读连接不能使用它；要让它出现在工具列表中，请使用 `?toolsets=closed-loop` 连接。
 
 **`start_code_task`** 工具请 AI 在某个存储库中工作，与 **代码** 中的请求输入框一样：`message` 说明要调查或修复什么，`incidentId`、`alertId` 或 `aiInsightId` 则把你正在查看的内容交给它。它受到的限制与在 **代码** 中提出请求时相同：项目的套餐、编辑该存储库的权限、项目已启用 AI、存储库的连接、LLM 提供商、每日限制以及一个在线的 Runner。任务从存储库的主分支或 `baseBranch` 开始，更改了代码时会打开一个拉取请求；`list_code_tasks` 会显示其进展。它会启动工作，因此只读连接不能使用它；要让它出现在工具列表中，请使用 `?toolsets=closed-loop` 连接。
 
@@ -467,7 +467,7 @@ curl https://oneuptime.com/mcp/tools
 - **`save_data_security_rule`**：`draft_data_security_rule` 起草的规则
 - **`respond_on_data_store`**：通过数据存储的云连接执行的响应操作，例如 **阻止公开访问**
 - **`fix_data_security_issue_with_ai`**：**用 AI 修复**，由某人审查并合并的拉取请求
-- **`decide_data_security_proposal`**：对提议选择 **批准** 或 **隐藏**
+- **`decide_data_security_proposal`**：对提议选择 **批准** 或 **忽略**
 
 对于其中一些操作，询问 AI 会在每种模式下先用卡片询问人，卡片说明会更改什么、什么会停止工作以及成本是什么：对数据存储执行响应、**不敏感**、**接受风险**、**不是问题**、更改数据存储的所有者、保存规则、决定提议、有内容读取的清除，以及在会因严重问题呼叫某人的项目中执行 **确认**。此服务器无法向你显示这张卡片，因此会拒绝这些操作，说明原因，并指出你在 OneUptime 中进行更改的页面。没有卡片就绝不会执行。
 

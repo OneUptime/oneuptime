@@ -50,7 +50,7 @@ flowchart TB
 | `browser-runner` | `oneuptime/browser-runner` | Nettleserne som `probe-1` kjører syntetiske monitorer i: Chromium og Firefox. Bare `probe-1` når den. En sonde du kjører selv, trenger sin egen: se [Kjør syntetiske monitorer](/docs/probe/custom-probe#kjør-syntetiske-monitorer). |
 | `global-runner` | `oneuptime/runner` | Den medfølgende globale Runneren, som kjører JavaScript-trinnene i runbooks og koderettingene til OneUptime AI for alle prosjekter. |
 | `postgres` | `postgres:17` | Konfigurasjon og tilstand: monitorer, hendelser, brukere. Lagret i volumet `postgres`. |
-| `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | Telemetri: logger, målinger, traces og unntak. Lagret i volumet `clickhouse`. |
+| `clickhouse` | `clickhouse/clickhouse-server:26.8.80.15` | Telemetri: logger, målinger, traces og unntak. Lagret i volumet `clickhouse`. |
 | `valkey` | `valkey/valkey:9.1-alpine` | En hurtigbuffer som flere OneUptime-servere deler. Én `app` har hurtigbufferen i sin egen prosess, så denne tjenesten starter ikke av seg selv: profilen `ha` i `COMPOSE_PROFILES` starter den, og det gjør også enhver profil i skalerings-overlegget. |
 
 En ny installasjon kjører `postgres:17`: `npm start` setter `POSTGRES_VERSION=17` i `config.env` før PostgreSQL starter første gang. En installasjon der `config.env` ikke har `POSTGRES_VERSION`, kjører `postgres:15` til `npm run upgrade-postgres` flytter den til PostgreSQL 17 og volumet `postgres-17`, slik [Flytt PostgreSQL til en nyere hovedversjon](#flytt-postgresql-til-en-nyere-hovedversjon) beskriver. Den frittstående hurtigstarten kjører `postgres:15`.

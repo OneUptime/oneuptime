@@ -1,6 +1,13 @@
 import "@testing-library/jest-dom";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { createInstance, i18n } from "i18next";
 import { I18nextProvider } from "react-i18next";
 import fs from "fs";
@@ -15,9 +22,15 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  * `npm run doctor -- --report` on the Docker Compose server and the Helm
  * chart's doctor CronJob post what they saw, and the card lists it under
  * each view's heading: when the last report came and how often the check
- * runs, the checks it could not run, and what it found, or that it found
- * nothing. That the reports stopped is listed there too. The verdict counts
- * them with the server's own findings, and no finding is listed twice.
+ * runs, and what it found, or that it found nothing. That the reports
+ * stopped is listed there too. The verdict counts them with the server's own
+ * findings, and no finding is listed twice.
+ *
+ * Then the checks the doctor could not make (#22232): how many, and a row of
+ * each with what was not checked and why, in the report's own words, and the
+ * fix behind How to fix. They were one line, "Could not check: access,
+ * access.", under "Everything looks right." and above "Nothing to fix or to
+ * look at.".
  */
 
 const mockGet: MockFunction = getJestMockFunction();
@@ -59,13 +72,16 @@ jest.mock("../../../UI/Config", () => {
 });
 
 import InstallationHealthSummary from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/InstallationHealthSummary";
+import { FINDING_ROW_COPY } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/FindingFold";
 import { splitHostChecksFindings } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/HostChecksGroup";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import HostChecksUtil, {
   HOST_CHECKS_EVERY,
   HOST_CHECKS_LINES,
+  HOST_CHECKS_SKIPPED,
   HOST_CHECKS_TITLES,
   HostCheckFinding,
+  HostCheckSkipped,
   HostChecksFact,
   HostChecksSource,
   InstallationHealthHostChecksLine,
@@ -97,13 +113,16 @@ function readLocale(locale: string): Record<string, unknown> {
   ) as Record<string, unknown>;
 }
 
-async function renderCard(): Promise<void> {
+async function renderCard(language: string = "en"): Promise<void> {
   const instance: i18n = createInstance();
 
   await instance.init({
-    lng: "en",
+    lng: language,
     fallbackLng: "en",
-    resources: { en: { translation: readLocale("en") } },
+    resources: {
+      en: { translation: readLocale("en") },
+      [language]: { translation: readLocale(language) },
+    },
     interpolation: { escapeValue: false },
   });
 
@@ -154,7 +173,7 @@ function factOf(data: {
   source: HostChecksSource;
   everyMinutes?: number | null | undefined;
   findings?: Array<HostCheckFinding> | undefined;
-  skipped?: Array<string> | undefined;
+  skipped?: Array<HostCheckSkipped> | undefined;
   isOverdue?: boolean | undefined;
 }): HostChecksFact {
   return {
@@ -164,11 +183,7 @@ function factOf(data: {
       checkedAt: RECEIVED,
       everyMinutes: data.everyMinutes === undefined ? 15 : data.everyMinutes,
       findings: data.findings || [],
-      skipped: (data.skipped || []).map(
-        (id: string): { id: string; component: null; title: string } => {
-          return { id: id, component: null, title: "It could not run." };
-        },
-      ),
+      skipped: data.skipped || [],
     },
     isOverdue: data.isOverdue === true,
   };
@@ -182,20 +197,53 @@ const RESTARTING: HostCheckFinding = {
   fix: "Run npm run logs -- app to see why.",
 };
 
-function respondWith(hostChecks?: Array<HostChecksFact>): void {
-  const answer: InstallationHealthAnswer = InstallationHealthUtil.getAnswer({
+// What HelmChart/Public/diagnose.sh --scheduled says of a list Kubernetes refuses the doctor.
+const REFUSED_EVENTS: HostCheckSkipped = {
+  id: "access-events-refused",
+  component: "access",
+  title:
+    "Kubernetes does not let the doctor list events in namespace oneuptime, so these were not checked: the namespace's recent warning events",
+  fix: "Run helm upgrade: it puts back the Role and the RoleBinding the chart gives the doctor's ServiceAccount, oneuptime-doctor.",
+};
+const REFUSED_VOLUMES: HostCheckSkipped = {
+  id: "access-volumes-refused",
+  component: "access",
+  title:
+    "Kubernetes does not let the doctor list PersistentVolumeClaims in namespace oneuptime, so these were not checked: whether every PersistentVolumeClaim is bound",
+  fix: null,
+};
+
+function answerWith(
+  hostChecks?: Array<HostChecksFact>,
+): InstallationHealthAnswer {
+  return InstallationHealthUtil.getAnswer({
     facts: facts(hostChecks),
     addressProof: null,
     checkedAt: RECEIVED,
   });
+}
 
-  mockGet.mockResolvedValue(
-    new HTTPResponse<JSONObject>(
-      200,
-      JSON.parse(JSON.stringify(answer)) as JSONObject,
-      {},
-    ),
+function respondWith(hostChecks?: Array<HostChecksFact>): void {
+  respondWithAnswer(
+    JSON.parse(JSON.stringify(answerWith(hostChecks))) as JSONObject,
   );
+}
+
+function respondWithAnswer(answer: JSONObject): void {
+  mockGet.mockResolvedValue(new HTTPResponse<JSONObject>(200, answer, {}));
+}
+
+// The rows of the checks a view's doctor could not make.
+function skippedRowsOf(view: HTMLElement): Array<HTMLElement> {
+  return within(view).queryAllByTestId(
+    "installation-health-host-check-skipped",
+  );
+}
+
+function skippedWordsOf(view: HTMLElement): Array<string> {
+  return within(view)
+    .queryAllByTestId("installation-health-host-check-skipped-words")
+    .map(readText);
 }
 
 const HOST_ROW: string = `installation-health-host-check-${RESTARTING.id}`;
@@ -284,31 +332,20 @@ describe("the card's views of the host and the cluster", () => {
     ).toHaveTextContent("Nothing to fix or to look at.");
   });
 
-  test("a report run by hand says so, and names the checks it could not run", async () => {
+  test("a report run by hand says so", async () => {
     respondWith([
-      factOf({
-        source: HostChecksSource.Host,
-        everyMinutes: null,
-        skipped: ["containers", "certificate"],
-      }),
+      factOf({ source: HostChecksSource.Host, everyMinutes: null }),
     ]);
 
     await renderCard();
 
-    const host: HTMLElement = screen.getByTestId(
-      "installation-health-host-checks-host",
-    );
-
     expect(
       readText(
-        within(host).getByTestId("installation-health-host-checks-last-report"),
+        within(
+          screen.getByTestId("installation-health-host-checks-host"),
+        ).getByTestId("installation-health-host-checks-last-report"),
       ),
     ).toMatch(/^Last report .+, from a check run by hand\.$/);
-    expect(
-      readText(
-        within(host).getByTestId("installation-health-host-checks-skipped"),
-      ),
-    ).toBe("Could not check: containers, certificate.");
   });
 
   test("reports that stopped are said under their view, with since when", async () => {
@@ -359,6 +396,224 @@ describe("the card's views of the host and the cluster", () => {
   });
 });
 
+describe("the checks the doctor could not make (#22232)", () => {
+  test("are counted under what it found, then said one by one: what was not checked and why, and how to let it run where the report has it", async () => {
+    respondWith([
+      factOf({
+        source: HostChecksSource.Cluster,
+        findings: [RESTARTING],
+        skipped: [REFUSED_EVENTS, REFUSED_VOLUMES],
+      }),
+    ]);
+
+    await renderCard();
+
+    const cluster: HTMLElement = screen.getByTestId(
+      "installation-health-host-checks-cluster",
+    );
+    const line: HTMLElement = within(cluster).getByTestId(
+      "installation-health-host-checks-skipped",
+    );
+
+    expect(readText(line)).toBe("2 checks could not run.");
+    // The report's own words, to their full stop: never the one word "access".
+    expect(skippedWordsOf(cluster)).toEqual([
+      `${REFUSED_EVENTS.title}.`,
+      `${REFUSED_VOLUMES.title}.`,
+    ]);
+
+    // What was found comes first, and the line is over its own rows.
+    const inOrder: Array<HTMLElement> = [
+      within(cluster).getByTestId(
+        `installation-health-cluster-check-${RESTARTING.id}`,
+      ),
+      line,
+      ...skippedRowsOf(cluster),
+    ];
+
+    for (let index: number = 1; index < inOrder.length; index++) {
+      expect(
+        inOrder[index - 1]!.compareDocumentPosition(inOrder[index]!) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    }
+
+    // The fix waits behind the control a finding's does, described by its row's sentence.
+    const [events, volumes] = skippedRowsOf(cluster);
+    const toggle: HTMLElement = within(events!).getByRole("button", {
+      name: FINDING_ROW_COPY.howToFix,
+      description: `${REFUSED_EVENTS.title}.`,
+    });
+    const fold: HTMLElement = within(events!).getByTestId(
+      "installation-health-finding-fold",
+    );
+
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(fold).not.toBeVisible();
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(fold).toBeVisible();
+    expect(readText(fold)).toBe(REFUSED_EVENTS.fix);
+
+    // No fix in the report: no control that opens nothing.
+    expect(within(volumes!).queryByRole("button")).toBeNull();
+  });
+
+  test("keep the card from saying that everything looks right, and their view that nothing is to look at", async () => {
+    respondWith([
+      factOf({
+        source: HostChecksSource.Cluster,
+        skipped: [REFUSED_EVENTS, REFUSED_VOLUMES],
+      }),
+    ]);
+
+    await renderCard();
+
+    const checked: number = answerWith([
+      factOf({ source: HostChecksSource.Cluster }),
+    ]).checked.length;
+
+    expect(screen.queryByTestId("installation-health-all-right")).toBeNull();
+    expect(
+      readText(screen.getByTestId("installation-health-unchecked-summary")),
+    ).toBe(
+      `Nothing wrong found in ${checked} of ${checked + 2} checks; 2 could not run.`,
+    );
+    expect(screen.getByTestId("installation-health-verdict")).toHaveAttribute(
+      "data-level",
+      InstallationHealthLevel.Warn,
+    );
+
+    const cluster: HTMLElement = screen.getByTestId(
+      "installation-health-host-checks-cluster",
+    );
+
+    expect(
+      within(cluster).queryByTestId(
+        "installation-health-host-checks-nothing-found",
+      ),
+    ).toBeNull();
+    expect(
+      readText(
+        within(cluster).getByTestId("installation-health-host-checks-skipped"),
+      ),
+    ).toBe("Nothing wrong found, but 2 checks could not run.");
+    expect(skippedRowsOf(cluster)).toHaveLength(2);
+  });
+
+  test("one is said as one", async () => {
+    respondWith([
+      factOf({ source: HostChecksSource.Host, skipped: [REFUSED_EVENTS] }),
+    ]);
+
+    await renderCard();
+
+    expect(
+      readText(screen.getByTestId("installation-health-host-checks-skipped")),
+    ).toBe("Nothing wrong found, but 1 check could not run.");
+  });
+
+  test("without a sentence in the report are said by their name", async () => {
+    respondWith([
+      factOf({
+        source: HostChecksSource.Host,
+        skipped: [
+          { id: "containers", component: null, title: null, fix: null },
+          {
+            id: "certificate-unchecked",
+            component: "certificate",
+            title: null,
+            fix: "Install openssl.",
+          },
+        ],
+      }),
+    ]);
+
+    await renderCard();
+
+    const host: HTMLElement = screen.getByTestId(
+      "installation-health-host-checks-host",
+    );
+
+    expect(skippedWordsOf(host)).toEqual(["containers", "certificate"]);
+    expect(
+      readText(
+        within(skippedRowsOf(host)[1]!).getByTestId(
+          "installation-health-finding-fold",
+        ),
+      ),
+    ).toBe("Install openssl.");
+  });
+
+  test("of a server of before 19.1, which names them alone, are not lost while an upgrade rolls out", async () => {
+    const answer: JSONObject = JSON.parse(
+      JSON.stringify(
+        answerWith([factOf({ source: HostChecksSource.Cluster })]),
+      ),
+    ) as JSONObject;
+    const line: JSONObject = (answer["hostChecks"] as Array<JSONObject>)[0]!;
+
+    delete line["skippedChecks"];
+    line["skipped"] = ["access", "storage"];
+    respondWithAnswer(answer);
+
+    await renderCard();
+
+    expect(screen.queryByTestId("installation-health-all-right")).toBeNull();
+    expect(
+      skippedWordsOf(
+        screen.getByTestId("installation-health-host-checks-cluster"),
+      ),
+    ).toEqual(["access", "storage"]);
+  });
+
+  test("on a page read from the right, are counted in its language and read from the left in the report's English", async () => {
+    respondWith([
+      factOf({
+        source: HostChecksSource.Cluster,
+        findings: [RESTARTING],
+        skipped: [REFUSED_EVENTS],
+      }),
+    ]);
+
+    await renderCard("fa");
+
+    const persian: Record<string, unknown> = readLocale("fa");
+    const cluster: HTMLElement = screen.getByTestId(
+      "installation-health-host-checks-cluster",
+    );
+
+    expect(
+      readText(
+        within(cluster).getByTestId("installation-health-host-checks-skipped"),
+      ),
+    ).toBe(
+      String(persian[`${HOST_CHECKS_SKIPPED.afterFindings.other}_one`]).replace(
+        "{{count}}",
+        "۱",
+      ),
+    );
+
+    const row: HTMLElement = skippedRowsOf(cluster)[0]!;
+
+    expect(
+      within(row).getByTestId("installation-health-host-check-skipped-words"),
+    ).toHaveAttribute("dir", "ltr");
+    expect(within(row).getByRole("button")).toHaveTextContent(
+      String(persian[FINDING_ROW_COPY.howToFix]),
+    );
+    expect(within(row).getByText(REFUSED_EVENTS.fix!)).toHaveAttribute(
+      "dir",
+      "ltr",
+    );
+    // A finding's fix in the doctor's English too.
+    expect(within(cluster).getByText(RESTARTING.fix!)).toHaveAttribute(
+      "dir",
+      "ltr",
+    );
+  });
+});
+
 describe("splitHostChecksFindings", () => {
   const finding: (id: string) => InstallationHealthFinding = (
     id: string,
@@ -373,7 +628,7 @@ describe("splitHostChecksFindings", () => {
       receivedAt: RECEIVED,
       everyMinutes: 15,
       isOverdue: false,
-      skipped: [],
+      skippedChecks: [],
     };
   };
 
@@ -424,8 +679,10 @@ describe("the words, in every language the Admin Dashboard speaks", () => {
       ];
     }),
   ];
-  const plurals: Array<{ one: string; other: string }> =
-    Object.values(HOST_CHECKS_EVERY);
+  const plurals: Array<{ one: string; other: string }> = [
+    ...Object.values(HOST_CHECKS_EVERY),
+    ...Object.values(HOST_CHECKS_SKIPPED),
+  ];
 
   test.each(["en", ...ADMIN_DASHBOARD_LANGUAGES])(
     "%s has each, with its placeholders",

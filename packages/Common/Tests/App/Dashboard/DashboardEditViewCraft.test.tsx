@@ -43,13 +43,15 @@ import {
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Utils/DashboardHistoryShortcuts";
 import DashboardBaseComponentElement, {
   WIDGET_DELETE_BUTTON_TEST_ID,
+  WIDGET_DRAG_BAR_TEST_ID,
   WIDGET_DUPLICATE_BUTTON_TEST_ID,
   WIDGET_EDIT_BUTTON_TEST_ID,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardBaseComponent";
 import AddWidgetModal from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Toolbar/AddWidgetModal";
-import BlankCanvasElement, {
+import BlankCanvasElement from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Canvas/BlankCanvas";
+import BlankCanvasStarterWidgets, {
   BLANK_CANVAS_STARTER_PRESETS,
-} from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Canvas/BlankCanvas";
+} from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Canvas/BlankCanvasStarterWidgets";
 import DashboardToolbar, {
   CountdownCircle,
   DASHBOARD_REFRESH_NOW_BUTTON_TEST_ID,
@@ -566,7 +568,9 @@ describe("BlankCanvas starter presets and Start from a template", () => {
       <BlankCanvasElement
         isEditMode={false}
         onAddWidgetClick={() => {}}
-        onQuickAddWidget={onQuickAddWidget}
+        starterWidgets={
+          <BlankCanvasStarterWidgets onQuickAddWidget={onQuickAddWidget} />
+        }
         onStartFromTemplateClick={onStartFromTemplateClick}
       />,
     );
@@ -849,9 +853,17 @@ describe("DashboardViewer end-to-end edit velocity & empty board flows", () => {
 
     await screen.findByText("Checkout SLO");
 
+    // Read, a widget has no bar.
+    expect(screen.queryByTestId(WIDGET_DRAG_BAR_TEST_ID)).toBeNull();
+
     // Enter Edit mode.
     fireEvent.click(screen.getByTestId("dashboard-edit-button"));
     await screen.findByRole("button", { name: "Save Changes" });
+
+    // The page hands its board the catalog's names: the bar says what the widget is.
+    expect(screen.getByTestId(WIDGET_DRAG_BAR_TEST_ID)).toHaveTextContent(
+      /^Text$/,
+    );
 
     // Inline Delete removes widget immediately with NO confirmation dialog.
     fireEvent.click(screen.getByTestId(WIDGET_DELETE_BUTTON_TEST_ID));

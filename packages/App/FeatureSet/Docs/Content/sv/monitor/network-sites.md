@@ -39,13 +39,13 @@ Varje plats status kommer från varje enhet och monitor i dess underträd, bedö
 
 ## Hierarkin
 
-Platser bildar ett träd. Varje plats har en **Platstyp** och eventuellt en överordnad plats. Platstyperna är projektets egen lista, under **Nätverk → Inställningar → Platstyper**, och ett nytt projekt börjar med Account Type, Region, Franchisee, Market och Unit, i den ordningen uppifrån, plus Data Center och Other. Typerna bildar en egen hierarki (**Parent Site Type**), som avgör vilka platser som kan vara förälder till en plats. En typ som är markerad som **Is Unit Level** är den lägsta nivån i din miljö, den enskilda butiken eller filialen: dess platser innehåller enheter och monitorer, inte andra platser.
+Platser bildar ett träd. Varje plats har en **Platstyp** och eventuellt en överordnad plats. Platstyperna är projektets egen lista, under **Nätverk → Inställningar → Platstyper**, och ett nytt projekt börjar med Account Type, Region, Franchisee, Market och Unit, i den ordningen uppifrån, plus Data Center och Other. Typerna bildar en egen hierarki (**Överordnad platstyp**), som avgör vilka platser som kan vara förälder till en plats. En typ som är markerad som **Är enhetsnivå** är den lägsta nivån i din miljö, den enskilda butiken eller filialen: dess platser innehåller enheter och monitorer, inte andra platser.
 
-En plats typ, namn, beskrivning, förälder och läge redigeras på ett ställe: kortet **Site Settings** på platsens sida **Inställningar**. Platsens översikt visar dem med en länk **Redigera i Inställningar**, och listan **Platser** lägger till platser men redigerar dem inte.
+En plats typ, namn, beskrivning, förälder och läge redigeras på ett ställe: kortet **Platsinställningar** på platsens sida **Inställningar**. Platsens översikt visar dem med en länk **Redigera i Inställningar**, och listan **Platser** lägger till platser men redigerar dem inte.
 
 Platser som inte innehåller något försvinner i ett steg: **Ta bort tomma platser** i menyn överst i listan **Platser** visar varje plats utan enheter och monitorer (även arkiverade), utan platser under sig och utan slutpunkt, länk, regel eller underhållshändelse som använder den. Den nämner de tio första och tar bort, när du bekräftar, exakt de visade platserna: En plats som under tiden får en enhet eller en monitor behålls. Den är för alla som får ta bort platser.
 
-Kortet **Hierarchy** överst på sidan **Platser** ritar trädet. Det förblir hopfällt tills du trycker på **Visa hierarki**, och förblir visat nästa gång om du låter det vara visat. Det listar först platserna på översta nivån, femtio i taget, och en plats underordnade platser när du öppnar den. **Sök efter platser på namn** hittar en plats var som helst i trädet och öppnar platserna ovanför den, och **Dölj platser utan enheter och monitorer** utelämnar varje plats som inte har någotdera i sig eller under sig.
+Kortet **Hierarki** överst på sidan **Platser** ritar trädet. Det förblir hopfällt tills du trycker på **Visa hierarki**, och förblir visat nästa gång om du låter det vara visat. Det listar först platserna på översta nivån, femtio i taget, och en plats underordnade platser när du öppnar den. **Sök efter platser på namn** hittar en plats var som helst i trädet och öppnar platserna ovanför den, och **Dölj platser utan enheter och monitorer** utelämnar varje plats som inte har någotdera i sig eller under sig.
 
 En enhet eller en monitor finns på en plats i taget. En plats underträd är platsen själv plus varje plats under den, och underträdets enheter och monitorer är det som dess hälsa sammanfattas från, så en region utan något eget har ändå en status, eftersom enheterna under den har det.
 
@@ -59,13 +59,13 @@ En enhet eller en monitor finns på en plats i taget. En plats underträd är pl
 Gå till **Nätverk → Platser** och klicka på **Lägg till Plats**.
 
 ### Ange vad platsen är
-I steget **Site Details** väljer du **Platstyp** (vilken sorts plats det är: en region, en butik, ett datacenter) och skriver ett **Namn**. Fältet **Platskod**, beskrivningen, adressen och den latitud och longitud som fäster platsen på kartan är hopfällda under **Fler fält**: fyll i dem nu eller senare. En platskod är en kort kod, till exempel ett butiks- eller filialnummer (`1216`); [namngivningsregler](/docs/monitor/network-device-monitor#namnge-enheter-enligt-din-namngivningskonvention) sätter in den i enhetsnamn med `{site.code}`.
+I steget **Platsinformation** väljer du **Platstyp** (vilken sorts plats det är: en region, en butik, ett datacenter) och skriver ett **Namn**. Fältet **Platskod**, beskrivningen, adressen och den latitud och longitud som fäster platsen på kartan är hopfällda under **Fler fält**: fyll i dem nu eller senare. En platskod är en kort kod, till exempel ett butiks- eller filialnummer (`1216`); [namngivningsregler](/docs/monitor/network-device-monitor#namnge-enheter-enligt-din-namngivningskonvention) sätter in den i enhetsnamn med `{site.code}`.
 
 ### Placera den i trädet
-I steget **Hierarchy** väljer du **Parent Site** om platsen ligger under en annan. Lämna det tomt för att hålla platsen på översta nivån.
+I steget **Hierarki** väljer du **Överordnad plats** om platsen ligger under en annan. Lämna det tomt för att hålla platsen på översta nivån.
 
 ### Ange dess standardvärden
-I steget **Monitoring Defaults** väljer du [standardsonden och standardautentiseringsprofilen](#standardvärden-för-övervakning) för enheter som läggs till på platsen, och klickar på **Lägg till Plats**.
+I steget **Standardvärden för övervakning** väljer du [standardsonden och standardautentiseringsprofilen](#standardvärden-för-övervakning) för enheter som läggs till på platsen, och klickar på **Lägg till Plats**.
 :::
 
 På en plats egen sida **Underordnade platser** frågar **Lägg till Underordnad plats** bara efter typen och namnet, på en sida med läget hopfällt, och placerar den nya platsen under den.
@@ -136,12 +136,12 @@ Ett projekt som ännu saknar platser har ändå en karta: Map visar i stället d
 
 ## Standardvärden för övervakning
 
-En plats är också där du en gång anger hur enheterna i den övervakas. **Redigera inställningar** på kortet **Site Settings** har ett steg **Monitoring Defaults** med två fält:
+En plats är också där du en gång anger hur enheterna i den övervakas. **Redigera inställningar** på kortet **Platsinställningar** har ett steg **Standardvärden för övervakning** med två fält:
 
 | Inställning | Effekt |
 | --- | --- |
-| **Default Probe** | Sonden som pingar enheter på den här platsen, och walkar dem via SNMP när de har autentiseringsuppgifter. En enhet som skapas på platsen utan egen sond tar den, och det gör även en enhet som flyttas dit utan någon. |
-| **Default SNMP Credential Profile** | Den [autentiseringsprofil](/docs/monitor/network-device-monitor#snmp-autentiseringsuppgifter-och-autentiseringsprofiler) som enheter på den här platsen walkas med när varken enheten eller dess egen profil har autentiseringsuppgifter. |
+| **Standardsond** | Sonden som pingar enheter på den här platsen, och walkar dem via SNMP när de har autentiseringsuppgifter. En enhet som skapas på platsen utan egen sond tar den, och det gör även en enhet som flyttas dit utan någon. |
+| **Standardprofil för SNMP-autentisering** | Den [autentiseringsprofil](/docs/monitor/network-device-monitor#snmp-autentiseringsuppgifter-och-autentiseringsprofiler) som enheter på den här platsen walkas med när varken enheten eller dess egen profil har autentiseringsuppgifter. |
 
 Ange båda på en plats så kan en ny enhet där läggas till med bara sin adress: den pingas från sin första avsökning och walkas från sin första avsökning.
 
@@ -157,7 +157,7 @@ De når också olika långt ner i trädet:
 
 ## Så beräknas förälderns hälsa
 
-Varje plats väljer en av två sammanfattningspolicyer, på kortet **Health Rollup** på dess sida **Inställningar** (**Rollup Policy**).
+Varje plats väljer en av två sammanfattningspolicyer, på kortet **Hälsosammanställning** på dess sida **Inställningar** (**Policy för sammanställning**).
 
 ### Sämsta status (standard)
 
@@ -177,7 +177,7 @@ Platsens status avgörs av den andel av underträdets rapporterande enheter och 
 | Över 0 %, under tröskelvärdet | Degraded: den projektstatus som varken är i drift eller offline, eller Offline när projektet saknar en sådan |
 | Vid eller över tröskelvärdet | Offline |
 
-Tröskelvärdet anges per plats, som **Offline Threshold (%)**, och är 50 som standard.
+Tröskelvärdet anges per plats, som **Offline-tröskel (%)**, och är 50 som standard.
 
 Inget nere är Operational hur lågt tröskelvärdet än sätts: ett tröskelvärde på 0 betyder "vad som helst nere gör detta offline", inte "en frisk region är offline".
 
@@ -263,7 +263,7 @@ Att koppla en monitor till samma händelse gör fortfarande det det alltid har g
 
 ## Larm på en plats
 
-Kortet **Alerting** på en plats sida **Inställningar** har **Alert When Unhealthy**: ett larm öppnas när platsens sammanfattning övergår till en status som inte är i drift, och löser sig själv när platsen återhämtar sig. **Larmallvar** anger dess allvarlighetsgrad; tomt betyder projektets allvarligaste. Platsens ägare, på dess sida **Ägare**, äger larmet.
+Kortet **Larm** på en plats sida **Inställningar** har **Larma när den inte är felfri**: ett larm öppnas när platsens sammanfattning övergår till en status som inte är i drift, och löser sig själv när platsen återhämtar sig. **Larmallvar** anger dess allvarlighetsgrad; tomt betyder projektets allvarligaste. Platsens ägare, på dess sida **Ägare**, äger larmet.
 
 Den varnar bara för ändringen: att slå på den för en plats som redan är ohälsosam förbereder nästa ändring i stället för att varna om det förflutna. Degraded är inte i drift, så en plats med procentpolicyn varnar så snart en av dess rapporterande enheter eller monitorer är nere, precis som en plats med policyn för sämsta status; larmet förblir öppen, utan en andra, medan platsen växlar mellan Degraded och Offline, och dess titel namnger den status som platsen nådde först.
 
@@ -272,7 +272,7 @@ När inget på en plats rapporterar en status längre, eftersom avsökningen av 
 ## Felsökning
 
 :::details En region är alltid röd
-Platsen har policyn för sämsta status, så en enda enhet eller monitor som är offline någonstans under den gör den offline. Byt regionen till **Procentandel nere** på dess kort **Health Rollup**, med ett tröskelvärde som motsvarar hur mycket av regionen som måste vara nere innan du kallar den nere.
+Platsen har policyn för sämsta status, så en enda enhet eller monitor som är offline någonstans under den gör den offline. Byt regionen till **Procentandel nere** på dess kort **Hälsosammanställning**, med ett tröskelvärde som motsvarar hur mycket av regionen som måste vara nere innan du kallar den nere.
 :::
 
 :::details En plats visar — i stället för en upptid
@@ -292,7 +292,7 @@ Inget på platsen rapporterar en status: dess enheter har avsökningen avstängd
 :::
 
 :::details En plats larm utlöstes inte
-**Alert When Unhealthy** utlöses vid en övergång från en status i drift till vilken annan som helst, så en plats som redan var ohälsosam när du slog på den varnar vid sin nästa ändring, efter att den har återhämtat sig. Kontrollera också att det som finns på den röstar: arkiverade enheter och monitorer, enheter som väntar på sin första avsökning, enheter som ingen avsöker och monitorer med övervakningen avstängd gör det aldrig, och inget på en plats under underhåll röstar i sammanfattningarna ovanför den.
+**Larma när den inte är felfri** utlöses vid en övergång från en status i drift till vilken annan som helst, så en plats som redan var ohälsosam när du slog på den varnar vid sin nästa ändring, efter att den har återhämtat sig. Kontrollera också att det som finns på den röstar: arkiverade enheter och monitorer, enheter som väntar på sin första avsökning, enheter som ingen avsöker och monitorer med övervakningen avstängd gör det aldrig, och inget på en plats under underhåll röstar i sammanfattningarna ovanför den.
 :::
 
 ## Nästa steg

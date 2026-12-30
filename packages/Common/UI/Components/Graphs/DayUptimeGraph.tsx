@@ -831,6 +831,8 @@ const DayUptimeGraph: FunctionComponent<ComponentProps> = (
       <Tooltip
         key={dayNumber}
         lazy={true}
+        // A bar that opens no day only says what its day was.
+        isShownOnPress={!isClickable}
         richContent={
           <UptimeBarTooltip
             date={todaysDay}
