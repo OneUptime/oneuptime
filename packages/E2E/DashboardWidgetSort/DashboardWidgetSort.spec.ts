@@ -230,18 +230,29 @@ const kept: (page: Page, key: string) => Promise<string | null> = async (
   }, key);
 };
 
+/*
+ * A picture of the whole page, of one part of it, or of its "window" alone. The
+ * last is for a test that goes on with the pointer: for the whole page a
+ * phone's window grows for a moment, and Chromium then no longer knows what the
+ * pointer is on, so nothing there hears that it leaves.
+ */
 const shoot: (
   page: Page,
   testInfo: TestInfo,
   name: string,
-  target?: Locator,
+  target?: Locator | "window",
 ) => Promise<void> = async (
   page: Page,
   testInfo: TestInfo,
   name: string,
-  target?: Locator,
+  target?: Locator | "window",
 ): Promise<void> => {
   const path: string = `${SCREENSHOTS}/${testInfo.project.name}-${name}.png`;
+
+  if (target === "window") {
+    await page.screenshot({ path });
+    return;
+  }
 
   if (target) {
     await target.screenshot({ path });
@@ -1197,7 +1208,7 @@ test.describe("a honeycomb tile's tooltip", () => {
     expect(place.parent).toBe("body");
     expectBesideItsTile(place, tileBox);
 
-    await shoot(page, testInfo, "honeycomb-tooltip", undefined);
+    await shoot(page, testInfo, "honeycomb-tooltip", "window");
 
     // Off the board, and the tooltip goes with the pointer.
     await page.mouse.move(1, 1);

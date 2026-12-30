@@ -753,6 +753,44 @@ describe("a Runner has one name in every language", () => {
   );
 
   /*
+   * English kept the old name where no locale file shows it: in the titles
+   * and descriptions of the permissions a team or an API key is given, which
+   * the API reference and the server's refusals repeat, in what two tables
+   * are said to hold, and in why a step without a Runner failed.
+   */
+  test("no permission, no table and no message of the server calls it a runbook agent", () => {
+    const oldName: RegExp = /\brunbook agents?\b/i;
+    // Names in the log a container that still runs the Runbook Agent's image.
+    const namesTheOldContainers: string =
+      "rust/crates/ou-runbook/src/server_api/runner_ingest.rs";
+    const files: Array<string> = [
+      ...SWEPT_FILES,
+      ...walk(path.join(PACKAGES, "Common", "Models")),
+      ...walk(path.join(REPO_ROOT, "rust", "crates", "ou-model-hooks", "src")),
+      ...fs
+        .readdirSync(path.join(REPO_ROOT, "rust", "schema-ir", "postgres"))
+        .map((name: string): string => {
+          return path.join(REPO_ROOT, "rust", "schema-ir", "postgres", name);
+        }),
+      path.join(REPO_ROOT, "rust", "schema-ir", "permission-titles.json"),
+    ];
+    const found: Array<string> = files.filter((file: string): boolean => {
+      return oldName.test(fs.readFileSync(file, "utf8"));
+    });
+
+    expect(files.map(relative)).toEqual(
+      expect.arrayContaining([
+        "packages/Common/Types/PermissionHelper.ts",
+        "packages/Common/Types/PermissionDescriptions.ts",
+        "packages/Common/Models/DatabaseModels/RunnerOwnerTeam.ts",
+        "rust/crates/ou-model-hooks/src/runner_job_timeout.rs",
+        "rust/schema-ir/postgres/RunnerOwnerTeam.json",
+      ]),
+    );
+    expect(found.map(relative)).toEqual([namesTheOldContainers]);
+  });
+
+  /*
    * A path to the page is followed in the menu, so it says the menu's own
    * two names. A right-to-left sentence points its arrow the way it reads
    * (PathArrowsInRightToLeftSentences).

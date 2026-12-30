@@ -20,10 +20,10 @@ OneUptime osserva già la tua infrastruttura per monitorarla, quindi il catalogo
 
 ```mermaid title="Tre strade verso un unico elenco"
 flowchart TB
-    T["La tua<br/>telemetria"] -->|"Discovered"| I["Inventario: un elemento<br/>per ogni cosa, con una<br/>chiave d'identità stabile"]
+    T["La tua<br/>telemetria"] -->|"Rilevato"| I["Inventario: un elemento<br/>per ogni cosa, con una<br/>chiave d'identità stabile"]
     R["I poller<br/>di OneUptime"] -->|"Replicato ogni<br/>15 minuti"| I
     Y["Cose senza<br/>telemetria"] -->|"Aggiunto da te"| I
-    I --> L["All Items, Topologia<br/>e le pagine<br/>degli elementi"]
+    I --> L["Tutti gli elementi,<br/>Topologia e le pagine<br/>degli elementi"]
     I --> X["Campi personalizzati,<br/>esportazione CSV e API"]
 ```
 

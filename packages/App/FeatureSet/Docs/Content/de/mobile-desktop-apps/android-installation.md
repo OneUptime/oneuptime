@@ -32,6 +32,8 @@ Für ein Telefon ohne Google Play. Das APK wird für jedes OneUptime-Release aus
 3. Öffnen Sie OneUptime On-Call unter Ihren Apps.
 
 Ein APK aktualisiert sich nicht selbst: Installieren Sie von Zeit zu Zeit das neueste darüber. Ihre Anmeldung und Ihre Einstellungen bleiben erhalten.
+
+Ein Telefon ohne Googles Push-Dienst bekommt seine Alarme über eine Push-App, etwa [ntfy](https://docs.ntfy.sh/subscribe/phone/): Installieren Sie eine, öffnen Sie sie einmal und dann OneUptime On-Call. Dafür brauchen Sie eine Version, die neuer als 1.8.0 ist. Siehe [Telefone ohne Google alarmieren](/docs/self-hosted/push-notifications#push-ohne-internetzugang-mit-unifiedpush).
 :::
 
 ## Anmelden
@@ -151,6 +153,7 @@ Die App konnte `https://<your-oneuptime>/api/status` nicht erreichen. Prüfen Si
 :::details Es kommen keine Benachrichtigungen an
 - Prüfen Sie in den Android-Einstellungen, dass Benachrichtigungen für die App an sind, und dass „Bitte nicht stören“ aus ist oder kritische Warnungen an sind.
 - Prüfen Sie, dass das Telefon unter **Push-Benachrichtigungen** in **Benutzereinstellungen → Benachrichtigungsmethoden** steht, und senden Sie ihm eine **Testbenachrichtigung**.
+- Öffnen Sie auf einem Telefon ohne Googles Push-Dienst die **Settings** der App: Sie sagen, wenn eine Push-App wie ntfy fehlt.
 - Ist das Telefon mit **Keine Benachrichtigungen** markiert, öffnen Sie die App, während Sie angemeldet sind. Sie registriert das Telefon erneut; siehe [Wenn sich ein Telefon neu registrieren muss](/docs/mobile-desktop-apps/faq-troubleshooting#wenn-sich-ein-telefon-neu-registrieren-muss).
 - Prüfen Sie Ihre Bereitschaftsregeln unter **Benutzereinstellungen → Wie ich erreichbar bin**.
 - Prüfen Sie bei einem selbst gehosteten OneUptime, dass Ihr Server sein Push-Relay erreicht: siehe [Push-Benachrichtigungen](/docs/self-hosted/push-notifications#netzwerkzugriff).

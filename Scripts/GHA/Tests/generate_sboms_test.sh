@@ -50,7 +50,7 @@ source_scheme=""
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 		--platform) platform="$2"; shift 2 ;;
-		--output) out="${2#cyclonedx-json=}"; shift 2 ;;
+		--output) out="${2#cyclonedx-json@1.6=}"; shift 2 ;;
 		registry:*) ref="${1#registry:}"; source_scheme="registry"; shift ;;
 		docker:*) ref="${1#docker:}"; source_scheme="docker"; shift ;;
 		*) shift ;;

@@ -54,7 +54,7 @@ Il report conta ciò che è stato creato e non importato, ed elenca ogni element
 
 | In StatusCake | In OneUptime | Come |
 | --- | --- | --- |
-| Uptime, SSL and heartbeat checks | Monitor | Ogni controllo diventa un monitor dello stesso tipo, con lo stesso indirizzo, intervallo, timeout e il testo che una pagina deve, o non deve, contenere. |
+| Controlli di disponibilità, SSL e heartbeat | Monitor | Ogni controllo diventa un monitor dello stesso tipo, con lo stesso indirizzo, intervallo, timeout e il testo che una pagina deve, o non deve, contenere. |
 
 - **I controlli HTTP e HEAD** diventano monitor sito web, o monitor API quando inviano dati o intestazioni. StatusCake elenca i codici di stato che fanno scattare un avviso: ogni altro codice conta come attivo anche in OneUptime.
 - **I controlli ping e TCP** diventano monitor ping e porta. **I controlli SMTP e SSH** diventano monitor porta sulla loro porta: OneUptime controlla che la porta risponda, non la conversazione su di essa.

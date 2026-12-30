@@ -13,7 +13,7 @@
 
 Docker Compose 會把 OneUptime 的每個部分當作容器在你的伺服器上執行。所有流量都從 `ingress` 容器進入，再由它轉送到 `app`。應用程式把資料保存在 PostgreSQL 和 ClickHouse 中。內建的探測器會執行監控的檢查，並透過 ingress 回報結果。
 
-```mermaid title="The Docker Compose deployment"
+```mermaid title="Docker Compose 部署"
 flowchart TB
     Users["使用者與代理程式"]
     Proxy["你的反向代理<br/>（選用）"]

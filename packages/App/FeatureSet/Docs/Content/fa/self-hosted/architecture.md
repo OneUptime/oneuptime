@@ -55,7 +55,7 @@ flowchart TB
 | کارگر بحرانی | بخشی از `app` | `criticalWorker` (روشن از پروفایل مقیاس متوسط به بالا) | فراخوانی آنکال و تشدیدها، نتایج پراب‌ها، ارزیابی‌های مانیتورهای تله‌متری و پیگیری‌های حادثه‌های تازه، در پادهای جداگانهٔ خودشان، تا سیلی از تله‌متری نتواند از سرعتشان بکاهد. |
 | Telemetry writer | بخشی از `app` | `telemetryWriter` (به‌طور پیش‌فرض خاموش) | لایه‌ای با اندازهٔ ثابت که هر درج در ClickHouse را انجام می‌دهد، تا درج‌ها هر قدر هم workerها مقیاس بگیرند محدود بمانند. |
 | پراب | `probe-1` | `probes` | بررسی‌های مانیتور را اجرا می‌کند و نتایج را برمی‌گرداند. هر پراب همراه، یک پراب سراسری است که همهٔ پروژه‌ها می‌توانند از آن استفاده کنند. |
-| Browser runner | `browser-runner` | `browserRunner` of each of `probes` | The browsers a probe runs its synthetic monitors in, beside the probe. Only that probe reaches it. |
+| Browser runner | `browser-runner` | `browserRunner` در هر یک از `probes` | مرورگرهایی که یک پراب مانیتورهای سینتتیکش را در آن‌ها اجرا می‌کند، در کنار همان پراب. فقط همان پراب به آن دسترسی دارد. |
 | Runner سراسری | `global-runner` | `globalRunner` | یک [Runner سراسری](/docs/runbooks/agents#runnerهای-سراسری): گام‌های JavaScript هر پروژه‌ای را که Runner خودش را انتخاب نکند اجرا می‌کند، هر کدام در سندباکسی که فقط به اینترنت می‌رسد، و اصلاح‌های کد OneUptime AI را در هر مخزن کدی که Runnerی انتخاب نکند. کلید خودش را دارد و هیچ چیز دیگری از سرور ندارد. گام‌های Bash، SSH و kubectl روی [Runnerهایی](/docs/runbooks/agents) اجرا می‌شوند که خودتان همان جایی نصب می‌کنید که باید اجرا شوند. |
 | PostgreSQL | `postgres` | `postgresql`، یا `postgresOperator.cnpg` | پروژه‌ها، مانیتورها، حادثه‌ها، کاربران و هر تنظیم و وضعیت دیگر. صف‌های کارهای پس‌زمینه. |
 | ClickHouse | `clickhouse` | `clickhouse`، یا `clickhouseOperator.altinity` | لاگ‌ها، متریک‌ها، ردها، استثناها، پروفایل‌ها و لاگ‌های مانیتور. |
@@ -187,11 +187,12 @@ OneUptime حدود ۲۴۰ کار زمان‌بندی‌شده را روی این
 | --- | --- | --- |
 | ایمیل (SMTP، یا API سرویس SendGrid) | اعلان‌ها و دعوت‌نامه‌ها | [SMTP](/docs/emails/smtp) |
 | Twilio | پیامک و تماس تلفنی | [یکپارچه‌سازی Twilio](/docs/self-hosted/twilio-integration) |
-| رلهٔ پوش OneUptime، یا Expo | اعلان‌های پوش موبایل | [اعلان‌های پوش](/docs/self-hosted/push-notifications) |
+| رلهٔ پوش OneUptime، Expo یا سرور پوش گوشی بدون Google | اعلان‌های پوش موبایل | [اعلان‌های پوش](/docs/self-hosted/push-notifications) |
 | Slack و Microsoft Teams | اعلان‌ها و کنش‌های فضای کاری | [یکپارچه‌سازی Slack](/docs/self-hosted/slack-integration) |
 | یک ارائه‌دهندهٔ LLM، مانند OpenAI، Anthropic، Microsoft Foundry یا مدلی که خودتان اجرا می‌کنید | OneUptime AI | [ارائه‌دهندگان LLM](/docs/ai/llm-provider) |
 | `oneuptime.com` | فعال‌سازی آنلاین پروانهٔ Enterprise | [نسخه سازمانی](/docs/self-hosted/enterprise) |
 | Let's Encrypt | گواهی‌هایی که OneUptime خودش سفارش می‌دهد: برای نشانی نصب شما با `PROVISION_SSL=true` (`ssl.provision` در چارت Helm)، و برای دامنه‌های اختصاصی صفحه‌های وضعیت | [گواهی‌های صفحه وضعیت](/docs/status-pages/branding-and-domains#گواهیهای-ssl) |
+| صادرکنندهٔ یک گواهی، در نشانی‌ای که گواهی نام می‌برد | پرسیدن اینکه آیا گواهی یک نشانی `https` را که یکی از مانیتورهای شما بررسی می‌کند لغو کرده است | [مانیتور گواهی SSL](/docs/monitor/ssl-certificate-monitor) |
 | به‌روزرسانی امضاهای ClamAV، از `database.clamav.net` | بررسی بدافزار فایل‌هایی که افراد می‌فرستند، وقتی ClamAV همراه OneUptime را روشن کنید | [بررسی بدافزار](/docs/forms/sharing-and-security#بررسی-بدافزار) |
 | نشانی ضربانی که تنظیم می‌کنید، مانند نشانی یک مانیتور درخواست ورودی در OneUptime Cloud | خبر دادن به کسی بیرون از OneUptime وقتی خودش، پایگاه‌های داده‌اش یا کارگرهایش متوقف می‌شوند | [زیر نظر گرفتن OneUptime از بیرون](/docs/installation/docker-compose#oneuptime-را-از-بیرون-پایش-کنید) |
 

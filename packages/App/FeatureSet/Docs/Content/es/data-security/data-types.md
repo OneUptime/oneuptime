@@ -7,7 +7,7 @@ Seguridad de datos conoce 143 clases de datos sensibles: números de tarjeta, cu
 - [Campos y columnas](#campos-y-columnas): Cómo se juzga una columna o un atributo entero.
 - [Nombres y direcciones postales en texto libre](#nombres-y-direcciones-postales-en-texto-libre): El pequeño modelo dentro del escáner y sus puntuaciones.
 - [Cada tipo de datos](#tipos-de-datos-integrados): Los 143, por categoría.
-- [Tus propios tipos de datos](#tus-propios-tipos-de-datos): IDs de empleado, números de póliza y el cuadro Probarlo.
+- [Tus propios tipos de datos](#tus-propios-tipos-de-datos): IDs de empleado, números de póliza, Describirlo y el cuadro Probarlo.
 - [Tipos de datos que encuentra OneUptime AI](#tipos-de-datos-que-encuentra-oneuptime-ai): Tus propios tipos de datos, encontrados en los campos que ningún detector pudo clasificar.
 - [Los veredictos de OneUptime AI](#los-veredictos-de-oneuptime-ai): Un veredicto sobre cada hallazgo que te espera, con las decisiones de tu equipo como precedente.
 :::

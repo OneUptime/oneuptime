@@ -105,7 +105,7 @@ Hver kilde når widgets på sin egen måde:
 
 Sidens link bærer hver variabels valg som `?var-<name>=<value>`, med flere værdier adskilt af kommaer, så et link, du kopierer, åbner med det samme valg, også et udtrykkeligt **Alle**. Et link som dette åbner på tjenesten payments:
 
-```text title="A dashboard link with a variable"
+```text title="Et dashboardlink med en variabel"
 https://oneuptime.com/dashboard/<project-id>/dashboards/<dashboard-id>?var-service=payments
 ```
 

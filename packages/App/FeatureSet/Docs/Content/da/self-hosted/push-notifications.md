@@ -8,6 +8,7 @@ OneUptime alarmerer folk på telefonen via mobilappen **OneUptime On-Call** og i
 - [Ring igennem lydløs tilstand](#kritiske-vagtalarmer-tilsidesætter-lydløs-tilstand): Lad vagtalarmer lyde på en telefon, der er sat på lydløs.
 - [Ret pushes, der aldrig kommer frem](#fejlfinding): Hvad hver af Expos fejl betyder.
 - [Slå push fra](#deaktivering-af-push-for-hele-serveren): Send intet gennem Expo, relayet eller browsere.
+- [Nå telefoner uden Google](#air-gapped-push-med-unifiedpush): Gennem en push-app som ntfy, på dit eget netværk.
 :::
 
 ## Sådan fungerer det
@@ -101,8 +102,9 @@ Sæt `vapid.privateKey` eller `vapid.existingSecret.name`, ikke begge: chartet a
 | OneUptime → Expo | `https://exp.host/--/api/v2/push/send`, `https://exp.host/--/api/v2/push/getReceipts` | HTTPS / TCP 443 | Direkte mobilt push, når `EXPO_ACCESS_TOKEN` er sat. |
 | OneUptime → browserens push-tjeneste | Det HTTPS-endpoint, der er gemt i browserens push-abonnement | HTTPS / normalt TCP 443 | Web Push. |
 | Mobilapp eller browser → OneUptime | Dit OneUptime-værtsnavn | HTTPS / TCP 443 | Logge ind, registrere enheden og åbne notifikationslinks. |
+| OneUptime og telefonerne → din push-server til UnifiedPush | Adressen på den push-server, du driver | HTTPS eller HTTP / push-serverens port | Push til Android-telefoner gennem UnifiedPush. |
 
-Hvis du ændrer `PUSH_NOTIFICATION_RELAY_URL`, så tillad dens destinationsværtsnavn og den konfigurerede port. Et eget relay skal implementere OneUptimes relay-API. Disse standarder og skiftet mellem relay og direkte levering er defineret i [OneUptimes konfiguration](https://github.com/OneUptime/oneuptime/blob/main/config.example.env) og [push-tjenesten](https://github.com/OneUptime/oneuptime/blob/main/packages/Common/Server/Services/PushNotificationService.ts). Direkte Expo-forespørgsler bruger det endpoint, der er dokumenteret i [Expos vejledning om afsendelse](https://docs.expo.dev/push-notifications/sending-notifications/). OneUptime læser leveringskvitteringer fra relayet på den samme adresse med `/receipts` i stedet for `/send`. Et relay uden den rute leverer stadig pushes; en enhed, hvis app er fjernet, opdages så først, når et senere push til den bliver afvist.
+Hvis du ændrer `PUSH_NOTIFICATION_RELAY_URL`, så tillad dens destinationsværtsnavn og den konfigurerede port. Et eget relay skal implementere OneUptimes relay-API. Disse standarder og skiftet mellem relay og direkte levering er defineret i [OneUptimes konfiguration](https://github.com/OneUptime/oneuptime/blob/main/config.example.env) og [push-tjenesten](https://github.com/OneUptime/oneuptime/blob/main/rust/crates/ou-notifications/src/push_support.rs). Direkte Expo-forespørgsler bruger det endpoint, der er dokumenteret i [Expos vejledning om afsendelse](https://docs.expo.dev/push-notifications/sending-notifications/). OneUptime læser leveringskvitteringer fra relayet på den samme adresse med `/receipts` i stedet for `/send`. Et relay uden den rute leverer stadig pushes; en enhed, hvis app er fjernet, opdages så først, når et senere push til den bliver afvist.
 
 En selvhostet OneUptime-server videresender kun pushes for andre servere med `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED=true` og sit eget `EXPO_ACCESS_TOKEN`; uden indstillingen svarer den 404 på den adresse. Slå den kun til på den server, som dine andre OneUptime-servere sender gennem, og lad kun de servere nå den adresse.
 
@@ -130,12 +132,12 @@ Hvis intet må forlade dit netværk via Expo, push-relayet eller en browsers pus
 
 Mens push er slået fra:
 
-- Intet pushes til telefoner eller browsere, i noget projekt.
+- Intet pushes til telefoner eller browsere, i noget projekt. Det gælder også telefoner, der får deres alarmer gennem [UnifiedPush](#air-gapped-push-med-unifiedpush).
 - Ingen enhed kan registreres. Fanen **Push-notifikationer** under **Brugerindstillinger > Notifikationsmetoder** viser hver person, at push er slået fra, og vagtregler tilbyder ingen push-enheder.
 - En alarm via en push-regel sendes ikke. Personens vagtlog siger `Push notification not sent: Push notifications are turned off on this server.`
 - Parathed tæller push-enheder som ubrugelige, og reserven springer dem over. En person, hvis eneste bekræftede metode er en push-enhed, vises som utilgængelig.
 
-For fortsat at nå folk på deres telefoner kan du tilføje en [brugerdefineret kanal](/docs/self-hosted/custom-notification-channels) til din egen app eller gateway. Hver OneUptime-server læser kontakten igen inden for 10 sekunder efter en ændring. Når push slås til igen, registreres enhederne igen fra mobilappen, næste gang den starter, eller fra browseren. Enterprise custom channels support both HTTP webhooks and native [MQTT brokers](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) for air-gapped mobile push delivery.
+For fortsat at nå folk på deres telefoner kan du tilføje en [brugerdefineret kanal](/docs/self-hosted/custom-notification-channels) til din egen app eller gateway. Hver OneUptime-server læser kontakten igen inden for 10 sekunder efter en ændring. Når push slås til igen, registreres enhederne igen fra mobilappen, næste gang den starter, eller fra browseren. Enterprise Editions brugerdefinerede kanaler understøtter både HTTP-webhooks og direkte [MQTT-brokere](/docs/self-hosted/custom-notification-channels#mqtt-broker-som-transport), så pushes kan nå mobile enheder uden internetadgang.
 
 ## Kritiske vagtalarmer (tilsidesætter lydløs tilstand)
 
@@ -272,18 +274,28 @@ Hvis intet af dette hjælper, så kontakt os på [hello@oneuptime.com](mailto:he
 
 Admin Dashboard siger, at push fejler, når serverens egne push-notifikationer er holdt op med at blive sendt: push-relayet, Expo Push eller Web Push afviste dem eller kunne ikke nås. Det siger det også, når en leveringskvittering siger, at Apple eller Google afviste push-loginoplysningerne, selv om Expo bliver ved med at tage imod pushene. Det står, siden hvornår, og hvad der blev svaret, eller hvad du skal gøre. Et push, som én enhed afviste, f.eks. til en app, der er afinstalleret, tæller ikke. Så snart et push bliver sendt igen, står push som virkende; efter afviste loginoplysninger dog først, når en kvittering siger, at et push til den slags telefon, iPhone eller Android, blev leveret, omkring 15 minutter efter at det blev sendt. Send et test-push for at tjekke det.
 
-## Air-Gapped Push with UnifiedPush
+## Air-gapped push med UnifiedPush
 
-Browser Web Push (VAPID) still delivers through browser vendor cloud push servers (`fcm.googleapis.com`, `push.services.mozilla.com`, `web.push.apple.com`, and `notify.windows.com`), so browser Web Push is not air-gapped.
+Web Push i browseren (VAPID) leveres stadig gennem browserleverandørernes push-servere i skyen (`fcm.googleapis.com`, `push.services.mozilla.com`, `web.push.apple.com` og `notify.windows.com`), så Web Push i browseren virker ikke uden internetadgang.
 
-For 100% air-gapped and de-Googled Android deployments without Google Play Services or outbound internet access, OneUptime supports UnifiedPush (`deviceType: "unifiedpush"`), backed by self-hosted distributors such as ntfy, NextPush, or an internal MQTT-to-UnifiedPush bridge:
+En Android-telefon uden Google Play Services, eller på et netværk uden vej til internettet, kan i stedet få sine vagtalarmer gennem [UnifiedPush](https://unifiedpush.org). En push-app på telefonen, for eksempel [ntfy](https://docs.ntfy.sh), overtager arbejdet fra Googles push-tjeneste: Den holder forbindelsen til en push-server, som du selv driver, og OneUptime sender alarmerne til den server. Telefonen skal have en version af OneUptime On-Call, der er nyere end 1.8.0.
 
-1. Deploy an internal UnifiedPush distributor (for example, self-hosted `ntfy`) inside your private network and install its distributor app on managed Android handsets.
-2. Enable private-network webhook egress (`webhooks.allowPrivateNetwork: true` in Helm or `ALLOW_PRIVATE_NETWORK_WEBHOOKS=true` in Docker Compose) and configure `ssl.trustedCaBundle` / `TRUSTED_CA_CERTIFICATES_FILE` if your distributor uses an internal PKI certificate authority.
-3. Build and distribute the de-Googled Android variant of `OneUptime On-Call` (`EXPO_ANDROID_DEGOOGLED=true`, see `packages/MobileApp/RELEASING.md`). When Google Play Services / FCM is unavailable (or UnifiedPush is preferred), the mobile app discovers the installed UnifiedPush distributor, registers its endpoint with OneUptime, and encrypts payloads end-to-end with RFC 8291 (`aes128gcm`) so the distributor cannot read alert text in transit.
-4. Incoming decrypted UnifiedPush pages trigger the same local Android critical notification channels and Acknowledge / Escalate actions as Expo Push. If a distributor returns HTTP `404` or `410`, OneUptime automatically marks the stale device as not receiving notifications while keeping its on-call rules intact.
+:::steps
+1. Kør en push-server, for eksempel en selvhostet `ntfy`, hvor OneUptime og telefonerne kan nå den. Angiv din OneUptime-server i dens `visitor-request-limit-exempt-hosts`, så den tager imod mange alarmer på én gang.
+2. Er adgangen til din `ntfy`-server begrænset, så lad alle skrive til de emner, den bruger til UnifiedPush: `ntfy access '*' 'up*' write-only`. Tilføj en bruger til telefonerne, som kan læse dem: `ntfy user add phones` og `ntfy access phones 'up*' read-only`.
+3. Har push-serveren en privat adresse, så tillad OneUptime at sende til den: `webhooks.allowPrivateNetwork: true` i Helm eller `ALLOW_PRIVATE_NETWORK_WEBHOOKS=true` i Docker Compose. Er dens certifikat udstedt af din egen certifikatmyndighed, så sæt også `ssl.trustedCaBundle` eller `TRUSTED_CA_CERTIFICATES_FILE`.
+4. Installér `ntfy`-appen på hver telefon, og åbn den én gang. Gør din server til standardserver i appens indstillinger, og tilføj brugeren dér, hvis adgangen er begrænset. Slå batterioptimering fra for appen.
+5. Installér OneUptime On-Call, log ind, og tillad notifikationer. På en telefon uden Googles push-tjeneste registrerer appen sig selv hos push-appen. En telefon, der har Googles push-tjeneste, men ikke kan nå den, skal have appen bygget uden Google: `EXPO_ANDROID_DEGOOGLED=true`, se `packages/MobileApp/RELEASING.md`.
+6. Luk appen, og send telefonen en test med **Testnotifikation** under **Brugerindstillinger > Notifikationsmetoder > Push-notifikationer**.
+:::
 
-For environments that prohibit cross-platform mobile runtimes altogether, pair Enterprise [Custom Notification Channels](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) over MQTT with the pure-Kotlin [Android MQTT On-Call Companion template](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion), or use an internal [SMS and Call Gateway](/docs/self-hosted/sms-and-call-gateway).
+Alarmerne ser ud og ringer, som når de kommer gennem Google, med kritiske advarsler og med knapper til at kvittere og eskalere. En OneUptime-server til og med 19.0.0 sender dem som almindelige notifikationer uden knapperne. Efter en genstart får en telefon ingen alarmer, før den er blevet låst op.
+
+Hver alarm er krypteret til den telefon, den skal til (RFC 8291, `aes128gcm`), så push-serveren og push-appen kan ikke læse den. OneUptime sender ingen VAPID-nøgle, og en push-server, der kræver en, kan ikke bruges.
+
+Svarer push-serveren HTTP `404` eller `410`, markerer OneUptime enheden som en, der ikke modtager notifikationer, og beholder dens vagtregler. Fjernes push-appen, eller afslutter den telefonens registrering, viser telefonen en notifikation om, at alarmer ikke længere når den, og hvad der skal gøres.
+
+Til miljøer, der helt forbyder mobile runtimes på tværs af platforme, kan du bruge Enterprise Editions [brugerdefinerede notifikationskanaler](/docs/self-hosted/custom-notification-channels#mqtt-broker-som-transport) over MQTT sammen med [skabelonen Android MQTT On-Call Companion](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion) i ren Kotlin eller bruge en intern [SMS- og opkaldsgateway](/docs/self-hosted/sms-and-call-gateway).
 
 ## Næste trin
 

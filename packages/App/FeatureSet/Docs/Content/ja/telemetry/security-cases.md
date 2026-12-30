@@ -152,7 +152,7 @@ OneUptime が見つけたことの横にある **根拠** を開くと、残り�
 - 完了したステップが維持されなくなると、計画の一番上にそう表示され、ケースの **タイムライン** に OneUptime が見たことが記録され、ケースの担当者に通知されます。 [通知](#通知) を参照してください。
 - アプリが OneUptime にトレースもログも送っていない場合、トレースに各リクエストの送信元アドレスがない場合、またはトレースに訪問者ではなくアプリの前にある Cloudflare やロードバランサーのアドレスが記録されている場合、OneUptime はアドレスのリクエストを見ることができません。アプリのサーバースパンに接続そのもののアドレスと `X-Forwarded-For` ヘッダーを記録し、その前にあるプロキシをセキュリティイベントが信頼していることを確かめてください。[イベントが示すアドレス](/docs/telemetry/security-events#イベントが示すアドレス) を参照してください。
 - OneUptime は、アカウントとホストを持つ製品へのプロジェクトの接続を通じて、それらを読み取ります。 [OneUptime による対応](#oneuptime-による対応) が使う接続と同じです。接続がなければ判断できません。
-- 応答しない製品や失敗した読み取りが、未完了のステップとして数えられることはありません。ステップには OneUptime が今はチェックできなかったことが表示され、OneUptime は数分後にもう一度試します。
+- 応答しない製品や失敗した読み取りが、未完了のステップとして数えられることはありません。ステップには OneUptime が今はチェックできなかったことが表示され、OneUptime は数分後にもう一度試します。それでもできないときは、毎回待ち時間を 2 倍にして、少なくとも 1 時間に 1 回は試します。あるアドレスからアプリへのリクエストは、15 分単位で、その 15 分が 1 時間前のものになった時点で一度だけ数えます。そのため、アプリがどれだけ送っていても、各チェックが読むのはトレースとログの直近 1 時間ほどだけです。リクエストから 1 時間以上たって OneUptime に届いたトレースやログの行は数えません。アップグレード前から開いていたケースのように、リクエストをまだ数えていないケースは、1 回に 1 時間分のリクエストずつ数え、1 分ごとに再びチェックします。数え終わるまで、そのステップには、OneUptime が今はアプリのリクエストを読み取れなかったと表示されます。
 - ルートの修正がチェック済みになるのは、攻撃そのものが拒否されてからです。デプロイだけでは修正になりません。OneUptime は、修正のリリース以降に拒否された攻撃が十分な数になるまで待ちます。十分な数とは、以前の通過率なら、何も変わっていなければほぼ確実に (95%) どれかが通過していたはずの数で、3 件を下回ることはありません。ステップは何件待っているかを示し、修正のリリース後 7 日間ルートを監視します。たとえば「11月27日まで /api/search を監視中」のように表示されます。以前ほとんど通過していなかった場合、攻撃からは修正が効いたことを示せないため、ステップは **完了したようです** のままになり、あなたが確認します。
 - OneUptime は、サービスのデプロイを確認できたときに修正のリリースを把握します。デプロイを OneUptime に送るか、アプリのテレメトリーで `service.version` を報告してください ( [デプロイと変更](/docs/telemetry/change-events) を参照)。**Fix the code with AI** が作成したプルリクエストはケースに保持され、そのデプロイはコミットで照合されます。Cloudflare などのエッジで止められたリクエストはアプリに届いていないため、修正については何も示しません。
 - 自分のプルリクエストでルートを修正した場合は、ルートの修正ステップにある **プルリクエストをリンク** に、そのアドレスを入力します。OneUptime は、自身が作成したプルリクエストと同じようにそれを追跡します。マージされた日時を読み取り、マージコミットを、それをリリースしたデプロイと照合します。するとステップには「v2.4.1 がリリースされて以降…」と表示され、プルリクエストはワンクリックで開けます。OneUptime が読み取れるように、そのリポジトリはコードで接続されている必要があります (GitHub、GitLab、Forgejo または Gitea)。それ以外の場所にあるプルリクエストは理由を示して拒否されますが、サービスのデプロイが記録されれば、修正はそれでも数えられます。リンクするには、ケースのタスクに対応できるロールが必要です。ケースを閲覧できる人は全員リンクを見られ、リンクの追加や解除、そのマージ、それをリリースしたデプロイも、起きたときに再読み込みなしで見られます。ケースの **タイムライン** には、誰がリンクしたか、いつリリースされたか、誰がリンクを解除したかが示されます。
@@ -364,45 +364,45 @@ OneUptime は、ケースについて 7 つのことを人に知らせます。�
 
 | カテゴリ | ステップ | 内容 |
 | --- | --- | --- |
-| ケース | Assign the case | ケースを担当者、チーム、またはその両方に割り当てる |
-| ケース | Set the priority | ケースの優先度を上げる、または下げる |
-| ケース | Set the status | ケースをプロジェクトの別のステータスに移す。そのステータスでケースが閉じるときは選んだ判定を付ける |
-| ケース | Add a note | アナリスト向けの背景情報など、ケースにメモを書く |
-| ケース | Add labels | ケースにラベルを付ける |
-| ケース | Add tasks | ケースのチェックリストにタスクを追加する。担当者に割り当てるか、ケースを担当する人に任せる |
-| 調査 | Check entities against threat intel | 各エンティティを脅威インテリジェンスで調べ、一致したら優先度を上げることもできる |
-| 調査 | Look up entity activity | 各エンティティの直近の期間のセキュリティイベントを数え、ケースにメモとして残す |
-| 調査 | Preserve the evidence | ケースの検出の元になったイベントと、そのリクエストのセッションリプレイを保持し、そのトレースと例外をケースに記録する |
-| 通知 | Email people | ケースの概要を、ケースへのリンク付きでユーザーとチームにメールで送る |
-| 通知 | Notify data store owners | ケースが対象とする各データストアの所有者に、ケースへのリンクをメールで送る |
-| 通知 | Post to Slack | ケースの概要を Slack チャンネルに投稿する |
-| 通知 | Post to Microsoft Teams | ケースの概要を Microsoft Teams のチャンネルに投稿する |
-| 通知 | Post a status page announcement | あなたが書いたお知らせを、選んだステータスページに掲載する |
-| エスカレーション | Page on-call | オンコールポリシーを実行する |
+| ケース | ケースを割り当てる | ケースを担当者、チーム、またはその両方に割り当てる |
+| ケース | 優先度を設定 | ケースの優先度を上げる、または下げる |
+| ケース | ステータスを設定 | ケースをプロジェクトの別のステータスに移す。そのステータスでケースが閉じるときは選んだ判定を付ける |
+| ケース | メモを追加 | アナリスト向けの背景情報など、ケースにメモを書く |
+| ケース | ラベルを追加 | ケースにラベルを付ける |
+| ケース | タスクを追加 | ケースのチェックリストにタスクを追加する。担当者に割り当てるか、ケースを担当する人に任せる |
+| 調査 | エンティティを脅威インテリジェンスと照合 | 各エンティティを脅威インテリジェンスで調べ、一致したら優先度を上げることもできる |
+| 調査 | エンティティのアクティビティを調べる | 各エンティティの直近の期間のセキュリティイベントを数え、ケースにメモとして残す |
+| 調査 | 証拠を保全 | ケースの検出の元になったイベントと、そのリクエストのセッションリプレイを保持し、そのトレースと例外をケースに記録する |
+| 通知 | メールで知らせる | ケースの概要を、ケースへのリンク付きでユーザーとチームにメールで送る |
+| 通知 | データストアの所有者に通知 | ケースが対象とする各データストアの所有者に、ケースへのリンクをメールで送る |
+| 通知 | Slack に投稿 | ケースの概要を Slack チャンネルに投稿する |
+| 通知 | Microsoft Teams に投稿 | ケースの概要を Microsoft Teams のチャンネルに投稿する |
+| 通知 | ステータスページにお知らせを掲載 | あなたが書いたお知らせを、選んだステータスページに掲載する |
+| エスカレーション | オンコールを呼び出す | オンコールポリシーを実行する |
 | エスカレーション | インシデントを宣言 | ケースにリンクされた OneUptime のインシデントを開く |
-| 封じ込め | Suspend the user in Okta | ケースが対象とするユーザーを Okta で一時停止する |
-| 封じ込め | End the user's Okta sessions | ケースが対象とするユーザーを Okta からサインアウトさせ、トークンを失効させる |
-| 封じ込め | Contain the host in CrowdStrike | ケースが対象とするホストを CrowdStrike Falcon でネットワークから封じ込める |
-| 封じ込め | Isolate the device in Microsoft Defender | ケースが対象とするホストを Microsoft Defender for Endpoint で隔離する |
-| 封じ込め | Quarantine the container in NeuVector | ケースが対象とするコンテナまたは Kubernetes Pod を NeuVector で隔離し、すべてのネットワーク通信を遮断する |
-| 封じ込め | Disable the user in Microsoft Entra ID | ケースが対象とするユーザーのアカウントを Microsoft Entra ID で無効にする |
-| 封じ込め | Sign the user out of Microsoft Entra ID | ケースが対象とするユーザーをすべての場所で Microsoft Entra ID からサインアウトさせ、更新トークンを取り消す |
-| 封じ込め | Suspend the user in Google Workspace | ケースが対象とするユーザーを Google Workspace で停止する |
-| 封じ込め | Sign the user out of Google Workspace | ケースが対象とするユーザーを、すべてのブラウザーとデバイスで Google Workspace からサインアウトさせる |
-| 封じ込め | Unsuspend the user in Okta | ケースが対象とするユーザーの Okta での一時停止を解除する |
-| 封じ込め | Lift containment in CrowdStrike | ケースが対象とするホストから CrowdStrike Falcon のネットワーク封じ込めを解除する |
-| 封じ込め | Release the device in Microsoft Defender | ケースが対象とするホストを Microsoft Defender for Endpoint の隔離から解放する |
-| 封じ込め | Release the container in NeuVector | ケースが対象とするコンテナまたは Kubernetes Pod を NeuVector の隔離から解放する |
-| 封じ込め | Enable the user in Microsoft Entra ID | ケースが対象とするユーザーのアカウントを Microsoft Entra ID で再び有効にする |
-| 封じ込め | Unsuspend the user in Google Workspace | ケースが対象とするユーザーの停止を Google Workspace で解除する |
+| 封じ込め | Okta でユーザーを一時停止 | ケースが対象とするユーザーを Okta で一時停止する |
+| 封じ込め | ユーザーの Okta セッションを終了 | ケースが対象とするユーザーを Okta からサインアウトさせ、トークンを失効させる |
+| 封じ込め | CrowdStrike でホストを封じ込める | ケースが対象とするホストを CrowdStrike Falcon でネットワークから封じ込める |
+| 封じ込め | Microsoft Defender でデバイスを分離 | ケースが対象とするホストを Microsoft Defender for Endpoint で隔離する |
+| 封じ込め | NeuVector でコンテナを隔離する | ケースが対象とするコンテナまたは Kubernetes Pod を NeuVector で隔離し、すべてのネットワーク通信を遮断する |
+| 封じ込め | Microsoft Entra ID でユーザーを無効化 | ケースが対象とするユーザーのアカウントを Microsoft Entra ID で無効にする |
+| 封じ込め | Microsoft Entra ID からユーザーをサインアウト | ケースが対象とするユーザーをすべての場所で Microsoft Entra ID からサインアウトさせ、更新トークンを取り消す |
+| 封じ込め | Google Workspace でユーザーを停止 | ケースが対象とするユーザーを Google Workspace で停止する |
+| 封じ込め | Google Workspace からユーザーをサインアウト | ケースが対象とするユーザーを、すべてのブラウザーとデバイスで Google Workspace からサインアウトさせる |
+| 封じ込め | Okta でユーザーの一時停止を解除 | ケースが対象とするユーザーの Okta での一時停止を解除する |
+| 封じ込め | CrowdStrike の封じ込めを解除 | ケースが対象とするホストから CrowdStrike Falcon のネットワーク封じ込めを解除する |
+| 封じ込め | Microsoft Defender でデバイスの分離を解除 | ケースが対象とするホストを Microsoft Defender for Endpoint の隔離から解放する |
+| 封じ込め | NeuVector でコンテナの隔離を解除する | ケースが対象とするコンテナまたは Kubernetes Pod を NeuVector の隔離から解放する |
+| 封じ込め | Microsoft Entra ID でユーザーを有効化 | ケースが対象とするユーザーのアカウントを Microsoft Entra ID で再び有効にする |
+| 封じ込め | Google Workspace でユーザーの停止を解除 | ケースが対象とするユーザーの停止を Google Workspace で解除する |
 | 封じ込め | データストアへのパブリックアクセスをブロック | ケースが対象とする各バケットまたはストレージアカウントへのパブリックアクセスを、そのクラウド接続を通じてブロックする |
 | 封じ込め | データストアの共有を取り消す | ケースが対象とする各データベースのスナップショットのアカウント外への共有を、そのクラウド接続を通じて停止する |
 | 封じ込め | アドレスをブロック | ケースの対象アドレスを、ブロックリストを適用するすべての宛先でブロックまたはチャレンジする |
 | 封じ込め | アドレスのブロックを解除 | ケースの対象アドレスのブロックを解除する |
-| 自動化 | Send a webhook | ケースを JSON として URL に POST する |
-| 自動化 | Run a workflow | ケースを入力として OneUptime のワークフローを開始する |
-| 自動化 | Run a runbook | ケースを入力として、OneUptime のランブックのひとつを開始する |
-| 自動化 | Fix the code with AI | ケースのリクエストが発生させた例外を修正するプルリクエストを OneUptime AI に依頼する |
+| 自動化 | Webhook を送信 | ケースを JSON として URL に POST する |
+| 自動化 | ワークフローを実行 | ケースを入力として OneUptime のワークフローを開始する |
+| 自動化 | Runbook を実行 | ケースを入力として、OneUptime のランブックのひとつを開始する |
+| 自動化 | AI でコードを修正 | ケースのリクエストが発生させた例外を修正するプルリクエストを OneUptime AI に依頼する |
 | フロー制御 | 実行を停止 | その場所で実行を完了として終了する。後のステップは実行されない |
 
 プレイブックのステップは最大 25 個です。ステップは順番に、前のステップが終わるたびにひとつずつ実行されます。どのステップにも、次の設定ができます。
@@ -442,7 +442,7 @@ OneUptime は、ケースについて 7 つのことを人に知らせます。�
 - **Run a runbook** は、ケースを入力として [ランブック](/docs/runbooks/index) のひとつを開始します。入力は Bash ステップが環境変数として読み取ります（[Webhook を呼び出す](/docs/runbooks/triggers#webhook-を呼び出す) を参照）。`ONEUPTIME_INPUT_IP`、`ONEUPTIME_INPUT_USER`、`ONEUPTIME_INPUT_HOST` は、封じ込めステップと同じルールで選ばれた、ケースが対象とするアドレス、ユーザー、ホストで、対象がない場合は空です。`ONEUPTIME_INPUT_IPS`、`ONEUPTIME_INPUT_USERS`、`ONEUPTIME_INPUT_HOSTS` はケースに名前が挙がったものすべてを JSON で列挙し、`ONEUPTIME_INPUT_CASE_NUMBER`、`ONEUPTIME_INPUT_CASE_TITLE`、`ONEUPTIME_INPUT_CASE_URL` はどのケースかを示します。保護されたユーザーやホストが含まれることはありません。ランブックの実行には、ケースのために **Security playbook** が開始したことが表示されます。
 - **Preserve the evidence** は、ケースの各検出の最新のイベントを最大 100 件、現在のままケースの **証拠** ページに保管し、ケースの背後にあるリクエストのセッションリプレイを保持期間を超えて保持し、各リクエストのトレース、各リプレイ、各例外へのリンクを載せたメモをケースに書き込みます。ログとトレースは、プロジェクトがテレメトリを保持する期間より長くは保持できないため、必要なものはそれまでにエクスポートしてください。
 - **Post a status page announcement** は、あなたが書いた内容を書いたとおりに、選んだステータスページに掲載します。ケースの内容は何も追加されません。ステータスページの購読者には、**購読者に通知** がオンのときだけ通知されます。
-- **Fix the code with AI** は、ケースのリクエストが発生させた例外ごとに、それを修正するプルリクエストを最大 3 件まで OneUptime AI に依頼します。OneUptime AI がオンであること、コードを含み GitHub App で接続されたリポジトリ、ランナーが必要です。これらがない場合、ステップはスキップされ、何が足りないかを示します。各プルリクエストはケースに保持され、対応計画の修正ステップは、それがリリースされて攻撃が拒否されるようになったかを読み取ります。 [OneUptime によるステップのチェック](#oneuptime-によるステップのチェック) を参照してください。 データセキュリティのケースでは、代わりにケースの問題をコードで修正し、それぞれ **AI で修正** と同じように依頼します。1 つのミスから生じた問題には、その原因を修正する 1 つのプルリクエストを、それ以外の各問題には最大 5 件まで、そのデータストアを宣言するコードがあるリポジトリで専用のプルリクエストを依頼します。サービスのテレメトリでの漏えいには、そのサービスの漏えいをまとめて修正する 1 つのプルリクエストを、漏えいが書き込まれているリポジトリで依頼します。コンソールで作成されたデータストアには修正するコードがないため、ステップはそれをユーザーに任せ、その理由を示します。クラウド接続を通じてデータストアを変更することはありません ([原因が 1 つの問題](/docs/data-security/checks-and-issues#原因が-1-つの問題) を参照してください)。
+- **Fix the code with AI** は、ケースのリクエストが発生させた例外ごとに、それを修正するプルリクエストを最大 3 件まで OneUptime AI に依頼します。OneUptime AI がオンであること、コードを含み GitHub App で接続されたリポジトリ、Runner が必要です。これらがない場合、ステップはスキップされ、何が足りないかを示します。各プルリクエストはケースに保持され、対応計画の修正ステップは、それがリリースされて攻撃が拒否されるようになったかを読み取ります。 [OneUptime によるステップのチェック](#oneuptime-によるステップのチェック) を参照してください。 データセキュリティのケースでは、代わりにケースの問題をコードで修正し、それぞれ **AI で修正** と同じように依頼します。1 つのミスから生じた問題には、その原因を修正する 1 つのプルリクエストを、それ以外の各問題には最大 5 件まで、そのデータストアを宣言するコードがあるリポジトリで専用のプルリクエストを依頼します。サービスのテレメトリでの漏えいには、そのサービスの漏えいをまとめて修正する 1 つのプルリクエストを、漏えいが書き込まれているリポジトリで依頼します。コンソールで作成されたデータストアには修正するコードがないため、ステップはそれをユーザーに任せ、その理由を示します。クラウド接続を通じてデータストアを変更することはありません ([原因が 1 つの問題](/docs/data-security/checks-and-issues#原因が-1-つの問題) を参照してください)。
 
 ### 封じ込め
 
@@ -450,12 +450,12 @@ OneUptime は、ケースについて 7 つのことを人に知らせます。�
 
 | ステップ | 接続 | 必要なもの |
 | --- | --- | --- |
-| Suspend the user in Okta、End the user's Okta sessions、Unsuspend the user in Okta | Okta System Log | ユーザーの管理を許可された API トークン |
-| Contain the host in CrowdStrike、Lift containment in CrowdStrike | CrowdStrike Falcon | Hosts の書き込みスコープを持つ API クライアント |
-| Isolate the device in Microsoft Defender、Release the device in Microsoft Defender | Microsoft Defender XDR | Machine.Isolate のアクセス許可を持つアプリ |
-| Quarantine the container in NeuVector、Release the container in NeuVector | NeuVector | コントローラー URL と、ワークロードの閲覧と隔離の権限を持つ API キーまたはユーザーアカウント |
-| Disable the user in Microsoft Entra ID, Sign the user out of Microsoft Entra ID, Enable the user in Microsoft Entra ID | Microsoft Entra ID | User.Read.All、User.EnableDisableAccount.All、User.RevokeSessions.All のアプリケーションの許可を持つアプリ |
-| Suspend the user in Google Workspace, Sign the user out of Google Workspace, Unsuspend the user in Google Workspace | Google Workspace | admin.directory.user と admin.directory.user.security のスコープを持つドメイン全体の委任。そのユーザーを管理する管理者として動作すること |
+| Okta でユーザーを一時停止、ユーザーの Okta セッションを終了、Okta でユーザーの一時停止を解除 | Okta System Log | ユーザーの管理を許可された API トークン |
+| CrowdStrike でホストを封じ込める、CrowdStrike の封じ込めを解除 | CrowdStrike Falcon | Hosts の書き込みスコープを持つ API クライアント |
+| Microsoft Defender でデバイスを分離、Microsoft Defender でデバイスの分離を解除 | Microsoft Defender XDR | Machine.Isolate のアクセス許可を持つアプリ |
+| NeuVector でコンテナを隔離する、NeuVector でコンテナの隔離を解除する | NeuVector | コントローラー URL と、ワークロードの閲覧と隔離の権限を持つ API キーまたはユーザーアカウント |
+| Microsoft Entra ID でユーザーを無効化、Microsoft Entra ID からユーザーをサインアウト、Microsoft Entra ID でユーザーを有効化 | Microsoft Entra ID | User.Read.All、User.EnableDisableAccount.All、User.RevokeSessions.All のアプリケーションの許可を持つアプリ |
+| Google Workspace でユーザーを停止、Google Workspace からユーザーをサインアウト、Google Workspace でユーザーの停止を解除 | Google Workspace | admin.directory.user と admin.directory.user.security のスコープを持つドメイン全体の委任。そのユーザーを管理する管理者として動作すること |
 | データストアへのパブリックアクセスをブロック、データストアの共有を取り消す | データストアのクラウド接続 | **データセキュリティ対応** がオンで、セットアップのコマンドを再実行済みであること |
 
 ユーザーやホストを対象とするステップが動作するのは、ケースが対象とする次のユーザーまたはホストだけで、ケースに名前が挙がったものすべてではありません。

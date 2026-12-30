@@ -15,6 +15,7 @@ use aws_lc_rs::signature::{
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+use ou_markdown::TRUNCATED_TEXT_NOTE;
 use ou_notifications::push_support::{
     send_push_to_device, DevicePushMessage, VapidKeyPair, DEFAULT_WEB_PUSH_BADGE,
     DEFAULT_WEB_PUSH_ICON,
@@ -770,14 +771,8 @@ async fn unified_push_enforces_ssrf_and_pins_dns_to_validated_ips() -> TestResul
 }
 
 #[tokio::test]
-async fn web_push_and_unified_push_carry_tag_icon_badge_and_require_interaction() -> TestResult {
-    let server = FakeServer::start(vec![
-        Answer::new(201, ""),
-        Answer::new(201, ""),
-        Answer::new(201, ""),
-        Answer::new(201, ""),
-    ])
-    .await?;
+async fn web_push_carries_tag_icon_badge_and_require_interaction() -> TestResult {
+    let server = FakeServer::start(vec![Answer::new(201, ""), Answer::new(201, "")]).await?;
     let device = UnifiedPushDeviceKeys::generate()?;
     let vapid_pkcs8 = vapid_key()?;
     let vapid_pair = VapidKeyPair {
@@ -874,73 +869,92 @@ async fn web_push_and_unified_push_carry_tag_icon_badge_and_require_interaction(
     assert_eq!(web_body_1["badge"], DEFAULT_WEB_PUSH_BADGE);
     assert_eq!(web_body_1["requireInteraction"], false);
     assert_eq!(web_body_1["actions"], json!([]));
+    Ok(())
+}
 
-    // 3. UnifiedPush with explicit tag + requireInteraction=true and default icon/badge.
-    let up_sub = subscription_json(&format!("{}/up/push", server.base), &device).to_string();
-    let explicit_up = send_push_to_device(
+/// A push to a phone with a push app, as the app reads it once it is decrypted, and how many bytes
+/// its push app was given.
+async fn as_the_app_reads_it(message: DevicePushMessage<'_>) -> Result<(Value, usize), BoxError> {
+    let server = FakeServer::start(vec![Answer::new(201, "")]).await?;
+    let device = UnifiedPushDeviceKeys::generate()?;
+    let subscription = subscription_json(&format!("{}/up/push", server.base), &device).to_string();
+    let sent = send_push_to_device(
         &DevicePushMessage {
-            device_token: &up_sub,
+            device_token: &subscription,
             device_type: Some("unifiedpush"),
-            title: "Added as Kubernetes Cluster Owner",
-            body: "You have been added as an owner.",
-            url: Some("https://oneuptime.example.com/dashboard/p/kubernetes/k"),
-            level: PushDeliveryLevel::Standard,
-            sound_name: None,
-            volume: None,
-            category_id: None,
-            data: BTreeMap::new(),
-            tag: Some("kubernetes-cluster-owner-added"),
-            icon: None,
-            badge: None,
-            require_interaction: true,
+            ..message
         },
-        &expo,
+        &ExpoPushClient::new("http://127.0.0.1:1", "http://127.0.0.1:1", None),
         None,
         VAPID_SUBJECT,
         false,
-        &local_ssrf,
+        &loopback_unified_push_policy(),
     )
     .await;
-    assert!(explicit_up.accepted, "{explicit_up:?}");
-    let up_body_2: Value =
-        serde_json::from_slice(&device.decrypt_rfc8291_aes128gcm(&server.request(2)?.body)?)?;
-    assert_eq!(up_body_2["tag"], "kubernetes-cluster-owner-added");
-    assert_eq!(up_body_2["icon"], DEFAULT_WEB_PUSH_ICON);
-    assert_eq!(up_body_2["badge"], DEFAULT_WEB_PUSH_BADGE);
-    assert_eq!(up_body_2["requireInteraction"], true);
+    assert!(sent.accepted, "{sent:?}");
+    let taken = server.request(0)?.body;
+    let read = serde_json::from_slice(&device.decrypt_rfc8291_aes128gcm(&taken)?)?;
+    Ok((read, taken.len()))
+}
 
-    // 4. UnifiedPush with defaults.
-    let default_up = send_push_to_device(
-        &DevicePushMessage {
-            device_token: &up_sub,
-            device_type: Some("unifiedpush"),
-            title: "Plain",
-            body: "Notice",
-            url: None,
-            level: PushDeliveryLevel::Standard,
-            sound_name: None,
-            volume: None,
-            category_id: None,
-            data: BTreeMap::new(),
-            tag: None,
-            icon: None,
-            badge: None,
-            require_interaction: false,
-        },
-        &expo,
-        None,
-        VAPID_SUBJECT,
-        false,
-        &local_ssrf,
-    )
-    .await;
-    assert!(default_up.accepted, "{default_up:?}");
-    let up_body_3: Value =
-        serde_json::from_slice(&device.decrypt_rfc8291_aes128gcm(&server.request(3)?.body)?)?;
-    assert_eq!(up_body_3["tag"], up_body_3["title"]);
-    assert_eq!(up_body_3["icon"], DEFAULT_WEB_PUSH_ICON);
-    assert_eq!(up_body_3["badge"], DEFAULT_WEB_PUSH_BADGE);
-    assert_eq!(up_body_3["requireInteraction"], false);
+/// A critical on-call page, for a person who chose the klaxon.
+fn critical_page<'a>(title: &'a str, body: &'a str, url: &'a str) -> DevicePushMessage<'a> {
+    DevicePushMessage {
+        device_token: "",
+        device_type: None,
+        title,
+        body,
+        url: Some(url),
+        level: PushDeliveryLevel::Critical,
+        sound_name: Some("klaxon"),
+        volume: None,
+        category_id: Some("ON_CALL_PAGE"),
+        data: BTreeMap::from([("type".to_owned(), "on-call-page".to_owned())]),
+        tag: None,
+        icon: None,
+        badge: None,
+        require_interaction: true,
+    }
+}
+
+#[tokio::test]
+async fn unified_push_says_how_a_page_rings_and_what_can_be_done_with_it() -> TestResult {
+    let url = "https://oneuptime.example.com/dashboard/p/incidents/i";
+    let page = critical_page("Incident #7: DB down", "Acknowledge it.", url);
+    let ordinary = DevicePushMessage {
+        level: PushDeliveryLevel::Standard,
+        category_id: None,
+        ..page.clone()
+    };
+    let (page, _) = as_the_app_reads_it(page).await?;
+    assert_eq!(
+        page,
+        json!({
+            "title": "Incident #7: DB down",
+            "body": "Acknowledge it.",
+            "data": { "type": "on-call-page", "url": url },
+            "channelId": "oncall_critical_klaxon",
+            "categoryId": "ON_CALL_PAGE",
+        })
+    );
+    let (ordinary, _) = as_the_app_reads_it(ordinary).await?;
+    assert_eq!(ordinary["channelId"], "oncall_high");
+    assert_eq!(ordinary.get("categoryId"), None);
+    Ok(())
+}
+
+/// A push app need not take more than 4,096 bytes, and ntfy cuts what is longer without a word: the
+/// phone could not decrypt the page.
+#[tokio::test]
+async fn a_long_page_fits_what_a_push_app_takes() -> TestResult {
+    let url = format!("https://oneuptime.example.com/{}", "a/".repeat(150));
+    let long = "\"Диск\"\n".repeat(2_000);
+    let (page, taken) = as_the_app_reads_it(critical_page(&long, &long, &url)).await?;
+    assert!(taken <= 4_096, "{taken}");
+    let body = page["body"].as_str().unwrap_or_default();
+    assert!(body.starts_with("\"Диск\"\n"), "{body}");
+    assert!(body.ends_with(TRUNCATED_TEXT_NOTE), "{body}");
+    assert_eq!(page["data"]["url"], url);
     Ok(())
 }
 

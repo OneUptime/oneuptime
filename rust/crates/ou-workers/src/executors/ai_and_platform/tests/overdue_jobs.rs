@@ -13,11 +13,11 @@ async fn a_job_that_ran_out_of_time_says_who_did_not_answer() -> TestResult {
     let overdue = [
         (
             json!({ "status": "Pending", "stepType": "Bash" }),
-            "No runbook agent picked up this step before the wait window expired. The agent may be offline — check that it is running and reachable, then try again.",
+            "No Runner picked up this step before the wait window expired. The Runner may be offline — check that it is running and reachable, then try again.",
         ),
         (
             json!({ "status": "Running", "stepType": "Bash" }),
-            "The runbook agent stopped responding while this step was running. The agent may have crashed or lost its network connection — check that it is still online, then try running the runbook again.",
+            "The Runner stopped responding while this step was running. It may have crashed or lost its network connection — check that it is still online, then try running the runbook again.",
         ),
         (
             json!({ "status": "Pending", "stepType": "JavaScript", "runsOnGlobalRunner": true }),

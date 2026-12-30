@@ -257,6 +257,54 @@ impl Api {
         key
     }
 
+    /// A new member of the project who holds `permissions` in it beside what every member holds,
+    /// signed in: their session, for [`Self::ask_as`].
+    pub async fn sign_in(&self, mut permissions: Vec<UserPermission>) -> Res<String> {
+        let person = Uuid::new_v4();
+        sqlx::query(r#"INSERT INTO "User" ("_id", "email", "name", "slug", "version") VALUES ($1, $2, 'Sam', $3, 1)"#)
+            .bind(person)
+            .bind(format!("sam-{person}@example.com"))
+            .bind(format!("sam-{person}"))
+            .execute(&self.pool)
+            .await?;
+        self.resolver.set_user_global_permissions(
+            person.to_string(),
+            UserGlobalAccessPermission {
+                project_ids: vec![self.project.to_string()],
+                global_permissions: vec!["User".to_string()],
+            },
+        );
+        permissions.push(UserPermission::allow("ProjectUser"));
+        self.resolver.set_user_tenant_permissions(
+            person.to_string(),
+            self.project.to_string(),
+            UserTenantAccessPermission {
+                is_sso_sign_in_awaited: false,
+                permissions,
+            },
+            Vec::new(),
+        );
+        Ok(self.resolver.sign_user_jwt(&UserSessionClaims {
+            user_id: person.to_string(),
+            is_master_admin: false,
+            session_id: None,
+            exp: None,
+        })?)
+    }
+
+    /// A request in the session [`Self::sign_in`] gave, and the API's answer: its status and
+    /// body.
+    pub async fn ask_as(
+        &self,
+        session: &str,
+        method: Method,
+        uri: &str,
+        body: Option<Value>,
+    ) -> Res<(StatusCode, Value)> {
+        self.ask_in(Caller::Session(session), method, uri, body)
+            .await
+    }
+
     /// The project owner's request, and the API's answer: its status and body.
     pub async fn ask(
         &self,
@@ -369,6 +417,17 @@ impl Api {
             Some(serde_json::json!({ "data": data })),
         )
         .await
+    }
+
+    /// `POST <uri>` with `body`, made with the API key `key`.
+    pub async fn post_with_api_key(
+        &self,
+        key: Uuid,
+        uri: &str,
+        body: Value,
+    ) -> Res<(StatusCode, Value)> {
+        self.ask_in(Caller::ApiKey(key), Method::POST, uri, Some(body))
+            .await
     }
 
     /// `GET <uri>`, made with the API key `key`.

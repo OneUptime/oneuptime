@@ -268,18 +268,18 @@ Azure SQL Database पर, जहाँ भी यह तालिका `VIEW S
 
 ## इकट्ठा किए गए मेट्रिक्स
 
-आठ श्रेणियों में इकतालीस सीरीज़। Engines उन इंजनों की सूची है जो सच में वह सीरीज़ बना सकते हैं; किसी भी दूसरे इंजन पर वह बस मौजूद नहीं होती। Group वह संग्रह ग्रुप है जिससे सीरीज़ जुड़ी है — जिसे आप चालू-बंद करते हैं और जो एक साथ प्रभावित होता है।
+आठ श्रेणियों में इकतालीस सीरीज़। इंजन कॉलम उन इंजनों की सूची है जो सच में वह सीरीज़ बना सकते हैं; किसी भी दूसरे इंजन पर वह बस मौजूद नहीं होती। ग्रुप कॉलम वह संग्रह ग्रुप है जिससे सीरीज़ जुड़ी है — जिसे आप चालू-बंद करते हैं और जो एक साथ प्रभावित होता है।
 
 ### उपलब्धता
 
-| मेट्रिक | सीरीज़ | Group | Engines |
+| मेट्रिक | सीरीज़ | ग्रुप | इंजन |
 |---|---|---|---|
 | **अपटाइम** (s) | `oneuptime.monitor.database.uptime.seconds` | कनेक्शन | PostgreSQL, MySQL, SQL Server |
 | **विफल मेट्रिक समूह** | `oneuptime.monitor.database.metric.groups.failed` | कनेक्शन | PostgreSQL, MySQL, SQL Server |
 
 ### कनेक्शन
 
-| मेट्रिक | सीरीज़ | Group | Engines |
+| मेट्रिक | सीरीज़ | ग्रुप | इंजन |
 |---|---|---|---|
 | **कनेक्शन** | `oneuptime.monitor.database.connections.total` | कनेक्शन | PostgreSQL, MySQL, SQL Server |
 | **सक्रिय कनेक्शन** | `oneuptime.monitor.database.connections.active` | कनेक्शन | PostgreSQL, MySQL, SQL Server |
@@ -290,7 +290,7 @@ Azure SQL Database पर, जहाँ भी यह तालिका `VIEW S
 
 ### थ्रूपुट
 
-| मेट्रिक | सीरीज़ | Group | Engines |
+| मेट्रिक | सीरीज़ | ग्रुप | इंजन |
 |---|---|---|---|
 | **ट्रांज़ैक्शन** | `oneuptime.monitor.database.transactions.total` | थ्रूपुट | PostgreSQL, SQL Server |
 | **क्वेरी** | `oneuptime.monitor.database.queries.total` | थ्रूपुट | MySQL, SQL Server |
@@ -302,7 +302,7 @@ Azure SQL Database पर, जहाँ भी यह तालिका `VIEW S
 
 ### लॉक और ब्लॉकिंग
 
-| मेट्रिक | सीरीज़ | Group | Engines |
+| मेट्रिक | सीरीज़ | ग्रुप | इंजन |
 |---|---|---|---|
 | **ब्लॉक हुए सेशन** | `oneuptime.monitor.database.sessions.blocked` | लॉक और ब्लॉकिंग | PostgreSQL, MySQL, SQL Server |
 | **लॉक प्रतीक्षा** | `oneuptime.monitor.database.locks.waiting` | लॉक और ब्लॉकिंग | PostgreSQL, MySQL, SQL Server |
@@ -313,7 +313,7 @@ Azure SQL Database पर, जहाँ भी यह तालिका `VIEW S
 
 ### कैश और I/O
 
-| मेट्रिक | सीरीज़ | Group | Engines |
+| मेट्रिक | सीरीज़ | ग्रुप | इंजन |
 |---|---|---|---|
 | **कैश हिट अनुपात** (%) | `oneuptime.monitor.database.cache.hit.percent` | थ्रूपुट | PostgreSQL, MySQL, SQL Server |
 | **डिस्क रीड** | `oneuptime.monitor.database.disk.reads.total` | थ्रूपुट | PostgreSQL, MySQL, SQL Server |
@@ -327,7 +327,7 @@ PostgreSQL I/O के पढ़ने और लिखने का समय �
 
 ### स्टोरेज
 
-| मेट्रिक | सीरीज़ | Group | Engines |
+| मेट्रिक | सीरीज़ | ग्रुप | इंजन |
 |---|---|---|---|
 | **डेटाबेस आकार** (बाइट) | `oneuptime.monitor.database.size.bytes` | स्टोरेज | PostgreSQL, MySQL, SQL Server |
 | **लिखे गए अस्थायी बाइट** (बाइट) | `oneuptime.monitor.database.temp.bytes.total` | स्टोरेज | PostgreSQL |
@@ -337,7 +337,7 @@ PostgreSQL I/O के पढ़ने और लिखने का समय �
 
 ### रेप्लिकेशन
 
-| मेट्रिक | सीरीज़ | Group | Engines |
+| मेट्रिक | सीरीज़ | ग्रुप | इंजन |
 |---|---|---|---|
 | **कनेक्टेड रेप्लिका** | `oneuptime.monitor.database.replica.count` | रेप्लिकेशन | PostgreSQL, SQL Server |
 | **रेप्लिकेशन लैग** (s) | `oneuptime.monitor.database.replication.lag.seconds` | रेप्लिकेशन | PostgreSQL, MySQL |
@@ -351,7 +351,7 @@ PostgreSQL I/O के पढ़ने और लिखने का समय �
 
 ### रखरखाव
 
-| मेट्रिक | सीरीज़ | Group | Engines |
+| मेट्रिक | सीरीज़ | ग्रुप | इंजन |
 |---|---|---|---|
 | **उपयोग किए गए ट्रांज़ैक्शन ID** (%) | `oneuptime.monitor.database.transaction.id.used.percent` | रखरखाव | PostgreSQL |
 | **डेड ट्यूपल** | `oneuptime.monitor.database.dead.tuples` | रखरखाव | PostgreSQL |

@@ -54,7 +54,7 @@ flowchart TB
 | `X-OneUptime-Event` | इवेंट, जैसे `on-call.incident.created` |
 | `X-OneUptime-Signature` | `sha256=` और रॉ बॉडी का हेक्स HMAC-SHA256, जो चैनल के साइनिंग सीक्रेट से बना होता है |
 
-```json title="An incident page"
+```json title="किसी घटना का पेज"
 {
   "version": 1,
   "event": "on-call.incident.created",
@@ -133,13 +133,13 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 | `escalate` | वे इसे नहीं ले सकते: ऑन-कॉल नीति के अगले स्तर को अभी पेज करती है और उन्हें पेज करना बंद कर देती है |
 | `resolve` | घटना, अलर्ट या एपिसोड को हल करती है, अगर उनकी अपनी अनुमतियाँ इसकी इजाज़त दें |
 
-```bash title="Acknowledge a page"
+```bash title="पेज स्वीकार करना"
 curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/acknowledge?token=…"
 ```
 
 जवाब बताता है कि क्या हुआ, ऐसे शब्दों में जिन्हें आपका ऐप जैसे के तैसे दिखा सकता है:
 
-```json title="The answer"
+```json title="जवाब"
 {
   "action": "acknowledge",
   "result": "acknowledged",
@@ -155,7 +155,7 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 एक सूचना हर चालू चैनल पर जाती है, हर चैनल के लिए एक अनुरोध के रूप में, जिसमें `event` का मान `notification` होता है:
 
-```json title="A notification"
+```json title="एक सूचना"
 {
   "version": 1,
   "event": "notification",
@@ -199,20 +199,20 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 **टेस्ट भेजें**, Admin Dashboard के पेज पर या किसी व्यक्ति की सूचना विधियों में, एक ऐसा अनुरोध भेजता है जिसमें `event` का मान `test` होता है, बटन दबाने वाला व्यक्ति `user` होता है, और `notificationId`, `record` और `actions` का मान `null` होता है। असली पेज आने से पहले अपनी सेवा को आज़माने के लिए इसका इस्तेमाल करें।
 
-## MQTT Broker Transport
+## MQTT ब्रोकर ट्रांसपोर्ट
 
-In addition to HTTP webhooks, a custom channel can publish directly to an internal **MQTT** broker (such as Mosquitto, EMQX, HiveMQ, or VerneMQ) without deploying an HTTP-to-MQTT sidecar bridge.
+HTTP वेबहुक के अलावा, कस्टम चैनल सीधे किसी आंतरिक **MQTT** ब्रोकर (जैसे Mosquitto, EMQX, HiveMQ या VerneMQ) पर भी पब्लिश कर सकता है, बिना कोई HTTP-से-MQTT साइडकार ब्रिज डिप्लॉय किए।
 
-1. In **Admin Dashboard > Settings > Notifications > Custom Channels**, select **Add** and set **Transport** to **MQTT Broker**.
-2. On the **MQTT Broker** step, configure:
-   - **Broker URL**: `mqtt://`, `mqtts://`, `ws://`, or `wss://` address (private-network addresses follow OneUptime's private-network webhook allowlist).
-   - **Topic Template**: defaults to `oneuptime/pages/{{user.email}}`. Supported variables are `{{user.id}}`, `{{user.email}}`, `{{project.id}}`, `{{event}}`, `{{recordType}}`, and `{{channel.id}}`. Interpolated values are automatically sanitized against MQTT wildcards (`+`, `#`), slashes (`/`), and control characters.
-   - **Username** and **Password**: optional broker credentials, stored encrypted at rest.
-3. Expand **More fields** to set **QoS Level** (`0`, `1` default, or `2`), **Retain Messages**, **Client ID Prefix**, **Client Certificate (PEM)** / **Client Private Key (PEM)** for mutual TLS (mTLS), and an optional per-channel **CA Certificate (PEM)** trusted alongside the cluster `ssl.trustedCaBundle` / `NODE_EXTRA_CA_CERTS`.
+1. **Admin Dashboard > सेटिंग्स > सूचनाएं > कस्टम चैनल** में **जोड़ें** चुनें और **ट्रांसपोर्ट** को **MQTT ब्रोकर** पर सेट करें।
+2. **MQTT ब्रोकर** चरण में ये सेट करें:
+   - **ब्रोकर URL**: `mqtt://`, `mqtts://`, `ws://` या `wss://` पता (निजी नेटवर्क के पतों पर OneUptime की निजी नेटवर्क वाली वेबहुक अनुमति सूची लागू होती है)।
+   - **टॉपिक टेम्पलेट**: डिफ़ॉल्ट रूप से `oneuptime/pages/{{user.email}}`। समर्थित वेरिएबल `{{user.id}}`, `{{user.email}}`, `{{project.id}}`, `{{event}}`, `{{recordType}}` और `{{channel.id}}` हैं। भरे गए मानों से MQTT वाइल्डकार्ड (`+`, `#`), स्लैश (`/`) और कंट्रोल वर्ण अपने आप साफ़ कर दिए जाते हैं।
+   - **उपयोगकर्ता नाम** और **पासवर्ड**: ब्रोकर के वैकल्पिक क्रेडेंशियल, जो एन्क्रिप्ट करके संग्रहीत किए जाते हैं।
+3. **और फ़ील्ड** खोलें और **QoS स्तर** (`0`, डिफ़ॉल्ट `1`, या `2`), **संदेश सहेज कर रखें**, **क्लाइंट ID उपसर्ग**, म्यूचुअल TLS (mTLS) के लिए **क्लाइंट प्रमाणपत्र (PEM)** / **क्लाइंट निजी कुंजी (PEM)**, और हर चैनल के लिए एक वैकल्पिक **CA प्रमाणपत्र (PEM)** सेट करें, जिस पर क्लस्टर के `ssl.trustedCaBundle` / `NODE_EXTRA_CA_CERTS` के साथ-साथ भरोसा किया जाता है।
 
-OneUptime publishes the exact same canonical JSON v1 payload (including the 7-day signed `actions.acknowledge`, `actions.escalate`, and `actions.resolve` URLs). On MQTT 5.0 brokers, `X-OneUptime-Signature` (`sha256=<hex>`) and `X-OneUptime-Event` are attached as MQTT 5.0 User Properties so subscribers can verify authenticity using the same HMAC-SHA256 check as HTTP webhooks. OneUptime automatically falls back to MQTT 3.1.1 for brokers that do not support MQTT 5.0.
+OneUptime ठीक वही मानक JSON v1 पेलोड पब्लिश करता है (`actions.acknowledge`, `actions.escalate` और `actions.resolve` के 7 दिन तक मान्य साइन किए गए URL सहित)। MQTT 5.0 ब्रोकर पर, `X-OneUptime-Signature` (`sha256=<hex>`) और `X-OneUptime-Event` को MQTT 5.0 User Properties के रूप में जोड़ा जाता है, ताकि सब्सक्राइबर प्रामाणिकता की पुष्टि उसी HMAC-SHA256 जाँच से कर सकें जो HTTP वेबहुक के लिए होती है। जो ब्रोकर MQTT 5.0 का समर्थन नहीं करते, उनके लिए OneUptime अपने आप MQTT 3.1.1 पर आ जाता है।
 
-For regulated or de-Googled Android devices where Google Play Services, Firebase/FCM, and cross-platform runtimes are prohibited, see the auditable, MDM-ready pure-Kotlin [Android MQTT On-Call Companion template](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion) (supports internal CA TLS/mTLS, `X-OneUptime-Signature` HMAC verification, `app_restrictions.xml` managed configuration, and 1-tap Acknowledge, Escalate, and Resolve notification actions without storing API keys on the device).
+जिन विनियमित या Google-मुक्त Android डिवाइस पर Google Play Services, Firebase/FCM और क्रॉस-प्लेटफ़ॉर्म रनटाइम की मनाही है, उनके लिए [Android MQTT On-Call Companion टेम्पलेट](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion) देखें, जो पूरी तरह Kotlin में लिखा है, MDM के लिए तैयार है और जिसका ऑडिट किया जा सकता है (इसमें आंतरिक CA के साथ TLS/mTLS, `X-OneUptime-Signature` का HMAC सत्यापन, `app_restrictions.xml` से प्रबंधित कॉन्फ़िगरेशन, और सूचना पर ही 1 टैप से स्वीकार, एस्केलेट और हल करने की कार्रवाइयाँ हैं, डिवाइस पर API कुंजियाँ सहेजे बिना)।
 
 ## लाइसेंस के बिना
 

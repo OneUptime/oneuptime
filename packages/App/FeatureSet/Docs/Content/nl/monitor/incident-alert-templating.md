@@ -55,13 +55,13 @@ Klik op **Wijzigingen opslaan**. Het volgende incident of de volgende waarschuwi
 
 Een placeholder is de naam van een variabele tussen dubbele accolades. Wanneer het incident wordt aangemaakt, vervangt OneUptime hem door de waarde van de variabele, en laat de tekst eromheen zoals je hem schreef.
 
-```text title="Title template"
+```text title="Titeltemplate"
 {{monitorName}} returned {{responseStatusCode}} in {{responseTimeInMs}} ms
 ```
 
 Als de monitor `Checkout API` heet, de statuscode van het antwoord `502` is en het antwoord `842` milliseconden duurde, krijgt het incident als titel:
 
-```text title="Title as created"
+```text title="De titel die ontstaat"
 Checkout API returned 502 in 842 ms
 ```
 
@@ -103,7 +103,7 @@ Elk kanaal geeft de tekst weer in een tijd die met de lengte groeit. Een deel da
 
 `{{#each path}}` herhaalt de tekst tot `{{/each}}` één keer voor elk item van de lijst op `path`:
 
-```text title="Loop syntax"
+```text title="Syntaxis van een lus"
 {{#each arrayPath}}
   ...text with {{field}} placeholders for each item...
 {{/each}}
@@ -119,7 +119,7 @@ Binnen de lus:
 
 Bijvoorbeeld een [Inkomende-verzoek-monitor](/docs/monitor/incoming-request-monitor) die deze waarschuwingsmelding ontvangt:
 
-```json title="Request body"
+```json title="Verzoeklichaam"
 {
   "receiver": "payments",
   "alerts": [
@@ -131,7 +131,7 @@ Bijvoorbeeld een [Inkomende-verzoek-monitor](/docs/monitor/incoming-request-moni
 
 en dit beschrijvingstemplate heeft:
 
-```text title="Description template"
+```text title="Beschrijvingstemplate"
 Alerts for {{requestBody.receiver}}:
 {{#each requestBody.alerts}}
 - {{@index}}: {{labels.alertname}} ({{status}})
@@ -140,7 +140,7 @@ Alerts for {{requestBody.receiver}}:
 
 maakt een incident aan waarvan de beschrijving er als volgt uitziet. Elk item behoudt de regeleinden eromheen, dus een lege regel scheidt de items, en de beschrijving toont nog steeds één lijst:
 
-```text title="Description as created"
+```text title="De beschrijving die ontstaat"
 Alerts for payments:
 
 - 0: HighLatency (firing)
@@ -355,7 +355,7 @@ Een synthetische monitor voert zijn script één keer uit voor elke browser en s
 
 Elk item van `screenshots` is een schermafbeelding die het script maakte, onder de naam die het script haar gaf (`screenshots["login-page"] = await page.screenshot()`), als base64-tekst. Om er een te tonen in de beschrijving of de herstelnotities van een incident of waarschuwing, schrijf je er een afbeelding omheen:
 
-```text title="Description template"
+```text title="Beschrijvingstemplate"
 {{syntheticResponses[0].scriptError}}
 
 ![Login page](data:image/png;base64,{{syntheticResponses[0].screenshots.login-page}})
@@ -373,7 +373,7 @@ De schermafbeelding verschijnt dan op de pagina van het incident of de waarschuw
 
 Om de schermafbeelding van elke mislukte uitvoering te tonen, zet je de afbeelding in een lus. Hier slaat het script elke schermafbeelding op als `screenshots["failure"]`:
 
-```text title="Description template"
+```text title="Beschrijvingstemplate"
 ### What the page looked like
 {{#each syntheticResponses}}
 **{{browserType}} / {{screenSizeType}}**: {{scriptError}}
@@ -495,11 +495,11 @@ Logs-, Traces-, Beveiligingsgebeurtenissen-, AI / LLM- en SQL-query-monitoren he
 
 ### Een trage API
 
-```text title="Title"
+```text title="Titel"
 {{monitorName}} is slow: {{responseTimeInMs}} ms
 ```
 
-```text title="Description"
+```text title="Beschrijving"
 ### API error
 Status: **{{responseStatusCode}}**
 Latency: **{{responseTimeInMs}} ms**
@@ -508,13 +508,13 @@ Message: `{{responseBody.error.message}}`
 
 ### Een certificaat dat bijna verloopt
 
-```text title="Title"
+```text title="Titel"
 Certificate for {{commonName}} expires {{expiresAt}}
 ```
 
 ### Een server die zonder ruimte komt
 
-```text title="Description"
+```text title="Beschrijving"
 ### {{hostname}}
 CPU: **{{cpuUsagePercent}}%**
 Memory: **{{memoryUsagePercent}}%**
@@ -532,7 +532,7 @@ Memory: **{{memoryUsagePercent}}%**
 
 ### Een mislukte ping-, IP- of poortcontrole
 
-```text title="Description"
+```text title="Beschrijving"
 {{monitorName}} could not be reached: {{failureCause}}
 Timed out: {{isTimeout}}
 Response time: {{responseTimeInMs}} ms
@@ -540,7 +540,7 @@ Response time: {{responseTimeInMs}} ms
 
 ### Elke uitvoering van een synthetische monitor
 
-```text title="Description"
+```text title="Beschrijving"
 ### Synthetic monitor results
 {{#each syntheticResponses}}
 - **{{browserType}} / {{screenSizeType}}**: {{result}} in {{executionTimeInMs}} ms
@@ -551,7 +551,7 @@ Response time: {{responseTimeInMs}} ms
 
 ### Een controle met aangepaste code
 
-```text title="Description"
+```text title="Beschrijving"
 The script ran for {{executionTimeInMs}} ms and returned {{result}}.
 Last log line: {{logMessages[last]}}
 ```
@@ -560,11 +560,11 @@ Last log line: {{logMessages[last]}}
 
 Deze gaan ervan uit dat het apparaat SNMP-inloggegevens heeft: op een apparaat met alleen ping blijft alles behalve `{{isOnline}}` staan zoals het geschreven is.
 
-```text title="Title"
+```text title="Titel"
 {{sysName}}: {{interfacesDown}} interfaces down
 ```
 
-```text title="Description"
+```text title="Beschrijving"
 ### {{sysName}} ({{sysLocation}})
 Online: {{isOnline}}
 SNMP walk: {{responseTimeInMs}} ms
@@ -576,11 +576,11 @@ SNMP walk: {{responseTimeInMs}} ms
 
 ### Uitzonderingen in een service
 
-```text title="Title"
+```text title="Titel"
 {{exceptions[0].type}} in {{exceptions[0].serviceName}}: {{exceptions[0].message}}
 ```
 
-```text title="Description"
+```text title="Beschrijving"
 {{exceptionCount}} exceptions in the window. The most frequent:
 {{#each exceptions}}
 - {{type}} in {{serviceName}} ({{environment}}), {{occurrenceCount}} times: {{message}} [Open in OneUptime]({{url}})
@@ -589,11 +589,11 @@ SNMP walk: {{responseTimeInMs}} ms
 
 ### Waarschuwingen van Alertmanager of Grafana
 
-```text title="Title"
+```text title="Titel"
 [{{requestBody.status}}] {{requestBody.receiver}}
 ```
 
-```text title="Description"
+```text title="Beschrijving"
 ### Alerts from {{requestBody.receiver}}
 {{#each requestBody.alerts}}
 **Alert {{@index}}**: {{labels.alertname}}

@@ -143,8 +143,8 @@ Die Meldung lautet zum Beispiel "This Bash step has no Runner. Bash steps run on
 Die Meldung beginnt mit "This step names variables it cannot use, so it was not run:" und sagt für jede Variable, was nicht stimmt und wo es zu beheben ist: Es gibt keine Variable dieses Namens, das Geheimnis hat keinen Wert, oder der Runner des Schritts darf es nicht nutzen. Erstellen Sie die Variable oder korrigieren Sie ihren Namen im Schritt, oder lassen Sie den Runner das Geheimnis nutzen, und führen Sie das Runbook dann erneut aus. Siehe [Runbook-Variablen](/docs/runbooks/variables).
 :::
 
-:::details Ein Schritt ist fehlgeschlagen, weil kein Runbook-Agent ihn übernommen hat
-Die Meldung lautet "No runbook agent picked up this step before the wait window expired." Der Runner des Schritts hat den Job nicht innerhalb seines Übernahme-Timeouts übernommen. Prüfen Sie unter **Runbooks → Runner**, dass der Runner **Verbunden** ist und **Führt Runbooks aus** an ist. Siehe [Runbook-Agents](/docs/runbooks/agents#fehlerbehebung). Ein Schritt auf einem globalen Runner meldet stattdessen "No global Runner picked up this step before the wait window expired.": Führen Sie das Runbook erneut aus, erhöhen Sie das Übernahme-Timeout des Schritts, oder wählen Sie einen Ihrer eigenen Runner.
+:::details Ein Schritt ist fehlgeschlagen, weil kein Runner ihn übernommen hat
+Die Meldung lautet "No Runner picked up this step before the wait window expired." Der Runner des Schritts hat den Job nicht innerhalb seines Übernahme-Timeouts übernommen. Prüfen Sie unter **Runbooks → Runner**, dass der Runner **Verbunden** ist und **Führt Runbooks aus** an ist. Siehe [Runner](/docs/runbooks/agents#fehlerbehebung). Ein Schritt auf einem globalen Runner meldet stattdessen "No global Runner picked up this step before the wait window expired.": Führen Sie das Runbook erneut aus, erhöhen Sie das Übernahme-Timeout des Schritts, oder wählen Sie einen Ihrer eigenen Runner.
 :::
 
 :::details Der Lauf wartet seit Stunden
@@ -160,5 +160,5 @@ Der OneUptime Worker, der den Schritt ausführte, wurde neu gestartet oder reagi
 :::cards
 - [Ein Runbook verfassen](/docs/runbooks/authoring): Manual-Schritte und Freigaben dort einbauen, wo eine Person entscheiden soll.
 - [Runbook-Regeln](/docs/runbooks/rules): Läufe automatisch bei neuen Vorfällen starten.
-- [Runbook-Agents](/docs/runbooks/agents): Die Runner online halten, die Ihre Schritte brauchen.
+- [Runner](/docs/runbooks/agents): Die Runner online halten, die Ihre Schritte brauchen.
 :::

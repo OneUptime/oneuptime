@@ -27,8 +27,8 @@ flowchart TB
 - **五種訊號。** 日誌、追蹤、指標、效能剖析資料和安全事件各有自己的預算。工作階段重播有其自己的限制：請參閱 [工作階段重播](/docs/telemetry/session-replay)。
 - **選填的合併總預算。** 執行個體管理員可在 **預設總預算** 或 **此專案的總預算** 中為所有訊號設定統一的每日預算與速率限制（顯示為 **所有訊號** 列，並以 `signal` `total` 發佈指標）。
 - **專案管理員依訊號拆分。** 專案擁有者與專案管理員可在用量頁面的 **依訊號分配預算** 下為專案每日預算內的單一訊號設定上限，避免單一高頻訊號耗盡整個專案預算。
-- **Bytes are counted as stored.** A budget counts the rows that telemetry is stored in, before ClickHouse compresses them, as [Telemetry Usage](/docs/telemetry/usage) and billing do. In a request, the attributes of a service or a host stand once for all its records; once stored, every row repeats them. So a request can count many times its own size, and compressing it changes nothing. Until its rows are stored, it counts its own size, decompressed. A GB is 1024³ bytes, and an MB 1024² bytes.
-- **What is not stored does not count.** What a [drop filter](/docs/telemetry/drop-filters-and-scrub-rules) removes leaves the budget again once the request is processed. A rate limit counts a request as it arrives, whatever is stored of it.
+- **位元組依儲存的大小計算。** 預算計算的是儲存遙測資料的資料列，以 ClickHouse 壓縮之前的大小為準，[遙測使用量](/docs/telemetry/usage) 和計費也是如此。在請求中，服務或主機的屬性對其所有記錄只出現一次；儲存之後，每個資料列都會重複這些屬性。因此，一個請求計入的大小可能是它自身大小的許多倍，而壓縮請求不會有任何影響。在資料列儲存之前，請求以自身解壓縮後的大小計入。GB 為 1024³ 位元組，MB 為 1024² 位元組。
+- **未儲存的內容不計入。** [捨棄過濾器](/docs/telemetry/drop-filters-and-scrub-rules) 移除的內容，會在請求處理完成後重新從預算的已用量中減去。速率限制則在請求抵達時就計入該請求，無論最後儲存了其中多少。
 - **最後一個請求會被完整儲存。** 在預算仍有餘裕時抵達的請求會被完整儲存，因此一個已用完的預算可能顯示略高於 100%。
 - **設定預算之前，不會限制任何內容。** 每個安裝一開始都沒有預算，沒有預算的專案根本不會被計數。
 - **變更會在一分鐘內傳到每台伺服器。**
@@ -52,7 +52,7 @@ flowchart TB
 
 在 **預設每日預算** 卡片上，點選 **編輯預設每日預算**，為每個要限制的訊號輸入 GB 數，例如 **日誌（GB/天）**，然後點選 **儲存變更**。訊號留空則表示無限制。
 
-To choose a number, look at a busy day of the project under [Telemetry Usage](/docs/telemetry/usage) in the Admin Dashboard: it counts the same bytes.
+若要決定數值，請在 Admin Dashboard 的 [遙測使用量](/docs/telemetry/usage) 下查看該專案繁忙的一天：它計算的是相同的位元組。
 
 ### 視需要設定速率限制
 
@@ -215,7 +215,7 @@ OneUptime 每 5 分鐘把每個預算當天的數字寫成專案的指標，[指
 :::
 
 :::details 今日已用高於遙測使用量頁面顯示的數值
-Both count the same bytes, but not the same day. A budget counts today, from the time its day resets. The Usage page counts a day once it has ended in UTC, the day after. A request whose rows are not stored yet counts its own size.
+兩者計算的是相同的位元組，但不是同一天。預算計算的是今天，從每日重設的時間開始。使用量頁面則在一天（依 UTC）結束後，於隔天計算該日。資料列尚未儲存的請求，以其自身大小計算。
 :::
 
 :::details 預算顯示無法讀取今天的計數

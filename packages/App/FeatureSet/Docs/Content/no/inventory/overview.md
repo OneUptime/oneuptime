@@ -20,10 +20,10 @@ OneUptime følger allerede med på miljøet ditt for å overvåke det, så katal
 
 ```mermaid title="Tre veier inn i én liste"
 flowchart TB
-    T["Telemetrien<br/>din"] -->|"Discovered"| I["Inventar: ett element<br/>per ting, med en<br/>stabil identitetsnøkkel"]
+    T["Telemetrien<br/>din"] -->|"Oppdaget"| I["Inventar: ett element<br/>per ting, med en<br/>stabil identitetsnøkkel"]
     R["OneUptimes<br/>pollere"] -->|"Speilet hvert<br/>15. minutt"| I
     Y["Ting uten<br/>telemetri"] -->|"Lagt til av deg"| I
-    I --> L["All Items, Topologi<br/>og elementsidene"]
+    I --> L["Alle elementer, Topologi<br/>og elementsidene"]
     I --> X["Egendefinerte felt,<br/>CSV-eksporten og API-et"]
 ```
 

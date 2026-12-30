@@ -97,7 +97,7 @@ Le déroulé classique :
 
 | # | Étape | Ce qui se passe |
 | --- | --- | --- |
-| 1 | Bash : capturer l'état du système | S'exécute sur son agent Runbook dès le démarrage de l'exécution. |
+| 1 | Bash : capturer l'état du système | S'exécute sur son Runner dès le démarrage de l'exécution. |
 | 2 | Manual : « Prévenir les clients avec la bannière de la page de statut. » | L'exécution se met en pause jusqu'à ce qu'une personne clique sur **Marquer comme terminé**. |
 | 3 | HTTP request : alerter le DBA via PagerDuty | S'exécute sur le Worker. |
 | 4 | Manual : « Confirmer que la base secondaire est désormais primaire. » | L'exécution se remet en pause. |
@@ -107,7 +107,7 @@ Les étapes 2 et 4 mettent l'exécution en pause jusqu'à ce que quelqu'un les c
 
 ## Annuler une exécution
 
-Cliquez sur **Annuler l'exécution** sur la page d'exécution. Le statut passe à `Cancelled`, et aucune étape suivante ne démarre. Une étape déjà en cours n'est pas interrompue, mais son résultat n'est pas enregistré : l'étape reste `Cancelled`. Les tâches qui attendent encore un agent Runbook sont annulées ; un agent qui exécute déjà un script le termine, mais son résultat n'est pas accepté.
+Cliquez sur **Annuler l'exécution** sur la page d'exécution. Le statut passe à `Cancelled`, et aucune étape suivante ne démarre. Une étape déjà en cours n'est pas interrompue, mais son résultat n'est pas enregistré : l'étape reste `Cancelled`. Les tâches qui attendent encore un Runner sont annulées ; un Runner qui exécute déjà un script le termine, mais son résultat n'est pas accepté.
 
 ## Limites de sortie
 
@@ -135,16 +135,16 @@ Votre rôle lit les runbooks mais ne les exécute pas : le bouton indique « Vou
 L'interrupteur **Exécuter ce runbook** du runbook est désactivé, sur sa page **Paramètres**, ou il n'a aucune étape enregistrée. Activez l'interrupteur, ou ajoutez des étapes et cliquez sur **Enregistrer les étapes**. Sa **Vue d'ensemble** indique lequel, avec **Activer le runbook** ou **Ajouter des étapes**.
 :::
 
-:::details Une étape a échoué parce qu'il lui manque un agent Runbook
-Le message indique par exemple "This Bash step has no Runner. Bash steps run on a Runner of your own, inside your network: global Runners run JavaScript steps only. Pick one of your Runners for the step, or make one the project's default Runner under Runbooks → Runners." L'étape a été enregistrée sans **Runner**, et le projet n'a pas d'[agent Runbook par défaut](/docs/runbooks/agents#lagent-runbook-par-défaut-du-projet). Une étape JavaScript n'a besoin d'un agent à elle que si aucun [agent Runbook global](/docs/runbooks/agents#agents-runbook-globaux) ne peut l'exécuter. Ouvrez les **Étapes** du runbook, choisissez l'agent Runbook de l'étape sous **Plus de champs**, cliquez sur **Enregistrer les étapes** et relancez le runbook.
+:::details Une étape a échoué parce qu'il lui manque un Runner
+Le message indique par exemple "This Bash step has no Runner. Bash steps run on a Runner of your own, inside your network: global Runners run JavaScript steps only. Pick one of your Runners for the step, or make one the project's default Runner under Runbooks → Runners." L'étape a été enregistrée sans **Runner**, et le projet n'a pas de [Runner par défaut](/docs/runbooks/agents#le-runner-par-défaut-du-projet). Une étape JavaScript n'a besoin d'un Runner à elle que si aucun [Runner global](/docs/runbooks/agents#runners-globaux) ne peut l'exécuter. Ouvrez les **Étapes** du runbook, choisissez le Runner de l'étape sous **Plus de champs**, cliquez sur **Enregistrer les étapes** et relancez le runbook.
 :::
 
 :::details Une étape a échoué parce qu'elle nomme des variables qu'elle ne peut pas utiliser
-Le message commence par "This step names variables it cannot use, so it was not run:" et indique, pour chaque variable, ce qui ne va pas et où le corriger : il n'existe aucune variable de ce nom, le secret n'a pas de valeur, ou l'agent Runbook de l'étape n'a pas le droit de l'utiliser. Créez la variable ou corrigez son nom dans l'étape, ou laissez l'agent utiliser le secret, puis relancez le runbook. Voir [Variables de runbook](/docs/runbooks/variables).
+Le message commence par "This step names variables it cannot use, so it was not run:" et indique, pour chaque variable, ce qui ne va pas et où le corriger : il n'existe aucune variable de ce nom, le secret n'a pas de valeur, ou le Runner de l'étape n'a pas le droit de l'utiliser. Créez la variable ou corrigez son nom dans l'étape, ou laissez le Runner utiliser le secret, puis relancez le runbook. Voir [Variables de runbook](/docs/runbooks/variables).
 :::
 
-:::details Une étape a échoué parce qu'aucun agent de runbook ne l'a prise en charge
-Le message indique "No runbook agent picked up this step before the wait window expired." L'agent Runbook de l'étape n'a pas pris la tâche en charge dans son délai de prise en charge. Vérifiez sous **Runbooks → Runners** que l'agent est **Connecté** et que **Exécute les runbooks** est activé. Voir [Agents de runbook](/docs/runbooks/agents#dépannage). Une étape sur un agent Runbook global indique plutôt "No global Runner picked up this step before the wait window expired." : relancez le runbook, augmentez le délai de prise en charge de l'étape, ou choisissez l'un de vos propres agents.
+:::details Une étape a échoué parce qu'aucun Runner ne l'a prise en charge
+Le message indique "No Runner picked up this step before the wait window expired." Le Runner de l'étape n'a pas pris la tâche en charge dans son délai de prise en charge. Vérifiez sous **Runbooks → Runners** que le Runner est **Connecté** et que **Exécute les runbooks** est activé. Voir [Runners](/docs/runbooks/agents#dépannage). Une étape sur un Runner global indique plutôt "No global Runner picked up this step before the wait window expired." : relancez le runbook, augmentez le délai de prise en charge de l'étape, ou choisissez l'un de vos propres Runners.
 :::
 
 :::details L'exécution attend depuis des heures
@@ -160,5 +160,5 @@ Le Worker OneUptime qui exécutait l'étape a redémarré ou a cessé de répond
 :::cards
 - [Rédiger un runbook](/docs/runbooks/authoring): Ajouter des étapes Manual et des approbations là où une personne doit décider.
 - [Règles de runbook](/docs/runbooks/rules): Lancer des exécutions automatiquement sur les nouveaux incidents.
-- [Agents de runbook](/docs/runbooks/agents): Garder en ligne les agents Runbook dont vos étapes ont besoin.
+- [Runners](/docs/runbooks/agents): Garder en ligne les Runners dont vos étapes ont besoin.
 :::

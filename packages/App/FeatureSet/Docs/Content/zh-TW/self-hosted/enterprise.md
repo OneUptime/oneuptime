@@ -157,13 +157,13 @@ OneUptime 核發您的授權時，會以電子郵件寄送授權頁面的連結�
 > [!IMPORTANT]
 > **離線啟用需要一個信任 OneUptime 授權簽署金鑰的版本。** 如果您的版本尚未包含該金鑰，啟用會失敗並顯示「this build does not trust the key that signed this token」。這種情況下，請線上啟用，或升級到包含該金鑰的版本。
 
-### Declarative GitOps offline licensing
+### 宣告式 GitOps 離線授權
 
-Air-gapped deployments managed with ArgoCD, Flux, Sealed Secrets, or External Secrets Operator can supply a signed offline license token declaratively instead of pasting it in the Admin Dashboard. OneUptime verifies the token with the exact same Ed25519 signature and `instanceId` checks, takes precedence over any license stored in PostgreSQL, and disables conflicting manual updates on Settings > License.
+以 ArgoCD、Flux、Sealed Secrets 或 External Secrets Operator 管理、與網路隔離的部署，可以用宣告方式提供簽署的離線授權權杖，而不必把它貼到 Admin Dashboard 中。OneUptime 會以完全相同的 Ed25519 簽章和 `instanceId` 檢查來驗證權杖，讓它優先於 PostgreSQL 中儲存的任何授權，並停用「設定 > 授權」中會與之衝突的手動更新。
 
 :::tabs
 @tab Kubernetes
-Create a Secret holding the signed token and reference it in your `values.yaml`:
+建立一個存放簽署權杖的 Secret，並在您的 `values.yaml` 中參照它：
 
 ```bash
 kubectl create secret generic oneuptime-offline-license \
@@ -179,22 +179,22 @@ enterpriseLicense:
       key: token
 ```
 
-The chart mounts the Secret read-only into runtime pods at `/etc/oneuptime/license/token` and sets `ENTERPRISE_LICENSE_TOKEN_FILE`. OneUptime re-reads the mounted file on its 60-second refresh cycle, so updating the Secret rotates or renews the license across every replica with zero downtime and no pod restarts.
+chart 會把 Secret 以唯讀方式掛載到執行 OneUptime 的 Pod 中的 `/etc/oneuptime/license/token`，並設定 `ENTERPRISE_LICENSE_TOKEN_FILE`。OneUptime 會在其 60 秒的重新整理週期中重新讀取掛載的檔案，因此更新 Secret 就能在每個複本上輪替或續約授權，不會停機，也不必重新啟動 Pod。
 @tab Docker Compose
-Mount the signed token file into the `app` container and set `ENTERPRISE_LICENSE_TOKEN_FILE` (recommended), or pass the token via `ENTERPRISE_LICENSE_TOKEN` in `config.env`:
+將簽署的權杖檔案掛載到 `app` 容器並設定 `ENTERPRISE_LICENSE_TOKEN_FILE`（建議），或在 `config.env` 中透過 `ENTERPRISE_LICENSE_TOKEN` 傳入權杖：
 
 ```bash title="config.env"
 ENTERPRISE_LICENSE_TOKEN_FILE=/run/secrets/oneuptime_license_token
 ```
 
-If both variables are set, `ENTERPRISE_LICENSE_TOKEN_FILE` takes precedence over `ENTERPRISE_LICENSE_TOKEN`. If a configured file cannot be read or contains an invalid, expired, or mismatched token, OneUptime fails closed without writing the raw token to logs or HTTP responses.
+如果兩個變數都已設定，`ENTERPRISE_LICENSE_TOKEN_FILE` 優先於 `ENTERPRISE_LICENSE_TOKEN`。如果設定的檔案無法讀取，或其中的權杖無效、已過期或不相符，OneUptime 會採取失敗即關閉（fail closed）的做法，不認可該授權，也不會把權杖原文寫入日誌或 HTTP 回應。
 :::
 
-### Non-production, DR failover, and seat counting
+### 非正式環境、災難復原容錯移轉與席位計算
 
-- Non-production environments (Dev and Staging): because every offline token is cryptographically bound to a single installation's `instanceId`, request a dedicated offline token for each air-gapped Dev or Staging installation. Tokens issued with the optional `non-production` environment claim display a non-production label on Settings > License.
-- Disaster recovery failover: an installation's `instanceId` is stored in PostgreSQL `GlobalConfig`. Restoring a PostgreSQL backup onto a replacement cluster preserves that `instanceId`, so the existing production offline token remains valid immediately after restore. A warm standby running an independent PostgreSQL database has its own `instanceId` and needs its own offline token until promoted from a production backup or replica. See [Disaster Recovery](/docs/installation/disaster-recovery#offline-enterprise-license-continuity-during-dr).
-- Seat counting: every OneUptime user account (`User`) counts as a licensed seat. Private status page readers (`StatusPagePrivateUser`) are never counted as seats.
+- 非正式環境（開發和預備環境）：由於每個離線權杖都以密碼學方式綁定到單一安裝的 `instanceId`，請為每個與網路隔離的開發或預備環境安裝申請專用的離線權杖。簽發時帶有選用的 `non-production` 環境宣告的權杖，會在「設定 > 授權」中顯示非正式環境標籤。
+- 災難復原容錯移轉：安裝的 `instanceId` 儲存在 PostgreSQL 的 `GlobalConfig` 中。把 PostgreSQL 備份還原到替換用的叢集會保留該 `instanceId`，因此現有的正式環境離線權杖在還原後仍然有效，可以立即使用。執行獨立 PostgreSQL 資料庫的暖待命（warm standby）環境有自己的 `instanceId`，在以正式環境的備份或複本將它提升為正式環境之前，需要自己的離線權杖。請參閱[災難復原](/docs/installation/disaster-recovery#災難復原期間讓-enterprise-離線授權持續有效)。
+- 席位計算：每個 OneUptime 使用者帳戶（`User`）都計為一個授權席位。私人狀態頁面的讀者（`StatusPagePrivateUser`）絕不計為席位。
 
 ### 每日授權同步會傳送的內容
 

@@ -27,8 +27,8 @@ flowchart TB
 - **다섯 가지 신호.** 로그, 트레이스, 메트릭, 프로파일, 보안 이벤트에는 각각 자체 예산이 있습니다. 세션 리플레이에는 자체 한도가 있습니다. [세션 리플레이](/docs/telemetry/session-replay)를 참고하세요.
 - **선택적 통합 총 예산.** 인스턴스 관리자는 **기본 총 예산** 또는 **이 프로젝트의 총 예산**에서 모든 시그널에 적용되는 통합 일일 예산과 속도 제한을 설정할 수 있습니다(**모든 시그널** 행으로 표시되며 `signal` `total`로 게시됩니다).
 - **프로젝트 관리자 시그널 분할.** 프로젝트 소유자와 프로젝트 관리자는 사용량 페이지의 **시그널별 예산**에서 프로젝트 일일 예산 내에서 개별 시그널 상한을 설정해 한 시그널이 전체 예산을 소진하지 않도록 할 수 있습니다.
-- **Bytes are counted as stored.** A budget counts the rows that telemetry is stored in, before ClickHouse compresses them, as [Telemetry Usage](/docs/telemetry/usage) and billing do. In a request, the attributes of a service or a host stand once for all its records; once stored, every row repeats them. So a request can count many times its own size, and compressing it changes nothing. Until its rows are stored, it counts its own size, decompressed. A GB is 1024³ bytes, and an MB 1024² bytes.
-- **What is not stored does not count.** What a [drop filter](/docs/telemetry/drop-filters-and-scrub-rules) removes leaves the budget again once the request is processed. A rate limit counts a request as it arrives, whatever is stored of it.
+- **바이트는 저장된 크기로 셉니다.** 예산은 [텔레메트리 사용량](/docs/telemetry/usage)과 청구처럼, 텔레메트리가 저장되는 행을 ClickHouse가 압축하기 전의 크기로 셉니다. 요청에서는 서비스나 호스트의 속성이 모든 레코드에 대해 한 번만 나오지만, 저장된 뒤에는 모든 행이 이를 반복합니다. 그래서 요청 하나가 자기 크기의 몇 배로 계산될 수 있으며, 요청을 압축해도 달라지지 않습니다. 행이 저장될 때까지 요청은 압축을 푼 자기 크기로 계산됩니다. GB는 1024³바이트, MB는 1024²바이트입니다.
+- **저장되지 않은 것은 세지 않습니다.** [드롭 필터](/docs/telemetry/drop-filters-and-scrub-rules)가 제거한 것은 요청이 처리되면 예산 사용량에서 다시 빠집니다. 속도 제한은 요청에서 무엇이 저장되든 도착한 그대로 요청을 셉니다.
 - **마지막 요청은 통째로 저장됩니다.** 예산에 아직 여유가 있을 때 도착한 요청은 전부 저장되므로, 소진된 예산은 100%를 조금 넘을 수 있습니다.
 - **예산을 설정하기 전에는 아무것도 제한되지 않습니다.** 모든 설치는 예산 없이 시작하며, 예산이 없는 프로젝트는 전혀 집계되지 않습니다.
 - **변경 사항은 1분 안에 모든 서버에 반영됩니다.**
@@ -52,7 +52,7 @@ Admin Dashboard에서 **설정 → 서버 → 수집 예산**으로 이동합니
 
 **기본 일일 예산** 카드에서 **기본 일일 예산 편집**을 클릭하고, **로그(GB/일)** 등 제한할 각 신호에 GB 수를 입력한 다음, **변경 사항 저장**을 클릭합니다. 제한하지 않을 신호는 비워 둡니다.
 
-To choose a number, look at a busy day of the project under [Telemetry Usage](/docs/telemetry/usage) in the Admin Dashboard: it counts the same bytes.
+숫자를 정하려면 Admin Dashboard의 [텔레메트리 사용량](/docs/telemetry/usage)에서 프로젝트의 바쁜 날을 살펴보세요. 같은 바이트를 셉니다.
 
 ### 필요하면 속도 제한 설정
 
@@ -215,7 +215,7 @@ OneUptime은 5분마다 각 예산의 그날 수치를 프로젝트의 메트릭
 :::
 
 :::details 오늘 사용량이 텔레메트리 사용량 페이지보다 큼
-Both count the same bytes, but not the same day. A budget counts today, from the time its day resets. The Usage page counts a day once it has ended in UTC, the day after. A request whose rows are not stored yet counts its own size.
+둘 다 같은 바이트를 세지만 같은 날을 세지는 않습니다. 예산은 하루가 초기화되는 시각부터 오늘을 셉니다. 사용량 페이지는 UTC로 하루가 끝난 뒤, 다음 날에 그 하루를 셉니다. 행이 아직 저장되지 않은 요청은 자기 크기로 계산됩니다.
 :::
 
 :::details 예산에 오늘의 집계를 읽을 수 없다고 표시됨

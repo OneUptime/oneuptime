@@ -225,7 +225,7 @@ OAuth 2.0 變數頁面上的 **存取權杖** 卡片會顯示以下狀態之一�
 
 例如，這段 **訊息文字** 會列出 Webhook 傳送的每則警示：
 
-```text title="Message Text"
+```text title="訊息文字"
 {{#each local.components.ci-webhook.returnValues.request-body.alerts}}
 - {{@index}}: {{name}} is {{status}}
 {{/each}}
@@ -269,7 +269,7 @@ OAuth 2.0 變數頁面上的 **存取權杖** 卡片會顯示以下狀態之一�
 
 傳送 `PUT /api/workflow-variable/<variable-id>`，附上 `ApiKey` 標頭，並且——這正是大家容易出錯的地方——把你要變更的欄位 **包在一個 `data` 物件裡**：
 
-```json title="Request Body"
+```json title="請求內文"
 {
   "data": {
     "content": "{{local.components.get-token.returnValues.response-body.access_token}}"

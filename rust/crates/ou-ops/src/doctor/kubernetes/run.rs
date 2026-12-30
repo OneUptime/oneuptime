@@ -692,16 +692,20 @@ impl KubeDoctorRun<'_, '_> {
                 .filter(|context| !context.is_empty());
         }
         self.kubectl.context.clone_from(&self.place.context);
-        let context_words = self
-            .place
-            .context
-            .clone()
-            .unwrap_or_else(|| "unknown".to_string());
+        let cluster = match &self.place.context {
+            Some(context) => format!("The cluster of context {context}"),
+            None => "The cluster".to_string(),
+        };
 
-        // Whether the cluster answers at all, before anything is asked of it.
-        let reached = self
-            .kubectl
-            .kube(&["get", "--raw", "/version", "--request-timeout=10s"]);
+        // Whether the cluster answers at all, before anything is asked of it: within ten
+        // seconds, when kubectl has a context. Without one it is in a pod and reads the pod's
+        // service account - but not when a flag such as --request-timeout changes its
+        // configuration: it then asks localhost, and nothing is ever checked (#22198).
+        let mut ask = vec!["get", "--raw", "/version"];
+        if self.place.context.is_some() {
+            ask.push("--request-timeout=10s");
+        }
+        let reached = self.kubectl.kube(&ask);
         if !reached.succeeded() {
             let why = why_of(&reached);
             let entry = if names_missing_context(&why) {
@@ -723,14 +727,14 @@ impl KubeDoctorRun<'_, '_> {
                 skipped_finding(
                     "cluster-credentials-refused",
                     "cluster",
-                    format!("The cluster of context {context_words} did not accept your credentials ({why}), so nothing could be checked"),
+                    format!("{cluster} did not accept your credentials ({why}), so nothing could be checked"),
                     format!("Sign in to it again, or renew the token your kubeconfig holds, and run {DOCTOR_COMMAND} again."),
                 )
             } else {
                 skipped_finding(
                     "cluster-unreachable",
                     "cluster",
-                    format!("The cluster of context {context_words} cannot be reached ({why}), so nothing could be checked"),
+                    format!("{cluster} cannot be reached ({why}), so nothing could be checked"),
                     format!("Check that its address is right and reachable from here (a VPN, a bastion), and run {DOCTOR_COMMAND} again."),
                 )
             };

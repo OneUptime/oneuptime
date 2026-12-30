@@ -12,8 +12,9 @@
  *   2. Frontend nested t("a.b...") key sync
  *   3. Docs Markdown sync & translation quality (Nav, Views, Content/en, all 16
  *      languages, shape parity, callouts, links, placeholders, untranslated
- *      copy ratchet, partial drift, prose guards, the part of a page a
- *      generator writes in English in every language)
+ *      copy ratchet, sentences left in English and the list of those that
+ *      stay, partial drift, prose guards, the part of a page a generator
+ *      writes in English in every language)
  *   4. API Reference template key sync & raw/escaped HTML draw safety
  *   5. Dashboard SetupGuide DocumentationTranslations completeness & quality
  *
@@ -717,6 +718,113 @@ describe("validateDocsTranslations", () => {
     });
   });
 
+  test("names each sentence a translation left in English, with its line", () => {
+    withTempDir((tmp) => {
+      const { docsRoot, enMd } = createCleanDocsFixture(tmp);
+      const added = "\nThe key is shown only once. Copy it before you go on.";
+      writeText(
+        path.join(docsRoot, "Content/en/monitor/website.md"),
+        enMd + added,
+      );
+      for (const lang of DOCS_TRANSLATED_LOCALES) {
+        const file = path.join(docsRoot, `Content/${lang}/monitor/website.md`);
+        writeText(
+          file,
+          fs.readFileSync(file, "utf8") +
+            (lang === "sv"
+              ? "\nNyckeln visas en gång. Copy it before you go on."
+              : `\n[${lang}] Der Schlüssel erscheint nur einmal. Kopieren Sie ihn.`),
+        );
+      }
+      const res = validateDocsTranslations(tmp, {
+        knownUntranslated: new Set(),
+      });
+      assert.deepEqual(res.errors, [
+        'Docs sv/monitor/website.md: left in English (translate it, or say in STAYS_ENGLISH, Scripts/I18n/DocsEnglish.js, why it stays): line 16 "Copy it before you go on"',
+      ]);
+    });
+  });
+
+  test("names the first eight sentences a page left in English, and counts the rest", () => {
+    withTempDir((tmp) => {
+      const { docsRoot, enMd } = createCleanDocsFixture(tmp);
+      const added = Array.from({ length: 10 }, (_, index) => {
+        return `\n| The file is read by server ${index} |`;
+      }).join("");
+      const inOwnWords = Array.from({ length: 10 }, (_, index) => {
+        return `\n| Server ${index} liest die Datei |`;
+      }).join("");
+      writeText(
+        path.join(docsRoot, "Content/en/monitor/website.md"),
+        enMd + added,
+      );
+      for (const lang of DOCS_TRANSLATED_LOCALES) {
+        const file = path.join(docsRoot, `Content/${lang}/monitor/website.md`);
+        writeText(
+          file,
+          fs.readFileSync(file, "utf8") + (lang === "it" ? added : inOwnWords),
+        );
+      }
+      const res = validateDocsTranslations(tmp, {
+        knownUntranslated: new Set(),
+      });
+      assert.equal(res.errors.length, 1);
+      assert.ok(res.errors[0].startsWith("Docs it/monitor/website.md: "));
+      assert.equal(res.errors[0].match(/The file is read by/g).length, 8);
+      assert.ok(res.errors[0].endsWith(" ... (+2)"));
+    });
+  });
+
+  test("lets through a sentence the list keeps in English, on its page alone, and tells of an entry nobody needs", () => {
+    withTempDir((tmp) => {
+      const { docsRoot } = createCleanDocsFixture(tmp);
+      const answer = "\nNo probe is free to check this address";
+      for (const lang of ["en", ...DOCS_TRANSLATED_LOCALES]) {
+        const file = path.join(docsRoot, `Content/${lang}/monitor/website.md`);
+        writeText(file, fs.readFileSync(file, "utf8") + answer);
+      }
+      const errorsWith = (...staysEnglish) => {
+        return validateDocsTranslations(tmp, {
+          knownUntranslated: new Set(),
+          staysEnglish,
+        }).errors;
+      };
+      const entry = {
+        page: "monitor/website.md",
+        sentences: /^No probe is free/,
+        why: "what the server answers, in English",
+      };
+      const inEveryLanguage = DOCS_TRANSLATED_LOCALES.length;
+
+      assert.deepEqual(errorsWith(entry), []);
+      assert.equal(errorsWith().length, inEveryLanguage);
+      assert.equal(
+        errorsWith({ ...entry, page: "monitor/other.md" }).length,
+        inEveryLanguage,
+      );
+      assert.equal(
+        errorsWith({ ...entry, sentences: /^Another answer/ }).length,
+        inEveryLanguage + 1,
+      );
+      assert.deepEqual(
+        errorsWith(entry, { ...entry, sentences: /^Another answer/ }),
+        [
+          "Docs: no translation of 'monitor/website.md' has a sentence like /^Another answer/ in English any more — remove its entry from STAYS_ENGLISH in Scripts/I18n/DocsEnglish.js",
+        ],
+      );
+
+      // Once one language translates it, the others still need the entry.
+      const file = path.join(docsRoot, "Content/ja/monitor/website.md");
+      writeText(
+        file,
+        fs
+          .readFileSync(file, "utf8")
+          .replace(answer, "\nこのアドレスを確認できるプローブがありません"),
+      );
+      assert.deepEqual(errorsWith(entry), []);
+    });
+  });
+
   test("ratchet fails when a page in knownUntranslated is now translated", () => {
     withTempDir((tmp) => {
       createCleanDocsFixture(tmp);
@@ -984,6 +1092,7 @@ describe("validateDocsTranslations", () => {
 
       const clean = validateDocsTranslations(tmp, {
         knownUntranslated: new Set(),
+        staysEnglish: [],
       });
       assert.deepEqual(clean.errors, []);
 

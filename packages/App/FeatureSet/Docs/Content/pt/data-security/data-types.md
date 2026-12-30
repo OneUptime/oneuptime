@@ -7,7 +7,7 @@ A Segurança de dados conhece 143 tipos de dados sensíveis: números de cartão
 - [Campos e colunas](#campos-e-colunas): Como uma coluna ou um atributo inteiro é avaliado.
 - [Nomes e endereços em texto livre](#nomes-e-endereços-em-texto-livre): O pequeno modelo dentro do scanner, e as pontuações dele.
 - [Cada tipo de dados](#tipos-de-dados-integrados): Todos os 143, por categoria.
-- [Seus próprios tipos de dados](#seus-próprios-tipos-de-dados): IDs de funcionário, números de apólice e a caixa Testar.
+- [Seus próprios tipos de dados](#seus-próprios-tipos-de-dados): IDs de funcionário, números de apólice, Descrever e a caixa Testar.
 - [Tipos de dados que o OneUptime AI encontra](#tipos-de-dados-que-o-oneuptime-ai-encontra): Seus próprios tipos de dados, encontrados nos campos que nenhum detector conseguiu classificar.
 - [Os vereditos do OneUptime AI](#os-vereditos-do-oneuptime-ai): Um veredito sobre cada descoberta que aguarda você, com as decisões da sua equipe como precedentes.
 :::

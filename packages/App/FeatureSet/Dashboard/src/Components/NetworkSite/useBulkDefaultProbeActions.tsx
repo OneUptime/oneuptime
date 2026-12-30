@@ -1,10 +1,9 @@
 import NetworkSite from "Common/Models/DatabaseModels/NetworkSite";
-import Probe from "Common/Models/DatabaseModels/Probe";
-import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import IconProp from "Common/Types/Icon/IconProp";
 import useBulkRelationActions, {
   BulkRelationActionsResult,
 } from "../BulkRelation/useBulkRelationActions";
+import ProbeUtil from "../../Utils/Probe";
 import { gateSiteBulkAction } from "./BulkSiteActionGate";
 import {
   ALREADY_USES_PROBE_REASON,
@@ -39,12 +38,7 @@ function useBulkDefaultProbeActions(): BulkRelationActionsResult<NetworkSite> {
       field: {
         title: DEFAULT_PROBE_FIELD_TITLE,
         placeholder: DEFAULT_PROBE_FIELD_PLACEHOLDER,
-        dropdownModal: {
-          type: Probe,
-          labelField: "name",
-          valueField: "_id",
-          sort: { name: SortOrder.Ascending },
-        },
+        ...ProbeUtil.getProjectProbeDropdown(),
       },
     },
     clear: {

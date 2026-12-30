@@ -31,7 +31,7 @@ flowchart TB
 - Un monitor Server / VM nel vostro progetto.
 - Il permesso di modificare i monitor. La chiave segreta, e i comandi di configurazione che la contengono, vengono mostrati solo a chi può modificare i monitor.
 - Accesso root (Linux, macOS) o da amministratore (Windows) sul server. L'agente si installa come servizio di sistema.
-- Linux (systemd, OpenRC, or SysV init), FreeBSD (x86-64), macOS, or Windows on the server, on x86-64 or ARM64 ([Supported systems](#supported-systems)).
+- Linux (systemd, OpenRC o SysV init), FreeBSD (x86-64), macOS o Windows sul server, su x86-64 o ARM64 ([Sistemi supportati](#sistemi-supportati)).
 - HTTPS in uscita dal server verso il vostro URL di OneUptime, direttamente o tramite un proxy HTTP.
 
 ## Collegare l'agente
@@ -153,11 +153,11 @@ Eseguite `sudo oneuptime-infrastructure-agent status` (senza `sudo` su Windows):
 
 ## Riferimento dell'agente
 
-### Supported systems
+### Sistemi supportati
 
-The agent runs as a service on Linux (systemd, OpenRC on Alpine/Gentoo/Artix, or SysV init), FreeBSD (`rc.d`), OpenBSD (`rc.d`/`rcctl` when built from source), macOS (`launchd`), and Windows (Windows service), on x86-64 and ARM64 (x86-64 for FreeBSD prebuilt archives). Releases also publish `.apk` packages for Alpine Linux alongside `.deb` and `.rpm`. On any other system (such as Termux/Android or a container without an init system), the install script stops before it downloads anything, and `configure` before it saves anything, each saying why the agent does not run there.
+L'agente viene eseguito come servizio su Linux (systemd, OpenRC su Alpine/Gentoo/Artix, o SysV init), FreeBSD (`rc.d`), OpenBSD (`rc.d`/`rcctl` quando è compilato dai sorgenti), macOS (`launchd`) e Windows (servizio di Windows), su x86-64 e ARM64 (x86-64 per gli archivi precompilati di FreeBSD). Con ogni release vengono pubblicati anche pacchetti `.apk` per Alpine Linux, accanto a `.deb` e `.rpm`. Su qualsiasi altro sistema (come Termux/Android o un container senza un sistema di init), lo script di installazione si ferma prima di scaricare qualcosa, e `configure` prima di salvare qualcosa, ed entrambi dicono perché l'agente non può essere eseguito lì.
 
-Prebuilt archives are published for Linux (x86-64 and ARM64, static musl binaries plus `.deb`, `.rpm`, and `.apk`), FreeBSD (x86-64), macOS (x86-64 and ARM64), and Windows (x86-64 and ARM64). OpenBSD hosts can build `oneuptime-agent` from source and manage it natively with `rcctl`, while Termux/Android hosts can keep the agent of 18.7.0 (which gets no further fixes): see [Upgrading](/docs/installation/upgrading).
+Vengono pubblicati archivi precompilati per Linux (x86-64 e ARM64, binari musl statici oltre a `.deb`, `.rpm` e `.apk`), FreeBSD (x86-64), macOS (x86-64 e ARM64) e Windows (x86-64 e ARM64). Gli host OpenBSD possono compilare `oneuptime-agent` dai sorgenti e gestirlo in modo nativo con `rcctl`, mentre gli host Termux/Android possono tenere l'agente della 18.7.0 (che non riceve più correzioni): vedete [Aggiornamento](/docs/installation/upgrading).
 
 ### Comandi
 

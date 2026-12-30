@@ -27,8 +27,8 @@ flowchart TB
 - **Fem signaler.** Protokoller, spor, metrikker, profiler og sikkerhedshændelser har hver deres eget budget. Sessionsafspilninger har deres egne grænser: se [Sessionsafspilning](/docs/telemetry/session-replay).
 - **Valgfrit samlet budget.** En instansadministrator kan angive ét dagligt budget og én hastighedsgrænse på tværs af alle signaler på **Standard samlet budget** eller **Samlet budget for dette projekt** (vises som rækken **Alle signaler** og udgives under `signal` `total`).
 - **Signalopdeling for projektadministratorer.** Projektejere og Projektadministratorer kan begrænse enkelte signaler inden for projektets daglige budget under **Signalbudgetter** på siden Forbrug, så ét støjende signal ikke bruger hele projektets budget.
-- **Bytes are counted as stored.** A budget counts the rows that telemetry is stored in, before ClickHouse compresses them, as [Telemetry Usage](/docs/telemetry/usage) and billing do. In a request, the attributes of a service or a host stand once for all its records; once stored, every row repeats them. So a request can count many times its own size, and compressing it changes nothing. Until its rows are stored, it counts its own size, decompressed. A GB is 1024³ bytes, and an MB 1024² bytes.
-- **What is not stored does not count.** What a [drop filter](/docs/telemetry/drop-filters-and-scrub-rules) removes leaves the budget again once the request is processed. A rate limit counts a request as it arrives, whatever is stored of it.
+- **Bytes tælles, som de gemmes.** Et budget tæller de rækker, telemetrien gemmes i, før ClickHouse komprimerer dem, ligesom [Telemetriforbrug](/docs/telemetry/usage) og faktureringen gør. I en anmodning står en tjenestes eller en værts attributter én gang for alle dens poster; når de er gemt, gentager hver række dem. En anmodning kan derfor tælle mange gange sin egen størrelse, og det ændrer intet at komprimere den. Indtil dens rækker er gemt, tæller den sin egen størrelse, pakket ud. En GB er 1024³ bytes, og en MB er 1024² bytes.
+- **Det, der ikke gemmes, tæller ikke.** Det, et [drop-filter](/docs/telemetry/drop-filters-and-scrub-rules) fjerner, tæller ikke længere med i budgettet, når anmodningen er behandlet. En hastighedsgrænse tæller en anmodning, som den ankommer, uanset hvad der gemmes af den.
 - **Den sidste anmodning gemmes hel.** En anmodning, der ankommer, mens et budget stadig har plads, gemmes fuldt ud, så et opbrugt budget kan vise lidt over 100 %.
 - **Intet begrænses, før et budget er angivet.** Alle installationer starter uden budgetter, og et projekt uden et budget tælles slet ikke.
 - **Ændringer når ud til alle servere inden for et minut.**
@@ -52,7 +52,7 @@ Gå til **Indstillinger → Server → Indtagelsesbudgetter** i Admin Dashboard.
 
 Klik på **Rediger daglige standardbudgetter** på kortet **Daglige standardbudgetter**, indtast et antal GB for hvert signal, der skal begrænses, for eksempel **Protokoller (GB pr. dag)**, og klik på **Gem ændringer**. Lad et signal stå tomt for ingen grænse.
 
-To choose a number, look at a busy day of the project under [Telemetry Usage](/docs/telemetry/usage) in the Admin Dashboard: it counts the same bytes.
+For at vælge et tal kan du se på en travl dag for projektet under [Telemetriforbrug](/docs/telemetry/usage) i Admin Dashboard: der tælles de samme bytes.
 
 ### Angiv hastighedsgrænserne, hvis du har brug for dem
 
@@ -215,7 +215,7 @@ Den sender hurtigere, end en hastighedsgrænse tillader. Den prøver igen efter 
 :::
 
 :::details Brugt i dag er mere, end siden Telemetriforbrug viser
-Both count the same bytes, but not the same day. A budget counts today, from the time its day resets. The Usage page counts a day once it has ended in UTC, the day after. A request whose rows are not stored yet counts its own size.
+Begge tæller de samme bytes, men ikke den samme dag. Et budget tæller i dag, fra det tidspunkt, hvor dets dag nulstilles. Siden Forbrug tæller en dag, når den er slut i UTC, dagen efter. En anmodning, hvis rækker endnu ikke er gemt, tæller sin egen størrelse.
 :::
 
 :::details Budgetterne siger, at dagens optællinger ikke kunne læses

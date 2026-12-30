@@ -280,11 +280,11 @@ flowchart TB
 | **JavaScript 程式碼** | 你的程式碼。它用 `return` 傳回的內容會成為區塊的 **值**。可以使用 `await`。                                                      |
 | **參數**       | 傳給程式碼之值所組成的 JSON 物件，程式碼以 `args` 讀取它們。把變數和前面區塊的值放在這裡；程式碼本身無法讀取它們。                  |
 
-```json title="Arguments"
+```json title="參數"
 { "title": "{{local.components.incident-on-create-1.returnValues.model.title}}" }
 ```
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript 程式碼"
 const words = args.title.split(" ");
 
 return {
@@ -308,7 +308,7 @@ return {
 | **JavaScript 程式碼** | 你的程式碼。 `return true` 走 **是**。若還要傳遞值，請傳回一個包含 `proceed: true`、這些值和一個 `reason` 的物件。 |
 | **參數**       | 要傳給程式碼的值組成的 JSON 物件，程式碼以 `args` 讀取它們，與 **執行自訂 JavaScript** 中相同。 |
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript 程式碼"
 if (args.environment !== "production") {
   return { proceed: false, reason: "Not production, so nothing was sent." };
 }
@@ -471,7 +471,7 @@ return { proceed: true, title: args.title.toUpperCase() };
 
 在它的 **成功** 輸出上新增 **執行自訂 JavaScript**，並使用以下 **參數**：
 
-```json title="Arguments"
+```json title="參數"
 {
   "subject": "{{local.components.incident-on-create-1.returnValues.model.title}}",
   "description": "{{local.components.incident-on-create-1.returnValues.model.description}}",
@@ -481,7 +481,7 @@ return { proceed: true, title: args.title.toUpperCase() };
 
 程式碼把圖片的每個位址都指向它的附件（`cid:` 加上它的 `contentId`），並以相同的 ID 把圖片作為內嵌附件附上：
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript 程式碼"
 const escapeHtml = (text) =>
   text
     .replace(/&/g, "&amp;")
@@ -584,7 +584,7 @@ Microsoft Graph 回應 `202 Accepted`，區塊走 **成功**。
 
 要把這些檔案附加到 [上面範例](#範例透過-microsoft-graph-寄送的電子郵件中的內嵌圖片) 中透過 Microsoft Graph 寄送的電子郵件，請在 **從 Markdown 取得檔案** 之後新增 **從記錄取得附件**，在程式碼的 **參數** 中加上 `"attachments": {{local.components.get-attachments-from-record-1.returnValues.files}}`，並用 `isInline: false` 逐一加入它們：
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript 程式碼"
 for (const file of args.attachments) {
   attachments.push({
     "@odata.type": "#microsoft.graph.fileAttachment",

@@ -47,7 +47,7 @@ Cada SMS e cada chamada é uma solicitação `POST` com um corpo JSON e estes ca
 | `X-OneUptime-Signature` | `sha256=` seguido do HMAC-SHA256 do corpo em hexadecimal, calculado com o segredo de assinatura como chave |
 | `User-Agent` | `OneUptime-CallAndSmsGateway/1.0` |
 
-```json title="An on-call page by SMS"
+```json title="Um acionamento de plantão por SMS"
 {
   "version": 1,
   "event": "sms",
@@ -89,7 +89,7 @@ Uma chamada é descrita, não roteirizada: `message` é o que ela diz, sem o "pr
 
 Uma chamada para quem usa o OneUptime em outro idioma leva as palavras dela duas vezes: em inglês, em `message`, como toda chamada, e no idioma da pessoa, em `inLanguage`. O seu gateway escolhe a voz, então o OneUptime não tem como saber quais idiomas ele fala. Quando o seu gateway tiver uma voz de `inLanguage.language`, faça essa voz dizer `inLanguage.message`. Quando não tiver nenhuma, faça-o dizer `message` em inglês em vez disso. Nunca dê as palavras de um idioma à voz de outro idioma: elas não seriam entendidas. Um gateway que lê só `message` continua funcionando como antes e fala inglês.
 
-```json title="A call to someone who reads German"
+```json title="Uma chamada para quem lê em alemão"
 {
   "event": "call",
   "message": "This is a call from OneUptime. Your verification code is 4  8  2  9  1  3. …",
@@ -126,7 +126,7 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 
 Quando a pessoa responde durante uma chamada ou com uma resposta, o seu gateway envia uma solicitação `POST` ao link correspondente em `actions`. Os links funcionam como os de um canal personalizado: não precisam de chave de API, cada um leva um token só para aquele acionamento, válido por 7 dias, e a ação fica registrada como feita pela pessoa acionada. Veja [Agir sobre um acionamento](/docs/self-hosted/custom-notification-channels#agir-sobre-um-acionamento) para cada ação e a resposta.
 
-```bash title="Acknowledge a page"
+```bash title="Confirmar um acionamento"
 curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/acknowledge?token=…"
 ```
 

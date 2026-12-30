@@ -11,7 +11,7 @@ Quand une base de données tombe, vingt moniteurs peuvent lever vingt alertes en
 
 ## Comment fonctionne le regroupement
 
-Le regroupement s'exécute une fois pour chaque nouvelle alerte, juste après l'exécution de ses politiques d'astreinte. L'alerte est comparée à vos règles de regroupement activées, de haut en bas de la liste, et la première règle qui lui correspond décide de son épisode. Une alerte à laquelle aucune règle ne correspond reste seule.
+Le regroupement s'exécute une fois pour chaque nouvelle alerte, juste avant l'exécution de ses politiques d'astreinte. L'alerte est comparée à vos règles de regroupement activées, de haut en bas de la liste, et la première règle qui lui correspond décide de son épisode. Une alerte à laquelle aucune règle ne correspond reste seule.
 
 ```mermaid title="Où va une nouvelle alerte"
 flowchart TB

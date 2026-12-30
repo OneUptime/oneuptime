@@ -6,6 +6,7 @@ use crate::props::{
     PermissionScope, PlanType, UserGlobalAccessPermission, UserTenantAccessPermission,
 };
 use crate::query::{OwnerTables, ParamBinder};
+use crate::table_permission::{check_model_permissions, ModelPermissions};
 use serde_json::json;
 
 const P1: &str = "11111111-1111-4111-8111-111111111111";
@@ -1179,6 +1180,83 @@ fn the_grants_of_an_action_reach_records_as_far_as_they_go(
         of_database.contains("DataStoreLabel") && of_database.contains(L1),
         "{of_database}"
     );
+    Ok(())
+}
+
+/// An action that only picks a record, as a vCenter is saved with the probe that collects it,
+/// picks from those a read by its grants finds: a grant scoped to Owned finds every probe, as the
+/// list of probes shows it every one, and labels narrow it.
+#[test]
+fn a_choice_is_made_from_what_a_read_by_the_grants_finds() -> Result<(), Box<dyn std::error::Error>>
+{
+    let rbac = RbacEngine::new();
+    let probes = find_table("Probe").ok_or("Probe")?;
+    let picks = ["VMwareMember", "EditVMwareVCenter", "ReadProjectProbe"];
+    let choice = |rows: Vec<UserPermission>| {
+        rbac.choice_of_grants(probes, &user_with_perms(P1, rows), &picks)
+    };
+    let every = UserPermission::allow("VMwareMember");
+    let owned = every.clone().with_scope(PermissionScope::Owned);
+    let labelled = every.clone().with_labels([L1]);
+    assert_eq!(choice(Vec::new()), vec![ScopePredicate::False]);
+    let other = UserPermission::allow("VMwareViewer");
+    assert_eq!(choice(vec![other]), vec![ScopePredicate::False]);
+    assert_eq!(choice(vec![every.clone()]), vec![]);
+    assert_eq!(choice(vec![owned.clone()]), vec![]);
+    assert_eq!(choice(vec![labelled.clone(), every.clone()]), vec![]);
+    // Changing the probe itself is another matter.
+    let changes = rbac.reach_of_grants(probes, &user_with_perms(P1, vec![owned]), &picks);
+    assert_ne!(changes, vec![]);
+
+    let by_label = choice(vec![labelled]);
+    let shown = format!("{by_label:?}");
+    assert_eq!(by_label.len(), 1, "{shown}");
+    assert!(
+        shown.contains("ProbeLabel") && shown.contains(L1),
+        "{shown}"
+    );
+    // A block that names labels takes those probes out of the choice, whichever of the
+    // permissions it is on.
+    let block = UserPermission::block("ReadProjectProbe").with_labels([L2]);
+    let without = format!("{:?}", choice(vec![every, block]));
+    assert!(
+        without.contains("ProbeLabel") && without.contains(L2),
+        "{without}"
+    );
+    let root = InteractionProps::root();
+    assert_eq!(rbac.choice_of_grants(probes, &root, &picks), vec![]);
+    Ok(())
+}
+
+/// A team that blocks the role of a product takes that product away and nothing else: who may set
+/// up monitors still reads the project's statuses and its probes (#22213).
+#[test]
+fn a_block_on_a_product_leaves_the_statuses_and_the_probes(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let read = DatabaseRequestType::Read;
+    for (role, of_the_product) in [
+        ("NetworkViewer", "NetworkDevice"),
+        ("NetworkMember", "NetworkDevice"),
+        ("NetworkAdmin", "NetworkDevice"),
+        ("VMwareViewer", "VMwareVCenter"),
+        ("VMwareMember", "VMwareVCenter"),
+        ("VMwareAdmin", "VMwareVCenter"),
+    ] {
+        let rows = vec![
+            UserPermission::allow("ProjectMember"),
+            UserPermission::block(role),
+        ];
+        let props = user_with_perms(P1, rows);
+        let reads = |name: &'static str| {
+            let table = find_table(name).ok_or(name)?;
+            let model = ModelPermissions::for_table(table);
+            Ok::<_, &'static str>(check_model_permissions(&model, &props, read))
+        };
+        assert!(reads(of_the_product)?.is_err(), "{role}");
+        for name in ["Monitor", "MonitorStatus", "Probe"] {
+            assert_eq!(reads(name)?, Ok(()), "{role}, {name}");
+        }
+    }
     Ok(())
 }
 

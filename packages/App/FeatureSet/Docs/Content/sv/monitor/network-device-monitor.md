@@ -636,8 +636,8 @@ Hopfällda under **Fler fält** i första steget, för de skanningar som behöve
 | --- | --- | --- |
 | Namn | Vad skanningen är till för, så att du kan skilja den från andra skanningar. Listan visar skanningsmålet när detta är tomt. | Tomt |
 | Slå upp Windows-namn (NetBIOS) | Fråga varje värd som saknar SNMP-systemnamn efter dess NetBIOS-namn, dess Windows-datornamn, via UDP 137. Det namnet vinner över värdens omvända DNS-namn. Bara privata adresser och anpassade sonder; se [Så namnges upptäckta enheter](#så-namnges-upptäckta-enheter). | På |
-| Name devices by their short hostname | Namnge importerade enheter efter första delen av ett fullständigt kvalificerat värdnamn: `core-sw-01` i stället för `core-sw-01.corp.example.com`. | Av |
-| Repeat this scan | Kör skanningen igen med ett intervall, **Intervall för ny skanning (minuter)**, på minst 15 minuter, för att hålla discovery igång; se [regler för automatisk import](#importera-automatiskt-med-regler-för-automatisk-import). Värdar som en upprepad skanning hittar väntar på din granskning om inte en regel för automatisk import matchar dem. Avstängd visar skanningen **Vid behov** och körs igen varje gång du klickar på **Kör igen**. | Av |
+| Namnge enheter efter deras korta värdnamn | Namnge importerade enheter efter första delen av ett fullständigt kvalificerat värdnamn: `core-sw-01` i stället för `core-sw-01.corp.example.com`. | Av |
+| Upprepa den här skanningen | Kör skanningen igen med ett intervall, **Intervall för ny skanning (minuter)**, på minst 15 minuter, för att hålla discovery igång; se [regler för automatisk import](#importera-automatiskt-med-regler-för-automatisk-import). Värdar som en upprepad skanning hittar väntar på din granskning om inte en regel för automatisk import matchar dem. Avstängd visar skanningen **Vid behov** och körs igen varje gång du klickar på **Kör igen**. | Av |
 
 ### Notation för skanningsmål
 

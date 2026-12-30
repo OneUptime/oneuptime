@@ -146,7 +146,7 @@ Slå på **Aktivert** øverst i **Bygger**.
 
 API-blokkens **Forespørselshoder**:
 
-```json title="Request Headers"
+```json title="Forespørselshoder"
 {
   "Authorization": "Bearer {{global.variables.AGENT_KILL_TOKEN}}",
   "Content-Type": "application/json"
@@ -155,7 +155,7 @@ API-blokkens **Forespørselshoder**:
 
 Dens **Forespørselstekst**:
 
-```json title="Request Body"
+```json title="Forespørselstekst"
 {
   "source": "oneuptime-circuit-breaker",
   "alertId": "{{local.components.alert-on-create-1.returnValues.model._id}}",

@@ -48,6 +48,8 @@ export enum GetReadyStepState {
 export enum NotificationPermissionState {
   Checking = "checking",
   Granted = "granted",
+  // Granted, and the phone still needs a push app to deliver them.
+  NoPushApp = "no_push_app",
   // Asked before and refused: only the phone's settings can turn them on.
   Denied = "denied",
   // Not asked yet: the button asks.
@@ -100,6 +102,7 @@ export const GET_READY_TEXT: {
   notificationsDescription: string;
   allowNotifications: string;
   notificationsOff: string;
+  noPushApp: string;
   openSettings: string;
   criticalTitleIos: string;
   criticalDescriptionIos: string;
@@ -132,6 +135,8 @@ export const GET_READY_TEXT: {
   allowNotifications: "Allow Notifications",
   notificationsOff:
     "Notifications are off for OneUptime On-Call in your phone's settings.",
+  noPushApp:
+    "On this phone, a push app such as ntfy delivers them. Install one and open it once.",
   openSettings: "Open Settings",
   criticalTitleIos: "Allow critical alerts",
   criticalDescriptionIos:
@@ -173,6 +178,7 @@ const notificationsState: (
     case NotificationPermissionState.Denied:
       return GetReadyStepState.OffInPhoneSettings;
     case NotificationPermissionState.NotAsked:
+    case NotificationPermissionState.NoPushApp:
       return GetReadyStepState.ToDo;
     case NotificationPermissionState.Unavailable:
       return GetReadyStepState.Unavailable;

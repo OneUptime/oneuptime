@@ -85,6 +85,33 @@ describe("the API reference's Permissions guide describes them in the same words
   });
 });
 
+/*
+ * The server names a permission by its title too: in the refusal that says
+ * which one is missing, and in the API's description. It reads the titles
+ * from its schema files, where a title changed here alone would go on being
+ * called what it was (#22161).
+ */
+describe("the server's schema files give each permission the title it has here", () => {
+  test("rust/schema-ir/permission-titles.json lists the same titles", () => {
+    const listed: Record<string, string> = JSON.parse(
+      fs.readFileSync(
+        path.join(REPOSITORY, "rust/schema-ir/permission-titles.json"),
+        "utf8",
+      ),
+    );
+    const titles: Record<string, string> = Object.fromEntries(
+      PermissionHelper.getAllPermissionProps().map(
+        (props: PermissionProps): [string, string] => {
+          return [props.permission, props.title];
+        },
+      ),
+    );
+
+    expect(listed).toEqual(titles);
+    expect(titles[Permission.CreateRunner]).toBe("Create Runner");
+  });
+});
+
 describe("every permission's row has its description in PermissionDescriptions", () => {
   test("each row has one, written out", () => {
     const missing: Array<string> = [];

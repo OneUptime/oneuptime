@@ -32,6 +32,8 @@ For en telefon uten Google Play. APK-en bygges fra den samme koden for hver OneU
 3. Åpne OneUptime On-Call fra appene dine.
 
 En APK oppdaterer seg ikke selv: installer den nyeste over den innimellom. Innloggingen og innstillingene dine beholdes.
+
+En telefon uten push-tjenesten fra Google får vaktvarslingene sine gjennom en push-app, for eksempel [ntfy](https://docs.ntfy.sh/subscribe/phone/): Installer en, åpne den én gang, og åpne så OneUptime On-Call. Dette krever en versjon nyere enn 1.8.0. Se [Nå telefoner uten Google](/docs/self-hosted/push-notifications#air-gapped-push-med-unifiedpush).
 :::
 
 ## Logg inn
@@ -151,6 +153,7 @@ Appen nådde ikke `https://<your-oneuptime>/api/status`. Sjekk adressen, inklude
 :::details Det kommer ingen varslinger
 - Sjekk i Android-innstillingene at varsler er på for appen, og at Ikke forstyrr er av eller kritiske varsler er på.
 - Sjekk at telefonen står under **Push-varslinger** i **Brukerinnstillinger → Varslingsmetoder**, og send den en **Testvarsling**.
+- På en telefon uten push-tjenesten fra Google åpner du **Settings** i appen: Der står det når en push-app, for eksempel ntfy, mangler.
 - Er telefonen merket **Mottar ikke varslinger**, åpner du appen mens du er logget inn. Den registrerer telefonen på nytt; se [Når en telefon må registreres på nytt](/docs/mobile-desktop-apps/faq-troubleshooting#når-en-telefon-må-registreres-på-nytt).
 - Sjekk vaktreglene dine under **Brukerinnstillinger → Slik når man meg**.
 - På et selvdriftet OneUptime sjekker du at serveren din når push-reléet sitt: se [Push-varslinger](/docs/self-hosted/push-notifications#nettverkstilgang).

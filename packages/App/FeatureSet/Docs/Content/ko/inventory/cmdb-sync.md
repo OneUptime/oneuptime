@@ -59,7 +59,7 @@ REST 리소스는 세 가지이며, 각각 [OneUptime API](/docs/api-reference/a
 
 ### 필요한 것만 주기
 
-읽기 전용 내보내기에는 **Read Inventory Item** 권한 하나가 필요합니다. 인벤토리는 자체 권한 없이 텔레메트리 권한을 함께 씁니다. 키의 페이지에서 **권한 추가**를 클릭하고 이 권한을 고릅니다. 값을 다시 쓰려면 **Edit Inventory Item**도 추가합니다.
+읽기 전용 내보내기에는 **Read Inventory Item** 권한 하나가 필요합니다. 키의 페이지에서 **권한 추가**를 클릭하고 이 권한을 고릅니다. 값을 다시 쓰려면 **Edit Inventory Item**도 추가합니다.
 
 ### 키 복사
 

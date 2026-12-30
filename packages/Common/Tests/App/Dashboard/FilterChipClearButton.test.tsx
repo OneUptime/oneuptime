@@ -8,7 +8,7 @@ import {
   screen,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import React, { ReactElement } from "react";
+import React, { FunctionComponent, ReactElement, useState } from "react";
 import FilterChipDateRange from "../../../../App/FeatureSet/Dashboard/src/Components/ResourceOwners/FilterChipDateRange";
 import FilterChipDropdown from "../../../../App/FeatureSet/Dashboard/src/Components/ResourceOwners/FilterChipDropdown";
 import {
@@ -262,6 +262,110 @@ describe.each([
     });
   },
 );
+
+/*
+ * The clear button goes with the filter it clears, and the focus of a key
+ * press on it went with it: the next Enter or Space did nothing, and a screen
+ * reader was back at the top of the page.
+ */
+describe("once the clear button has gone", () => {
+  // Chips that hold what they are told, as a bar's do.
+  function OptionFilter(): ReactElement {
+    const [value, setValue] = useState<string | null>("open");
+
+    return (
+      <FilterChipDropdown
+        label="Status"
+        options={[{ value: "open", label: "Open" }]}
+        value={value}
+        onChange={(next: string | Array<string> | null): void => {
+          setValue(next as string | null);
+        }}
+      />
+    );
+  }
+
+  function TextFilter(): ReactElement {
+    const [values, setValues] = useState<Array<string>>(["JIRA-12"]);
+
+    return (
+      <FilterChipValueInput
+        label="Status"
+        values={values}
+        operator="contains"
+        valueType="text"
+        onChange={(next: Array<string>): void => {
+          setValues(next);
+        }}
+      />
+    );
+  }
+
+  function DateFilter(): ReactElement {
+    const [values, setValues] = useState<Array<string>>([
+      "2026-09-01T00:00:00.000Z",
+    ]);
+
+    return (
+      <FilterChipDateRange
+        label="Status"
+        values={values}
+        operator="before"
+        onChange={(next: Array<string>): void => {
+          setValues(next);
+        }}
+      />
+    );
+  }
+
+  describe.each([
+    ["FilterChipDropdown", OptionFilter],
+    ["FilterChipValueInput", TextFilter],
+    ["FilterChipDateRange", DateFilter],
+  ])("%s", (_name: string, Filter: FunctionComponent) => {
+    test.each(["{Enter}", " "])(
+      "pressed with %p, the focus is on the chip, and Tab goes on from there",
+      async (key: string) => {
+        const user: UserEventController = userEvent.setup();
+
+        render(
+          <>
+            <Filter />
+            <button type="button">The next filter</button>
+          </>,
+        );
+        act(() => {
+          getClearButton().focus();
+        });
+
+        await user.keyboard(key);
+
+        expect(screen.queryByTestId("filter-chip-clear")).toBeNull();
+        expect(getChipButton()).toHaveAccessibleName("Status");
+        expect(getChipButton()).toHaveFocus();
+        // On the chip, and nothing more: it stays shut.
+        expect(screen.queryByRole("dialog")).toBeNull();
+
+        await user.tab();
+
+        expect(
+          screen.getByRole("button", { name: "The next filter" }),
+        ).toHaveFocus();
+      },
+    );
+
+    // Space goes on scrolling the page after a click, as it did.
+    test("clicked, the chip does not take the focus", async () => {
+      const user: UserEventController = userEvent.setup();
+
+      render(<Filter />);
+      await user.click(getClearButton());
+
+      expect(screen.queryByTestId("filter-chip-clear")).toBeNull();
+      expect(getChipButton()).not.toHaveFocus();
+    });
+  });
+});
 
 describe("a chip with nothing applied", () => {
   test.each([

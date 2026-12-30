@@ -89,12 +89,12 @@ describe("both site forms ask for the site's monitoring defaults", () => {
   );
 
   test.each(SITE_FORMS)(
-    "$name puts the default probe on that step, bound to the Probe model, optional",
+    "$name puts the default probe on that step, one of the project's probes, optional",
     ({ parts }: { parts: Array<string> }) => {
       const probe: string = fieldSlice(readCode(...parts), "probe");
 
       expect(probe).toContain('stepId: "monitoring-defaults"');
-      expect(probe).toContain("type: Probe,");
+      expect(probe).toContain("...ProbeUtil.getProjectProbeDropdown(),");
       expect(probe).toContain("required: false");
       // The reason a device can be added by name and address alone.
       expect(probe).toContain("inherits it");

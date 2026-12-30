@@ -130,7 +130,7 @@ npm run rotate-encryption-secret -- --apply
 
 यह शुरू करने से पहले पूछता है। फिर यह `config.env` की एक कॉपी उसके बगल में बनाता है, `ENCRYPTION_SECRET` को एक नया रैंडम मान और `ENCRYPTION_SECRET_PREVIOUS` को पुराना मान देता है, दोनों के साथ OneUptime को रीस्टार्ट करता है, और हर सहेजे गए मान को नई कुंजी से फिर से एन्क्रिप्ट करता है।
 
-When `ENCRYPTION_SECRET` is read from a file (`ENCRYPTION_SECRET_FILE`), `npm run rotate-encryption-secret -- --apply` changes nothing and prints the steps to rotate it without putting either key in `config.env`: copy the current key into a second secret file, mount it for the app, set `ENCRYPTION_SECRET_PREVIOUS_FILE` in `config.env` to its path, put a new key (`openssl rand -hex 32`) in the file `ENCRYPTION_SECRET_FILE` names, then run `npm run rotate-encryption-secret -- --apply` again. When the rotation has no API keys or SCIM tokens left to hash again, remove `ENCRYPTION_SECRET_PREVIOUS_FILE` from `config.env`, remove the old key file, and run `npm start`.
+जब `ENCRYPTION_SECRET` किसी फ़ाइल (`ENCRYPTION_SECRET_FILE`) से पढ़ा जाता है, तो `npm run rotate-encryption-secret -- --apply` कुछ नहीं बदलता और वे चरण प्रिंट करता है जिनसे उसे कोई भी कुंजी `config.env` में रखे बिना रोटेट किया जाता है: मौजूदा कुंजी को एक दूसरी सीक्रेट फ़ाइल में कॉपी करें, उसे ऐप के लिए माउंट करें, `config.env` में `ENCRYPTION_SECRET_PREVIOUS_FILE` को उसके पाथ पर सेट करें, जिस फ़ाइल का नाम `ENCRYPTION_SECRET_FILE` बताता है उसमें एक नई कुंजी (`openssl rand -hex 32`) रखें, फिर `npm run rotate-encryption-secret -- --apply` दोबारा चलाएँ। जब रोटेशन के पास फिर से हैश करने के लिए कोई API कुंजी या SCIM टोकन न बचे, तो `config.env` से `ENCRYPTION_SECRET_PREVIOUS_FILE` हटाएँ, पुरानी कुंजी की फ़ाइल हटाएँ, और `npm start` चलाएँ।
 
 ### config.env से पुरानी कुंजी हटाएँ
 
@@ -147,7 +147,7 @@ kubectl create secret generic oneuptime-encryption-secret-previous -n <namespace
   --from-literal=encryption-secret="$(kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d)"
 ```
 
-With the key in a file that `ENCRYPTION_SECRET_FILE` names (for example, mounted from a Secrets Store CSI volume), you do not need to copy the old key into a Kubernetes Secret: store the old key in a second file in the same secret store (such as `/mnt/secrets/encryption-secret-previous`) and point `encryptionSecretRotation.previousSecret.file` at it in the next step.
+जब कुंजी उस फ़ाइल में हो जिसका नाम `ENCRYPTION_SECRET_FILE` बताता है (जैसे किसी Secrets Store CSI वॉल्यूम से माउंट की गई), तो आपको पुरानी कुंजी को Kubernetes Secret में कॉपी करने की ज़रूरत नहीं है: पुरानी कुंजी को उसी सीक्रेट स्टोर की एक दूसरी फ़ाइल (जैसे `/mnt/secrets/encryption-secret-previous`) में रखें, और अगले चरण में `encryptionSecretRotation.previousSecret.file` को उस पर सेट करें।
 
 ### पॉड को दोनों कुंजियों के साथ चलाएँ
 
@@ -164,7 +164,7 @@ encryptionSecretRotation:
 
 हर पॉड के नई रिलीज़ चलाने तक प्रतीक्षा करें: जो पॉड अब भी केवल पुरानी कुंजी के साथ चलता है, वह ऐसे मान लिखता है जिन्हें रोटेशन को फिर से ढूँढना पड़ता है।
 
-With the key in a file, which wins over `encryptionSecret`, leave `encryptionSecret` as it is: point `encryptionSecretRotation.previousSecret.file` at the mounted file holding the old key (which sets `ENCRYPTION_SECRET_PREVIOUS_FILE`, keeping the old key out of Kubernetes Secrets), upgrade, and wait for every pod to run the new release. Then put the new key in the file's secret store, and restart the pods, which read the file only as they start: `kubectl rollout restart deployment -n <namespace>`. The rotation Job mounts the same chart-wide volumes and reads both files:
+जब कुंजी किसी फ़ाइल में हो, जिसे `encryptionSecret` पर प्राथमिकता मिलती है, तो `encryptionSecret` को वैसा ही रहने दें: `encryptionSecretRotation.previousSecret.file` को पुरानी कुंजी वाली माउंट की गई फ़ाइल पर सेट करें (जो `ENCRYPTION_SECRET_PREVIOUS_FILE` सेट करता है और पुरानी कुंजी को Kubernetes Secrets से बाहर रखता है), अपग्रेड करें, और हर पॉड के नई रिलीज़ चलाने तक प्रतीक्षा करें। फिर नई कुंजी को फ़ाइल के सीक्रेट स्टोर में रखें, और पॉड रीस्टार्ट करें, जो फ़ाइल को केवल शुरू होते समय पढ़ते हैं: `kubectl rollout restart deployment -n <namespace>`। रोटेशन Job पूरे चार्ट के वही वॉल्यूम माउंट करता है और दोनों फ़ाइलें पढ़ता है:
 
 ```yaml title="values.yaml"
 encryptionSecretRotation:

@@ -7,9 +7,14 @@ import { PermissionStatus } from "expo-modules-core";
 import { NOTIFICATION_CHANNELS } from "./channels";
 import { preparePageAlarm } from "./pageAlarm";
 import { NOTIFICATION_CATEGORIES, RETIRED_CATEGORIES } from "./categories";
+import { registerUnifiedPush, usesUnifiedPush } from "./unifiedPush";
 import logger from "../utils/logger";
 
-// Show notifications when app is in foreground
+/*
+ * A notification that arrives while the app is open is shown. An iPhone asks
+ * this of every push. An Android phone has drawn a push before it asks
+ * (modules/page-alarm), so that none waits for this app to start.
+ */
 Notifications.setNotificationHandler({
   handleNotification: async () => {
     return {
@@ -95,16 +100,10 @@ export interface PushTokenRequestOptions {
   askForPermission?: boolean | undefined;
 }
 
-export async function requestPermissionsAndGetToken(
-  options: PushTokenRequestOptions = {},
-): Promise<string | null> {
-  if (!Device.isDevice) {
-    logger.warn(
-      "[PushNotifications] Not a physical device — skipping push token registration",
-    );
-    return null;
-  }
-
+// Whether the app may show notifications, once the person has been asked.
+async function requestPermissions(
+  options: PushTokenRequestOptions,
+): Promise<boolean> {
   const { status: existingStatus } = await Notifications.getPermissionsAsync();
   let finalStatus: PermissionStatus = existingStatus;
 
@@ -112,7 +111,7 @@ export async function requestPermissionsAndGetToken(
     logger.info(
       "[PushNotifications] Push notification permission not granted - not asking again until the app starts",
     );
-    return null;
+    return false;
   }
 
   if (existingStatus !== "granted") {
@@ -132,6 +131,33 @@ export async function requestPermissionsAndGetToken(
       "[PushNotifications] Push notification permission not granted:",
       finalStatus,
     );
+    return false;
+  }
+
+  return true;
+}
+
+/*
+ * The token the server sends this phone's pushes with: from its push app where
+ * one delivers them (unifiedPush.ts), and from Expo everywhere else.
+ */
+export async function requestPermissionsAndGetToken(
+  options: PushTokenRequestOptions = {},
+): Promise<string | null> {
+  if (await usesUnifiedPush()) {
+    return (await requestPermissions(options))
+      ? await registerUnifiedPush(options.askForPermission !== false)
+      : null;
+  }
+
+  if (!Device.isDevice) {
+    logger.warn(
+      "[PushNotifications] Not a physical device — skipping push token registration",
+    );
+    return null;
+  }
+
+  if (!(await requestPermissions(options))) {
     return null;
   }
 

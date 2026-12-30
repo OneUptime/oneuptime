@@ -1,5 +1,4 @@
 import { describe, expect, test } from "@jest/globals";
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -14,6 +13,11 @@ import {
 } from "../notifications/criticalAlertSounds";
 import { PREVIEW_DATA_KEY } from "../notifications/criticalAlertSoundPreview";
 import { NotificationChannelId } from "../notifications/channels";
+import {
+  APP_ROOT,
+  autolinkedModules,
+  type AutolinkedModule,
+} from "./autolinkedModules";
 import { pageSound } from "./fakePageAlarm";
 
 /*
@@ -31,7 +35,6 @@ import { pageSound } from "./fakePageAlarm";
  * - a page that no longer says it is an alarm.
  */
 
-const APP_ROOT: string = path.resolve(__dirname, "../..");
 const MODULE_ROOT: string = path.join(APP_ROOT, "modules/page-alarm");
 const KOTLIN_ROOT: string = path.join(
   MODULE_ROOT,
@@ -53,35 +56,6 @@ function kotlin(name: string): string {
 // The code alone: what a comment says about a flag is not a use of it.
 function withoutComments(source: string): string {
   return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
-}
-
-interface AutolinkedModule {
-  packageName: string;
-  projects?: Array<{
-    name: string;
-    sourceDir: string;
-    modules: Array<{ classifier: string }>;
-  }>;
-}
-
-function autolinkedModules(platform: string): Array<AutolinkedModule> {
-  const output: string = execFileSync(
-    process.execPath,
-    [
-      require.resolve(
-        "expo-modules-autolinking/bin/expo-modules-autolinking.js",
-        {
-          paths: [APP_ROOT],
-        },
-      ),
-      "resolve",
-      "--platform",
-      platform,
-      "--json",
-    ],
-    { cwd: APP_ROOT, encoding: "utf8" },
-  );
-  return (JSON.parse(output) as { modules: Array<AutolinkedModule> }).modules;
 }
 
 describe("The module is part of every Android build, and of no iOS build", () => {

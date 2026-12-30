@@ -19,8 +19,8 @@ flowchart TB
     A -->|"leeshulpmiddelen"| D["De gegevens van je<br/>project, live<br/>bevraagd"]
     D --> R["Een antwoord met<br/>een bron per<br/>bewering"]
     A -->|"een actie"| M{"De machtigings-<br/>modus"}
-    M -->|"Ask to act"| C["Een goedkeuringskaart:<br/>je staat toe of<br/>slaat over"]
-    M -->|"Auto-run"| X["Hij wordt uitgevoerd,<br/>als jij"]
+    M -->|"Vragen<br/>voor actie"| C["Een goedkeuringskaart:<br/>je staat toe of<br/>slaat over"]
+    M -->|"Automatisch<br/>uitvoeren"| X["Hij wordt uitgevoerd,<br/>als jij"]
     C -->|"toegestaan"| X
 ```
 

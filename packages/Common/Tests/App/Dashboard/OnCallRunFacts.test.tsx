@@ -130,6 +130,7 @@ import {
 import { OnCallPolicyAiHoldOutcome } from "../../../Types/OnCallDutyPolicy/OnCallPolicyAiHold";
 import Permission from "../../../Types/Permission";
 import UserNotificationEventType from "../../../Types/UserNotification/UserNotificationEventType";
+import { WHOLE_WORDS_PILL_TEXT_CLASS_NAME } from "../../../UI/Components/Pill/Pill";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
 import {
   DASHBOARD_LANGUAGES,
@@ -648,6 +649,22 @@ describe("how a run stands", () => {
     status: OnCallDutyPolicyStatus.Completed,
     statusMessage: getOnCallPolicyRunRecordHandledMessage("incident"),
   };
+
+  /*
+   * The logs are read for how each run ended. Cut to "Execution Co..." by a
+   * narrow column, one that paged its people and one that reached nobody
+   * said the same (#22174).
+   */
+  test.each(Object.values(OnCallDutyPolicyStatus))(
+    "its status is whole in a narrow column, on as many lines as it needs (%s)",
+    (status: OnCallDutyPolicyStatus) => {
+      inItsRow({ status: status });
+
+      expect(screen.getByTestId("pill-text").className).toBe(
+        WHOLE_WORDS_PILL_TEXT_CLASS_NAME,
+      );
+    },
+  );
 
   test("its own page says how it ended, under its status; its row, the status alone", () => {
     expect(inItsRow(HANDLED)).toBe("Execution Completed");

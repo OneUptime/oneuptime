@@ -1,6 +1,6 @@
 # 迁移 OneUptime
 
-把自托管的 OneUptime 连同它的用户、监视器、事件、存储的凭据和探测器一起迁移：迁移到新的 Docker Compose 服务器、从 Docker Compose 迁移到 Kubernetes、迁移到新的 Kubernetes 集群，或者从自带的 PostgreSQL 迁移到云服务商运行的 PostgreSQL。Each path on this page was run end to end on OneUptime 19.0.0, its scripts and its Helm chart.
+把自托管的 OneUptime 连同它的用户、监视器、事件、存储的凭据和探测器一起迁移：迁移到新的 Docker Compose 服务器、从 Docker Compose 迁移到 Kubernetes、迁移到新的 Kubernetes 集群，或者从自带的 PostgreSQL 迁移到云服务商运行的 PostgreSQL。本页的每条路径都已在 OneUptime 19.0.0 上用它的脚本和 Helm chart 从头到尾运行过。
 
 :::cards
 - [迁移之前](#迁移之前): 每次迁移都遵循的顺序，以及原因。

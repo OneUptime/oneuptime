@@ -1,0 +1,123 @@
+# PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED defaults to true in the probe
+# itself: it asks a certificate's issuer whether it has revoked the certificate.
+# Where a probe reaches no issuer,
+# probes.<name>.certificateRevocationCheckEnabled: false has it ask none
+# (#22198). The chart renders the setting only when it is a boolean, so an
+# unset value leaves the probe's own default and an extraEnv entry alone.
+suite: probe certificate revocation check
+templates:
+  - templates/probe.yaml
+release:
+  name: oneuptime
+  namespace: oneuptime
+tests:
+  - it: leaves the check on the probe's own default unless told otherwise
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED
+          any: true
+
+  - it: turns the check off
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      probes.one.certificateRevocationCheckEnabled: false
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED
+            value: "false"
+          count: 1
+
+  - it: says so when the check is turned on by hand
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      probes.one.certificateRevocationCheckEnabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED
+            value: "true"
+          count: 1
+
+  - it: takes null for unset
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      probes.one.certificateRevocationCheckEnabled: null
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED
+          any: true
+
+  - it: does not turn it off for a second probe that leaves it unset
+    documentSelector:
+      path: spec.template.metadata.labels.app
+      value: oneuptime-probe-two
+    set:
+      probes.one.certificateRevocationCheckEnabled: false
+      probes.two.enabled: true
+      probes.two.name: Probe Two
+      probes.two.ports.http: 3874
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED
+          any: true
+
+  - it: turns it off for a second probe alone
+    documentSelector:
+      path: spec.template.metadata.labels.app
+      value: oneuptime-probe-two
+    set:
+      probes.two.enabled: true
+      probes.two.name: Probe Two
+      probes.two.ports.http: 3874
+      probes.two.certificateRevocationCheckEnabled: false
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED
+            value: "false"
+          count: 1
+
+  - it: keeps an extraEnv entry once while the value is unset
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      probes.one.extraEnv:
+        - name: PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED
+          value: "false"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED
+            value: "false"
+          count: 1
+
+  - it: refuses a value that is no boolean
+    set:
+      probes.one.certificateRevocationCheckEnabled: "false"
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/probes/one/certificateRevocationCheckEnabled': got string, want null or boolean

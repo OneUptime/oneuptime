@@ -146,7 +146,7 @@ Slå på **Aktiverad** högst upp i **Byggare**.
 
 API-blockets **Begärandehuvuden**:
 
-```json title="Request Headers"
+```json title="Begärandehuvuden"
 {
   "Authorization": "Bearer {{global.variables.AGENT_KILL_TOKEN}}",
   "Content-Type": "application/json"
@@ -155,7 +155,7 @@ API-blockets **Begärandehuvuden**:
 
 Dess **Begärandekropp**:
 
-```json title="Request Body"
+```json title="Begärandekropp"
 {
   "source": "oneuptime-circuit-breaker",
   "alertId": "{{local.components.alert-on-create-1.returnValues.model._id}}",

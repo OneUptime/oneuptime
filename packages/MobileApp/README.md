@@ -94,6 +94,7 @@ MobileApp/
 │   └── App.tsx        # Root component with providers
 ├── modules/
 │   ├── page-alarm/     # Android module: plays critical pages as an alarm
+│   ├── unified-push/   # Android module: pages without Google, through a push app
 │   └── window-posture/ # Android module: where the window folds, and how it is held
 ├── assets/            # App icons and splash screen
 ├── app.json           # Expo configuration
@@ -445,6 +446,8 @@ dashboard's.
 ## Push Notifications
 
 Native push notifications (iOS/Android) are powered by Expo Push and require no server-side configuration. The mobile app registers an Expo Push Token with the backend on login. The backend sends notifications via the public Expo Push API.
+
+An Android phone without Google's push service gets its notifications through a push app the person installs, such as ntfy, instead of Expo ([UnifiedPush](https://unifiedpush.org)). See [the module that does it](modules/unified-push/README.md).
 
 Web push uses VAPID keys (configured separately). See the [Push Notifications docs](../App/FeatureSet/Docs/Content/en/self-hosted/push-notifications.md) for details.
 

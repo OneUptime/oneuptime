@@ -407,6 +407,45 @@ describe("what was picked in a list", () => {
 });
 
 /*
+ * Tab goes through a list's options, and each showed the browser's own black
+ * outline there, cut off at the list's edges: nothing else on the page does.
+ */
+describe("where the keyboard is, in a list", () => {
+  const classesOf: (element: HTMLElement) => Array<string> = (
+    element: HTMLElement,
+  ): Array<string> => {
+    return (element.getAttribute("class") || "").split(/\s+/);
+  };
+
+  test("is shown by the product's ring, on each option and on Clear", () => {
+    render(<OwnerChip />);
+
+    const opened: HTMLElement = openWithKeyboard("Owner");
+    const options: Array<HTMLElement> = within(opened).getAllByRole("option");
+
+    expect(options).toHaveLength(2);
+
+    for (const control of [
+      ...options,
+      within(opened).getByRole("button", { name: "Clear" }),
+    ]) {
+      expect(classesOf(control)).toEqual(
+        expect.arrayContaining([
+          "focus:outline-none",
+          "focus-visible:ring-2",
+          "focus-visible:ring-indigo-500",
+        ]),
+      );
+    }
+
+    // Inside the option: the list cuts off what is drawn around it.
+    for (const option of options) {
+      expect(classesOf(option)).toContain("focus-visible:ring-inset");
+    }
+  });
+});
+
+/*
  * Two buttons in a list's popover go as they are pressed. The popover is drawn
  * at the end of the page, so with the focus lost there the next Tab left the
  * page.

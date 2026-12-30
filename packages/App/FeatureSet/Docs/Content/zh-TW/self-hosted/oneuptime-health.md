@@ -864,7 +864,7 @@ kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 chart 會在每個探測器的 pod 中執行 `browser-runner`。如果 pod 中沒有這個容器，表示你的 Helm values 中 `probes.<name>.browserRunner.enabled` 為 `false`：請將其設為 `true`，然後執行 `helm upgrade`。你自行執行的探測器需要自己的：參見 [執行合成監測器](/docs/probe/custom-probe#執行合成監測器)。
 :::
 
-A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.
+18.8 之前的探測器會自行執行瀏覽器。請更新它，或為它提供 Chromium 和至少 512 MiB 的 `/dev/shm`。
 
 ### 探測器複本健康狀態
 
@@ -1364,7 +1364,7 @@ OneUptime 從內部檢查自己，因此看不到自身不斷重新啟動的容�
 
 ### 從主機或叢集看到的
 
-每項發現都會說明 doctor 發現了什麼，以及修正方法。執行 doctor 以查看每項的完整內容：
+每項發現都會說明 doctor 發現了什麼，以及修正方法。如果 doctor 什麼都沒能檢查，這本身就是一項發現，並附上原因與它所需的條件。執行 doctor 以查看每項的完整內容：
 
 :::tabs
 @tab Docker Compose
@@ -1404,6 +1404,8 @@ npm run doctor -- --report
 kubectl get cronjob,jobs -l app.kubernetes.io/component=doctor
 kubectl logs job/<job>
 ```
+
+失敗的 Job 會在日誌中說明原因。在安裝或升級 OneUptime 期間，如果某次執行發現它尚未就緒，就會正常結束而不報錯，由下一次執行再次檢查。Kubernetes 會在失敗的 Job 結束一天後將其刪除。
 
 若要停止它，請在 Helm values 中把 `doctor.schedule.enabled` 設為 `false`，然後執行 `helm upgrade`。OneUptime 健康狀態會在最後一份報告的 7 天後停止等待它的報告。
 :::

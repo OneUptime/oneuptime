@@ -61,7 +61,7 @@ sequenceDiagram
 
 Скрипт — это тело функции `async`: на верхнем уровне можно использовать `await`, вернуть результат через `return` и провалить проверку через `throw`. Этот пример выполняет вход, вызывает эндпоинт с полученным токеном и завершается ошибкой, если ответ не такой, как ожидалось:
 
-```javascript title="Custom code monitor script"
+```javascript title="Скрипт мониторинга собственного кода"
 // 1. Log in. axios rejects a 4xx or 5xx response, which fails the check.
 const login = await axios.post("https://api.example.com/v1/login", {
   username: "monitoring@example.com",

@@ -61,7 +61,7 @@ Selecteer de **Sondes** die uw endpoints bereiken en een **Bewakingsinterval** (
 
 Het script is de body van een `async`-functie: u kunt op het hoogste niveau `await` gebruiken, met `return` een resultaat teruggeven en met `throw` de controle laten mislukken. Dit voorbeeld meldt zich aan, roept met het verkregen token een endpoint aan en mislukt als het antwoord niet is wat het verwacht:
 
-```javascript title="Custom code monitor script"
+```javascript title="Script van een aangepaste-code-monitor"
 // 1. Log in. axios rejects a 4xx or 5xx response, which fails the check.
 const login = await axios.post("https://api.example.com/v1/login", {
   username: "monitoring@example.com",

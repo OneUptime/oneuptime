@@ -363,7 +363,7 @@ Elke abonneemelding heeft een eigen status, naast datgene waarover ze gaat. Voor
 | **Notifications Being Sent** | **Abonnees krijgen een melding** | De taak werkt de abonnees af. Het bericht zegt hoeveel er tot nu toe zijn verstuurd. |
 | **Verzonden meldingen** | **Abonnees een melding gestuurd** | Ze is verzonden. Zie hieronder wat dat betekent. |
 | **Mislukt** | **Melding mislukt** | Niet elke abonnee heeft haar gekregen, of de verzending is gestopt. Het bericht zegt wat er is verzonden en wat **Opnieuw proberen** doet. |
-| **Notifications skipped.** | **Abonnees geen melding gestuurd** | Er hoefde niets te worden verzonden, bijvoorbeeld omdat het incident verborgen is op statuspagina's. Het bericht zegt waarom. |
+| **Notifications skipped.** | **Abonnees geen melding gestuurd** | Er is niets verzonden, bijvoorbeeld omdat het incident verborgen is op statuspagina's, geen statuspagina het toont of geen abonnee overeenkwam. Het bericht zegt waarom. |
 
 ### Hoe een verzending wordt geteld
 

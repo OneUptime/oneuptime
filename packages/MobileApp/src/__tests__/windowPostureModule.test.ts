@@ -1,5 +1,4 @@
 import { describe, expect, test } from "@jest/globals";
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -7,6 +6,11 @@ import {
   WINDOW_POSTURE_MODULE_NAME,
 } from "../layout/postureSource";
 import { parseFoldReport, type FoldReport } from "../layout/windowPosture";
+import {
+  APP_ROOT,
+  autolinkedModules,
+  type AutolinkedModule,
+} from "./autolinkedModules";
 
 /*
  * The native half of the posture check (modules/window-posture), pinned from
@@ -30,7 +34,6 @@ import { parseFoldReport, type FoldReport } from "../layout/windowPosture";
  * the module's README.
  */
 
-const APP_ROOT: string = path.resolve(__dirname, "../..");
 const MODULE_ROOT: string = path.join(APP_ROOT, "modules/window-posture");
 const KOTLIN_ROOT: string = path.join(
   MODULE_ROOT,
@@ -40,36 +43,6 @@ const SWIFT_ROOT: string = path.join(MODULE_ROOT, "ios/Sources");
 
 function read(file: string): string {
   return fs.readFileSync(file, "utf8");
-}
-
-interface AutolinkedModule {
-  packageName: string;
-  projects?: Array<{
-    name: string;
-    sourceDir: string;
-    modules: Array<{ classifier: string }>;
-  }>;
-  modules?: Array<string | { name?: string }>;
-}
-
-function autolinkedModules(platform: string): Array<AutolinkedModule> {
-  const output: string = execFileSync(
-    process.execPath,
-    [
-      require.resolve(
-        "expo-modules-autolinking/bin/expo-modules-autolinking.js",
-        {
-          paths: [APP_ROOT],
-        },
-      ),
-      "resolve",
-      "--platform",
-      platform,
-      "--json",
-    ],
-    { cwd: APP_ROOT, encoding: "utf8" },
-  );
-  return (JSON.parse(output) as { modules: Array<AutolinkedModule> }).modules;
 }
 
 describe("The module is linked into Android builds, and only those", () => {

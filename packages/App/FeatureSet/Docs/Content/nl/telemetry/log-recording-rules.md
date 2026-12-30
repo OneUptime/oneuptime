@@ -73,7 +73,7 @@ De regel onderaan de editor zegt wat de regel zal schrijven, bijvoorbeeld `avg(l
 
 Een regel kan op hoogstens 10 attributen en 100 telemetrieservices filteren.
 
-Two recording rules of a project cannot have the same output metric name, also when the other one reads metrics or traces: the name is refused where a rule is saved or turned on, with the rule that has it. Rules that shared a name before this was checked keep running, and their numbers mix in every chart. A notice above the rules list names them, so that you can give each one a name of its own.
+Twee opnameregels van een project kunnen niet dezelfde naam voor hun uitvoermetriek hebben, ook niet als de andere metrieken of traces leest: de naam wordt geweigerd waar een regel wordt opgeslagen of ingeschakeld, en de weigering noemt de regel die hem al heeft. Regels die een naam deelden voordat dit werd gecontroleerd, blijven draaien, en hun getallen lopen in elke grafiek door elkaar. Een melding boven de regellijst noemt ze, zodat u elke regel een eigen naam kunt geven.
 
 ### Aggregaties
 

@@ -864,7 +864,7 @@ kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 Chartet kör `browser-runner` i varje sonds pod. När podden inte har den containern är `probes.<name>.browserRunner.enabled` `false` i dina Helm-värden: sätt den till `true` och kör sedan `helm upgrade`. En sond som du kör själv behöver en egen: se [Kör syntetiska monitorer](/docs/probe/custom-probe#kör-syntetiska-monitorer).
 :::
 
-A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.
+En sond som är äldre än 18.8 kör webbläsarna själv. Uppdatera den, eller ge den Chromium och minst 512 MiB `/dev/shm`.
 
 ### Sondreplikahälsa
 
@@ -1364,7 +1364,7 @@ OneUptime kontrollerar sig själv inifrån, så den kan inte se en egen containe
 
 ### Sett från värden eller klustret
 
-Varje fynd anger vad doctor hittade, och hur det åtgärdas. Kör doctor för att se vart och ett i sin helhet:
+Varje fynd anger vad doctor hittade, och hur det åtgärdas. När doctor inte kunde kontrollera något är det fyndet, med orsaken och vad den behöver. Kör doctor för att se vart och ett i sin helhet:
 
 :::tabs
 @tab Docker Compose
@@ -1404,6 +1404,8 @@ Se CronJobbets senaste körningar, och läs loggen för en av dem:
 kubectl get cronjob,jobs -l app.kubernetes.io/component=doctor
 kubectl logs job/<job>
 ```
+
+Ett Job som misslyckades säger varför i sin logg. Medan OneUptime installeras eller uppgraderas avslutas en körning som inte finner den redo ännu utan fel, och nästa körning kontrollerar igen. Kubernetes tar bort ett misslyckat Job ett dygn efter att det avslutats.
 
 För att stoppa det sätter du `doctor.schedule.enabled` till `false` i dina Helm-värden och kör `helm upgrade`. OneUptime-hälsa slutar vänta på dess rapporter 7 dagar efter den senaste.
 :::

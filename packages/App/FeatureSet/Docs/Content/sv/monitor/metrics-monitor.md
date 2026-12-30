@@ -154,8 +154,8 @@ En ny metrikmonitor som skapats via API:et eller Terraform har bara de kriterier
 
 | Kriterium | Villkor | Effekt |
 | --- | --- | --- |
-| Check if … is offline | **Lika med** `0` | Markerar monitorn som offline och deklarerar en incident, som löses automatiskt |
-| Check if … is online | **Större än** `0` | Markerar monitorn som online |
+| Kontrollera om … är offline | **Lika med** `0` | Markerar monitorn som offline och deklarerar en incident, som löses automatiskt |
+| Kontrollera om … är online | **Större än** `0` | Markerar monitorn som online |
 
 > [!NOTE]
 > Offline-kriteriet utlöses av ett rapporterat värde på 0, inte av tystnad. För att varnas när ett mätvärde slutar komma ställer du in dess **Om ingen data** på **Utlösare**.

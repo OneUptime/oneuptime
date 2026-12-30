@@ -270,7 +270,7 @@ val serialNumber = restrictions.getString("device_serial").orEmpty()
 
 次に、 `BuildConfig.ONEUPTIME_TOKEN` の代わりに `token` を `baseHeaders` に渡し、 `deviceName` と `serialNumber` を上のリソースに渡します。Esper では、ブループリントでアプリの **Managed Configuration** に下の構成を貼り付けます。Esper Agent 8.00.0764 以降なら、Esper が各デバイスでプレースホルダーを埋めます。
 
-```json title="Managed configuration"
+```json title="管理対象の構成"
 {
   "oneuptime_token": "YOUR_TELEMETRY_INGESTION_TOKEN",
   "device_name": "${esper.deviceName}",

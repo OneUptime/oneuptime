@@ -131,7 +131,7 @@ postgresOperator:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-ऊपर का शेड्यूल हर दिन 03:00 बजे PostgreSQL का बैकअप लेता है। CloudNativePG पुराने वॉल्यूम स्नैपशॉट नहीं हटाता, इसलिए जिनकी अब ज़रूरत नहीं, उन्हें खुद हटाएँ। [Disaster Recovery](/docs/installation/disaster-recovery) says how much each way can lose, and how to rehearse a restore.
+ऊपर का शेड्यूल हर दिन 03:00 बजे PostgreSQL का बैकअप लेता है। CloudNativePG पुराने वॉल्यूम स्नैपशॉट नहीं हटाता, इसलिए जिनकी अब ज़रूरत नहीं, उन्हें खुद हटाएँ। [आपदा रिकवरी](/docs/installation/disaster-recovery) बताता है कि हर तरीका कितना खो सकता है, और रीस्टोर का अभ्यास कैसे करें।
 
 ### OneUptime को अपने बैकअप के बारे में बताएँ
 
@@ -221,7 +221,15 @@ selfMonitoring:
   heartbeatSecret: YOUR_SECRET
 ```
 
-या उसे अपने किसी Secret में `heartbeatSecret` कुंजी के नीचे रखें, और उस Secret का नाम `selfMonitoring.existingSecret.name` में दें। सीक्रेट के बिना, या ग़लत सीक्रेट के साथ, ऐसा प्रोजेक्ट `401` जवाब देता है, और **OneUptime स्वास्थ्य** यह बताता है।
+सीक्रेट के बिना, या ग़लत सीक्रेट के साथ, ऐसा प्रोजेक्ट `401` जवाब देता है, और **OneUptime स्वास्थ्य** यह बताता है।
+
+URL में मॉनिटर की कुंजी होती है, इसलिए चार्ट उसे, सीक्रेट की तरह, एक Secret में रखता है, और OneUptime के पॉड दोनों को वहीं से पढ़ते हैं। इसकी जगह अपना कोई Secret इस्तेमाल करने के लिए, उसमें URL को `heartbeatUrl` कुंजी के नीचे और सीक्रेट को, अगर हो, `heartbeatSecret` के नीचे रखें। फिर केवल उस Secret का नाम दें:
+
+```yaml title="values.yaml"
+selfMonitoring:
+  existingSecret:
+    name: oneuptime-heartbeat
+```
 
 साथ ही एक HTTP मॉनिटर को `https://<host>/status/health` पर लगाएँ। यह `200` देता है जब तक **OneUptime स्वास्थ्य** पर कुछ ठीक करने को न हो, और `503` जब कुछ ठीक करना हो, या जब OneUptime बता न सके। इसे साइन-इन की ज़रूरत नहीं, इसलिए यह `ok`, `degraded` या `unknown` से ज़्यादा कुछ नहीं बताता। `/status/database`, `/status/global-cache` और `/status/analytics-database` तब तक `200` देते हैं जब तक PostgreSQL, Valkey और ClickHouse जवाब देते हैं।
 

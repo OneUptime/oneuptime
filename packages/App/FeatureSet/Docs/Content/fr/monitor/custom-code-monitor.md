@@ -61,7 +61,7 @@ Sélectionnez les **Sondes** qui atteignent vos points de terminaison et un **In
 
 Le script est le corps d'une fonction `async` : vous pouvez utiliser `await` au premier niveau, renvoyer un résultat avec `return`, et faire échouer la vérification avec `throw`. Cet exemple se connecte, appelle un point de terminaison avec le jeton obtenu, et échoue si la réponse n'est pas celle attendue :
 
-```javascript title="Custom code monitor script"
+```javascript title="Script de surveillance par code personnalisé"
 // 1. Log in. axios rejects a 4xx or 5xx response, which fails the check.
 const login = await axios.post("https://api.example.com/v1/login", {
   username: "monitoring@example.com",

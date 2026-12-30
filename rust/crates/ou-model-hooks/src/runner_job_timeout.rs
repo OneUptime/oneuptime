@@ -49,8 +49,8 @@ impl TimedOutRunnerJob<'_> {
             "ResourceCommand" if is_ai_command => self.describe_resource_command(kind),
             "Kubectl" if is_ai_command => self.describe_kubectl_command(kind),
             _ => match kind {
-                RunnerJobTimeoutKind::Unclaimed => "No runbook agent picked up this step before the wait window expired. The agent may be offline — check that it is running and reachable, then try again.",
-                RunnerJobTimeoutKind::LeaseExpired => "The runbook agent stopped responding while this step was running. The agent may have crashed or lost its network connection — check that it is still online, then try running the runbook again.",
+                RunnerJobTimeoutKind::Unclaimed => "No Runner picked up this step before the wait window expired. The Runner may be offline — check that it is running and reachable, then try again.",
+                RunnerJobTimeoutKind::LeaseExpired => "The Runner stopped responding while this step was running. It may have crashed or lost its network connection — check that it is still online, then try running the runbook again.",
                 RunnerJobTimeoutKind::Overall => "This step ran longer than the allowed execution window. Increase the timeout on the step or make the script complete faster.",
             }
             .to_string(),
@@ -167,8 +167,8 @@ mod tests {
         assert_eq!(
             told(STEP),
             [
-                "No runbook agent picked up this step before the wait window expired. The agent may be offline — check that it is running and reachable, then try again.",
-                "The runbook agent stopped responding while this step was running. The agent may have crashed or lost its network connection — check that it is still online, then try running the runbook again.",
+                "No Runner picked up this step before the wait window expired. The Runner may be offline — check that it is running and reachable, then try again.",
+                "The Runner stopped responding while this step was running. It may have crashed or lost its network connection — check that it is still online, then try running the runbook again.",
                 "This step ran longer than the allowed execution window. Increase the timeout on the step or make the script complete faster.",
             ]
         );

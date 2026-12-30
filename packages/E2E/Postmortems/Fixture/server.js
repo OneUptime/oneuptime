@@ -77,6 +77,25 @@ const DISK_USAGE_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="640" heig
 <path d="M48 110 L180 104 L300 82 L360 48 L392 20 L436 20 L452 92 L630 98 L630 170 L48 170 Z" fill="#e0e7ff"/>
 <path d="M48 110 L180 104 L300 82 L360 48 L392 20 L436 20 L452 92 L630 98" fill="none" stroke="#4f46e5" stroke-width="2"/>
 </svg>`;
+/*
+ * A test holds the picture back by a name in its page's "held-picture" cookie,
+ * and lets it come with /pictures/let-come?name=<name>.
+ *
+ * The server holds it, not Playwright's page.route: while a page's requests
+ * are routed, Chromium fetches a picture again each time it is drawn, so one
+ * that has just come would still print blank.
+ */
+const holds = new Map();
+function holdOf(name) {
+  if (!holds.has(name)) {
+    const hold = {};
+    hold.isLetCome = new Promise((resolve) => {
+      hold.letCome = resolve;
+    });
+    holds.set(name, hold);
+  }
+  return holds.get(name);
+}
 async function main() {
   fs.mkdirSync(output, { recursive: true });
   await esbuild.build(config);
@@ -93,8 +112,21 @@ async function main() {
       return;
     }
     if (url.pathname === "/pictures/disk-usage.svg") {
-      response.setHeader("Content-Type", "image/svg+xml");
-      response.end(DISK_USAGE_SVG);
+      const held = /\bheld-picture=([\w-]+)/.exec(request.headers.cookie || "");
+      const send = () => {
+        response.setHeader("Content-Type", "image/svg+xml");
+        response.end(DISK_USAGE_SVG);
+      };
+      if (held) {
+        void holdOf(held[1]).isLetCome.then(send);
+      } else {
+        send();
+      }
+      return;
+    }
+    if (url.pathname === "/pictures/let-come") {
+      holdOf(url.searchParams.get("name")).letCome();
+      response.end();
       return;
     }
     if (url.pathname.includes("/user/profile-picture/")) {

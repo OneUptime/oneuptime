@@ -69,7 +69,7 @@ pveum acl modify / --roles PVEAuditor --tokens 'monitoring@pam!oneuptime'
 ```
 
 Первая команда завершается ошибкой, причём безвредно, только если `monitoring@pam` уже существует: у токенов API собственный секрет, поэтому пользователю не нужны ни пароль, ни системная учётная запись. `pveum user token add` выводит секрет токена один раз; идентификатор токена — `monitoring@pam!oneuptime`.
-@tab Proxmox web UI
+@tab Веб-интерфейс Proxmox
 1. Перейдите в *Datacenter → Permissions → API Tokens* и нажмите **Add**.
 2. Выберите (или создайте) пользователя, задайте токену идентификатор вроде `oneuptime` и оставьте отмеченным **Privilege Separation**.
 3. Скопируйте идентификатор токена (`user@realm!tokenname`) и секрет: секрет показывается только один раз.

@@ -268,18 +268,18 @@ Azure SQL Database では、この表で `VIEW SERVER STATE` とある箇所を 
 
 ## 収集されるメトリクス
 
-8 つのカテゴリーに 41 の系列があります。Engines 列は、その系列を実際に提供できるエンジンです。それ以外のエンジンでは、その系列は単に存在しません。Group 列は系列が属する収集グループで、オンとオフを切り替える単位であり、まとめて欠ける単位でもあります。
+8 つのカテゴリーに 41 の系列があります。エンジン列は、その系列を実際に提供できるエンジンです。それ以外のエンジンでは、その系列は単に存在しません。グループ列は系列が属する収集グループで、オンとオフを切り替える単位であり、まとめて欠ける単位でもあります。
 
 ### 可用性
 
-| メトリクス | 系列 | Group | Engines |
+| メトリクス | 系列 | グループ | エンジン |
 |---|---|---|---|
 | **稼働時間** (s) | `oneuptime.monitor.database.uptime.seconds` | 接続 | PostgreSQL, MySQL, SQL Server |
 | **失敗したメトリクスグループ** | `oneuptime.monitor.database.metric.groups.failed` | 接続 | PostgreSQL, MySQL, SQL Server |
 
 ### 接続
 
-| メトリクス | 系列 | Group | Engines |
+| メトリクス | 系列 | グループ | エンジン |
 |---|---|---|---|
 | **接続** | `oneuptime.monitor.database.connections.total` | 接続 | PostgreSQL, MySQL, SQL Server |
 | **アクティブな接続** | `oneuptime.monitor.database.connections.active` | 接続 | PostgreSQL, MySQL, SQL Server |
@@ -290,7 +290,7 @@ Azure SQL Database では、この表で `VIEW SERVER STATE` とある箇所を 
 
 ### スループット
 
-| メトリクス | 系列 | Group | Engines |
+| メトリクス | 系列 | グループ | エンジン |
 |---|---|---|---|
 | **トランザクション** | `oneuptime.monitor.database.transactions.total` | スループット | PostgreSQL, SQL Server |
 | **クエリ** | `oneuptime.monitor.database.queries.total` | スループット | MySQL, SQL Server |
@@ -302,7 +302,7 @@ Azure SQL Database では、この表で `VIEW SERVER STATE` とある箇所を 
 
 ### ロックとブロッキング
 
-| メトリクス | 系列 | Group | Engines |
+| メトリクス | 系列 | グループ | エンジン |
 |---|---|---|---|
 | **ブロックされたセッション** | `oneuptime.monitor.database.sessions.blocked` | ロックとブロッキング | PostgreSQL, MySQL, SQL Server |
 | **ロック待機** | `oneuptime.monitor.database.locks.waiting` | ロックとブロッキング | PostgreSQL, MySQL, SQL Server |
@@ -313,7 +313,7 @@ Azure SQL Database では、この表で `VIEW SERVER STATE` とある箇所を 
 
 ### キャッシュと I/O
 
-| メトリクス | 系列 | Group | Engines |
+| メトリクス | 系列 | グループ | エンジン |
 |---|---|---|---|
 | **キャッシュヒット率** (%) | `oneuptime.monitor.database.cache.hit.percent` | スループット | PostgreSQL, MySQL, SQL Server |
 | **ディスク読み取り** | `oneuptime.monitor.database.disk.reads.total` | スループット | PostgreSQL, MySQL, SQL Server |
@@ -327,7 +327,7 @@ PostgreSQL が I/O の読み取り時間と書き込み時間を測るのは、`
 
 ### ストレージ
 
-| メトリクス | 系列 | Group | Engines |
+| メトリクス | 系列 | グループ | エンジン |
 |---|---|---|---|
 | **データベースサイズ** (バイト) | `oneuptime.monitor.database.size.bytes` | ストレージ | PostgreSQL, MySQL, SQL Server |
 | **書き込まれた一時バイト** (バイト) | `oneuptime.monitor.database.temp.bytes.total` | ストレージ | PostgreSQL |
@@ -337,7 +337,7 @@ PostgreSQL が I/O の読み取り時間と書き込み時間を測るのは、`
 
 ### レプリケーション
 
-| メトリクス | 系列 | Group | Engines |
+| メトリクス | 系列 | グループ | エンジン |
 |---|---|---|---|
 | **接続中のレプリカ** | `oneuptime.monitor.database.replica.count` | レプリケーション | PostgreSQL, SQL Server |
 | **レプリケーション遅延** (s) | `oneuptime.monitor.database.replication.lag.seconds` | レプリケーション | PostgreSQL, MySQL |
@@ -351,7 +351,7 @@ PostgreSQL が I/O の読み取り時間と書き込み時間を測るのは、`
 
 ### メンテナンス
 
-| メトリクス | 系列 | Group | Engines |
+| メトリクス | 系列 | グループ | エンジン |
 |---|---|---|---|
 | **使用済みトランザクション ID** (%) | `oneuptime.monitor.database.transaction.id.used.percent` | メンテナンス | PostgreSQL |
 | **デッドタプル** | `oneuptime.monitor.database.dead.tuples` | メンテナンス | PostgreSQL |

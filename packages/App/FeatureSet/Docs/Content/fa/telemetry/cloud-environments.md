@@ -71,7 +71,7 @@ flowchart TB
 
 OneUptime این سه را با `|` به هم می‌پیوندد و **کلید محیط** را می‌سازد، و محیط را با همین مقدارها نام‌گذاری می‌کند، مانند _AWS ECS · us-east-1 · 123456789012_:
 
-```text title="Environment keys"
+```text title="کلیدهای محیط"
 aws_ecs|123456789012|us-east-1
 gcp_cloud_run|my-project|us-central1
 azure_container_apps|00000000-0000-0000-0000-000000000000|eastus

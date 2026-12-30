@@ -13,7 +13,7 @@ Docker Compose로 완전한 무료 OneUptime 인스턴스를 Linux 서버 한 �
 
 Docker Compose는 OneUptime의 모든 부분을 서버의 컨테이너로 실행합니다. 모든 트래픽은 `ingress` 컨테이너로 들어오며, 이 컨테이너가 `app`으로 라우팅합니다. 앱은 데이터를 PostgreSQL과 ClickHouse에 보관합니다. 함께 제공되는 프로브가 모니터의 검사를 실행하고 ingress를 통해 결과를 보고합니다.
 
-```mermaid title="The Docker Compose deployment"
+```mermaid title="Docker Compose 배포"
 flowchart TB
     Users["사용자와 에이전트"]
     Proxy["직접 운영하는<br/>리버스<br/>프록시(선택)"]
@@ -152,7 +152,7 @@ docker compose -f compose.quickstart.yml up -d
 
 첫 실행 시 `init-secrets`가 무작위 256비트 시크릿을 영구 Docker 볼륨에 생성해 재시작 시 자동으로 재사용되며, ClickHouse 설정도 Compose 파일 안에 직접 포함되어 있습니다. `browser-runner` 서비스는 합성 모니터의 브라우저를 전체 설치와 같이 잠근 상태로 실행하며, 그 seccomp 프로필은 `compose.quickstart.seccomp.json`에 있습니다. 이 파일을 같은 폴더에 두세요. 없으면 시작은 아무것도 바꾸기 전에 멈춥니다.
 
-사용자 지정 `HOST`, HTTPS, 포트, 이메일 또는 직접 만든 시크릿을 사용하려면 `compose.quickstart.yml` 옆에 표준 `.env` 파일을 두고 `docker compose -f compose.quickstart.yml up -d`를 다시 실행하세요. [`config.example.env`](https://github.com/OneUptime/oneuptime/blob/release/config.example.env)에 있는 앱, 인그레스, 프로브, 러너의 설정은 모두 그곳에서 작동하며, 기본값도 전체 설치와 같습니다. `$`나 `#`가 들어간 값은 `GLOBAL_EMAIL_SMTP_PASSWORD='p@ss$word #1'`처럼 작은따옴표로 감싸세요. 감싸지 않으면 Compose는 `$`를 변수의 시작으로, `#`를 주석의 시작으로 읽습니다.
+사용자 지정 `HOST`, HTTPS, 포트, 이메일 또는 직접 만든 시크릿을 사용하려면 `compose.quickstart.yml` 옆에 표준 `.env` 파일을 두고 `docker compose -f compose.quickstart.yml up -d`를 다시 실행하세요. [`config.example.env`](https://github.com/OneUptime/oneuptime/blob/release/config.example.env)에 있는 앱, 인그레스, 프로브, Runner의 설정은 모두 그곳에서 작동하며, 기본값도 전체 설치와 같습니다. `$`나 `#`가 들어간 값은 `GLOBAL_EMAIL_SMTP_PASSWORD='p@ss$word #1'`처럼 작은따옴표로 감싸세요. 감싸지 않으면 Compose는 `$`를 변수의 시작으로, `#`를 주석의 시작으로 읽습니다.
 
 그런 다음 앱이 올라오면 로그에 기록하는 가입 링크로 관리자 계정을 만드세요. 서버의 설정 토큰이 담긴 그 링크만 첫 계정을 만들 수 있습니다. 다음 명령으로 링크를 찾으세요:
 
@@ -1273,7 +1273,7 @@ PostgreSQL을 복원하려면 PostgreSQL을 실행 중인 상태로 두고 `conf
 - **프리셋**은 클릭 한 번으로 모든 스위치를 설정합니다. **모니터링 및 상태 페이지**는 모니터, 인시던트, 온콜, 상태 페이지, 예정된 유지 관리를 남기고, **인시던트 대응**은 경고, SLOs, 워크플로, 런북을 더하며, **전체**는 모든 제품을 남깁니다. **제품을 하나씩 선택**에서는 제품 하나를 켜거나 끕니다. 사용자, 팀, 프로젝트 설정은 항상 켜져 있습니다.
 - 꺼진 제품은 모든 프로젝트의 **제품** 메뉴, 홈, 검색에서 사라지며, **프로젝트 설정 > 제품**에는 꺼진 것으로 표시됩니다. 그 제품의 페이지로 가는 링크는 이 서버에서 제품이 꺼져 있다는 것과 누가 켤 수 있는지를 알려 줍니다.
 - API, 워크플로, Slack·Microsoft Teams·Mattermost·Matrix 앱은 그 제품의 레코드를 만들거나 바꾸거나 삭제하는 것을 거부하며, AI에게 질문은 그 제품을 제외합니다. 켜져 있는 제품이 다른 제품의 레코드를 보여 주기 때문에 읽기는 계속 작동합니다. 예를 들어 인시던트는 자신의 모니터를 표시합니다.
-- OneUptime AI는 해당 제품에 대해 어떤 작업도 시작하지 않습니다. 조사, 포스트모템 초안, 수정, 코드 수정, 인사이트 모두 시작하지 않습니다. 런북이 꺼져 있는 동안에도 런북은 자체 일정, 웹훅, 규칙으로는 실행되지만, 그 밖의 어떤 것도 런북을 시작하지 않습니다. 사람, 자동 복구, OneUptime AI, 보안 플레이북 모두 마찬가지입니다.
+- OneUptime AI는 해당 제품에 대해 어떤 작업도 시작하지 않습니다. 조사, 포스트모템 초안, 수정, 코드 수정, 인사이트 모두 시작하지 않습니다. 런북이 꺼져 있는 동안에도 런북은 자체 일정, 웹훅, 규칙으로는 실행되지만, 그 밖의 어떤 것도 런북을 시작하지 않습니다. 사람, 자동 복구, OneUptime AI, 보안 플레이북, 워크플로 모두 마찬가지입니다.
 - 아무것도 삭제되지 않으며, 이미 실행 중인 것은 계속 실행됩니다. 모니터는 계속 검사하고, 게시된 상태 페이지는 계속 열려 있으며, 수집도 멈추지 않는 한 텔레메트리는 계속 들어옵니다. 다시 켠 제품은 원래 상태 그대로 돌아옵니다.
 
 제품을 코드로 설정하려면 `config.env`의 `SERVER_PRODUCTS`(Helm: `products.onThisServer`)를 `everything`, `monitoring-and-status-pages`, `incident-response` 또는 켜 둘 제품의 키(예: `monitors,incidents,on-call,status-pages`)로 설정합니다. 이 값은 시작값입니다. 관리자가 **설정 > 제품**을 저장하면 저장한 내용이 적용됩니다.

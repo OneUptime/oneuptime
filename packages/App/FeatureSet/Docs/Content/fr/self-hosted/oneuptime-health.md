@@ -864,7 +864,7 @@ kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 Le chart exécute `browser-runner` dans le pod de chaque sonde. Quand le pod n'a pas ce conteneur, `probes.<name>.browserRunner.enabled` vaut `false` dans vos valeurs Helm : mettez-le sur `true`, puis exécutez `helm upgrade`. Une sonde que vous exécutez vous-même a besoin du sien : voir [Exécuter des moniteurs synthétiques](/docs/probe/custom-probe#exécuter-des-moniteurs-synthétiques).
 :::
 
-A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.
+Une sonde antérieure à la version 18.8 exécute elle-même les navigateurs. Mettez-la à jour, ou donnez-lui Chromium et au moins 512 Mio de `/dev/shm`.
 
 ### Santé des réplicas de sonde
 
@@ -1364,7 +1364,7 @@ OneUptime se vérifie de l'intérieur : il ne peut donc pas voir l'un de ses pro
 
 ### Vu depuis l'hôte ou le cluster
 
-Chaque constat donne ce que le doctor a trouvé, et sa correction. Exécutez le doctor pour voir chacun en entier :
+Chaque constat donne ce que le doctor a trouvé, et sa correction. Quand le doctor n'a rien pu vérifier, c'est cela le constat, avec la raison et ce qu'il lui faut. Exécutez le doctor pour voir chacun en entier :
 
 :::tabs
 @tab Docker Compose
@@ -1405,6 +1405,8 @@ kubectl get cronjob,jobs -l app.kubernetes.io/component=doctor
 kubectl logs job/<job>
 ```
 
+Un Job en échec dit pourquoi dans son journal. Pendant l'installation ou la mise à niveau de OneUptime, une exécution qui ne le trouve pas encore prêt se termine sans erreur, et la suivante vérifie à nouveau. Kubernetes supprime un Job en échec un jour après sa fin.
+
 Pour l'arrêter, réglez `doctor.schedule.enabled` sur `false` dans vos valeurs Helm et exécutez `helm upgrade`. Santé OneUptime cesse d'attendre ses rapports 7 jours après le dernier.
 :::
 
@@ -1435,7 +1437,7 @@ Ces constats renvoient au guide qui les traite, pour Docker Compose et Kubernete
 | Tâches planifiées qui ne s'exécutent pas, échouent sans cesse ou sont sautées | [Quand une tâche planifiée s'arrête ou échoue sans cesse](/docs/self-hosted/architecture#quand-une-tâche-planifiée-sarrête-ou-échoue-sans-cesse) |
 | Redémarrages de processus, mémoire, boucle d'événements et processus manquants | [Quand un processus redémarre sans cesse](/docs/self-hosted/architecture#quand-un-processus-redémarre-sans-cesse) |
 | Versions mélangées, paramètres qui diffèrent entre les pods, et version d'une sonde globale | [Quand des parties de OneUptime exécutent des versions ou des réglages différents](/docs/self-hosted/architecture#quand-des-parties-de-oneuptime-exécutent-des-versions-ou-des-réglages-différents) |
-| Agents Runbook globaux | [Quand un agent Runbook global cesse d'envoyer des heartbeats](/docs/runbooks/agents#quand-un-agent-runbook-global-cesse-denvoyer-des-heartbeats) |
+| Runners globaux | [Quand un Runner global cesse d'envoyer des heartbeats](/docs/runbooks/agents#quand-un-runner-global-cesse-denvoyer-des-heartbeats) |
 | Insertions refusées par ClickHouse, tables en lecture seule, Keeper et insertions distribuées | [Quand ClickHouse refuse la télémétrie](/docs/self-hosted/clickhouse-disk#quand-clickhouse-refuse-la-télémétrie) |
 | Télémétrie au-delà de sa rétention | [Télémétrie au-delà de sa rétention](/docs/self-hosted/clickhouse-disk#télémétrie-au-delà-de-sa-rétention) |
 | Disque ClickHouse qui devrait bientôt être plein | [Quand il se remplit](/docs/self-hosted/clickhouse-disk#quand-il-se-remplit) |

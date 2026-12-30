@@ -123,7 +123,7 @@ Fate clic su **Invia prova** nella sua riga. Il vostro endpoint riceve un evento
 Una chiamata è un `POST` JSON come quello qui sotto. Rispondete con un qualsiasi stato `2xx` entro 10 secondi; i reindirizzamenti non vengono seguiti.
 :::
 
-```json title="A page, as your endpoint receives it"
+```json title="Una chiamata, come la riceve il vostro endpoint"
 {
   "eventType": "on-call.incident.created",
   "timestamp": "2026-10-15T09:30:00.000Z",
@@ -179,7 +179,7 @@ Finché un canale è disattivato, nessuno nel progetto può aggiungervi un metod
 
 ## Eliminare un metodo
 
-Fate clic su **Elimina** nella riga del metodo. Eliminare un metodo elimina ogni regola di reperibilità che lo usa, quindi la finestra prima conta queste regole e nomina ogni gravità che l'eliminazione lascerebbe senza alcuna regola. It also says when no page would reach you any more: because no verified method is left, or because what is left is on channels that are switched off, or its last pages were not delivered.
+Fate clic su **Elimina** nella riga del metodo. Eliminare un metodo elimina ogni regola di reperibilità che lo usa, quindi la finestra prima conta queste regole e nomina ogni gravità che l'eliminazione lascerebbe senza alcuna regola. Dice anche quando nessun avviso di reperibilità vi raggiungerebbe più: perché non resta alcun metodo verificato, o perché ciò che resta è su canali disattivati, o perché i suoi ultimi avvisi non sono stati consegnati.
 
 ## Risoluzione dei problemi
 

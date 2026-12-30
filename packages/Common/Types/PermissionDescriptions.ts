@@ -646,29 +646,28 @@ const DESCRIPTIONS: Dictionary<string> = {
   [Permission.ReadRunbookOwnerUser]:
     "This permission can read Runbook User Owner of this project.",
   [Permission.CreateRunner]:
-    "This permission can register Runbook Agents in this project. Runbook Agents execute Bash steps in your own infrastructure.",
+    "This permission can register Runners in this project. Runners run the scripts of your runbooks in your own infrastructure.",
   [Permission.DeleteRunner]:
-    "This permission can delete Runbook Agents in this project.",
+    "This permission can delete Runners in this project.",
   [Permission.EditRunner]:
-    "This permission can edit Runbook Agents (name, description, tags, key) in this project.",
-  [Permission.ReadRunner]:
-    "This permission can read Runbook Agents in this project.",
+    "This permission can edit Runners (name, description, tags, key) in this project.",
+  [Permission.ReadRunner]: "This permission can read Runners in this project.",
   [Permission.CreateRunnerOwnerTeam]:
-    "This permission can create Runbook Agent Team Owners of this project.",
+    "This permission can create Runner Team Owners of this project.",
   [Permission.DeleteRunnerOwnerTeam]:
-    "This permission can delete Runbook Agent Team Owner of this project.",
+    "This permission can delete Runner Team Owner of this project.",
   [Permission.EditRunnerOwnerTeam]:
-    "This permission can edit Runbook Agent Team Owner of this project.",
+    "This permission can edit Runner Team Owner of this project.",
   [Permission.ReadRunnerOwnerTeam]:
-    "This permission can read Runbook Agent Team Owner of this project.",
+    "This permission can read Runner Team Owner of this project.",
   [Permission.CreateRunnerOwnerUser]:
-    "This permission can create Runbook Agent User Owners of this project.",
+    "This permission can create Runner User Owners of this project.",
   [Permission.DeleteRunnerOwnerUser]:
-    "This permission can delete Runbook Agent User Owner of this project.",
+    "This permission can delete Runner User Owner of this project.",
   [Permission.EditRunnerOwnerUser]:
-    "This permission can edit Runbook Agent User Owner of this project.",
+    "This permission can edit Runner User Owner of this project.",
   [Permission.ReadRunnerOwnerUser]:
-    "This permission can read Runbook Agent User Owner of this project.",
+    "This permission can read Runner User Owner of this project.",
   [Permission.CreateRunbookSecret]:
     "This permission can create runbook variables, secret ones included.",
   [Permission.DeleteRunbookSecret]:

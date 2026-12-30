@@ -32,7 +32,7 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   probe files readable by user `65532`. Compare daily ingestion budgets with
   **Telemetry Usage** in the Admin Dashboard: they count what is stored now,
   no longer what arrives. Replace alerts on Node.js-only metrics, and see the
-  notes after 18.7.0 below.
+  19.0.0 notes below.
 - **[17 → 18](https://oneuptime.com/docs/installation/upgrading#upgrading-from-oneuptime-17-18)** —
   If a synthetic monitor checks an app inside your network, set
   `probes.<key>.allowPrivateNetworkMonitors: true` on the probe that runs it.
@@ -85,6 +85,22 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
 
 ## Upgrade notes
 
+- **Unreleased (after 19.0.0)** — **The scheduled doctor sees your cluster
+  again, so OneUptime Health may list findings on the first day.** Since 18.5.0
+  the chart's doctor CronJob has never reached the Kubernetes API from inside
+  its pod: every run ended as `Complete`, and "Seen from the cluster" had
+  nothing to fix, whatever was wrong. What it lists now may have been there for
+  a while: a pod that keeps crashing or never gets ready, a rollout that
+  stalled, a volume claim that never bound. Master admins are told once of each
+  finding to fix. From now on a run that can check nothing says so: its Job
+  fails, and OneUptime Health lists why, and what the doctor needs. There is
+  nothing to do for the upgrade. See
+  [The scheduled doctor](troubleshooting.md#the-scheduled-doctor).
+- **Unreleased (after 19.0.0)** — **The heartbeat's URL is kept in a Secret.**
+  `selfMonitoring.heartbeatUrl` holds the key of the monitor it calls, and
+  whoever could read OneUptime's Deployments could read it there. The chart now
+  keeps it in the Secret `<release>-integrations`, with nothing to set, or reads
+  it from a Secret of yours. See [Heartbeat](configuration.md#heartbeat).
 - **Unreleased (after 19.0.0)** — **The chart's containers run with the least
   rights, with nothing to set.** OneUptime's services, nginx, PgBouncer and
   Valkey run as a user of their own, never as root, with no capabilities, no
@@ -129,7 +145,7 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
     send to that address: none of `example.com` alone for `app.example.com`, and
     none of `/api` for `/apiv2`.
   - `ariaSnapshot()` marks a required field with `[required]`.
-- **Unreleased (after 18.7.0)** — **Metrics that only Node.js has are gone.**
+- **19.0.0** — **Metrics that only Node.js has are gone.**
   OneUptime no longer runs on Node.js, so its metrics no longer include
   `process_runtime_nodejs_memory_heap_*`,
   `process_runtime_nodejs_memory_external`,
@@ -142,7 +158,7 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   against the container's memory limit instead. If you imported the chart's
   Grafana dashboard by hand, import it again. The chart's own rules and the
   other metrics are as they were.
-- **Unreleased (after 18.7.0)** — **A probe's synthetic monitors run in a
+- **19.0.0** — **A probe's synthetic monitors run in a
   container of their own.** Each pod of a probe has a second container,
   `browser-runner`, for their browsers. Its memory limit decides how many
   synthetic checks run at once, no longer the probe's: 4Gi for two at once
@@ -154,7 +170,7 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   profile, and with `small`, each pod requests 100m CPU and 256Mi memory more.
   A `ResourceQuota` on limits has to hold the limits of both. See
   [Resources](configuration.md#resources).
-- **Unreleased (after 18.7.0)** — **A probe runs as user `65532`, no longer as
+- **19.0.0** — **A probe runs as user `65532`, no longer as
   root.** It still reads the files you give it from a Secret or a ConfigMap, a
   Kerberos ticket with `defaultMode: 0400` too: the chart sets the `fsGroup` of
   its pod to that user's group. A file from the node (`hostPath`) has to be
@@ -166,7 +182,7 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   offline. See
   [Windows Integrated Authentication](https://oneuptime.com/docs/monitor/sql-monitor#windows-integrated-authentication).
   `SQL_SERVER_ODBC_DRIVER` sets nothing any more.
-- **Unreleased (after 18.7.0)** — **Backups report to OneUptime with another
+- **19.0.0** — **Backups report to OneUptime with another
   command.** The image has no Node.js any more. If your backup jobs tell
   OneUptime how a backup went, change `node scripts/backup-check-in.js` to
   `oneuptime backup-check-in` in them right after the upgrade. What follows it
@@ -177,14 +193,14 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   says nothing, and after 7 days the Backups item calls your backups out of
   date. The chart's own report of CloudNativePG's backups needs nothing. See
   [Tell OneUptime about your backups](https://oneuptime.com/docs/installation/kubernetes#tell-oneuptime-about-your-backups).
-- **Unreleased (after 18.7.0)** — **Website and API monitors name themselves
+- **19.0.0** — **Website and API monitors name themselves
   `OneUptime-Probe`.** Their requests carry the `User-Agent`
   `OneUptime-Probe/<version>`, such as `OneUptime-Probe/19.0.0`, where they
   carried `axios/1.20.0`. A firewall or a bot filter that lets the probes in
   by the old name turns their checks away once the probe is updated, and the
   monitors go offline: let `OneUptime-Probe` in before you upgrade. An API
   monitor that sets a `User-Agent` header of its own goes on sending that.
-- **Unreleased (after 18.7.0)** — **Values that set nothing any more are
+- **19.0.0** — **Values that set nothing any more are
   named.** The Rust server reads a setting only where it still changes
   something, so these values are gone from `values.yaml`, and no pod gets them:
   `sessionReplay.inlineStagingMaxBytes` and `sessionReplay.workerConcurrency`;
@@ -200,7 +216,7 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   sets a setting nothing reads. The settings reference lists each one
   ([settings OneUptime no longer reads](https://oneuptime.com/docs/self-hosted/settings-reference#settings-oneuptime-no-longer-reads)).
   Delete them from your values when you like.
-- **Unreleased (after 18.7.0)** — **A connection pooler of your own has to keep
+- **19.0.0** — **A connection pooler of your own has to keep
   prepared statements.** With `externalPostgres.host` at a PgBouncer in
   transaction mode, or at a provider's pooled endpoint, OneUptime starts only
   when it keeps them: PgBouncer does from 1.21 on with
@@ -212,7 +228,7 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   `.port` to PostgreSQL's own address as well: OneUptime hears there of new
   background jobs, and without it each starts up to 10 seconds late. See
   [Connection pooling with PgBouncer](../../../Docs/Postgres.md#connection-pooling-with-pgbouncer-optional).
-- **Unreleased (after 18.7.0)** — **The migrate Job names a datastore's
+- **19.0.0** — **The migrate Job names a datastore's
   certificate that OneUptime refuses, before it migrates anything.** With TLS
   to a PostgreSQL, Valkey or ClickHouse of your own (`externalPostgres.ssl`,
   `externalValkey.tls`, `externalClickhouse.tls`), the Job asks each of them
@@ -226,7 +242,7 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   (`nameConstraints`) is held to them whatever way the certificate names the
   datastore: make one that may sign for it. See
   [TLS to a database of yours](databases.md#tls-to-a-database-of-yours).
-- **Unreleased (after 18.7.0)** — **The gateway scales on CPU alone.** With
+- **19.0.0** — **The gateway scales on CPU alone.** With
   autoscaling on, its pods scaled on memory too, at 80% of what they request.
   What nginx holds depends on the cores of its node more than on its visitors,
   so without a `scale` profile, on nodes of 16 cores or more, the gateway ran
@@ -235,14 +251,14 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   `nginx.autoscaling.targetMemoryUtilizationPercentage`: the target of the
   global `autoscaling` block no longer reaches it. See
   [Scaling the gateway on memory](configuration.md#scaling-the-gateway-on-memory).
-- **Unreleased (after 18.7.0)** — **The telemetry writer tier takes telemetry
+- **19.0.0** — **The telemetry writer tier takes telemetry
   again.** Where it runs (`medium`, `large` and `petabyte`, or
   `telemetryWriter.enabled: true`), the app, ingest and worker pods post the
   telemetry they take in to it, as Node.js did, instead of inserting it into
   ClickHouse themselves, so ClickHouse's inserts stay at the tier's count
   however far they scale. Up to now its pods took no traffic. A post the tier does not
   take stays on the sender's disk and is sent again.
-- **Unreleased (after 18.7.0)** — **The queue Valkey is gone.** OneUptime keeps
+- **19.0.0** — **The queue Valkey is gone.** OneUptime keeps
   its job queues in PostgreSQL, so a scale profile from `medium` up and
   `highAvailability` no longer run `<release>-valkey-queue`, and `valkey.queue`
   and `externalValkey.queue` do nothing: the chart's notes name them while they
@@ -252,7 +268,7 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   read again, then delete both when you like. A new install on `medium`
   requests 0.25 CPUs and 1 GiB less, on `large` 1 CPU and 16 GiB, and on
   `petabyte` 2 CPUs and 32 GiB.
-- **Unreleased (after 18.7.0)** — **When you upgrade from 18.7 or older, let its
+- **19.0.0** — **When you upgrade from 18.7 or older, let its
   workers empty their queues first.** Those releases ran on Node.js and kept
   their jobs in Valkey (BullMQ); OneUptime now keeps them in PostgreSQL. This
   shows whether the queues are empty:
@@ -285,14 +301,14 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   do not see the old ones: set `deployment.updateStrategy.type: Recreate` for
   this upgrade only. Each Deployment then stops its old pods before it starts
   new ones, and OneUptime is away meanwhile.
-- **Unreleased (after 18.7.0)** — **The `nodeMaxHeapMb` values are gone.**
+- **19.0.0** — **The `nodeMaxHeapMb` values are gone.**
   OneUptime's services run no Node.js any more, so the chart sets
   `NODE_MAX_HEAP_MB` on no pod, the 16 GiB pods of `petabyte` included, and
   `app`, `worker`, `criticalWorker`, `telemetryWriter`, `ingest`, `home`,
   `nginx`, each probe's and `globalRunner`'s `nodeMaxHeapMb` do nothing: the
   chart's notes name one while it is set. A pod's memory limit
   (`resources.limits.memory`) is what caps the memory it uses.
-- **Unreleased (after 18.3.0)** — **A new install checks PostgreSQL's
+- **18.5.0** — **A new install checks PostgreSQL's
   certificate when you give a CA, too.** With `externalPostgres.ssl.verify`
   empty and a CA, client certificate or key given, `helm install` now checks
   the certificate, and PgBouncer connects with `verify-full`, where both
@@ -311,7 +327,7 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   `DATABASE_SSL_REJECT_UNAUTHORIZED=true`, and `npm run update` moves a
   `config.env` still at `false` only where it reaches PostgreSQL without TLS.
   See [Check PostgreSQL's certificate](databases.md#check-postgresqls-certificate).
-- **Unreleased (after 18.3.0)** — **PostgreSQL checks the version of its data
+- **18.5.0** — **PostgreSQL checks the version of its data
   before it starts.** An install that began on `postgres:latest`
   (8.0.5124 until 18.1.0) holds the data of PostgreSQL 17 or 18, which the
   pinned 15 cannot run, and its pod crash-looped after the upgrade. Now an
@@ -322,13 +338,13 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   changes nothing. Keep the data's major version before you upgrade, as
   [PostgreSQL on Helm before 18.1.0](https://oneuptime.com/docs/installation/upgrading#postgresql-on-helm-before-1810)
   says.
-- **Unreleased (after 18.3.0)** — **PgBouncer presents your PostgreSQL's
+- **18.5.0** — **PgBouncer presents your PostgreSQL's
   client certificate.** With `externalPostgres.ssl.cert` and `key` (or
   `existingSecret`'s `certKey` and `keyKey`), PgBouncer in front of
   PostgreSQL now presents them to a server that asks for one, where such a
   server turned it away and only the migrate Job connected. See
   [TLS to a database of yours](databases.md#tls-to-a-database-of-yours).
-- **Unreleased (after 18.3.0)** — On an install that runs ClickHouse Keeper
+- **18.5.0** — On an install that runs ClickHouse Keeper
   (with `clickhouseOperator.altinity`) or vLLM, changing `global.storageClass`,
   or Keeper's or vLLM's volume size, no longer fails `helm upgrade` or an Argo
   CD sync with "updates to statefulset spec ... are forbidden". Their
@@ -337,7 +353,7 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   place, and with `gitops: argocd` the `<release>-storage-sync` hook covers
   them too. See [Growing a data volume](databases.md#growing-a-data-volume).
 
-- **Unreleased (after 18.3.0)** — **The bundled ClickHouse restarts once on
+- **18.5.0** — **The bundled ClickHouse restarts once on
   this upgrade**, and with `clickhouseOperator.altinity` its pods and
   ClickHouse Keeper's do. Their pods now carry `appname: oneuptime`, as
   OneUptime's other pods do, so `kubectl get pods -l appname=oneuptime`,
@@ -345,7 +361,7 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   and memory against limits, and `--logs`) include them. Only the pods'
   labels change: the StatefulSets' selectors stay as they are. See
   [Errors in the logs](troubleshooting.md#errors-in-the-logs).
-- **Unreleased (after 18.3.0)** — **Browser notifications work without keys
+- **18.5.0** — **Browser notifications work without keys
   you make.** With `vapid.publicKey` and `vapid.privateKey` empty, as the
   chart ships them, OneUptime makes a VAPID key pair on its first start and
   keeps it in Postgres, the private key encrypted, so people can register
@@ -355,7 +371,7 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   `mailto:support@oneuptime.com`; a subject you set stays. See
   [Web push notifications](configuration.md#web-push-notifications).
 
-- **Unreleased (after 18.3.0)** — ClickHouse's disk tells the master admins
+- **18.5.0** — ClickHouse's disk tells the master admins
   when it is filling, on every install, **existing ones too**: the upgrade
   turns **Notify on high capacity** (Admin Dashboard > OneUptime Health >
   ClickHouse) on where it was off, since OneUptime cannot tell an install
@@ -372,7 +388,7 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   ([Configuration](configuration.md#clickhouse-disk)); on an existing one they
   change nothing: use the page.
 
-- **Unreleased (after 18.3.0)** — **`profiles/small.yaml` and
+- **18.5.0** — **`profiles/small.yaml` and
   `profiles/production.yaml` are gone: `scale` alone sizes the chart.** The
   two values files sized it with numbers of their own, which drifted from the
   profiles', and `-f profiles/...` worked only from a copy of the chart's
@@ -412,7 +428,7 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   A copy of either file in your own repository still works, as values of
   your own, but no longer follows the chart. See [Sizing](sizing.md).
 
-- **Unreleased (after 18.3.0)** — **From `scale: medium` up, paging runs on
+- **18.5.0** — **From `scale: medium` up, paging runs on
   pods of its own.** The upgrade
   adds the Deployment `<release>-critical-worker`, two pods at least, which
   take on-call paging and escalations, the probes' results, the telemetry
@@ -428,7 +444,7 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   thirteen, so KEDA may run more workers while the others' queues wait. See
   [Critical worker tier](configuration.md#critical-worker-tier).
 
-- **Unreleased (after 18.3.0)** — **Session replay is off unless you turn it
+- **18.5.0** — **Session replay is off unless you turn it
   on.** The chart had no session replay values, so a Helm install ran with
   replay on, while Docker Compose ships it off. Both are off now: recordings
   are the largest table OneUptime writes, and could fill ClickHouse's disk
@@ -441,7 +457,7 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   `sessionReplay.maxBytesPerProjectPerDay`. See
   [Session replay](configuration.md#session-replay).
 
-- **Unreleased (after 18.3.0)** — **An error that OneUptime's code does not
+- **18.5.0** — **An error that OneUptime's code does not
   catch restarts the pod.** The pod used to log it and run on in a state no
   one knew. Now it logs the error with its stack, takes up to 10 seconds to
   finish its jobs and save its data, and exits with code 1. A pod whose queue
@@ -452,7 +468,7 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   when it ends a part the pod cannot do without. See
   [Pods that restart after an error in OneUptime's code](troubleshooting.md#pods-that-restart-after-an-error-in-oneuptimes-code).
 
-- **Unreleased (after 18.3.0)** — Each pod that runs OneUptime's code gets
+- **18.5.0** — Each pod that runs OneUptime's code gets
   `GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS`, its `terminationGracePeriodSeconds`
   less its preStop sleep and 5 seconds, so these pods restart once on this
   upgrade. A worker pod now finishes a queue job of up to about 75 seconds as
@@ -460,7 +476,7 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   See `deployment.terminationGracePeriodSeconds` in
   [Autoscaling & availability](configuration.md#autoscaling--availability).
 
-- **Unreleased (after 18.3.0)** — **The credentials set in your values move
+- **18.5.0** — **The credentials set in your values move
   out of the pods' spec** into the Secret `<release>-integrations`, which the
   pods read: the integrations' (the GitHub App, Slack, Microsoft Teams, Zoom,
   Google Meet, the sign-in apps, Cloud Connect, the cloud marketplaces,
@@ -478,7 +494,7 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   Provider, none of which it reads, so it restarts once in any case. See
   [Integration credentials](configuration.md#integration-credentials).
 
-- **Unreleased (after 18.3.0)** — **The keys set in your values move out of
+- **18.5.0** — **The keys set in your values move out of
   the pods' spec too**, into `<release>-secrets`, which the pods read them
   from as they read a key the chart generates: `oneuptimeSecret`,
   `encryptionSecret`, `registerProbeKey`, `globalRunner.key`, each probe's
@@ -494,7 +510,7 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   `globalRunner.key` and the cold tier's secret in it too. See
   [Application secrets](configuration.md#application-secrets).
 
-- **Unreleased (after 18.3.0)** — **A database's `password` and
+- **18.5.0** — **A database's `password` and
   `existingSecret` together are refused.** For `externalPostgres`,
   `externalClickhouse`, `externalValkey` and `externalValkey.queue`, the
   Secret used to win without a word; the upgrade now stops and names the value
@@ -508,7 +524,7 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   or `existingSecret`, whose pods waited for ever for a password no Secret
   held. See [Databases](databases.md).
 
-- **Unreleased (after 18.3.0)** — **TLS to a database of yours is on whenever
+- **18.5.0** — **TLS to a database of yours is on whenever
   `enabled` says so.** With `externalPostgres.ssl.enabled`,
   `externalClickhouse.tls.enabled` or `externalValkey.tls.enabled` and no CA,
   OneUptime used to connect in plaintext; it now connects over TLS and checks
@@ -525,7 +541,7 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   that address, where it was checked for the name `localhost`. See
   [TLS to a database of yours](databases.md#tls-to-a-database-of-yours).
 
-- **Unreleased (after 18.3.0)** — **With Argo CD, set `gitops: argocd`.**
+- **18.5.0** — **With Argo CD, set `gitops: argocd`.**
   Argo CD renders the chart with `helm template`, which cannot read the keys
   and database passwords the chart generated back from the cluster, so each
   render made new ones, and the next sync applied them. With `gitops: argocd`
@@ -536,7 +552,7 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   they leave the manifest. Nothing changes without the setting. See
   [Argo CD and `helm template`](configuration.md#argo-cd-and-helm-template).
 
-- **Unreleased (after 18.3.0)** — **The `metalLb` values create an address
+- **18.5.0** — **The `metalLb` values create an address
   pool that MetalLB announces** ([MetalLB](configuration.md#metallb)).
   Without `metalLb` values nothing changes. With them:
 
@@ -563,7 +579,7 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
     now gives it one from the chart's pool instead, which changes the
     Service's address.
 
-- **Unreleased (after 18.3.0)** — **`ingress.enabled` now sets up the gateway
+- **18.5.0** — **`ingress.enabled` now sets up the gateway
   and `trustedProxyHops` for your ingress controller**
   ([Use your own ingress controller](configuration.md#use-your-own-ingress-controller)).
   Without an Ingress nothing changes. With one:
@@ -596,7 +612,7 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
     `spec.ingressClassName`. Its default rule is for `host` without its port,
     or for every name when `host` is an IP address.
 
-- **Unreleased (after 18.3.0)** — With `gitops: argocd`, raising a built-in
+- **18.5.0** — With `gitops: argocd`, raising a built-in
   database's disk size or changing its storage class syncs, where it failed
   with "updates to statefulset spec ... are forbidden", and turning
   `postgresOperator.cnpg` or `clickhouseOperator.altinity` on or off while the
@@ -607,7 +623,7 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   running and its claim keeps its data. See
   [Argo CD and `helm template`](configuration.md#argo-cd-and-helm-template).
 
-- **Unreleased (after 18.3.0)** — **A CloudNativePG volume snapshot can be
+- **18.5.0** — **A CloudNativePG volume snapshot can be
   restored through the chart.** `postgresOperator.cnpg.recovery.backupName`
   (or `volumeSnapshotName`) creates the cluster from one of its snapshots
   instead of empty. CloudNativePG reads it only when it creates the cluster,
@@ -620,7 +636,7 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   longer need, with their snapshots. Backups taken before keep the
   `ScheduledBackup` as their owner.
 
-- **Unreleased (after 18.3.0)** — **`migrate.enabled: false` behind PgBouncer
+- **18.5.0** — **`migrate.enabled: false` behind PgBouncer
   in transaction mode is refused.** With `migrate.enabled: false` every pod
   applies the migrations when it starts. Pods that start together now take
   turns at the schema migrations, as they already did at the data and startup
@@ -632,7 +648,7 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   for at most 15 minutes. See
   [Connection pooling with PgBouncer](../../../Docs/Postgres.md#connection-pooling-with-pgbouncer-optional).
 
-- **Unreleased (after 18.3.0)** — **With the Enterprise Edition's backups set
+- **18.5.0** — **With the Enterprise Edition's backups set
   up, an upgrade backs PostgreSQL up before its migrations.** When scheduled
   backups are on and the upgrade has schema migrations to run, the migration
   Job queues a backup, which the pods of the release that runs take, and
@@ -644,7 +660,7 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   true` upgrades once without it. See
   [Upgrading](installation.md#upgrading).
 
-- **Unreleased (after 18.3.0)** — **An upgrade that skips a major version is
+- **18.5.0** — **An upgrade that skips a major version is
   refused**, as `npm run update` refuses it under Docker Compose. `helm
   upgrade` stops before it changes anything when the app Deployment runs 16.x
   and the upgrade brings 18.x, and names the versions to take in turn; under
@@ -654,7 +670,7 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   upgrades after it. Set `migrate.allowMajorSkip: true` for one upgrade to
   skip on purpose. See [Upgrading](installation.md#upgrading).
 
-- **Unreleased (after 18.3.0)** — Without a `scale` profile,
+- **18.4.0** — Without a `scale` profile,
   every pod requests CPU and memory, and each Node.js service gets a
   memory limit ([Resources](configuration.md#resources)). Before, a service
   whose `resources` were empty ran BestEffort: nothing reserved for it on its
@@ -680,7 +696,7 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   - To run a service as before, with no requests and no limits, set its
     `resources` to `requests: {}`.
 
-- **Unreleased (after 18.3.0)** — `scale: small`, which replaces
+- **18.4.0** — `scale: small`, which replaces
   `profiles/small.yaml` (see above), no longer runs the telemetry writer
   tier. The upgrade
   removes its Deployment and Service, the app and the worker restart without
@@ -693,7 +709,7 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   runs at the size the profile gave it before. The `medium`, `large` and
   `petabyte` profiles are unchanged.
 
-- **Unreleased (after 18.3.0)** — The worker pods start the queues'
+- **18.4.0** — The worker pods start the queues'
   consumers alone (`worker.role: worker`, `APP_ROLE=worker`), and the
   telemetry writer pods the Telemetry feature set alone
   (`telemetryWriter.role: telemetry-writer`). Before, both started every

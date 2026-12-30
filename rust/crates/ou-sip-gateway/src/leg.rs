@@ -29,6 +29,10 @@ use crate::transport::{Heard, SipEndpointConfig, SipTransport, To};
 use crate::way::Way;
 use crate::GatewayError;
 
+/// How long the sound of a call stays open whose other end hung up. It comes another way than the
+/// end of the call, and what was sent right before may come in after it.
+pub(crate) const LAST_SOUND_ARRIVES_WITHIN: Duration = Duration::from_millis(500);
+
 /// For how long somebody may still pick up once the ring time is over: their answer and the
 /// CANCEL cross on the way.
 const MAY_STILL_PICK_UP_FOR: Duration = Duration::from_secs(2);
@@ -323,6 +327,9 @@ impl Line {
             self.talk().await;
         }
         self.is_over = true;
+        if self.hung_up.is_cancelled() {
+            self.hears_the_last_sound().await;
+        }
         self.in_call.sound().close();
         self.take_back().await;
         while self.open.is_some() && self.answers_until(self.gives_up_at()).await {}
@@ -330,6 +337,13 @@ impl Line {
         // Whatever was lost over UDP comes again for so long.
         let until = self.gives_up_at();
         while self.call.transport.is_udp() && self.answers_until(until).await {}
+    }
+
+    /// Leaves the sound of a call open whose other end hung up, for as long as somebody still
+    /// wants it: a key that was pressed right before may come in after the end.
+    async fn hears_the_last_sound(&mut self) {
+        let until = Instant::now() + LAST_SOUND_ARRIVES_WITHIN;
+        while self.is_wanted && self.answers_until(until).await {}
     }
 
     /// When an answer to what is sent now is not waited for any more.

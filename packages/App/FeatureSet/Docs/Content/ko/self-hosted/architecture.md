@@ -55,7 +55,7 @@ flowchart TB
 | Critical worker | `app`의 일부 | `criticalWorker`(medium 스케일 프로필부터 켜짐) | 온콜 호출과 에스컬레이션, 프로브의 결과, 텔레메트리 모니터의 평가, 새 인시던트의 후속 작업을 별도의 파드에서 실행해, 텔레메트리가 몰려도 이들이 느려지지 않게 합니다. |
 | Telemetry writer | `app`의 일부 | `telemetryWriter`(기본값은 꺼짐) | 모든 ClickHouse 삽입을 수행하는 고정 크기 계층으로, 워커가 얼마나 확장되든 삽입이 일정한 한도에 머물게 합니다. |
 | 프로브 | `probe-1` | `probes` | 모니터 검사를 실행하고 결과를 돌려보냅니다. 기본 제공되는 프로브는 모두 모든 프로젝트가 쓸 수 있는 글로벌 프로브입니다. |
-| Browser runner | `browser-runner` | `browserRunner` of each of `probes` | The browsers a probe runs its synthetic monitors in, beside the probe. Only that probe reaches it. |
+| Browser runner | `browser-runner` | 각 `probes`의 `browserRunner` | 프로브가 합성 모니터를 실행하는 브라우저로, 프로브 옆에서 실행됩니다. 그 프로브만 접근할 수 있습니다. |
 | 글로벌 Runner | `global-runner` | `globalRunner` | [글로벌 Runner](/docs/runbooks/agents#글로벌-runner)입니다. 자체 Runner를 고르지 않은 모든 프로젝트의 JavaScript 단계를 각각 인터넷에만 접근할 수 있는 샌드박스에서 실행하고, Runner를 고르지 않은 모든 코드 저장소에서 OneUptime AI의 코드 수정을 실행합니다. 자체 키를 가지며 서버의 다른 것은 아무것도 갖지 않습니다. Bash, SSH, kubectl 단계는 실행되어야 할 곳에 설치한 [Runner](/docs/runbooks/agents)에서 실행됩니다. |
 | PostgreSQL | `postgres` | `postgresql` 또는 `postgresOperator.cnpg` | 프로젝트, 모니터, 인시던트, 사용자와 그 밖의 모든 설정과 상태. 백그라운드 작업의 큐. |
 | ClickHouse | `clickhouse` | `clickhouse` 또는 `clickhouseOperator.altinity` | 로그, 메트릭, 트레이스, 예외, 프로파일, 모니터 로그. |
@@ -187,11 +187,12 @@ Valkey가 다운되면 페이지가 프로세스를 나열할 수 없으며, One
 | --- | --- | --- |
 | 이메일(SMTP 또는 SendGrid의 API) | 알림과 초대 | [SMTP](/docs/emails/smtp) |
 | Twilio | SMS와 전화 | [Twilio 연동](/docs/self-hosted/twilio-integration) |
-| OneUptime의 푸시 릴레이 또는 Expo | 모바일 푸시 알림 | [푸시 알림](/docs/self-hosted/push-notifications) |
+| OneUptime의 푸시 릴레이, Expo 또는 Google 없는 휴대폰의 푸시 서버 | 모바일 푸시 알림 | [푸시 알림](/docs/self-hosted/push-notifications) |
 | Slack과 Microsoft Teams | 워크스페이스 알림과 작업 | [Slack 연동](/docs/self-hosted/slack-integration) |
 | OpenAI, Anthropic, Microsoft Foundry 또는 직접 실행하는 모델 같은 LLM 공급자 | OneUptime AI | [LLM 공급자](/docs/ai/llm-provider) |
 | `oneuptime.com` | Enterprise 라이선스 온라인 활성화 | [엔터프라이즈 에디션](/docs/self-hosted/enterprise) |
 | Let's Encrypt | OneUptime이 직접 발급을 요청하는 인증서: `PROVISION_SSL=true`일 때 설치 주소용(Helm 차트에서는 `ssl.provision`)과 상태 페이지 자체 도메인용 | [상태 페이지 인증서](/docs/status-pages/branding-and-domains#ssl-인증서) |
+| 인증서의 발급 기관(인증서에 적힌 주소) | 모니터가 확인하는 `https` 주소의 인증서를 취소했는지 묻기 | [SSL 인증서 모니터](/docs/monitor/ssl-certificate-monitor) |
 | ClamAV 시그니처 업데이트(`database.clamav.net`에서) | 사람들이 보내는 파일의 악성 코드 검사. OneUptime에 포함된 ClamAV를 켰을 때 | [악성 코드 검사](/docs/forms/sharing-and-security#악성-코드-검사) |
 | 설정한 하트비트 URL(예: OneUptime Cloud의 수신 요청 모니터 URL) | OneUptime, 그 데이터베이스나 워커가 멈췄을 때 OneUptime 밖의 누군가에게 알리기 | [OneUptime 바깥에서 지켜보기](/docs/installation/docker-compose#oneuptime-바깥에서-지켜보기) |
 

@@ -33,16 +33,16 @@ Eine private Seite antwortet einem Browser, der sich bei ihr angemeldet oder sie
 
 Eine gültig geformte ID, zu der es keine Statusseite gibt, nimmt denselben Weg wie eine private Seite und wird mit `401` beantwortet. Antwortet eine öffentliche Seite mit `401`, prüfen Sie die ID.
 
-### Reading a private status page with an API key
+### Eine private Statusseite mit einem API-Schlüssel lesen
 
-Server-side integrations and backend proxies can read a private status page by sending a project API key in the `ApiKey` header. The key must belong to the status page's project and have permission to read status pages (such as **Status Page Viewer**, **Viewer**, **Project Member**, **Project Admin**, **Project Owner**, or **Read Project Status Page**), including any label-scoped allow or block rules on the key. See [OneUptime API Reference](/docs/api-reference/api-reference).
+Serverseitige Integrationen und Backend-Proxys können eine private Statusseite lesen, indem sie einen Projekt-API-Schlüssel im `ApiKey`-Header senden. Der Schlüssel muss zum Projekt der Statusseite gehören und Statusseiten lesen dürfen (etwa mit **Statusseiten-Betrachter**, **Betrachter**, **Projektmitglied**, **Projektadministrator**, **Projektinhaber** oder **Read Project Status Page**). Auch auf Labels beschränkte Erlaubnis- oder Sperrregeln des Schlüssels gelten dabei. Siehe [OneUptime-API-Referenz](/docs/api-reference/api-reference).
 
 ```bash
 curl -H "ApiKey: $ONEUPTIME_API_KEY" \
   https://oneuptime.com/status-page-api/summary/YOUR_STATUS_PAGE_ID
 ```
 
-Keep your API key on the server and never embed a project API key in client-side browser code. Private status page responses always carry `Cache-Control: no-store`.
+Behalten Sie Ihren API-Schlüssel auf dem Server, und betten Sie einen Projekt-API-Schlüssel nie in Code ein, der im Browser läuft. Antworten einer privaten Statusseite tragen immer `Cache-Control: no-store`.
 
 ## Bevor Sie beginnen
 
@@ -420,10 +420,10 @@ Ein Fehler antwortet mit einem Statuscode und einem JSON-Inhalt, der den Grund n
 | ------ | ---- |
 | `400` | Die Anfrage fragt nach etwas, das die Seite nicht zeigt, etwa einer ausgeschalteten Liste, der Verfügbarkeitszeitraum ist länger als 90 Tage oder endet, bevor er beginnt, oder der `ApiKey`-Header ist ungültig, abgelaufen oder deaktiviert. |
 | `401` | Die Seite ist privat, und die Anfrage hat weder eine angemeldete Sitzung noch das Passwort oder einen `ApiKey`-Header dafür. Auch eine gültig geformte ID, zu der es keine Statusseite gibt, wird mit `401` beantwortet. |
-| `402` | The `ApiKey` header belongs to a project whose plan does not include API keys. |
+| `402` | Der `ApiKey`-Header gehört zu einem Projekt, dessen Tarif keine API-Schlüssel enthält. |
 | `403` | Die IP-Freigabeliste der Seite enthält die Adresse des Aufrufers nicht. |
 | `404` | Die ID ist nicht gültig geformt, keine verifizierte eigene Domain passt, die Seite ist archiviert, oder der `ApiKey`-Header gehört zu einem anderen Projekt. Auch eine Episode, von der kein Vorfall auf der Seite ist, wird mit `404` beantwortet. |
-| `422` | The `ApiKey` header belongs to the page's project, but does not have permission to read this status page (or is excluded by label-scoped permissions or a block rule). |
+| `422` | Der `ApiKey`-Header gehört zum Projekt der Seite, hat aber keine Berechtigung, diese Statusseite zu lesen (oder ist durch auf Labels beschränkte Berechtigungen oder eine Sperrregel ausgeschlossen). |
 
 ## Andere Wege, eine Statusseite zu lesen
 

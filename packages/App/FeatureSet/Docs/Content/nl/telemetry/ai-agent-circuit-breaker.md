@@ -146,7 +146,7 @@ Zet **Ingeschakeld** aan bovenaan de **Bouwer**.
 
 De **Aanvraagheaders** van het API-blok:
 
-```json title="Request Headers"
+```json title="Aanvraagheaders"
 {
   "Authorization": "Bearer {{global.variables.AGENT_KILL_TOKEN}}",
   "Content-Type": "application/json"
@@ -155,7 +155,7 @@ De **Aanvraagheaders** van het API-blok:
 
 Zijn **Verzoeklichaam**:
 
-```json title="Request Body"
+```json title="Verzoeklichaam"
 {
   "source": "oneuptime-circuit-breaker",
   "alertId": "{{local.components.alert-on-create-1.returnValues.model._id}}",

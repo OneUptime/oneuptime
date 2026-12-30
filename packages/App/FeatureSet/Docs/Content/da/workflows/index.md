@@ -142,7 +142,7 @@ Klik på **Tilføj komponent**, og klik så på **API-kald POST (JSON)** under *
 
 Klik på API-blokken, hvor der står **Click to set up**. Skriv dit endpoint i **URL**. Skriv i **Anmodningsbrødtekst** det JSON, der skal sendes, brug **{ }** til at indsætte hændelsens felter, hvor du har brug for dem, og klik på **Gem**.
 
-```json title="Request Body"
+```json title="Anmodningsbrødtekst"
 {
   "id": "{{local.components.incident-on-create-1.returnValues.model._id}}",
   "title": "{{local.components.incident-on-create-1.returnValues.model.title}}",

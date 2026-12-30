@@ -828,6 +828,8 @@ jobs:
       - name: Install grype
         id: grype
         uses: anchore/scan-action/download-grype@v7
+        with:
+          grype-version: v0.124.0
 
       # Its summary counts every vulnerability, fixed or not: the gate's own,
       # next, is the one that says what fails it, so this one is not shown.

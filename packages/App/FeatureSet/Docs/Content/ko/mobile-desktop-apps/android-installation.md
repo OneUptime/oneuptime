@@ -32,6 +32,8 @@ Google Play가 없는 휴대폰용입니다. APK는 OneUptime 릴리스마다 �
 3. 앱 목록에서 OneUptime On-Call을 엽니다.
 
 APK는 스스로 업데이트되지 않습니다. 가끔 최신 APK를 그 위에 덮어 설치하세요. 로그인과 설정은 그대로 유지됩니다.
+
+Google 푸시 서비스가 없는 휴대폰은 [ntfy](https://docs.ntfy.sh/subscribe/phone/) 같은 푸시 앱으로 호출을 받습니다. 푸시 앱을 설치해 한 번 연 다음 OneUptime On-Call을 여세요. 1.8.0보다 새로운 버전이 필요합니다. [Google 없는 휴대폰 호출하기](/docs/self-hosted/push-notifications#unifiedpush를-사용한-에어갭-푸시)를 참고하세요.
 :::
 
 ## 로그인하기
@@ -151,6 +153,7 @@ OneUptime은 온콜 호출을 높은 우선순위로 보내며, Android는 몇 �
 :::details 알림이 도착하지 않음
 - Android 설정에서 앱의 알림이 켜져 있는지, 방해 금지 모드가 꺼져 있거나 중요 알림이 켜져 있는지 확인합니다.
 - **사용자 설정 → 알림 방법**의 **푸시 알림**에 휴대폰이 있는지 확인하고, **테스트 알림**을 보냅니다.
+- Google 푸시 서비스가 없는 휴대폰에서는 앱의 **Settings**를 엽니다. ntfy 같은 푸시 앱이 없으면 거기에 표시됩니다.
 - 휴대폰이 **알림을 받지 못하고 있습니다**로 표시되면 로그인한 상태로 앱을 엽니다. 앱이 휴대폰을 다시 등록합니다. [휴대폰을 다시 등록해야 할 때](/docs/mobile-desktop-apps/faq-troubleshooting#휴대폰을-다시-등록해야-할-때)를 참고하세요.
 - **사용자 설정 → 나에게 연락하는 방법**에서 온콜 규칙을 확인합니다.
 - 자체 호스팅 OneUptime이라면 서버가 푸시 릴레이에 연결할 수 있는지 확인합니다. [푸시 알림](/docs/self-hosted/push-notifications#네트워크-접근)을 참고하세요.

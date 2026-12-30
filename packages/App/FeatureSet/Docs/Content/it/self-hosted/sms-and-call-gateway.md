@@ -47,7 +47,7 @@ Ogni SMS e ogni chiamata è una richiesta `POST` con un corpo JSON e queste inte
 | `X-OneUptime-Signature` | `sha256=` seguito dall'HMAC-SHA256 del corpo in esadecimale, calcolato con il segreto di firma come chiave |
 | `User-Agent` | `OneUptime-CallAndSmsGateway/1.0` |
 
-```json title="An on-call page by SMS"
+```json title="Un avviso di reperibilità via SMS"
 {
   "version": 1,
   "event": "sms",
@@ -89,7 +89,7 @@ Una chiamata viene descritta invece che sceneggiata: `message` è ciò che dice,
 
 Una chiamata a chi usa OneUptime in un'altra lingua porta le sue parole due volte: in inglese, in `message`, come ogni chiamata, e nella lingua della persona, in `inLanguage`. È il tuo gateway a scegliere la voce, quindi OneUptime non può sapere quali lingue parla. Quando il tuo gateway ha una voce della lingua `inLanguage.language`, fai pronunciare `inLanguage.message` a quella voce. Quando non ne ha nessuna, fai pronunciare invece `message` in inglese. Non dare mai le parole di una lingua alla voce di un'altra lingua: non verrebbero capite. Un gateway che legge solo `message` continua a funzionare come prima e parla in inglese.
 
-```json title="A call to someone who reads German"
+```json title="Una chiamata a chi legge in tedesco"
 {
   "event": "call",
   "message": "This is a call from OneUptime. Your verification code is 4  8  2  9  1  3. …",
@@ -126,7 +126,7 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 
 Quando la persona risponde durante una chiamata o con una risposta, il tuo gateway invia una richiesta `POST` al link corrispondente in `actions`. I link funzionano come quelli di un canale personalizzato: non richiedono una chiave API, ognuno porta un token valido 7 giorni solo per quell'avviso, e l'azione viene registrata come compiuta dalla persona avvisata. Vedi [Agire su un avviso](/docs/self-hosted/custom-notification-channels#agire-su-un-avviso) per ogni azione e la risposta.
 
-```bash title="Acknowledge a page"
+```bash title="Riconoscere un avviso"
 curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/acknowledge?token=…"
 ```
 

@@ -8,6 +8,7 @@ OneUptime alarmiert Menschen auf ihrem Telefon über die mobile App **OneUptime 
 - [Den Stummmodus durchbrechen](#kritische-bereitschaftsalarme-stummmodus-durchbrechen): Bereitschaftsalarme auf einem stummgeschalteten Telefon hörbar machen.
 - [Pushes beheben, die nie ankommen](#fehlerbehebung): Was jeder Fehler von Expo bedeutet.
 - [Push ausschalten](#push-für-den-ganzen-server-ausschalten): Nichts über Expo, das Relay oder Browser senden.
+- [Telefone ohne Google alarmieren](#push-ohne-internetzugang-mit-unifiedpush): Über eine Push-App wie ntfy, in Ihrem eigenen Netzwerk.
 :::
 
 ## So funktioniert es
@@ -101,8 +102,9 @@ Setzen Sie `vapid.privateKey` oder `vapid.existingSecret.name`, nicht beides: Da
 | OneUptime → Expo | `https://exp.host/--/api/v2/push/send`, `https://exp.host/--/api/v2/push/getReceipts` | HTTPS / TCP 443 | Direkter mobiler Push, wenn `EXPO_ACCESS_TOKEN` gesetzt ist. |
 | OneUptime → Push-Dienst des Browsers | Der HTTPS-Endpunkt aus dem Push-Abonnement des Browsers | HTTPS / normalerweise TCP 443 | Web Push. |
 | Mobile App oder Browser → OneUptime | Ihr OneUptime-Hostname | HTTPS / TCP 443 | Anmelden, das Gerät registrieren und Benachrichtigungslinks öffnen. |
+| OneUptime und die Telefone → Ihr Push-Server für UnifiedPush | Die Adresse des Push-Servers, den Sie betreiben | HTTPS oder HTTP / der Port des Push-Servers | Push an Android-Telefone über UnifiedPush. |
 
-Wenn Sie `PUSH_NOTIFICATION_RELAY_URL` ändern, erlauben Sie dessen Ziel-Hostnamen und den konfigurierten Port. Ein eigenes Relay muss die Relay-API von OneUptime implementieren. Diese Standards und das Umschalten zwischen Relay und direkter Zustellung sind in [der Konfiguration von OneUptime](https://github.com/OneUptime/oneuptime/blob/main/config.example.env) und [im Push-Dienst](https://github.com/OneUptime/oneuptime/blob/main/packages/Common/Server/Services/PushNotificationService.ts) definiert. Direkte Expo-Anfragen nutzen den Endpunkt, der in [der Sende-Anleitung von Expo](https://docs.expo.dev/push-notifications/sending-notifications/) dokumentiert ist. OneUptime liest Zustellbelege beim Relay unter derselben Adresse, mit `/receipts` statt `/send`. Ein Relay ohne diese Route stellt Pushes trotzdem zu; ein Gerät, dessen App entfernt wurde, fällt dann erst auf, wenn ein späterer Push an das Gerät abgelehnt wird.
+Wenn Sie `PUSH_NOTIFICATION_RELAY_URL` ändern, erlauben Sie dessen Ziel-Hostnamen und den konfigurierten Port. Ein eigenes Relay muss die Relay-API von OneUptime implementieren. Diese Standards und das Umschalten zwischen Relay und direkter Zustellung sind in [der Konfiguration von OneUptime](https://github.com/OneUptime/oneuptime/blob/main/config.example.env) und [im Push-Dienst](https://github.com/OneUptime/oneuptime/blob/main/rust/crates/ou-notifications/src/push_support.rs) definiert. Direkte Expo-Anfragen nutzen den Endpunkt, der in [der Sende-Anleitung von Expo](https://docs.expo.dev/push-notifications/sending-notifications/) dokumentiert ist. OneUptime liest Zustellbelege beim Relay unter derselben Adresse, mit `/receipts` statt `/send`. Ein Relay ohne diese Route stellt Pushes trotzdem zu; ein Gerät, dessen App entfernt wurde, fällt dann erst auf, wenn ein späterer Push an das Gerät abgelehnt wird.
 
 Ein selbst gehosteter OneUptime-Server leitet Pushes für andere Server nur mit `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED=true` und einem eigenen `EXPO_ACCESS_TOKEN` weiter; ohne diese Einstellung antwortet er unter dieser Adresse mit 404. Schalten Sie sie nur auf dem Server ein, über den Ihre anderen OneUptime-Server senden, und lassen Sie nur diese Server diese Adresse erreichen.
 
@@ -130,12 +132,12 @@ Darf nichts Ihr Netzwerk über Expo, das Push-Relay oder den Push-Dienst eines B
 
 Solange Push ausgeschaltet ist:
 
-- In keinem Projekt wird etwas an Telefone oder Browser gepusht.
+- In keinem Projekt wird etwas an Telefone oder Browser gepusht. Das gilt auch für Telefone, die ihre Alarme über [UnifiedPush](#push-ohne-internetzugang-mit-unifiedpush) bekommen.
 - Kein Gerät kann registriert werden. Der Tab **Push-Benachrichtigungen** unter **Benutzereinstellungen > Benachrichtigungsmethoden** zeigt jeder Person an, dass Push ausgeschaltet ist, und Bereitschaftsregeln bieten keine Push-Geräte an.
 - Ein Alarm über eine Push-Regel wird nicht gesendet. Im Bereitschaftsprotokoll der Person steht `Push notification not sent: Push notifications are turned off on this server.`
 - Die Einsatzbereitschaft zählt Push-Geräte als unbrauchbar, und der Rückfall überspringt sie. Wer als einzige verifizierte Methode ein Push-Gerät hat, erscheint als nicht erreichbar.
 
-Um Menschen weiterhin auf ihrem Telefon zu erreichen, fügen Sie einen [benutzerdefinierten Kanal](/docs/self-hosted/custom-notification-channels) für Ihre eigene App oder Ihr eigenes Gateway hinzu. Jeder OneUptime-Server liest den Schalter innerhalb von 10 Sekunden nach einer Änderung neu ein. Wird Push wieder eingeschaltet, registrieren sich die Geräte erneut: aus der mobilen App bei deren nächstem Start oder aus dem Browser. Enterprise custom channels support both HTTP webhooks and native [MQTT brokers](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) for air-gapped mobile push delivery.
+Um Menschen weiterhin auf ihrem Telefon zu erreichen, fügen Sie einen [benutzerdefinierten Kanal](/docs/self-hosted/custom-notification-channels) für Ihre eigene App oder Ihr eigenes Gateway hinzu. Jeder OneUptime-Server liest den Schalter innerhalb von 10 Sekunden nach einer Änderung neu ein. Wird Push wieder eingeschaltet, registrieren sich die Geräte erneut: aus der mobilen App bei deren nächstem Start oder aus dem Browser. Die benutzerdefinierten Kanäle der Enterprise Edition unterstützen sowohl HTTP-Webhooks als auch direkt [MQTT-Broker](/docs/self-hosted/custom-notification-channels#mqtt-broker-als-transport), um Pushes ohne Internetzugang an Mobilgeräte zuzustellen.
 
 ## Kritische Bereitschaftsalarme (Stummmodus durchbrechen)
 
@@ -272,18 +274,28 @@ Wenn nichts davon hilft, schreiben Sie uns an [hello@oneuptime.com](mailto:hello
 
 Das Admin Dashboard meldet, dass Push fehlschlägt, wenn die eigenen Push-Benachrichtigungen des Servers nicht mehr versendet werden: Das Push-Relay, Expo Push oder Web Push hat sie abgelehnt oder war nicht erreichbar. Es meldet das auch, wenn eine Zustellbestätigung sagt, dass Apple oder Google die Push-Zugangsdaten abgelehnt hat, obwohl Expo die Pushes weiter annimmt. Es nennt, seit wann, und was geantwortet wurde oder was zu tun ist. Ein Push, den ein einzelnes Gerät abgelehnt hat, etwa an eine deinstallierte App, zählt nicht. Sobald wieder ein Push versendet wird, gilt Push als funktionierend; nach abgelehnten Zugangsdaten erst, wenn eine Zustellbestätigung sagt, dass ein Push an diese Art von Telefon, iPhone oder Android, zugestellt wurde, etwa 15 Minuten nach dem Senden. Senden Sie einen Test-Push, um es zu prüfen.
 
-## Air-Gapped Push with UnifiedPush
+## Push ohne Internetzugang mit UnifiedPush
 
-Browser Web Push (VAPID) still delivers through browser vendor cloud push servers (`fcm.googleapis.com`, `push.services.mozilla.com`, `web.push.apple.com`, and `notify.windows.com`), so browser Web Push is not air-gapped.
+Web Push im Browser (VAPID) läuft weiterhin über die Push-Server der Browserhersteller in der Cloud (`fcm.googleapis.com`, `push.services.mozilla.com`, `web.push.apple.com` und `notify.windows.com`), funktioniert also nicht ohne Internetzugang.
 
-For 100% air-gapped and de-Googled Android deployments without Google Play Services or outbound internet access, OneUptime supports UnifiedPush (`deviceType: "unifiedpush"`), backed by self-hosted distributors such as ntfy, NextPush, or an internal MQTT-to-UnifiedPush bridge:
+Ein Android-Telefon ohne Google Play Services oder in einem Netzwerk ohne Weg ins Internet kann seine Alarme stattdessen über [UnifiedPush](https://unifiedpush.org) bekommen. Eine Push-App auf dem Telefon, etwa [ntfy](https://docs.ntfy.sh), übernimmt die Arbeit von Googles Push-Dienst: Sie hält die Verbindung zu einem Push-Server, den Sie selbst betreiben, und OneUptime sendet die Alarme an diesen Server. Das Telefon braucht eine Version von OneUptime On-Call, die neuer als 1.8.0 ist.
 
-1. Deploy an internal UnifiedPush distributor (for example, self-hosted `ntfy`) inside your private network and install its distributor app on managed Android handsets.
-2. Enable private-network webhook egress (`webhooks.allowPrivateNetwork: true` in Helm or `ALLOW_PRIVATE_NETWORK_WEBHOOKS=true` in Docker Compose) and configure `ssl.trustedCaBundle` / `TRUSTED_CA_CERTIFICATES_FILE` if your distributor uses an internal PKI certificate authority.
-3. Build and distribute the de-Googled Android variant of `OneUptime On-Call` (`EXPO_ANDROID_DEGOOGLED=true`, see `packages/MobileApp/RELEASING.md`). When Google Play Services / FCM is unavailable (or UnifiedPush is preferred), the mobile app discovers the installed UnifiedPush distributor, registers its endpoint with OneUptime, and encrypts payloads end-to-end with RFC 8291 (`aes128gcm`) so the distributor cannot read alert text in transit.
-4. Incoming decrypted UnifiedPush pages trigger the same local Android critical notification channels and Acknowledge / Escalate actions as Expo Push. If a distributor returns HTTP `404` or `410`, OneUptime automatically marks the stale device as not receiving notifications while keeping its on-call rules intact.
+:::steps
+1. Betreiben Sie einen Push-Server, etwa ein selbst gehostetes `ntfy`, den OneUptime und die Telefone erreichen. Tragen Sie in dessen `visitor-request-limit-exempt-hosts` Ihren OneUptime-Server ein, damit der Push-Server viele Alarme auf einmal annimmt.
+2. Ist der Zugriff auf Ihren `ntfy`-Server beschränkt, lassen Sie alle in die Themen schreiben, die er für UnifiedPush nutzt: `ntfy access '*' 'up*' write-only`. Legen Sie für die Telefone einen Benutzer an, der sie lesen darf: `ntfy user add phones` und `ntfy access phones 'up*' read-only`.
+3. Hat der Push-Server eine private Adresse, erlauben Sie OneUptime, dorthin zu senden: `webhooks.allowPrivateNetwork: true` in Helm oder `ALLOW_PRIVATE_NETWORK_WEBHOOKS=true` in Docker Compose. Stammt sein Zertifikat von Ihrer eigenen Zertifizierungsstelle, setzen Sie auch `ssl.trustedCaBundle` oder `TRUSTED_CA_CERTIFICATES_FILE`.
+4. Installieren Sie auf jedem Telefon die App `ntfy` und öffnen Sie sie einmal. Machen Sie in ihren Einstellungen Ihren Server zum Standardserver und fügen Sie dort den Benutzer hinzu, wenn der Zugriff beschränkt ist. Schalten Sie die Akkuoptimierung für die App aus.
+5. Installieren Sie OneUptime On-Call, melden Sie sich an und erlauben Sie Benachrichtigungen. Auf einem Telefon ohne Googles Push-Dienst meldet sich die App von selbst bei der Push-App an. Ein Telefon, das Googles Push-Dienst hat, ihn aber nicht erreicht, braucht die App in der Variante ohne Google: `EXPO_ANDROID_DEGOOGLED=true`, siehe `packages/MobileApp/RELEASING.md`.
+6. Schließen Sie die App und senden Sie dem Telefon unter **Benutzereinstellungen > Benachrichtigungsmethoden > Push-Benachrichtigungen** mit **Testbenachrichtigung** einen Test.
+:::
 
-For environments that prohibit cross-platform mobile runtimes altogether, pair Enterprise [Custom Notification Channels](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) over MQTT with the pure-Kotlin [Android MQTT On-Call Companion template](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion), or use an internal [SMS and Call Gateway](/docs/self-hosted/sms-and-call-gateway).
+Alarme sehen aus und klingeln wie über Google, mit kritischen Warnungen und mit Schaltflächen zum Bestätigen und Eskalieren. Ein OneUptime-Server bis einschließlich 19.0.0 sendet sie als gewöhnliche Benachrichtigungen ohne diese Schaltflächen. Nach einem Neustart bekommt ein Telefon erst wieder Alarme, wenn es einmal entsperrt wurde.
+
+Jeder Alarm ist für das Telefon verschlüsselt, an das er geht (RFC 8291, `aes128gcm`). Push-Server und Push-App können ihn also nicht lesen. OneUptime sendet keinen VAPID-Schlüssel; ein Push-Server, der einen verlangt, lässt sich nicht verwenden.
+
+Antwortet der Push-Server mit HTTP `404` oder `410`, markiert OneUptime das Gerät als eines, das keine Benachrichtigungen empfängt, und behält seine Bereitschaftsregeln. Wird die Push-App entfernt oder beendet sie die Anmeldung des Telefons, zeigt das Telefon eine Benachrichtigung, dass Alarme es nicht mehr erreichen und was zu tun ist.
+
+Für Umgebungen, die plattformübergreifende mobile Laufzeitumgebungen ganz verbieten, kombinieren Sie die [benutzerdefinierten Benachrichtigungskanäle](/docs/self-hosted/custom-notification-channels#mqtt-broker-als-transport) der Enterprise Edition über MQTT mit der [Vorlage Android MQTT On-Call Companion](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion) in reinem Kotlin, oder verwenden Sie ein internes [SMS- und Anruf-Gateway](/docs/self-hosted/sms-and-call-gateway).
 
 ## Nächste Schritte
 

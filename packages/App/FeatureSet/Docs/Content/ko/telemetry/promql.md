@@ -123,7 +123,7 @@ Grafana에서 **Connections → Data sources → Add data source**를 열고 **P
 
 다른 Prometheus 클라이언트도 같은 방식으로 작동합니다. curl로는 다음과 같습니다.
 
-```bash title="Query OneUptime's Prometheus API"
+```bash title="OneUptime의 Prometheus API 쿼리하기"
 curl -H "Authorization: Bearer $ONEUPTIME_API_KEY" \
   "https://oneuptime.com/api/prometheus/api/v1/query?query=up"
 ```

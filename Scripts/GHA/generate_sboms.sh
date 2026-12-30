@@ -222,6 +222,13 @@ mkdir -p "$OUTPUT_DIR"
 
 FAILED=()
 
+# What syft writes. Without a version, it is the newest that this syft knows,
+# and whoever reads a release's SBOMs with an older tool no longer can:
+# Dependency-Track reads CycloneDX 1.7 only since its 4.14.4 (September 2026),
+# and our own nightly scan could not either, when the agent's had become 1.7
+# (#13141).
+FORMAT="cyclonedx-json@1.6"
+
 # One syft scan, in the shape retry_registry_read needs: a command it can just
 # run again.
 #
@@ -245,7 +252,7 @@ scan_image() {
 
 	syft "registry:${ref}" \
 		--platform "$platform" \
-		--output "cyclonedx-json=${out}"
+		--output "${FORMAT}=${out}"
 }
 
 # Fallback for an image the registry reader cannot get through.
@@ -288,7 +295,7 @@ scan_image_via_docker() {
 	fi
 
 	local status=0
-	syft "docker:${ref}" --output "cyclonedx-json=${out}" || status=$?
+	syft "docker:${ref}" --output "${FORMAT}=${out}" || status=$?
 
 	docker image rm "$ref" >/dev/null 2>&1 || true
 

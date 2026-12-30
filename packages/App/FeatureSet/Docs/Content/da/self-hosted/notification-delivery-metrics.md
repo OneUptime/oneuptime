@@ -29,7 +29,7 @@ Hver besked tæller i `notification.send.count`, på hver kanal, ikke kun vagtti
 
 ## Slå dem til
 
-Nothing is sent until OneUptime has an OpenTelemetry exporter: without one, each service only keeps the metrics' totals in memory until it restarts, at most 5,000 series a metric. Peg den mod et OneUptime-projekt med en Server-[indtagelsesnøgle](/docs/telemetry/ingestion-keys) fra det projekt, eller mod en hvilken som helst backend, der tager imod OTLP over HTTP. Med eller uden en tæller siden Levering under OneUptime-tilstand i Admin Dashboard hvert projekts beskeder fra det seneste døgn, og hvorfor de fejlede.
+Der sendes intet, før OneUptime har en OpenTelemetry-eksportør: uden en holder hver tjeneste kun metrikkernes totaler i hukommelsen, indtil den genstarter, højst 5.000 serier pr. metrik. Peg den mod et OneUptime-projekt med en Server-[indtagelsesnøgle](/docs/telemetry/ingestion-keys) fra det projekt, eller mod en hvilken som helst backend, der tager imod OTLP over HTTP. Med eller uden en tæller siden Levering under OneUptime-tilstand i Admin Dashboard hvert projekts beskeder fra det seneste døgn, og hvorfor de fejlede.
 
 :::tabs
 @tab Kubernetes

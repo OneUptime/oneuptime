@@ -66,6 +66,7 @@ pub mod public_dashboard_metrics;
 pub mod public_dashboard_promql;
 pub mod public_form;
 pub mod receiving_gaps;
+mod recommendation_dismissals;
 pub mod refused_telemetry;
 pub mod request_transport;
 pub mod rule_run;
@@ -614,6 +615,7 @@ fn api_routes() -> Router<Arc<PlatformDomainState>> {
         .merge(canary_gate::routes())
         .merge(status_pages_forms::api_routes())
         .merge(security_data::routes())
+        .merge(recommendation_dismissals::routes())
         .merge(dashboards_integrations::api_routes())
         .merge(ical_shortlink_import_ops::api_routes())
         .merge(workspace_routes::routes())

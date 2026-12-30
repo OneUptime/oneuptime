@@ -37,7 +37,7 @@ flowchart TB
     WebPush -->|"notification"| Desktop
 ```
 
-The mobile app signs in to your OneUptime and registers the phone in each project you belong to. From then on OneUptime sends the phone's push notifications, on-call pages among them, through Expo's push service, which hands them to Apple or Google to deliver. By default a self-hosted OneUptime sends them through OneUptime's push relay, so it needs no Apple, Google or Expo account of its own: see [Push Notifications](/docs/self-hosted/push-notifications).
+The mobile app signs in to your OneUptime and registers the phone in each project you belong to. From then on OneUptime sends the phone's push notifications, on-call pages among them, through Expo's push service, which hands them to Apple or Google to deliver. By default a self-hosted OneUptime sends them through OneUptime's push relay, so it needs no Apple, Google or Expo account of its own: see [Push Notifications](/docs/self-hosted/push-notifications). An Android phone without Google's push service gets them through a push app instead: see [Page phones without Google](/docs/self-hosted/push-notifications#air-gapped-push-with-unifiedpush).
 
 The desktop app is the dashboard itself, in a window of its own. It shows notifications once you register its browser for push notifications: the Windows, macOS and Linux pages show how.
 

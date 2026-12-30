@@ -363,7 +363,7 @@ Varje prenumerantavisering har en egen status, bredvid det den handlar om. För 
 | **Notifications Being Sent** | **Aviserar prenumeranter** | Jobbet arbetar sig igenom prenumeranterna. Meddelandet säger hur många som har skickats hittills. |
 | **Aviseringar skickade** | **Prenumeranterna har aviserats** | Den har skickats. Se nedan vad det betyder. |
 | **Misslyckades** | **Aviseringen misslyckades** | Inte alla prenumeranter fick den, eller så stoppades utskicket. Meddelandet säger vad som skickades och vad **Försök igen** gör. |
-| **Notifications skipped.** | **Prenumeranterna har inte aviserats** | Inget skulle skickas, till exempel för att incidenten är dold på statussidor. Meddelandet säger varför. |
+| **Notifications skipped.** | **Prenumeranterna har inte aviserats** | Inget skickades, till exempel för att incidenten är dold på statussidor, ingen statussida listar den eller ingen prenumerant matchade. Meddelandet säger varför. |
 
 ### Så räknas ett utskick
 

@@ -899,7 +899,7 @@ const FilterChipDropdown: FunctionComponent<ComponentProps> = (
                           onClick={() => {
                             selectOption(optionValue);
                           }}
-                          className={`flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-sm transition-colors ${
+                          className={`flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-sm transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 ${
                             isSelected
                               ? "bg-indigo-50 text-indigo-900"
                               : "text-gray-700 hover:bg-gray-50"
@@ -974,7 +974,7 @@ const FilterChipDropdown: FunctionComponent<ComponentProps> = (
                   focusSearchAfterKeyPress(event);
                   props.onChange([]);
                 }}
-                className="text-xs font-medium text-indigo-600 hover:text-indigo-800"
+                className="rounded text-xs font-medium text-indigo-600 hover:text-indigo-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
               >
                 {translator.translateText("Clear")}
               </button>

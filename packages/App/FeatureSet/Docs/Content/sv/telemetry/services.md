@@ -24,7 +24,7 @@ flowchart TB
 ```
 
 - **Namnet är tjänstens identitet.** Stora och små bokstäver spelar ingen roll i jämförelsen, så `Checkout-API` och `checkout-api` är en tjänst. Ett nytt `service.name` startar en ny tjänst.
-- **Two services never share a display name.** When a new `service.name` is already the **Display Name** of another service, the new service is shown with a number behind it, such as `checkout-api (2)`. Its telemetry is its own, and you can rename both services.
+- **Två tjänster har aldrig samma visningsnamn.** När ett nytt `service.name` redan är en annan tjänsts **Visningsnamn** visas den nya tjänsten med en siffra efter namnet, till exempel `checkout-api (2)`. Dess telemetri är dess egen, och du kan byta namn på båda tjänsterna.
 - **Containrar namnger sig själva.** Telemetri från Docker- och Podman-agenterna namnger en tjänst efter dess container när den saknar `service.name`.
 - **En intagningsnyckel kan bestämma tjänsten.** OpenTelemetry-data som skickas med en nyckel som har ett **Fäst tjänstnamn** hamnar under det namnet, oavsett vad dess `service.name` säger. Se [Intagningsnycklar](/docs/telemetry/ingestion-keys#lås-ned-en-webbläsarnyckel).
 - **Webbläsare och telefoner är inga tjänster.** Telemetri från en webbläsare eller en mobilapp, och allt som skickas med en Webbläsare- eller Mobil-nyckel, hör i stället till en [RUM-applikation](/docs/rum/applications).

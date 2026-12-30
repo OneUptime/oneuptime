@@ -123,7 +123,7 @@ OneUptime متریک‌ها را به شیوهٔ OpenTelemetry ذخیره می�
 
 هر کلاینت Prometheus دیگری هم به همین شیوه کار می‌کند. با curl:
 
-```bash title="Query OneUptime's Prometheus API"
+```bash title="پرس‌وجو از API Prometheus در OneUptime"
 curl -H "Authorization: Bearer $ONEUPTIME_API_KEY" \
   "https://oneuptime.com/api/prometheus/api/v1/query?query=up"
 ```

@@ -864,7 +864,7 @@ kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 چارت، `browser-runner` را در پاد هر پراب اجرا می‌کند. وقتی پاد چنین کانتینری ندارد، `probes.<name>.browserRunner.enabled` در مقادیر Helm شما `false` است: آن را روی `true` بگذارید، سپس `helm upgrade` را اجرا کنید. پرابی که خودتان اجرا می‌کنید یکی برای خودش لازم دارد: [اجرای مانیتورهای سینتتیک](/docs/probe/custom-probe#اجرای-مانیتورهای-سینتتیک) را ببینید.
 :::
 
-A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.
+پرابی که از 18.8 قدیمی‌تر است خودش مرورگرها را اجرا می‌کند. آن را به‌روز کنید، یا به آن Chromium و دست‌کم ۵۱۲ MiB از `/dev/shm` بدهید.
 
 ### سلامت رپلیکاهای پراب
 
@@ -1364,7 +1364,7 @@ OneUptime خودش را از درون بررسی می‌کند، پس نمی‌�
 
 ### از دید میزبان یا خوشه
 
-هر یافته می‌گوید doctor چه یافت، و راه‌حلش را. doctor را اجرا کنید تا هر کدام را کامل ببینید:
+هر یافته می‌گوید doctor چه یافت، و راه‌حلش را. وقتی doctor نتوانسته باشد چیزی را بررسی کند، یافته همین است، همراه با دلیل و آنچه لازم دارد. doctor را اجرا کنید تا هر کدام را کامل ببینید:
 
 :::tabs
 @tab Docker Compose
@@ -1404,6 +1404,8 @@ npm run doctor -- --report
 kubectl get cronjob,jobs -l app.kubernetes.io/component=doctor
 kubectl logs job/<job>
 ```
+
+یک Job شکست‌خورده دلیلش را در لاگ خود می‌گوید. هنگام نصب یا ارتقای OneUptime، اجرایی که آن را هنوز آماده نمی‌یابد بدون خطا تمام می‌شود، و اجرای بعدی دوباره بررسی می‌کند. Kubernetes یک Job شکست‌خورده را یک روز پس از پایان آن حذف می‌کند.
 
 برای متوقف کردنش، `doctor.schedule.enabled` را در مقادیر Helm خود روی `false` تنظیم کنید و `helm upgrade` را اجرا کنید. سلامت OneUptime ۷ روز پس از آخرین گزارش، دیگر منتظر گزارش‌هایش نمی‌ماند.
 :::

@@ -142,7 +142,7 @@ Klicken Sie auf **Komponente hinzufügen** und dann unter **Beliebt** auf **API-
 
 Klicken Sie auf den API-Baustein, auf dem **Click to set up** steht. Tragen Sie Ihren Endpunkt unter **URL** ein. Schreiben Sie unter **Anfragetext** das JSON, das gesendet werden soll, fügen Sie die Felder des Vorfalls mit **{ }** dort ein, wo Sie sie brauchen, und klicken Sie auf **Speichern**.
 
-```json title="Request Body"
+```json title="Anfragetext"
 {
   "id": "{{local.components.incident-on-create-1.returnValues.model._id}}",
   "title": "{{local.components.incident-on-create-1.returnValues.model.title}}",

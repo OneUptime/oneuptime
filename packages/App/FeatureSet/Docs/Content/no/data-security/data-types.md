@@ -7,7 +7,7 @@ Datasikkerhet kjenner 143 typer sensitive data: kortnumre, bankkontoer, nasjonal
 - [Felt og kolonner](#felt-og-kolonner): Hvordan en hel kolonne eller et helt attributt vurderes.
 - [Navn og gateadresser i fritekst](#navn-og-gateadresser-i-fritekst): Den lille modellen inne i skanneren, og hvor godt den treffer.
 - [Hver datatype](#innebygde-datatyper): Alle 143, etter kategori.
-- [Dine egne datatyper](#dine-egne-datatyper): Ansatt-ID-er, polisenumre og boksen Test det.
+- [Dine egne datatyper](#dine-egne-datatyper): Ansatt-ID-er, polisenumre, Beskriv det og boksen Test det.
 - [Datatyper som OneUptime AI finner](#datatyper-som-oneuptime-ai-finner): Dine egne datatyper, funnet i feltene som ingen detektor kunne plassere.
 - [Vurderingene fra OneUptime AI](#vurderingene-fra-oneuptime-ai): En vurdering av hvert funn som venter på deg, med teamets beslutninger som presedens.
 :::

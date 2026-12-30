@@ -105,7 +105,7 @@ Das [SLO-Widget](/docs/dashboards/widgets#slo) kann einer Telemetry-Attribute-Va
 
 Der Link der Seite trägt die Auswahl jeder Variablen als `?var-<name>=<value>`, mehrere Werte durch Kommas getrennt, sodass ein kopierter Link mit derselben Auswahl öffnet, auch mit einem ausdrücklichen **Alle**. Ein Link wie dieser öffnet den Dienst payments:
 
-```text title="A dashboard link with a variable"
+```text title="Ein Dashboard-Link mit einer Variablen"
 https://oneuptime.com/dashboard/<project-id>/dashboards/<dashboard-id>?var-service=payments
 ```
 

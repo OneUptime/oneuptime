@@ -71,7 +71,7 @@ Existe un entorno por cada combinación de tres atributos de recurso:
 
 OneUptime une los tres con `|` en la **clave de entorno**, y nombra el entorno según esos mismos valores, como _AWS ECS · us-east-1 · 123456789012_:
 
-```text title="Environment keys"
+```text title="Claves de entorno"
 aws_ecs|123456789012|us-east-1
 gcp_cloud_run|my-project|us-central1
 azure_container_apps|00000000-0000-0000-0000-000000000000|eastus

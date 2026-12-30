@@ -159,9 +159,11 @@ import {
 } from "../../../Types/DataObservability/DataReconciliation";
 import DataSensitivity from "../../../Types/DataSecurity/DataSensitivity";
 import ObjectID from "../../../Types/ObjectID";
+import Permission from "../../../Types/Permission";
 import Dropdown, {
   DropdownOption,
 } from "../../../UI/Components/Dropdown/Dropdown";
+import PermissionUtil from "../../../UI/Utils/Permission";
 import ProjectUtil from "../../../UI/Utils/Project";
 import {
   dashboardTranslator,
@@ -633,6 +635,10 @@ beforeEach(async () => {
   getJestSpyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(
     new ObjectID(PROJECT_ID),
   );
+  // Read by somebody who may add checks: Add and Dismiss are locked for others.
+  jest
+    .spyOn(PermissionUtil, "getAllPermissions")
+    .mockReturnValue([Permission.DataObservabilityMember]);
   jest
     .spyOn(DataObservabilityApi, "getTableSensitivity")
     .mockResolvedValue([CONTACT_IS_AN_EMAIL]);

@@ -249,7 +249,7 @@ OpenStack-Helm chartهایی برای Prometheus، Alertmanager و exporterها 
 
 اگر chart مربوط به prometheus-alertmanager آن را اجرا می‌کنید، گیرنده را زیر `conf.alertmanager` در مقادیر chart اضافه کنید، و route خود را به آن بفرستید:
 
-```yaml title="prometheus-alertmanager values"
+```yaml title="مقادیر prometheus-alertmanager"
 conf:
   alertmanager: |
     global:
@@ -270,7 +270,7 @@ conf:
 
 برای اینکه لاگ‌های آن سرویس‌ها در صفحه **لاگ‌ها**ی این ابر هم باشند، با هر stack trace به‌صورت یک رکورد، ابر را در مقادیر عامل نام ببرید، همراه با namespaceهایی که سرویس‌هایش در آن اجرا می‌شوند:
 
-```yaml title="Kubernetes agent values"
+```yaml title="مقادیر عامل Kubernetes"
 logs:
   openStack:
     cloudName: prod-eu
@@ -282,7 +282,7 @@ logs:
 
 ردپای ممیزی Keystone و فیلتر ممیزی روی هر API، به [رویدادهای امنیتی](/docs/telemetry/openstack#چه-کسی-چه-کرد). هر کدام در لاگ خود سرویس می‌نویسد، بدون هیچ مصرف‌کننده‌ای روی bus. OneUptime آن‌ها را از همان‌جا می‌خواند، وقتی **یافتن رویدادهای امنیتی در لاگ‌های شما** روشن باشد، زیر **رویدادهای امنیتی** > **اتصال‌ها**. عامل Kubernetes هر دو را از لاگ‌های podها می‌خواند، با ابری که در مقادیرش نام برده شده است.
 
-```yaml title="keystone's values.yaml"
+```yaml title="‏values.yaml مربوط به keystone"
 conf:
   keystone:
     DEFAULT:
@@ -296,7 +296,7 @@ conf:
 
 `logging.conf` یک chart لاگر root را روی `WARNING` نگه می‌دارد، و log driver زیر لاگر مخصوص خودش می‌نویسد، پس بدون لاگری برای آن چیزی نوشته نمی‌شود. یک فهرست در values جایگزین فهرست chart می‌شود، پس `keys` آنچه را که chart دارد نگه می‌دارد، به‌علاوه این:
 
-```yaml title="keystone's values.yaml"
+```yaml title="‏values.yaml مربوط به keystone"
 conf:
   logging:
     loggers:
@@ -314,7 +314,7 @@ conf:
 
 برای اینکه بدانید چه کسی چه کرد از طریق Nova، Neutron و Cinder، `conf.paste` در chartهایشان از قبل فیلتر ممیزی را در هر pipeline دارد، و باید به آن گفت کجا بنویسد. هر کدام همان لاگر را در `conf.logging` لازم دارند. chart مربوط به Glance map را دارد، و نه فیلتر را و نه جایی برای آن در pipelineهایش: هر دو را به `conf.paste` آن اضافه کنید.
 
-```yaml title="nova's values.yaml"
+```yaml title="‏values.yaml مربوط به nova"
 conf:
   nova:
     audit_middleware_notifications:
@@ -329,7 +329,7 @@ Atmosphere کیت kube-prometheus-stack را با قواعد هشدار خودش
 
 Atmosphere قواعد هشداری دارد که واقعاً آدم‌ها را بیدار کرده‌اند، پس این از ساعت اول کار می‌کند. گیرنده را به پیکربندی Atmosphere خود اضافه کنید، کنار هر گیرنده‌ای که از قبل دارید، و مستقر کنید:
 
-```yaml title="Atmosphere configuration"
+```yaml title="پیکربندی Atmosphere"
 kube_prometheus_stack_helm_values:
   alertmanager:
     config:
@@ -348,7 +348,7 @@ kube_prometheus_stack_helm_values:
 
 برای اینکه لاگ‌های آن سرویس‌ها در صفحه **لاگ‌ها**ی این ابر هم باشند، با هر stack trace به‌صورت یک رکورد، ابر را در مقادیر عامل نام ببرید، همراه با namespaceهایی که سرویس‌هایش در آن اجرا می‌شوند:
 
-```yaml title="Kubernetes agent values"
+```yaml title="مقادیر عامل Kubernetes"
 logs:
   openStack:
     cloudName: prod-eu
@@ -360,7 +360,7 @@ logs:
 
 ردپای ممیزی Keystone و فیلتر ممیزی روی هر API، به [رویدادهای امنیتی](/docs/telemetry/openstack#چه-کسی-چه-کرد). هر کدام در لاگ خود سرویس می‌نویسد، بدون هیچ مصرف‌کننده‌ای روی bus. OneUptime آن‌ها را از همان‌جا می‌خواند، وقتی **یافتن رویدادهای امنیتی در لاگ‌های شما** روشن باشد، زیر **رویدادهای امنیتی** > **اتصال‌ها**. عامل Kubernetes هر دو را از لاگ‌های podها می‌خواند، با ابری که در مقادیرش نام برده شده است.
 
-```yaml title="your inventory's variables"
+```yaml title="متغیرهای inventory شما"
 keystone_helm_values:
   conf:
     keystone:
@@ -375,7 +375,7 @@ keystone_helm_values:
 
 برای اینکه بدانید چه کسی چه کرد از طریق Nova، Neutron و Cinder، chartهایی که Atmosphere مستقر می‌کند از قبل فیلتر ممیزی را در هر pipeline دارند، و باید به آن گفت کجا بنویسد، در `nova_helm_values`، `neutron_helm_values` و `cinder_helm_values`. chart مربوط به Glance نه فیلتر را دارد و نه جایی برای آن در pipelineهایش: هر دو را به `conf.paste` آن اضافه کنید، در `glance_helm_values`.
 
-```yaml title="your inventory's variables"
+```yaml title="متغیرهای inventory شما"
 nova_helm_values:
   conf:
     nova:
@@ -458,7 +458,7 @@ spec:
 
 برای اینکه لاگ‌های آن سرویس‌ها در صفحه **لاگ‌ها**ی این ابر هم باشند، با هر stack trace به‌صورت یک رکورد، ابر را در مقادیر عامل نام ببرید، همراه با namespaceهایی که سرویس‌هایش در آن اجرا می‌شوند:
 
-```yaml title="Kubernetes agent values"
+```yaml title="مقادیر عامل Kubernetes"
 logs:
   openStack:
     cloudName: prod-eu
@@ -474,7 +474,7 @@ logs:
 
 ردپای ممیزی Keystone و فیلتر ممیزی روی هر API، به [رویدادهای امنیتی](/docs/telemetry/openstack#چه-کسی-چه-کرد). هر کدام در لاگ خود سرویس می‌نویسد، بدون هیچ مصرف‌کننده‌ای روی bus. OneUptime آن‌ها را از همان‌جا می‌خواند، وقتی **یافتن رویدادهای امنیتی در لاگ‌های شما** روشن باشد، زیر **رویدادهای امنیتی** > **اتصال‌ها**. عامل Kubernetes هر دو را از لاگ‌های podها می‌خواند، با ابری که در مقادیرش نام برده شده است.
 
-```yaml title="your OpenStackControlPlane"
+```yaml title="منبع OpenStackControlPlane شما"
 spec:
   keystone:
     template:
@@ -491,7 +491,7 @@ spec:
 
 برای اینکه بدانید چه کسی چه کرد از طریق Nova و Neutron، هر کدام تنظیم فیلتر را در `customServiceConfig` خود می‌گیرند، و فایل paste آن را در `defaultConfigOverwrite`. operatorهای Cinder و Glance هیچ فایل paste نمی‌گیرند، پس هیچ چیز اینجا به آن‌ها نمی‌رسد.
 
-```yaml title="your OpenStackControlPlane"
+```yaml title="منبع OpenStackControlPlane شما"
 spec:
   nova:
     template:
@@ -509,7 +509,7 @@ StackLight از قبل سرویس‌های OpenStack، MariaDB، Memcached، Rab
 
 StackLight قواعد هشدار همراه دارد، پس این از ساعت اول کار می‌کند. گیرنده و route آن را به مقادیر StackLight خود اضافه کنید. مستندات Mirantis به‌جای webhook گیرنده‌های دیگر را نشان می‌دهند، و این روی MOSK اجرا نشده است:
 
-```yaml title="StackLight values"
+```yaml title="مقادیر StackLight"
 alertmanagerSimpleConfig:
   genericReceivers:
     - name: oneuptime
@@ -533,7 +533,7 @@ alertmanagerSimpleConfig:
 
 برای اینکه بدانید چه کسی چه کرد از طریق Nova، Neutron، Cinder و Glance، MOSK تنظیم مخصوص خودش را دارد، با فیلتر ممیزی که از قبل سر جایش است. با log driver، هر سرویس در standard output خود می‌نویسد، و عامل Kubernetes آن را از لاگ‌های podها می‌خواند، با ابری که در مقادیرش نام برده شده است. هر کدام در لاگ خود سرویس می‌نویسد، بدون هیچ مصرف‌کننده‌ای روی bus. OneUptime آن‌ها را از همان‌جا می‌خواند، وقتی **یافتن رویدادهای امنیتی در لاگ‌های شما** روشن باشد، زیر **رویدادهای امنیتی** > **اتصال‌ها**.
 
-```yaml title="your OpenStackDeployment"
+```yaml title="منبع OpenStackDeployment شما"
 spec:
   features:
     logging:
@@ -544,7 +544,7 @@ spec:
 
 آن تنظیم Keystone را پوشش نمی‌دهد. ردپای ممیزی خودش `spec:services` را می‌گیرد، که Mirantis آن را اعتبارسنجی نمی‌کند و مسئولیتی در قبالش نمی‌پذیرد، پس این را با قرارداد پشتیبانی خود بسنجید:
 
-```yaml title="your OpenStackDeployment"
+```yaml title="منبع OpenStackDeployment شما"
 spec:
   services:
     identity:

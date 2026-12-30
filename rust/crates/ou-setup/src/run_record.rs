@@ -7,8 +7,8 @@
 //! heartbeat stopped as stopped), and how it ended.
 //!
 //! The table is made by a schema migration, so nothing is written until it
-//! exists: on a new database, from the first write after the schema. A
-//! write that fails is logged once and never stops the migrations.
+//! exists with its key: on a new database, from the first write after the
+//! schema. A write that fails is logged once and never stops the migrations.
 
 use crate::failure_log::describe_error;
 use crate::{short_text_or, MAX_ERROR_MESSAGE_LENGTH, MAX_SHORT_TEXT_LENGTH};
@@ -55,7 +55,10 @@ ON CONFLICT (\"_id\") DO UPDATE SET \
 const PRUNE_RUNS: &str =
     "DELETE FROM \"MigrationRun\" WHERE \"startedAt\" < now() - interval '30 days'";
 
-const FIND_TABLE: &str = "SELECT to_regclass('\"MigrationRun\"') IS NOT NULL";
+/// Whether the table is there, with the primary key that `ON CONFLICT` needs:
+/// a new database has its tables for a while before it has their keys.
+const FIND_TABLE: &str = "SELECT EXISTS (SELECT 1 FROM pg_index \
+WHERE indrelid = to_regclass('\"MigrationRun\"') AND indisprimary)";
 
 /// Where a run is (`MigrationRunPhase`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -554,6 +557,44 @@ mod tests {
         refused.enter_phase(RunPhase::ClickhouseSchema).await;
         refused.finish_job().await;
         assert_eq!(row(&pool, refused.id().await).await?, Value::Null);
+        pool.close().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_table_that_has_no_key_yet_is_left_alone_and_nothing_is_warned_of() -> TestResult {
+        ou_testkit::trace_everything();
+        let (_db, pool) = ou_testkit::or_skip!(migrated().await?);
+        let key: String = sqlx::query_scalar(
+            "SELECT conname::text FROM pg_constraint \
+             WHERE conrelid = to_regclass('\"MigrationRun\"') AND contype = 'p'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE \"MigrationRun\" DROP CONSTRAINT \"{key}\""
+        )))
+        .execute(&pool)
+        .await?;
+        // As a new database is while its schema is made: the table is there, its key is not.
+        // Every write looks for it again.
+        let recorder = RunRecorder::with_heartbeat("18.8.0", "host", Duration::ZERO);
+        recorder.use_pool(&pool).await;
+        recorder.migration_started("Baseline", 1, 1).await;
+        let id = recorder.id().await;
+        assert_eq!(row(&pool, id).await?, Value::Null);
+        assert!(!recorder.shared.lock().await.has_warned);
+
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE \"MigrationRun\" ADD CONSTRAINT \"{key}\" PRIMARY KEY (\"_id\")"
+        )))
+        .execute(&pool)
+        .await?;
+        recorder.migrations_ended().await;
+        assert_eq!(row(&pool, id).await?["status"], "Running");
+        recorder.finish_job().await;
+        assert_eq!(row(&pool, id).await?["status"], "Done");
+        assert!(!recorder.shared.lock().await.has_warned);
         pool.close().await;
         Ok(())
     }

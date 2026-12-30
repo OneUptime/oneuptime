@@ -152,7 +152,7 @@ Een vinkje zegt dat iemand een stap heeft gedaan. OneUptime controleert de stapp
 - Als een afgeronde stap geen stand meer houdt, zegt het plan dat bovenaan, zegt de **Tijdlijn** van de zaak wat OneUptime zag, en horen de mensen die aan de zaak werken het: zie [Meldingen](#meldingen).
 - OneUptime kan de aanvragen van een adres niet zien als je app het geen traces of logboeken stuurt, als de traces niet zeggen van welk adres elke aanvraag kwam, of als ze de adressen van Cloudflare of van een load balancer voor je app dragen in plaats van die van je bezoekers. Leg het eigen adres van de verbinding en de header `X-Forwarded-For` vast op de serverspans van je app, en zorg dat de proxy ervoor er een is die Beveiligingsgebeurtenissen vertrouwt: zie [Welk adres een gebeurtenis noemt](/docs/telemetry/security-events#welk-adres-een-gebeurtenis-noemt).
 - OneUptime leest accounts en hosts via de verbindingen van het project met de producten die ze hebben, dezelfde die [Reageren via OneUptime](#reageren-via-oneuptime) gebruikt. Zonder zo'n verbinding kan het het niet zeggen.
-- Een product dat niet antwoordt, of een leesactie die mislukt, telt nooit als een stap die niet is gedaan: de stap zegt dat OneUptime hem nu niet kon controleren, en OneUptime probeert het over een paar minuten opnieuw.
+- Een product dat niet antwoordt, of een leesactie die mislukt, telt nooit als een stap die niet is gedaan: de stap zegt dat OneUptime hem nu niet kon controleren, en OneUptime probeert het over een paar minuten opnieuw, daarna telkens na twee keer zo lang wachten zolang het nog niet lukt, en minstens één keer per uur. De aanvragen van een adres aan je app worden één keer geteld, per kwartier, zodra dat kwartier een uur oud is. Elke controle leest daardoor alleen ongeveer het laatste uur van je traces en logboeken, hoeveel je app ook stuurt: een trace of logregel die OneUptime meer dan een uur na de aanvraag bereikt, wordt niet geteld. Een zaak waarvan de aanvragen nog niet zijn geteld, zoals een zaak die al open was vóór je upgrade, wordt geteld per uur aan aanvragen, met elke minuut een nieuwe controle. Tot dan zeggen de stappen dat OneUptime de aanvragen van je app nu niet kon lezen.
 - Een fix van een route wordt pas gecontroleerd als de aanval zelf wordt afgewezen: een deploy alleen is geen fix. OneUptime wacht op zoveel afgewezen aanvallen sinds de fix werd uitgerold dat er, in het tempo waarin ze eerder doorkwamen, vrijwel zeker (95%) minstens één was doorgekomen als er niets was veranderd, en nooit minder dan 3. De stap zegt op hoeveel hij wacht, en volgt de route 7 dagen nadat de fix is uitgerold, zoals in "OneUptime volgt /api/search tot 27 november". Als er eerder bijna geen doorkwamen, kunnen de aanvallen niet laten zien dat een fix werkte, en blijft de stap op **Lijkt afgerond** staan, zodat je het zelf kunt bevestigen.
 - OneUptime ziet een fix uitrollen wanneer het de deploys van de service ziet: stuur ze naar OneUptime, of rapporteer `service.version` in de telemetrie van je app (zie [Deploys en wijzigingen](/docs/telemetry/change-events)). Een pull request die **Fix the code with AI** opende, wordt bij de zaak bewaard, en de deploy ervan wordt aan de commit ervan gekoppeld. Aanvragen die aan je edge zijn tegengehouden, bijvoorbeeld door Cloudflare, hebben je app nooit bereikt, dus ze zeggen niets over de fix.
 - Heb je de route hersteld in een eigen pull request? **Pull request koppelen** in de herstelstap van de route neemt het adres ervan aan. OneUptime volgt hem zoals het zijn eigen pull requests volgt: het leest wanneer hij wordt samengevoegd, koppelt de merge-commit ervan aan de deploy die hem heeft uitgerold, en de stap zegt daarna "Sinds v2.4.1 is uitgerold …", met de pull request één klik verderop. De repository ervan moet onder Code zijn verbonden (GitHub, GitLab, Forgejo of Gitea), zodat OneUptime hem kan lezen; een pull request elders wordt geweigerd, met de reden erbij, en de fix telt toch zodra er een deploy van de service is vastgelegd. Voor het koppelen is een rol nodig die de taken van de zaak mag afhandelen; iedereen die de zaak kan zien, ziet de koppelingen en, zodra ze gebeuren, zonder te herladen, een koppeling die wordt toegevoegd of verwijderd, haar merge en de deploy die haar uitrolde. De **Tijdlijn** van de zaak zegt wie er een heeft gekoppeld, wanneer die is uitgerold en wie er een heeft ontkoppeld.
@@ -364,45 +364,45 @@ OneUptime bewaart bij de zaak wat die moet starten. Als de database net dan niet
 
 | Categorie | Stap | Wat hij doet |
 | --- | --- | --- |
-| Zaak | Assign the case | Geeft de zaak aan een persoon, een team of beide |
-| Zaak | Set the priority | Verhoogt of verlaagt de prioriteit van de zaak |
-| Zaak | Set the status | Zet de zaak op een andere status van het project, met het oordeel dat je kiest als die status haar sluit |
-| Zaak | Add a note | Schrijft een notitie bij de zaak, zoals context voor de analist |
-| Zaak | Add labels | Voorziet de zaak van labels |
-| Zaak | Add tasks | Voegt taken toe aan de checklist van de zaak, voor een persoon of voor wie de zaak behandelt |
-| Onderzoeken | Check entities against threat intel | Zoekt elke entiteit op in je threat intelligence, en kan bij een match de prioriteit verhogen |
-| Onderzoeken | Look up entity activity | Telt de beveiligingsgebeurtenissen van elke entiteit over een recent venster, en noteert dat bij de zaak |
-| Onderzoeken | Preserve the evidence | Bewaart de gebeurtenissen achter de detecties van de zaak en de sessie-opnames van haar verzoeken, en noteert hun traces en exceptions bij de zaak |
-| Informeren | Email people | Mailt gebruikers en teams een samenvatting van de zaak, met een link ernaartoe |
-| Informeren | Notify data store owners | Mailt de eigenaars van elke gegevensopslag waar de zaak over gaat, met een link naar de zaak |
-| Informeren | Post to Slack | Plaatst een samenvatting van de zaak in een Slack-kanaal |
-| Informeren | Post to Microsoft Teams | Plaatst een samenvatting van de zaak in een kanaal van Microsoft Teams |
-| Informeren | Post a status page announcement | Plaatst een aankondiging die u schreef op de statuspagina's die u kiest |
-| Escaleren | Page on-call | Voert een on-callbeleid uit |
-| Escaleren | Declare an incident | Opent een OneUptime-incident dat aan de zaak is gekoppeld |
-| Inperken | Suspend the user in Okta | Schorst in Okta de gebruiker waar de zaak over gaat |
-| Inperken | End the user's Okta sessions | Meldt de gebruiker waar de zaak over gaat af bij Okta en trekt zijn tokens in |
-| Inperken | Contain the host in CrowdStrike | Isoleert de host waar de zaak over gaat van het netwerk met CrowdStrike Falcon |
-| Inperken | Isolate the device in Microsoft Defender | Isoleert de host waar de zaak over gaat met Microsoft Defender for Endpoint |
-| Inperken | Quarantine the container in NeuVector | Plaatst de container of Kubernetes-pod waar de zaak over gaat in quarantaine in NeuVector en blokkeert al het netwerkverkeer |
-| Inperken | Disable the user in Microsoft Entra ID | Schakelt in Microsoft Entra ID het account uit van de gebruiker waar de zaak over gaat |
-| Inperken | Sign the user out of Microsoft Entra ID | Meldt de gebruiker waar de zaak over gaat overal af bij Microsoft Entra ID en trekt de vernieuwingstokens in |
-| Inperken | Suspend the user in Google Workspace | Schort in Google Workspace de gebruiker op waar de zaak over gaat |
-| Inperken | Sign the user out of Google Workspace | Meldt de gebruiker waar de zaak over gaat af bij Google Workspace, in elke browser en op elk apparaat |
-| Inperken | Unsuspend the user in Okta | Heft in Okta de schorsing op van de gebruiker waar de zaak over gaat |
-| Inperken | Lift containment in CrowdStrike | Heft voor de host waar de zaak over gaat de netwerkisolatie van CrowdStrike Falcon op |
-| Inperken | Release the device in Microsoft Defender | Haalt in Microsoft Defender for Endpoint de host waar de zaak over gaat uit isolatie |
-| Inperken | Release the container in NeuVector | Haalt de container of Kubernetes-pod waar de zaak over gaat uit quarantaine in NeuVector |
-| Inperken | Enable the user in Microsoft Entra ID | Schakelt in Microsoft Entra ID het account weer in van de gebruiker waar de zaak over gaat |
-| Inperken | Unsuspend the user in Google Workspace | Heft in Google Workspace de opschorting op van de gebruiker waar de zaak over gaat |
+| Zaak | Zaak toewijzen | Geeft de zaak aan een persoon, een team of beide |
+| Zaak | Prioriteit instellen | Verhoogt of verlaagt de prioriteit van de zaak |
+| Zaak | Status instellen | Zet de zaak op een andere status van het project, met het oordeel dat je kiest als die status haar sluit |
+| Zaak | Notitie toevoegen | Schrijft een notitie bij de zaak, zoals context voor de analist |
+| Zaak | Labels toevoegen | Voorziet de zaak van labels |
+| Zaak | Taken toevoegen | Voegt taken toe aan de checklist van de zaak, voor een persoon of voor wie de zaak behandelt |
+| Onderzoeken | Entiteiten controleren in dreigingsinformatie | Zoekt elke entiteit op in je threat intelligence, en kan bij een match de prioriteit verhogen |
+| Onderzoeken | Activiteit van entiteiten opzoeken | Telt de beveiligingsgebeurtenissen van elke entiteit over een recent venster, en noteert dat bij de zaak |
+| Onderzoeken | Het bewijs bewaren | Bewaart de gebeurtenissen achter de detecties van de zaak en de sessie-opnames van haar verzoeken, en noteert hun traces en exceptions bij de zaak |
+| Informeren | Mensen e-mailen | Mailt gebruikers en teams een samenvatting van de zaak, met een link ernaartoe |
+| Informeren | Eigenaren van gegevensopslag op de hoogte stellen | Mailt de eigenaars van elke gegevensopslag waar de zaak over gaat, met een link naar de zaak |
+| Informeren | Posten in Slack | Plaatst een samenvatting van de zaak in een Slack-kanaal |
+| Informeren | Posten in Microsoft Teams | Plaatst een samenvatting van de zaak in een kanaal van Microsoft Teams |
+| Informeren | Een aankondiging op de statuspagina plaatsen | Plaatst een aankondiging die u schreef op de statuspagina's die u kiest |
+| Escaleren | Bereikbaarheidsdienst oproepen | Voert een on-callbeleid uit |
+| Escaleren | Een incident melden | Opent een OneUptime-incident dat aan de zaak is gekoppeld |
+| Inperken | Gebruiker opschorten in Okta | Schorst in Okta de gebruiker waar de zaak over gaat |
+| Inperken | Okta-sessies van de gebruiker beëindigen | Meldt de gebruiker waar de zaak over gaat af bij Okta en trekt zijn tokens in |
+| Inperken | Host indammen in CrowdStrike | Isoleert de host waar de zaak over gaat van het netwerk met CrowdStrike Falcon |
+| Inperken | Apparaat isoleren in Microsoft Defender | Isoleert de host waar de zaak over gaat met Microsoft Defender for Endpoint |
+| Inperken | Container in quarantaine plaatsen in NeuVector | Plaatst de container of Kubernetes-pod waar de zaak over gaat in quarantaine in NeuVector en blokkeert al het netwerkverkeer |
+| Inperken | Gebruiker uitschakelen in Microsoft Entra ID | Schakelt in Microsoft Entra ID het account uit van de gebruiker waar de zaak over gaat |
+| Inperken | Gebruiker afmelden bij Microsoft Entra ID | Meldt de gebruiker waar de zaak over gaat overal af bij Microsoft Entra ID en trekt de vernieuwingstokens in |
+| Inperken | Gebruiker opschorten in Google Workspace | Schort in Google Workspace de gebruiker op waar de zaak over gaat |
+| Inperken | Gebruiker afmelden bij Google Workspace | Meldt de gebruiker waar de zaak over gaat af bij Google Workspace, in elke browser en op elk apparaat |
+| Inperken | Opschorting van gebruiker opheffen in Okta | Heft in Okta de schorsing op van de gebruiker waar de zaak over gaat |
+| Inperken | Indamming opheffen in CrowdStrike | Heft voor de host waar de zaak over gaat de netwerkisolatie van CrowdStrike Falcon op |
+| Inperken | Apparaat vrijgeven in Microsoft Defender | Haalt in Microsoft Defender for Endpoint de host waar de zaak over gaat uit isolatie |
+| Inperken | Container vrijgeven in NeuVector | Haalt de container of Kubernetes-pod waar de zaak over gaat uit quarantaine in NeuVector |
+| Inperken | Gebruiker inschakelen in Microsoft Entra ID | Schakelt in Microsoft Entra ID het account weer in van de gebruiker waar de zaak over gaat |
+| Inperken | Opschorting van gebruiker opheffen in Google Workspace | Heft in Google Workspace de opschorting op van de gebruiker waar de zaak over gaat |
 | Inperken | Openbare toegang tot gegevensopslagen blokkeren | Blokkeert de openbare toegang tot elke bucket of elk opslagaccount waar de zaak over gaat, via de cloudkoppeling ervan |
 | Inperken | Delen van gegevensopslag intrekken | Stopt het delen buiten je accounts van de snapshots van elke database waar de zaak over gaat, via de cloudkoppeling ervan |
 | Inperken | Adres blokkeren | Blokkeert het adres waar de zaak over gaat, of stelt er een challenge voor, bij elke bestemming die je blokkeerlijst toepast |
 | Inperken | Blokkering van het adres opheffen | Heft de blokkering op van het adres waar de zaak over gaat |
-| Automatiseren | Send a webhook | Post de zaak als JSON naar een URL |
-| Automatiseren | Run a workflow | Start een OneUptime-workflow met de zaak als invoer |
-| Automatiseren | Run a runbook | Start een van uw OneUptime-runbooks met de zaak als invoer |
-| Automatiseren | Fix the code with AI | Vraagt OneUptime AI om een pull request die de exceptions oplost die de verzoeken van de zaak veroorzaakten |
+| Automatiseren | Een webhook versturen | Post de zaak als JSON naar een URL |
+| Automatiseren | Een workflow uitvoeren | Start een OneUptime-workflow met de zaak als invoer |
+| Automatiseren | Een runbook uitvoeren | Start een van uw OneUptime-runbooks met de zaak als invoer |
+| Automatiseren | De code corrigeren met AI | Vraagt OneUptime AI om een pull request die de exceptions oplost die de verzoeken van de zaak veroorzaakten |
 | Verloopbesturing | De uitvoering stoppen | Beëindigt de uitvoering daar als voltooid: de stappen erna worden niet uitgevoerd |
 
 Een playbook heeft hoogstens 25 stappen. Ze draaien op volgorde, elk zodra de vorige klaar is. Elke stap kan ook:
@@ -442,7 +442,7 @@ Vier stappen werken via de rest van OneUptime in plaats van via een verbonden pr
 - **Run a runbook** start een van uw [runbooks](/docs/runbooks/index) met de zaak als invoer, die een Bash-stap als omgevingsvariabelen leest (zie [De webhook aanroepen](/docs/runbooks/triggers#de-webhook-aanroepen)). `ONEUPTIME_INPUT_IP`, `ONEUPTIME_INPUT_USER` en `ONEUPTIME_INPUT_HOST` zijn het adres, de gebruiker en de host waar de zaak over gaat, gekozen volgens dezelfde regel als bij een inperkingsstap, en leeg als het over geen ervan gaat. `ONEUPTIME_INPUT_IPS`, `ONEUPTIME_INPUT_USERS` en `ONEUPTIME_INPUT_HOSTS` geven als JSON alle adressen, gebruikers en hosts die de zaak noemt, en `ONEUPTIME_INPUT_CASE_NUMBER`, `ONEUPTIME_INPUT_CASE_TITLE` en `ONEUPTIME_INPUT_CASE_URL` zeggen om welke zaak het gaat. Een beschermde gebruiker of host zit er nooit bij. De uitvoering van het runbook vermeldt dat **Security playbook** haar voor de zaak heeft gestart.
 - **Preserve the evidence** bewaart de nieuwste gebeurtenis van elke detectie van de zaak, tot 100, zoals ze nu is, op de pagina **Bewijs** van de zaak, bewaart de sessie-opnames van de verzoeken achter de zaak langer dan hun bewaartermijn, en schrijft een notitie bij de zaak die naar de trace van elk verzoek, elke opname en elke exception linkt. Logs en traces kunnen niet langer worden bewaard dan het project telemetrie bewaart, dus exporteer vóór die tijd wat u nodig hebt.
 - **Post a status page announcement** plaatst wat u schreef, zoals u het schreef, op de statuspagina's die u kiest. Er wordt niets uit de zaak aan toegevoegd. Hun abonnees worden alleen ingelicht als **Abonnees op de hoogte stellen** aan staat.
-- **Fix the code with AI** vraagt OneUptime AI om voor elke exception die de verzoeken van de zaak veroorzaakten, tot drie, een pull request die haar oplost. De stap vereist dat OneUptime AI aan staat, een repository met de code die via de GitHub App is verbonden, en een runner. Zonder deze wordt de stap overgeslagen en zegt hij wat er ontbreekt. Elke pull request wordt bij de zaak bewaard, en de herstelstap van het Responsplan leest of hij is uitgerold en de aanval afweert: zie [Hoe OneUptime een stap controleert](#hoe-oneuptime-een-stap-controleert). Bij een gegevensbeveiligingszaak lost hij in plaats daarvan de problemen van de zaak op in de code, elk gevraagd zoals **Oplossen met AI** het vraagt: de ene pull request die de oorzaak oplost van de problemen die door één fout zijn veroorzaakt, en voor elk ander probleem, tot vijf, een eigen pull request in de repository waarin de code staat die de opslag declareert, of, voor een lek in de telemetrie van een service, de ene pull request van de service voor haar lekken, in de repository waarin ze worden geschreven. Opslag die in de console is gemaakt, heeft geen code om op te lossen: de stap laat die over aan een persoon, en zegt waarom. Hij wijzigt nooit opslag via de cloudkoppeling (zie [Problemen met één oorzaak](/docs/data-security/checks-and-issues#problemen-met-één-oorzaak)).
+- **Fix the code with AI** vraagt OneUptime AI om voor elke exception die de verzoeken van de zaak veroorzaakten, tot drie, een pull request die haar oplost. De stap vereist dat OneUptime AI aan staat, een repository met de code die via de GitHub App is verbonden, en een Runner. Zonder deze wordt de stap overgeslagen en zegt hij wat er ontbreekt. Elke pull request wordt bij de zaak bewaard, en de herstelstap van het Responsplan leest of hij is uitgerold en de aanval afweert: zie [Hoe OneUptime een stap controleert](#hoe-oneuptime-een-stap-controleert). Bij een gegevensbeveiligingszaak lost hij in plaats daarvan de problemen van de zaak op in de code, elk gevraagd zoals **Oplossen met AI** het vraagt: de ene pull request die de oorzaak oplost van de problemen die door één fout zijn veroorzaakt, en voor elk ander probleem, tot vijf, een eigen pull request in de repository waarin de code staat die de opslag declareert, of, voor een lek in de telemetrie van een service, de ene pull request van de service voor haar lekken, in de repository waarin ze worden geschreven. Opslag die in de console is gemaakt, heeft geen code om op te lossen: de stap laat die over aan een persoon, en zegt waarom. Hij wijzigt nooit opslag via de cloudkoppeling (zie [Problemen met één oorzaak](/docs/data-security/checks-and-issues#problemen-met-één-oorzaak)).
 
 ### Inperking
 
@@ -450,12 +450,12 @@ De inperkingsstappen werken via een verbinding die meer dan leestoegang nodig he
 
 | Stap | Verbinding | Vereist |
 | --- | --- | --- |
-| Suspend the user in Okta, End the user's Okta sessions, Unsuspend the user in Okta | Okta System Log | Een API-token dat gebruikers mag beheren |
-| Contain the host in CrowdStrike, Lift containment in CrowdStrike | CrowdStrike Falcon | Een API-client met schrijfrechten in de scope Hosts |
-| Isolate the device in Microsoft Defender, Release the device in Microsoft Defender | Microsoft Defender XDR | Een app met de machtiging Machine.Isolate |
-| Quarantine the container in NeuVector, Release the container in NeuVector | NeuVector | Een controller-URL en een API-sleutel of gebruikersaccount met machtiging om workloads te bekijken en in quarantaine te plaatsen |
-| Disable the user in Microsoft Entra ID, Sign the user out of Microsoft Entra ID, Enable the user in Microsoft Entra ID | Microsoft Entra ID | Een app met de toepassingsmachtigingen User.Read.All, User.EnableDisableAccount.All en User.RevokeSessions.All |
-| Suspend the user in Google Workspace, Sign the user out of Google Workspace, Unsuspend the user in Google Workspace | Google Workspace | Domeinbrede delegatie met de scopes admin.directory.user en admin.directory.user.security, voor een beheerder die de gebruiker beheert |
+| Gebruiker opschorten in Okta, Okta-sessies van de gebruiker beëindigen, Opschorting van gebruiker opheffen in Okta | Okta System Log | Een API-token dat gebruikers mag beheren |
+| Host indammen in CrowdStrike, Indamming opheffen in CrowdStrike | CrowdStrike Falcon | Een API-client met schrijfrechten in de scope Hosts |
+| Apparaat isoleren in Microsoft Defender, Apparaat vrijgeven in Microsoft Defender | Microsoft Defender XDR | Een app met de machtiging Machine.Isolate |
+| Container in quarantaine plaatsen in NeuVector, Container vrijgeven in NeuVector | NeuVector | Een controller-URL en een API-sleutel of gebruikersaccount met machtiging om workloads te bekijken en in quarantaine te plaatsen |
+| Gebruiker uitschakelen in Microsoft Entra ID, Gebruiker afmelden bij Microsoft Entra ID, Gebruiker inschakelen in Microsoft Entra ID | Microsoft Entra ID | Een app met de toepassingsmachtigingen User.Read.All, User.EnableDisableAccount.All en User.RevokeSessions.All |
+| Gebruiker opschorten in Google Workspace, Gebruiker afmelden bij Google Workspace, Opschorting van gebruiker opheffen in Google Workspace | Google Workspace | Domeinbrede delegatie met de scopes admin.directory.user en admin.directory.user.security, voor een beheerder die de gebruiker beheert |
 | Openbare toegang tot gegevensopslagen blokkeren, Delen van gegevensopslag intrekken | De cloudkoppeling van de opslag | **Gegevensbeveiligingsrespons** aangezet, en de installatieopdracht ervan opnieuw uitgevoerd |
 
 Een stap voor gebruikers of hosts werkt alleen op de gebruikers of hosts waar de zaak over gaat, nooit op alle gebruikers en hosts die ze noemt:

@@ -61,7 +61,7 @@ Une nouvelle règle doit ajouter quelque chose : au moins une étiquette (ou un 
 
 ### Quelle que soit la façon dont la règle est créée
 
-Il en va de même pour une règle créée par l'API, Terraform, un flux de travail ou une [importation de règles d'étiquettes](/docs/configuration/label-rule-import-export) : OneUptime refuse une nouvelle règle qui n'ajoute rien, avec un message qui nomme les champs à remplir. Ces messages sont en anglais dans toutes les langues.
+Il en va de même pour une règle créée par l'API, Terraform, un flux de travail ou une [importation de règles d'étiquettes](/docs/configuration/label-rule-import-export) : OneUptime refuse une nouvelle règle qui n'ajoute rien, avec un message qui nomme les champs à remplir.
 
 | Règle | Message |
 | --- | --- |

@@ -53,7 +53,7 @@ Klik op **Save & test**. Grafana voert een query uit en meldt dat de gegevensbro
 
 Explore, het logvolume boven de regels, de labelbrowsers en dashboards lezen OneUptime daarna zoals ze Loki lezen. logcli en elke andere Loki-client werken op dezelfde manier. Met curl:
 
-```bash title="Query OneUptime's Loki API"
+```bash title="De Loki-API van OneUptime bevragen"
 curl -G -H "Authorization: Bearer $ONEUPTIME_API_KEY" \
   "https://oneuptime.com/api/loki/loki/api/v1/query_range" \
   --data-urlencode 'query={service_name="checkout"} |= "error"'

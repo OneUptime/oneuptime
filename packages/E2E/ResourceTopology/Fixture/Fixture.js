@@ -526,7 +526,6 @@ const store = {
    * resources names one - so each window is its template's (#10028).
    */
   Monitor: [],
-  RecommendationDismissal: [],
   CloudConnection: [],
   /*
    * The project's first data of each kind (its activation milestones): the

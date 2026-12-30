@@ -1,6 +1,6 @@
 # انتقال OneUptime
 
-یک OneUptime خودمیزبان را، با کاربران، مانیتورها، حوادث، اطلاعات ورود ذخیره‌شده و پراب‌هایش، به یک سرور Docker Compose جدید، از Docker Compose به Kubernetes، به یک خوشهٔ Kubernetes جدید، یا از PostgreSQL همراه OneUptime به PostgreSQL ارائه‌دهندهٔ ابری خود منتقل کنید. Each path on this page was run end to end on OneUptime 19.0.0, its scripts and its Helm chart.
+یک OneUptime خودمیزبان را، با کاربران، مانیتورها، حوادث، اطلاعات ورود ذخیره‌شده و پراب‌هایش، به یک سرور Docker Compose جدید، از Docker Compose به Kubernetes، به یک خوشهٔ Kubernetes جدید، یا از PostgreSQL همراه OneUptime به PostgreSQL ارائه‌دهندهٔ ابری خود منتقل کنید. هر مسیر این صفحه از آغاز تا پایان روی OneUptime 19.0.0، با اسکریپت‌ها و چارت Helm آن، اجرا شده است.
 
 :::cards
 - [پیش از انتقال](#پیش-از-انتقال): ترتیبی که هر انتقال نگه می‌دارد، و چرا.

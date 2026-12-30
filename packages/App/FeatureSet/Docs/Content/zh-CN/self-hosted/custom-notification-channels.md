@@ -54,7 +54,7 @@ flowchart TB
 | `X-OneUptime-Event` | 事件，例如 `on-call.incident.created` |
 | `X-OneUptime-Signature` | `sha256=` 加上原始请求体的十六进制 HMAC-SHA256，用渠道的签名密钥计算 |
 
-```json title="An incident page"
+```json title="事件的呼叫"
 {
   "version": 1,
   "event": "on-call.incident.created",
@@ -133,13 +133,13 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 | `escalate` | 此人无法处理：立即呼叫值班策略的下一级，并停止呼叫此人 |
 | `resolve` | 在此人自己的权限允许时，解决事件、警报或片段 |
 
-```bash title="Acknowledge a page"
+```bash title="确认呼叫"
 curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/acknowledge?token=…"
 ```
 
 响应会说明发生了什么，其中的文字可以由你的应用原样显示：
 
-```json title="The answer"
+```json title="响应"
 {
   "action": "acknowledge",
   "result": "acknowledged",
@@ -155,7 +155,7 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 通知会发往每个已开启的渠道，每个渠道一个请求，`event` 设为 `notification`：
 
-```json title="A notification"
+```json title="通知"
 {
   "version": 1,
   "event": "notification",
@@ -199,20 +199,20 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 Admin Dashboard 页面上或个人通知方式中的 **发送测试** 会发送一个请求，其中 `event` 为 `test`，按下按钮的人作为 `user`，`notificationId`、`record` 和 `actions` 为 `null`。可以用它在真正的呼叫到来之前试用你的服务。
 
-## MQTT Broker Transport
+## MQTT 代理传输
 
-In addition to HTTP webhooks, a custom channel can publish directly to an internal **MQTT** broker (such as Mosquitto, EMQX, HiveMQ, or VerneMQ) without deploying an HTTP-to-MQTT sidecar bridge.
+除 HTTP Webhook 外，自定义渠道还可以直接发布到内部的 **MQTT** 代理（例如 Mosquitto、EMQX、HiveMQ 或 VerneMQ），无需部署 HTTP 到 MQTT 的 sidecar 桥接。
 
-1. In **Admin Dashboard > Settings > Notifications > Custom Channels**, select **Add** and set **Transport** to **MQTT Broker**.
-2. On the **MQTT Broker** step, configure:
-   - **Broker URL**: `mqtt://`, `mqtts://`, `ws://`, or `wss://` address (private-network addresses follow OneUptime's private-network webhook allowlist).
-   - **Topic Template**: defaults to `oneuptime/pages/{{user.email}}`. Supported variables are `{{user.id}}`, `{{user.email}}`, `{{project.id}}`, `{{event}}`, `{{recordType}}`, and `{{channel.id}}`. Interpolated values are automatically sanitized against MQTT wildcards (`+`, `#`), slashes (`/`), and control characters.
-   - **Username** and **Password**: optional broker credentials, stored encrypted at rest.
-3. Expand **More fields** to set **QoS Level** (`0`, `1` default, or `2`), **Retain Messages**, **Client ID Prefix**, **Client Certificate (PEM)** / **Client Private Key (PEM)** for mutual TLS (mTLS), and an optional per-channel **CA Certificate (PEM)** trusted alongside the cluster `ssl.trustedCaBundle` / `NODE_EXTRA_CA_CERTS`.
+1. 在 **Admin Dashboard > 设置 > 通知 > 自定义渠道** 中选择 **添加**，并把 **传输** 设为 **MQTT 代理**。
+2. 在 **MQTT 代理** 步骤中，配置：
+   - **代理 URL**：`mqtt://`、`mqtts://`、`ws://` 或 `wss://` 地址（私有网络地址遵循 OneUptime 的私有网络 Webhook 允许列表）。
+   - **主题模板**：默认为 `oneuptime/pages/{{user.email}}`。支持的变量有 `{{user.id}}`、`{{user.email}}`、`{{project.id}}`、`{{event}}`、`{{recordType}}` 和 `{{channel.id}}`。插入的值会自动经过清理，不会带入 MQTT 通配符（`+`、`#`）、斜杠（`/`）和控制字符。
+   - **用户名** 和 **密码**：可选的代理凭据，加密存储。
+3. 展开 **更多字段**，设置 **QoS 级别**（`0`、`1`（默认）或 `2`）、**保留消息**、**客户端 ID 前缀**、用于双向 TLS（mTLS）的 **客户端证书 (PEM)** / **客户端私钥 (PEM)**，以及可选的、按渠道设置的 **CA 证书 (PEM)**，它与集群的 `ssl.trustedCaBundle` / `NODE_EXTRA_CA_CERTS` 一起受信任。
 
-OneUptime publishes the exact same canonical JSON v1 payload (including the 7-day signed `actions.acknowledge`, `actions.escalate`, and `actions.resolve` URLs). On MQTT 5.0 brokers, `X-OneUptime-Signature` (`sha256=<hex>`) and `X-OneUptime-Event` are attached as MQTT 5.0 User Properties so subscribers can verify authenticity using the same HMAC-SHA256 check as HTTP webhooks. OneUptime automatically falls back to MQTT 3.1.1 for brokers that do not support MQTT 5.0.
+OneUptime 发布的是完全相同的规范 JSON v1 负载（包括签名有效期为 7 天的 `actions.acknowledge`、`actions.escalate` 和 `actions.resolve` URL）。在 MQTT 5.0 代理上，`X-OneUptime-Signature`（`sha256=<hex>`）和 `X-OneUptime-Event` 会作为 MQTT 5.0 用户属性附加，订阅方可以用与 HTTP Webhook 相同的 HMAC-SHA256 检查来验证真实性。对于不支持 MQTT 5.0 的代理，OneUptime 会自动回退到 MQTT 3.1.1。
 
-For regulated or de-Googled Android devices where Google Play Services, Firebase/FCM, and cross-platform runtimes are prohibited, see the auditable, MDM-ready pure-Kotlin [Android MQTT On-Call Companion template](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion) (supports internal CA TLS/mTLS, `X-OneUptime-Signature` HMAC verification, `app_restrictions.xml` managed configuration, and 1-tap Acknowledge, Escalate, and Resolve notification actions without storing API keys on the device).
+对于禁止使用 Google Play 服务、Firebase/FCM 和跨平台运行时的受监管或去 Google 化的 Android 设备，请参阅可审计、可直接用于 MDM、纯 Kotlin 编写的 [Android MQTT On-Call Companion 模板](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion)（支持使用内部 CA 的 TLS/mTLS、`X-OneUptime-Signature` HMAC 验证、`app_restrictions.xml` 托管配置，以及在通知中点按 1 次即可执行的 Acknowledge、Escalate 和 Resolve 操作，且不在设备上存储 API 密钥）。
 
 ## 没有许可证时
 

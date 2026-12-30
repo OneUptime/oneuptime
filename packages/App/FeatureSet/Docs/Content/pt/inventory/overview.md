@@ -20,10 +20,10 @@ O OneUptime já observa o seu ambiente para monitorá-lo, então o catálogo é 
 
 ```mermaid title="Três caminhos para uma só lista"
 flowchart TB
-    T["A sua<br/>telemetria"] -->|"Discovered"| I["Inventário: um item<br/>por coisa, com uma<br/>chave de identidade<br/>estável"]
+    T["A sua<br/>telemetria"] -->|"Descoberto"| I["Inventário: um item<br/>por coisa, com uma<br/>chave de identidade<br/>estável"]
     R["Os coletores<br/>do OneUptime"] -->|"Espelhado a cada<br/>15 minutos"| I
     Y["Coisas sem<br/>telemetria"] -->|"Adicionado por você"| I
-    I --> L["All Items, Topologia<br/>e as páginas<br/>dos itens"]
+    I --> L["Todos os itens, Topologia<br/>e as páginas<br/>dos itens"]
     I --> X["Campos personalizados,<br/>exportação CSV e API"]
 ```
 

@@ -55,7 +55,7 @@ flowchart TB
 | Critical worker | Onderdeel van `app` | `criticalWorker` (aan vanaf het schaalprofiel medium) | Bereikbaarheidsoproepen en escalaties, de resultaten van de sondes, de evaluaties van de telemetriemonitors en de vervolgstappen van nieuwe incidenten, in eigen pods, zodat een stroom telemetrie ze niet kan vertragen. |
 | Telemetry writer | Onderdeel van `app` | `telemetryWriter` (standaard uit) | Een laag van vaste grootte die elke ClickHouse-insert uitvoert, zodat de inserts begrensd blijven hoe ver de workers ook schalen. |
 | Probe | `probe-1` | `probes` | Voert monitorcontroles uit en stuurt de resultaten terug. Elke meegeleverde sonde is een globale sonde die alle projecten kunnen gebruiken. |
-| Browser runner | `browser-runner` | `browserRunner` of each of `probes` | The browsers a probe runs its synthetic monitors in, beside the probe. Only that probe reaches it. |
+| Browser runner | `browser-runner` | `browserRunner` van elk van de `probes` | De browsers waarin een sonde haar synthetische monitors uitvoert, naast de sonde. Alleen die sonde bereikt hem. |
 | Globale Runner | `global-runner` | `globalRunner` | Een [globale Runner](/docs/runbooks/agents#globale-runners): hij voert de JavaScript-stappen uit van elk project dat geen eigen Runner kiest, elk in een sandbox die alleen het internet bereikt, en de codecorrecties van OneUptime AI in elke coderepository die er geen kiest. Hij heeft een eigen sleutel en verder niets van de server. Bash-, SSH- en kubectl-stappen draaien op [Runners](/docs/runbooks/agents) die u installeert waar ze moeten draaien. |
 | PostgreSQL | `postgres` | `postgresql`, of `postgresOperator.cnpg` | Projecten, monitors, incidenten, gebruikers en elke andere instelling en status. De wachtrijen van de achtergrondtaken. |
 | ClickHouse | `clickhouse` | `clickhouse`, of `clickhouseOperator.altinity` | Logs, metrics, traces, exceptions, profielen en monitorlogs. |
@@ -187,11 +187,12 @@ Al het andere maakt alleen verbinding naar buiten als u het inschakelt, en voor 
 | --- | --- | --- |
 | E-mail (SMTP, of de API van SendGrid) | Meldingen en uitnodigingen | [SMTP](/docs/emails/smtp) |
 | Twilio | Sms en telefoongesprekken | [Twilio-integratie](/docs/self-hosted/twilio-integration) |
-| De push-relay van OneUptime, of Expo | Mobiele pushmeldingen | [Pushmeldingen](/docs/self-hosted/push-notifications) |
+| De push-relay van OneUptime, Expo of de pushserver van een telefoon zonder Google | Mobiele pushmeldingen | [Pushmeldingen](/docs/self-hosted/push-notifications) |
 | Slack en Microsoft Teams | Meldingen en acties in de werkruimte | [Slack-integratie](/docs/self-hosted/slack-integration) |
 | Een LLM-provider, zoals OpenAI, Anthropic, Microsoft Foundry of een model dat u zelf draait | OneUptime AI | [LLM-providers](/docs/ai/llm-provider) |
 | `oneuptime.com` | Een Enterprise-licentie online activeren | [Enterprise Edition](/docs/self-hosted/enterprise) |
 | Let's Encrypt | Certificaten die OneUptime zelf aanvraagt: voor het adres van uw installatie met `PROVISION_SSL=true` (`ssl.provision` in de Helm-chart), en voor eigen domeinen van statuspagina's | [Certificaten van statuspagina's](/docs/status-pages/branding-and-domains#ssl-certificaten) |
+| De uitgever van een certificaat, op het adres dat het certificaat noemt | Vragen of die het certificaat heeft ingetrokken van een `https`-adres dat een van uw monitors controleert | [SSL-certificaat-monitor](/docs/monitor/ssl-certificate-monitor) |
 | Updates van ClamAV-handtekeningen, van `database.clamav.net` | Malwarescans van de bestanden die mensen sturen, zodra u de ClamAV inschakelt die bij OneUptime hoort | [Malwarescan](/docs/forms/sharing-and-security#malwarescan) |
 | De heartbeat-URL die u instelt, zoals die van een monitor voor inkomende verzoeken op OneUptime Cloud | Iemand buiten OneUptime laten weten wanneer OneUptime, de databases of de workers stoppen | [OneUptime van buitenaf bewaken](/docs/installation/docker-compose#oneuptime-van-buitenaf-bewaken) |
 

@@ -154,8 +154,8 @@ Ein neuer, über die API oder Terraform angelegter Metriken-Monitor hat nur die 
 
 | Kriterium | Bedingung | Wirkung |
 | --- | --- | --- |
-| Check if … is offline | **Gleich** `0` | Setzt den Monitor auf offline und eröffnet einen Vorfall, der automatisch behoben wird |
-| Check if … is online | **Größer als** `0` | Setzt den Monitor auf online |
+| Prüfen, ob … offline ist | **Gleich** `0` | Setzt den Monitor auf offline und eröffnet einen Vorfall, der automatisch behoben wird |
+| Prüfen, ob … online ist | **Größer als** `0` | Setzt den Monitor auf online |
 
 > [!NOTE]
 > Das Offline-Kriterium löst bei einem gemeldeten Wert von 0 aus, nicht bei Stille. Um zu warnen, wenn eine Metrik nicht mehr eintrifft, setzen Sie ihr **Bei keinen Daten** auf **Auslöser**.

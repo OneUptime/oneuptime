@@ -152,7 +152,7 @@ Una marca dice que alguien hizo un paso. OneUptime también comprueba por sí mi
 - Cuando un paso hecho deja de sostenerse, el plan lo dice arriba del todo, la **Cronología** del caso dice lo que vio OneUptime, y se avisa a las personas que se ocupan del caso: consulta [Notificaciones](#notificaciones).
 - OneUptime no puede ver las solicitudes de una dirección cuando tu app no le envía trazas ni registros, cuando sus trazas no dicen de qué dirección vino cada solicitud, o cuando llevan las direcciones de Cloudflare o de un balanceador de carga delante de tu app en lugar de las de tus visitantes. Registra la dirección propia de la conexión y la cabecera `X-Forwarded-For` en los spans de servidor de tu app, y asegúrate de que el proxy delante de ella sea uno en el que confíe Eventos de seguridad: consulta [Qué dirección nombra un evento](/docs/telemetry/security-events#qué-dirección-nombra-un-evento).
 - OneUptime lee las cuentas y los hosts mediante las conexiones del proyecto a los productos que los tienen, las mismas que usa [Responder con OneUptime](#responder-con-oneuptime). Sin ninguna, no puede saberlo.
-- Un producto que no responde, o una lectura que falla, nunca cuenta como un paso sin hacer: el paso dice que OneUptime no pudo comprobarlo ahora mismo, y OneUptime lo vuelve a intentar en unos minutos.
+- Un producto que no responde, o una lectura que falla, nunca cuenta como un paso sin hacer: el paso dice que OneUptime no pudo comprobarlo ahora mismo, y OneUptime lo vuelve a intentar en unos minutos, luego tras una espera el doble de larga cada vez que sigue sin poder, y al menos una vez por hora. Las solicitudes de una dirección a tu app se cuentan una sola vez, de cuarto de hora en cuarto de hora, cuando cada uno tiene ya una hora. Por eso cada comprobación lee solo más o menos la última hora de tus trazas y registros, por mucho que envíe tu app: una traza o una línea de registro que llega a OneUptime más de una hora después de su solicitud no se cuenta. Un caso cuyas solicitudes aún no se han contado, como uno que ya estaba abierto antes de tu actualización, se cuenta de hora en hora, con una nueva comprobación cada minuto. Hasta entonces, sus pasos dicen que OneUptime no pudo leer las solicitudes de tu app ahora mismo.
 - La corrección de una ruta solo queda comprobada cuando se rechaza el propio ataque: un despliegue por sí solo no es una corrección. OneUptime espera a que, desde que se publicó la corrección, se hayan rechazado tantos ataques que, al ritmo al que pasaban antes, al menos uno habría pasado casi con seguridad (95 %) si nada hubiera cambiado, y nunca menos de 3. El paso dice a cuántos espera, y vigila la ruta durante 7 días después de que se publique la corrección, como en «Vigilando /api/search hasta el 27 nov». Cuando antes no pasaba casi ninguno, los ataques no pueden demostrar que una corrección funcionó, y el paso se queda en **Parece hecho** para que lo confirmes.
 - OneUptime ve que se publica una corrección cuando ve los despliegues del servicio: envíaselos a OneUptime, o informa `service.version` en la telemetría de tu app (consulta [Despliegues y cambios](/docs/telemetry/change-events)). Un pull request que abrió **Fix the code with AI** se guarda en el caso, y su despliegue se asocia a su commit. Las solicitudes detenidas en tu red perimetral, por Cloudflare por ejemplo, nunca llegaron a tu app, así que no dicen nada de la corrección.
 - ¿Corregiste la ruta en un pull request propio? **Vincular pull request**, en el paso de corrección de la ruta, recibe su dirección. OneUptime lo sigue igual que sigue los suyos: lee cuándo se fusiona, asocia su commit de fusión al despliegue que lo publicó, y entonces el paso dice «Desde que se publicó v2.4.1…», con el pull request a un clic. Su repositorio debe estar conectado en Código (GitHub, GitLab, Forgejo o Gitea) para que OneUptime pueda leerlo; un pull request alojado en otro sitio se rechaza, indicando por qué, y la corrección sigue contando en cuanto se registra un despliegue del servicio. Vincular uno requiere un rol que pueda gestionar las tareas del caso; cualquiera que pueda ver el caso ve los vínculos y, a medida que ocurren, sin recargar, un vínculo añadido o quitado, su fusión y el despliegue que lo publicó. La **Cronología** del caso dice quién vinculó uno, cuándo se publicó y quién quitó uno.
@@ -364,45 +364,45 @@ OneUptime guarda junto con el caso lo que este tiene que iniciar. Si la base de 
 
 | Categoría | Paso | Qué hace |
 | --- | --- | --- |
-| Caso | Assign the case | Asigna el caso a una persona, a un equipo o a ambos |
-| Caso | Set the priority | Sube o baja la prioridad del caso |
-| Caso | Set the status | Pasa el caso a otro estado del proyecto, con el veredicto que elijas cuando ese estado lo cierra |
-| Caso | Add a note | Escribe una nota en el caso, como contexto para el analista |
-| Caso | Add labels | Pone etiquetas al caso |
-| Caso | Add tasks | Añade tareas a la lista de comprobación del caso, para una persona o para quien trabaje el caso |
-| Investigación | Check entities against threat intel | Busca cada entidad en tu inteligencia de amenazas y puede subir la prioridad si hay una coincidencia |
-| Investigación | Look up entity activity | Cuenta los eventos de seguridad de cada entidad en una ventana reciente y anota el resultado en el caso |
-| Investigación | Preserve the evidence | Conserva los eventos detrás de las detecciones del caso y las grabaciones de sesión de sus solicitudes, y anota sus trazas y excepciones en el caso |
-| Notificación | Email people | Envía por email a usuarios y equipos un resumen del caso, con un enlace a él |
-| Notificación | Notify data store owners | Envía por email a los propietarios de cada almacén de datos del caso un enlace a él |
-| Notificación | Post to Slack | Publica un resumen del caso en un canal de Slack |
-| Notificación | Post to Microsoft Teams | Publica un resumen del caso en un canal de Microsoft Teams |
-| Notificación | Post a status page announcement | Publica un anuncio que escribiste en las páginas de estado que elijas |
-| Escalado | Page on-call | Ejecuta una política de guardia |
+| Caso | Asignar el caso | Asigna el caso a una persona, a un equipo o a ambos |
+| Caso | Establecer la prioridad | Sube o baja la prioridad del caso |
+| Caso | Establecer el estado | Pasa el caso a otro estado del proyecto, con el veredicto que elijas cuando ese estado lo cierra |
+| Caso | Añadir una nota | Escribe una nota en el caso, como contexto para el analista |
+| Caso | Añadir etiquetas | Pone etiquetas al caso |
+| Caso | Añadir tareas | Añade tareas a la lista de comprobación del caso, para una persona o para quien trabaje el caso |
+| Investigación | Comprobar las entidades con la inteligencia de amenazas | Busca cada entidad en tu inteligencia de amenazas y puede subir la prioridad si hay una coincidencia |
+| Investigación | Consultar la actividad de las entidades | Cuenta los eventos de seguridad de cada entidad en una ventana reciente y anota el resultado en el caso |
+| Investigación | Conservar las evidencias | Conserva los eventos detrás de las detecciones del caso y las grabaciones de sesión de sus solicitudes, y anota sus trazas y excepciones en el caso |
+| Notificación | Enviar correo a personas | Envía por email a usuarios y equipos un resumen del caso, con un enlace a él |
+| Notificación | Notificar a los propietarios del almacén de datos | Envía por email a los propietarios de cada almacén de datos del caso un enlace a él |
+| Notificación | Publicar en Slack | Publica un resumen del caso en un canal de Slack |
+| Notificación | Publicar en Microsoft Teams | Publica un resumen del caso en un canal de Microsoft Teams |
+| Notificación | Publicar un anuncio en la página de estado | Publica un anuncio que escribiste en las páginas de estado que elijas |
+| Escalado | Avisar a la guardia | Ejecuta una política de guardia |
 | Escalado | Declarar un incidente | Abre un incidente de OneUptime vinculado al caso |
-| Contención | Suspend the user in Okta | Suspende en Okta al usuario del que trata el caso |
-| Contención | End the user's Okta sessions | Cierra la sesión en Okta del usuario del que trata el caso y revoca sus tokens |
-| Contención | Contain the host in CrowdStrike | Aplica la contención de red al host del que trata el caso con CrowdStrike Falcon |
-| Contención | Isolate the device in Microsoft Defender | Aísla el host del que trata el caso con Microsoft Defender for Endpoint |
-| Contención | Quarantine the container in NeuVector | Pone en cuarentena en NeuVector el contenedor o pod de Kubernetes del que trata el caso, bloqueando todo el tráfico de red |
-| Contención | Disable the user in Microsoft Entra ID | Deshabilita en Microsoft Entra ID la cuenta del usuario del que trata el caso |
-| Contención | Sign the user out of Microsoft Entra ID | Cierra en todas partes la sesión de Microsoft Entra ID del usuario del que trata el caso y revoca sus tokens de actualización |
-| Contención | Suspend the user in Google Workspace | Suspende en Google Workspace al usuario del que trata el caso |
-| Contención | Sign the user out of Google Workspace | Cierra la sesión de Google Workspace del usuario del que trata el caso en todos los navegadores y dispositivos |
-| Contención | Unsuspend the user in Okta | Levanta en Okta la suspensión del usuario del que trata el caso |
-| Contención | Lift containment in CrowdStrike | Levanta la contención de red que CrowdStrike Falcon aplica al host del que trata el caso |
-| Contención | Release the device in Microsoft Defender | Libera del aislamiento en Microsoft Defender for Endpoint al host del que trata el caso |
-| Contención | Release the container in NeuVector | Libera de la cuarentena en NeuVector al contenedor o pod de Kubernetes del que trata el caso |
-| Contención | Enable the user in Microsoft Entra ID | Vuelve a habilitar en Microsoft Entra ID la cuenta del usuario del que trata el caso |
-| Contención | Unsuspend the user in Google Workspace | Reactiva en Google Workspace al usuario del que trata el caso |
+| Contención | Suspender al usuario en Okta | Suspende en Okta al usuario del que trata el caso |
+| Contención | Cerrar las sesiones de Okta del usuario | Cierra la sesión en Okta del usuario del que trata el caso y revoca sus tokens |
+| Contención | Contener el host en CrowdStrike | Aplica la contención de red al host del que trata el caso con CrowdStrike Falcon |
+| Contención | Aislar el dispositivo en Microsoft Defender | Aísla el host del que trata el caso con Microsoft Defender for Endpoint |
+| Contención | Poner en cuarentena el contenedor en NeuVector | Pone en cuarentena en NeuVector el contenedor o pod de Kubernetes del que trata el caso, bloqueando todo el tráfico de red |
+| Contención | Deshabilitar al usuario en Microsoft Entra ID | Deshabilita en Microsoft Entra ID la cuenta del usuario del que trata el caso |
+| Contención | Cerrar la sesión del usuario en Microsoft Entra ID | Cierra en todas partes la sesión de Microsoft Entra ID del usuario del que trata el caso y revoca sus tokens de actualización |
+| Contención | Suspender al usuario en Google Workspace | Suspende en Google Workspace al usuario del que trata el caso |
+| Contención | Cerrar la sesión del usuario en Google Workspace | Cierra la sesión de Google Workspace del usuario del que trata el caso en todos los navegadores y dispositivos |
+| Contención | Reactivar al usuario en Okta | Levanta en Okta la suspensión del usuario del que trata el caso |
+| Contención | Levantar la contención en CrowdStrike | Levanta la contención de red que CrowdStrike Falcon aplica al host del que trata el caso |
+| Contención | Liberar el dispositivo en Microsoft Defender | Libera del aislamiento en Microsoft Defender for Endpoint al host del que trata el caso |
+| Contención | Liberar el contenedor en NeuVector | Libera de la cuarentena en NeuVector al contenedor o pod de Kubernetes del que trata el caso |
+| Contención | Habilitar al usuario en Microsoft Entra ID | Vuelve a habilitar en Microsoft Entra ID la cuenta del usuario del que trata el caso |
+| Contención | Reactivar al usuario en Google Workspace | Reactiva en Google Workspace al usuario del que trata el caso |
 | Contención | Bloquear el acceso público a los almacenes de datos | Bloquea el acceso público a cada bucket o cuenta de almacenamiento del que trata el caso, a través de su conexión a la nube |
 | Contención | Revocar el uso compartido de almacenes de datos | Deja de compartir fuera de tus cuentas las instantáneas de cada base de datos de la que trata el caso, a través de su conexión a la nube |
 | Contención | Bloquear la dirección | Bloquea o somete a un desafío la dirección de la que trata el caso en cada destino que aplica tu lista de bloqueo |
 | Contención | Levantar el bloqueo de la dirección | Levanta el bloqueo de la dirección de la que trata el caso |
-| Automatización | Send a webhook | Envía el caso como JSON a una URL |
-| Automatización | Run a workflow | Inicia un flujo de trabajo de OneUptime con el caso como entrada |
-| Automatización | Run a runbook | Inicia uno de tus runbooks de OneUptime con el caso como entradas |
-| Automatización | Fix the code with AI | Pide a OneUptime AI un pull request que corrija las excepciones que lanzaron las solicitudes del caso |
+| Automatización | Enviar un webhook | Envía el caso como JSON a una URL |
+| Automatización | Ejecutar un flujo de trabajo | Inicia un flujo de trabajo de OneUptime con el caso como entrada |
+| Automatización | Ejecutar un runbook | Inicia uno de tus runbooks de OneUptime con el caso como entradas |
+| Automatización | Corregir el código con IA | Pide a OneUptime AI un pull request que corrija las excepciones que lanzaron las solicitudes del caso |
 | Control del flujo | Detener la ejecución | Termina la ejecución ahí, como completada: los pasos siguientes no se ejecutan |
 
 Un playbook tiene como máximo 25 pasos. Se ejecutan en orden, cada uno cuando ha terminado el anterior. Además, cada paso puede:
@@ -442,7 +442,7 @@ Cuatro pasos actúan a través del resto de OneUptime en lugar de un producto co
 - **Run a runbook** inicia uno de tus [runbooks](/docs/runbooks/index) con el caso como entradas, que un paso Bash lee como variables de entorno (consulta [Llamar al webhook](/docs/runbooks/triggers#llamar-al-webhook)). `ONEUPTIME_INPUT_IP`, `ONEUPTIME_INPUT_USER` y `ONEUPTIME_INPUT_HOST` son la dirección, el usuario y el host de los que trata el caso, elegidos con la misma regla que un paso de contención, y quedan vacíos si no trata de ninguno. `ONEUPTIME_INPUT_IPS`, `ONEUPTIME_INPUT_USERS` y `ONEUPTIME_INPUT_HOSTS` enumeran en JSON todos los que nombra el caso, y `ONEUPTIME_INPUT_CASE_NUMBER`, `ONEUPTIME_INPUT_CASE_TITLE` y `ONEUPTIME_INPUT_CASE_URL` indican de qué caso se trata. Un usuario o host protegido nunca está entre ellos. La ejecución del runbook indica que la inició **Security playbook**, para el caso.
 - **Preserve the evidence** guarda en la página **Evidencias** del caso el último evento de cada una de sus detecciones, hasta 100, tal como está ahora, conserva las grabaciones de sesión de las solicitudes detrás del caso más allá de su retención, y escribe en el caso una nota que enlaza la traza de cada solicitud, cada grabación y cada excepción. Los logs y las trazas no se pueden conservar más tiempo del que el proyecto guarda la telemetría, así que exporta antes lo que necesites.
 - **Post a status page announcement** publica lo que escribiste, tal como lo escribiste, en las páginas de estado que elijas. No se le añade nada del caso. Sus suscriptores solo reciben aviso si **Notificar a los suscriptores** está activado.
-- **Fix the code with AI** pide a OneUptime AI, para cada excepción que lanzaron las solicitudes del caso, hasta tres, un pull request que la corrija. Necesita OneUptime AI activado, un repositorio con el código conectado mediante la GitHub App y un runner. Sin ellos, el paso se omite e indica qué falta. Cada pull request se guarda en el caso, y el paso de corrección del Plan de respuesta comprueba si se publicó y si el ataque se rechaza desde entonces: consulta [Cómo comprueba OneUptime un paso](#cómo-comprueba-oneuptime-un-paso). En un caso de Seguridad de datos, en su lugar corrige los problemas del caso en el código, cada uno pedido como lo pide **Corregir con IA**: la única pull request que corrige la causa de los problemas que causó un mismo error, y para cada otro problema, hasta cinco, una pull request propia en el repositorio donde está el código que declara su almacén, o, para una fuga en la telemetría de un servicio, la única pull request del servicio para sus fugas, en el repositorio donde se escriben. Un almacén creado en la consola no tiene código que corregir: el paso lo deja para una persona, y dice por qué. Nunca cambia un almacén mediante su conexión a la nube (consulta [Problemas con una sola causa](/docs/data-security/checks-and-issues#problemas-con-una-sola-causa)).
+- **Fix the code with AI** pide a OneUptime AI, para cada excepción que lanzaron las solicitudes del caso, hasta tres, un pull request que la corrija. Necesita OneUptime AI activado, un repositorio con el código conectado mediante la GitHub App y un Runner. Sin ellos, el paso se omite e indica qué falta. Cada pull request se guarda en el caso, y el paso de corrección del Plan de respuesta comprueba si se publicó y si el ataque se rechaza desde entonces: consulta [Cómo comprueba OneUptime un paso](#cómo-comprueba-oneuptime-un-paso). En un caso de Seguridad de datos, en su lugar corrige los problemas del caso en el código, cada uno pedido como lo pide **Corregir con IA**: la única pull request que corrige la causa de los problemas que causó un mismo error, y para cada otro problema, hasta cinco, una pull request propia en el repositorio donde está el código que declara su almacén, o, para una fuga en la telemetría de un servicio, la única pull request del servicio para sus fugas, en el repositorio donde se escriben. Un almacén creado en la consola no tiene código que corregir: el paso lo deja para una persona, y dice por qué. Nunca cambia un almacén mediante su conexión a la nube (consulta [Problemas con una sola causa](/docs/data-security/checks-and-issues#problemas-con-una-sola-causa)).
 
 ### Contención
 
@@ -450,12 +450,12 @@ Los pasos de contención actúan a través de una conexión que necesita algo m�
 
 | Paso | Conexión | Necesita |
 | --- | --- | --- |
-| Suspend the user in Okta, End the user's Okta sessions, Unsuspend the user in Okta | Okta System Log | Un token de API con permiso para gestionar usuarios |
-| Contain the host in CrowdStrike, Lift containment in CrowdStrike | CrowdStrike Falcon | Un cliente de API con permiso de escritura en el ámbito Hosts |
-| Isolate the device in Microsoft Defender, Release the device in Microsoft Defender | Microsoft Defender XDR | Una aplicación con el permiso Machine.Isolate |
-| Quarantine the container in NeuVector, Release the container in NeuVector | NeuVector | Una URL del controlador y una clave de API o cuenta de usuario con permiso para ver y poner cargas de trabajo en cuarentena |
-| Disable the user in Microsoft Entra ID, Sign the user out of Microsoft Entra ID, Enable the user in Microsoft Entra ID | Microsoft Entra ID | Una aplicación con los permisos de aplicación User.Read.All, User.EnableDisableAccount.All y User.RevokeSessions.All |
-| Suspend the user in Google Workspace, Sign the user out of Google Workspace, Unsuspend the user in Google Workspace | Google Workspace | Delegación de todo el dominio con los ámbitos admin.directory.user y admin.directory.user.security, para un administrador que gestione al usuario |
+| Suspender al usuario en Okta, Cerrar las sesiones de Okta del usuario, Reactivar al usuario en Okta | Okta System Log | Un token de API con permiso para gestionar usuarios |
+| Contener el host en CrowdStrike, Levantar la contención en CrowdStrike | CrowdStrike Falcon | Un cliente de API con permiso de escritura en el ámbito Hosts |
+| Aislar el dispositivo en Microsoft Defender, Liberar el dispositivo en Microsoft Defender | Microsoft Defender XDR | Una aplicación con el permiso Machine.Isolate |
+| Poner en cuarentena el contenedor en NeuVector, Liberar el contenedor en NeuVector | NeuVector | Una URL del controlador y una clave de API o cuenta de usuario con permiso para ver y poner cargas de trabajo en cuarentena |
+| Deshabilitar al usuario en Microsoft Entra ID, Cerrar la sesión del usuario en Microsoft Entra ID, Habilitar al usuario en Microsoft Entra ID | Microsoft Entra ID | Una aplicación con los permisos de aplicación User.Read.All, User.EnableDisableAccount.All y User.RevokeSessions.All |
+| Suspender al usuario en Google Workspace, Cerrar la sesión del usuario en Google Workspace, Reactivar al usuario en Google Workspace | Google Workspace | Delegación de todo el dominio con los ámbitos admin.directory.user y admin.directory.user.security, para un administrador que gestione al usuario |
 | Bloquear el acceso público a los almacenes de datos, Revocar el uso compartido de almacenes de datos | La conexión a la nube del almacén | **Respuesta de seguridad de datos** activada, y su comando de configuración ejecutado de nuevo |
 
 Un paso de usuario o de host solo actúa sobre los usuarios o hosts de los que trata el caso, nunca sobre todos los que el caso nombra:

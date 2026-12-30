@@ -157,7 +157,7 @@ flowchart TB
 :::details 無法檢查憑證的撤銷狀態
 當探測器無法從憑證的簽發者取得簽署的答覆時，監測器摘要中的 **撤銷狀態** 會顯示為 **無法檢查**，**顯示更多詳細資料** 下的 **撤銷檢查問題** 會說明原因：憑證沒有指明 OCSP 回應程式或 CRL、簽發者沒有及時答覆，或者其答覆無法驗證。與瀏覽器一樣，這樣的憑證不會被視為已撤銷，探測器會在 5 分鐘後再次詢問。
 
-無法存取網際網路的 [自訂探測器](/docs/probe/custom-probe) 無法連到任何簽發者。它仍會檢查憑證：對於每個無法連到的回應程式，它大約每 5 分鐘會等待幾秒。若要讓它停止詢問，請在探測器上將 `PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED` 設為 `false` 並重新啟動它。
+無法存取網際網路的 [自訂探測器](/docs/probe/custom-probe) 無法連到任何簽發者。它仍會檢查憑證：對於每個無法連到的回應程式，它大約每 5 分鐘會等待幾秒。若要讓它停止詢問，請在探測器上將 `PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED` 設為 `false` 並重新啟動它。對於自行託管的 OneUptime 執行的探測器，在 Docker Compose 中請於 `config.env` 設定 `GLOBAL_PROBE_1_CERTIFICATE_REVOCATION_CHECK_ENABLED=false` 並執行 `npm start`，或在 Helm chart 的值中設定 `probes.<name>.certificateRevocationCheckEnabled: false` 並執行 `helm upgrade`。
 :::
 
 ## 後續步驟

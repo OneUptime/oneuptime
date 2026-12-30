@@ -116,6 +116,6 @@ Runner старше этого выпуска (14.0.79) не может выпо
 
 :::cards
 - [Создание runbook-а](/docs/runbooks/authoring): Напишите шаги SSH и kubectl, которые используют переменную.
-- [Агенты runbook-ов](/docs/runbooks/agents): Установите Runner, которому передаётся секрет.
+- [Runner-ы](/docs/runbooks/agents): Установите Runner, которому передаётся секрет.
 - [Настройка и безопасность runbook-ов](/docs/runbooks/configuration): Разрешения и защита для всего стека runbook-ов.
 :::

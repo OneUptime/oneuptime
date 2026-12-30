@@ -1,6 +1,8 @@
 import React from "react";
 import { Alert, Appearance, StyleSheet, type AlertButton } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import * as Notifications from "expo-notifications";
+import * as UnifiedPush from "../notifications/unifiedPush";
 import {
   act,
   fireEvent,
@@ -416,6 +418,23 @@ describe("Settings groups", () => {
     expect(screen.getByTestId("settings-section-notifications")).toBeTruthy();
     expect(screen.getByTestId("settings-row-push-status")).toBeTruthy();
     expect(screen.queryByLabelText("Critical On-Call Alerts")).toBeNull();
+  });
+
+  test("the push status names the push app that a phone without Google still needs", async () => {
+    jest
+      .spyOn(Notifications, "getPermissionsAsync")
+      .mockResolvedValueOnce({ status: "granted" } as never);
+    const isPushAppMissing: jest.SpyInstance = jest
+      .spyOn(UnifiedPush, "isPushAppMissing")
+      .mockResolvedValue(true);
+    await render(<SettingsScreen />);
+
+    expect(
+      await screen.findByText(
+        "Allowed · Install a push app, such as ntfy, to get pages",
+      ),
+    ).toBeTruthy();
+    isPushAppMissing.mockRestore();
   });
 
   test("On-Call keeps Get Ready for On-Call on a server without calendar feeds, and drops the feed's row", async () => {

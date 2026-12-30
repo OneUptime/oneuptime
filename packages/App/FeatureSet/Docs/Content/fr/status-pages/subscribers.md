@@ -363,7 +363,7 @@ Chaque notification aux abonnés a son propre statut, à côté de ce qu'elle co
 | **Notifications en cours d'envoi** | **Notification des abonnés** | La tâche traite les abonnés. Le message dit combien ont été envoyés jusqu'ici. |
 | **Notifications envoyées** | **Abonnés avertis** | Elle est partie. Voir plus bas ce que cela signifie. |
 | **Échec** | **Échec de la notification** | Tous les abonnés ne l'ont pas reçue, ou l'envoi s'est arrêté. Le message dit ce qui a été envoyé et ce que fait **Réessayer**. |
-| **Notifications ignorées.** | **Abonnés non avertis** | Rien ne devait être envoyé, par exemple parce que l'incident est masqué des pages de statut. Le message dit pourquoi. |
+| **Notifications ignorées.** | **Abonnés non avertis** | Rien n'a été envoyé, par exemple parce que l'incident est masqué des pages de statut, qu'aucune page de statut ne le liste ou qu'aucun abonné ne correspondait. Le message dit pourquoi. |
 
 ### Comment un envoi est compté
 

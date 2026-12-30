@@ -15,10 +15,10 @@ Monitora un cloud OpenStack senza installare nulla: inserisci in OneUptime l'ind
 
 ```mermaid
 flowchart TB
-    OU["OneUptime"] -->|"collect now,<br/>every 2 minutes"| P["Your probe"]
-    P -->|"HTTPS, read-only:<br/>Keystone, Nova, Placement,<br/>Neutron, Cinder, Glance"| OS["Your cloud"]
-    P -->|"metrics, as the<br/>OpenStack Agent<br/>sends them"| OU
-    OU --> V["OpenStack pages,<br/>monitors, alerts and AI"]
+    OU["OneUptime"] -->|"raccogli ora,<br/>ogni 2 minuti"| P["La tua sonda"]
+    P -->|"HTTPS, sola lettura:<br/>Keystone, Nova, Placement,<br/>Neutron, Cinder, Glance"| OS["Il tuo cloud"]
+    P -->|"metriche, come le<br/>invia l'agente<br/>OpenStack"| OU
+    OU --> V["Pagine OpenStack,<br/>monitor, avvisi e IA"]
 ```
 
 Ogni due minuti la sonda legge ogni servizio di ogni regione che hai scelto e invia a OneUptime ciò che ha trovato. I dati arrivano esattamente come quelli dell'agente OpenStack, quindi ogni pagina OpenStack, ogni [monitor OpenStack](/docs/monitor/openstack-monitor) e ogni modello di avviso li legge allo stesso modo.

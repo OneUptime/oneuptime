@@ -61,6 +61,7 @@ Disse målene er omfattet, fordi målet er en URL som et autentisert medlem av p
 - HTTP-forespørsler fra arbeidsflytkomponenten **Custom JavaScript**
 - Prosjektets webhook-varsler (hendelser, varsler, monitorer, vakt, planlagt vedlikehold, hendelser på statussider)
 - **Bruker-webhooks** for vakt
+- Push-servere for telefoner som får vaktvarslingene sine gjennom [UnifiedPush](/docs/self-hosted/push-notifications#air-gapped-push-med-unifiedpush)
 - Webhook-abonnenter på statussider som teamet ditt legger til, fra dashbordet, med en API-nøkkel eller av en arbeidsflyt
 - Form **On Submit** webhooks
 

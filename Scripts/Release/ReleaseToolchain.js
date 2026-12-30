@@ -5,7 +5,8 @@
  * .github/actions/setup-release-toolchain/versions.env, which that action
  * installs (#11464): the Go and GoReleaser every release build of the
  * Terraform provider uses, and the syft that writes the infrastructure
- * agent's SBOMs.
+ * agent's SBOMs. And what scans the images, for the Vulnerability gate, the
+ * release and the nightly re-scan (#22176): a syft of their own, and Grype.
  *
  *   node Scripts/Release/ReleaseToolchain.js describe
  *       What builds the Terraform provider, as its release's notes name it:
@@ -41,13 +42,14 @@ const REPOSITORY_ROOT = path.resolve(__dirname, "..", "..");
 const PINS_FILE = ".github/actions/setup-release-toolchain/versions.env";
 
 const ISSUE_TITLE =
-  "Release toolchain: a pinned Go, GoReleaser or syft is behind";
+  "Release toolchain: a pinned Go, GoReleaser, syft or Grype is behind";
 // The labels it is opened with: the ones #11464, which asked for it, has.
 const ISSUE_LABELS = ["follow-up", "enhancement"];
 const ISSUE = {
   title: ISSUE_TITLE,
   labels: ISSUE_LABELS,
-  closing: "Go, GoReleaser and syft are each at their newest release again.",
+  closing:
+    "Go, GoReleaser, syft and Grype are each at their newest release again.",
 };
 
 const GO_RELEASES = "https://go.dev/dl/?mode=json";
@@ -77,6 +79,24 @@ const PINS = [
     variable: "SYFT_VERSION",
     shape: /^v\d+\.\d+\.\d+$/,
     repository: "anchore/syft",
+  },
+  /*
+   * The images' own syft. No repository, so nothing says that it is behind: it
+   * is, on purpose, until #22176 decides what the gate does about the browser
+   * runner's Firefox (versions.env).
+   */
+  {
+    key: "imageSyft",
+    name: "syft for the images",
+    variable: "IMAGE_SYFT_VERSION",
+    shape: /^v\d+\.\d+\.\d+$/,
+  },
+  {
+    key: "grype",
+    name: "Grype",
+    variable: "GRYPE_VERSION",
+    shape: /^v\d+\.\d+\.\d+$/,
+    repository: "anchore/grype",
   },
 ];
 
@@ -113,13 +133,16 @@ function readPins(root = REPOSITORY_ROOT) {
  * A toolchain in words, with the tools given. `go` is a version, with or
  * without go's own "go" before it, the others with or without their "v".
  */
-function describeToolchain({ go, goreleaser, syft }) {
+function describeToolchain({ go, goreleaser, syft, grype }) {
   const parts = [
     `Go ${String(go).replace(/^go/, "")}`,
     `GoReleaser ${goreleaser.startsWith("v") ? goreleaser : `v${goreleaser}`}`,
   ];
   if (syft) {
     parts.push(`syft ${syft.startsWith("v") ? syft : `v${syft}`}`);
+  }
+  if (grype) {
+    parts.push(`Grype ${grype.startsWith("v") ? grype : `v${grype}`}`);
   }
   return parts.length === 2
     ? `${parts[0]} and ${parts[1]}`
@@ -156,13 +179,13 @@ function newest(versions) {
 /*
  * What each pin should be at: Go, the newest release of the pinned minor
  * while Go still supports it (go.dev lists the supported ones: security
- * fixes come to both), else the newest of all; GoReleaser and syft, their
- * newest release of the pinned major (a new major renames what the config
- * says, and is a move of its own).
+ * fixes come to both), else the newest of all; GoReleaser, syft and Grype,
+ * their newest release of the pinned major (a new major renames what the
+ * config says, and is a move of its own).
  *
  * `releases` is { go: [x.y.z...] as go.dev lists the stable ones,
- * goreleaser: [tags], syft: [tags] }, each tag a published, not
- * pre-released one. Returns [{ name, variable, pinned, newest, why }].
+ * goreleaser: [tags], syft: [tags], grype: [tags] }, each tag a published,
+ * not pre-released one. Returns [{ name, variable, pinned, newest, why }].
  */
 function findStalePins(pins, releases) {
   const stale = [];
@@ -225,7 +248,11 @@ function renderIssue(stale, runUrl) {
     "",
     "Go and GoReleaser build every release of the Terraform provider, and syft writes the infrastructure agent's SBOMs (`.github/actions/setup-release-toolchain` installs them), so a security fix in one reaches a release only once its pin moves.",
     "",
+    "Grype finds the vulnerabilities in the images. What an older one misses passes the Vulnerability gate, and a customer's scanner reports it. The syft that lists what is in an image (`IMAGE_SYFT_VERSION`) is older on purpose, and not in this table: #22176 says what it waits for.",
+    "",
     "**To move a pin:** change it in `versions.env`, in a pull request of its own. The Terraform Provider Generation workflow installs the new Go or GoReleaser and builds a provider twice, which must give the same bytes; the provider's next release names them in its notes. No workflow runs syft before a release does, so try a new one by hand: `Scripts/PackageManagers/GenerateAgentSbom.sh`.",
+    "",
+    "The steps that install Grype name its version as well, and `Tests/Ops/ReleaseToolchain.test.js` lists those to change with it. A new Grype can find what the old one did not, and the next release stops on it. The Vulnerability Re-scan workflow says beforehand what it finds in the latest release: `gh workflow run vulnerability-rescan.yml --ref <the pull request's branch> -f dry_run=true`.",
     "",
     runUrl
       ? `This issue is kept by the [Release Toolchain Pins](${runUrl}) workflow, which closes it once no pin is behind.`

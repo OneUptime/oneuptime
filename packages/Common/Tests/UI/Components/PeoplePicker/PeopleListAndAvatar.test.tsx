@@ -59,10 +59,6 @@ import {
   PeopleList,
   PeopleListFromIds,
 } from "../../../../UI/Components/PeoplePicker/PeopleList";
-import {
-  PEOPLE_PICKER_KIND_DEFINITIONS,
-  PeoplePickerAvatarStyle,
-} from "../../../../UI/Components/PeoplePicker/PeoplePickerKinds";
 import { PeoplePickerKind } from "../../../../UI/Components/PeoplePicker/PeoplePickerTypes";
 
 const PROJECT_ID: string = "11111111-1111-4111-8111-111111111111";
@@ -193,27 +189,14 @@ describe("PeopleAvatar", () => {
   });
 
   test("draws a kind that is not a person or a group as its icon", () => {
-    const original: PeoplePickerAvatarStyle =
-      PEOPLE_PICKER_KIND_DEFINITIONS[PeoplePickerKind.Team].avatar;
+    const { container } = render(
+      <PeopleAvatar
+        item={{ kind: PeoplePickerKind.OnCallSchedule, name: "Primary" }}
+      />,
+    );
 
-    // A kind like an on-call schedule would be defined this way.
-    PEOPLE_PICKER_KIND_DEFINITIONS[PeoplePickerKind.Team].avatar = {
-      type: "icon",
-      icon: IconProp.Calendar,
-    };
-
-    try {
-      const { container } = render(
-        <PeopleAvatar
-          item={{ kind: PeoplePickerKind.Team, name: "Primary" }}
-        />,
-      );
-
-      expect(container).not.toHaveTextContent("P");
-      expect(container.querySelector("svg")).not.toBeNull();
-    } finally {
-      PEOPLE_PICKER_KIND_DEFINITIONS[PeoplePickerKind.Team].avatar = original;
-    }
+    expect(container).not.toHaveTextContent("P");
+    expect(container.querySelector("svg")).not.toBeNull();
   });
 
   /*

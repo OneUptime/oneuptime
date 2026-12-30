@@ -217,6 +217,14 @@ function describeList(list: ListOfModel): string {
 /*
  * The tables a level is on although they are not its product's, by their own
  * model's list, each with why and the only operation it is there for.
+ *
+ * Another one is not the way to show a product's people a record of the
+ * project's: a team that blocks a permission of a list loses the whole
+ * table, so with Network Viewer on the list of the monitor statuses a team
+ * that blocked Network could not read its monitors' either (#22213). A
+ * column every member may read lets them in with Project User, as a label's
+ * and a status's name do, and a choice of one is asked for by a route of
+ * its own, as a probe is (POST /probe/probes-to-pick).
  */
 const LEVELS_ON_OTHER_TABLES: Readonly<
   Record<string, { operation: Operation; products: Array<ProductKey> }>
@@ -242,22 +250,6 @@ const LEVELS_ON_OTHER_TABLES: Readonly<
       // An XCP-ng pool's AI agent (#11246).
       ProductKey.XcpNg,
     ],
-  },
-  /*
-   * A network site and a network device are in one of the project's monitor
-   * statuses: without them no page of Network can be drawn (#22103).
-   */
-  MonitorStatus: {
-    operation: "read",
-    products: [ProductKey.Network],
-  },
-  /*
-   * A probe polls a network device, so whoever adds a device or a site picks
-   * one, as Create Network Device does (#22103).
-   */
-  Probe: {
-    operation: "read",
-    products: [ProductKey.Network],
   },
 };
 
@@ -675,6 +667,7 @@ describe("the rule, on every list of every model", () => {
       "ProjectSCIM",
       "BillingPaymentMethod",
       "BillingInvoice",
+      "Probe",
       "TelemetryIngestionKey",
       "AutoRemediationRule",
       "LlmProvider",
@@ -692,43 +685,27 @@ describe("the rule, on every list of every model", () => {
     }
   });
 
-  test("a Network level reads what a status and a probe are called, and nothing that is kept from others", () => {
-    const levels: Array<Permission> = [
-      Permission.NetworkAdmin,
-      Permission.NetworkMember,
-      Permission.NetworkViewer,
-    ].sort();
-    const readBy: (tableName: string) => Array<string> = (
-      tableName: string,
-    ): Array<string> => {
-      return LISTS.filter((list: ListOfModel): boolean => {
-        return list.tableName === tableName && levelsOn(list).length > 0;
-      }).map((list: ListOfModel): string => {
-        // All three on each, as each page is for all three.
-        expect({ list: describeList(list), levels: levelsOn(list) }).toEqual({
-          list: describeList(list),
-          levels: levels,
-        });
+  test("every member reads what a status is called, and none of them what it counts as", () => {
+    const readByMembers: Array<string> = LISTS.filter(
+      (list: ListOfModel): boolean => {
+        return (
+          list.tableName === "MonitorStatus" &&
+          list.permissions.includes(Permission.ProjectUser)
+        );
+      },
+    ).map((list: ListOfModel): string => {
+      return `${list.where} (${list.operation})`;
+    });
 
-        return `${list.where} (${list.operation})`;
-      });
-    };
-
-    // What the Network pages show of a status or weigh it by.
-    expect(readBy("MonitorStatus").sort()).toEqual(
+    expect(readByMembers.sort()).toEqual(
       [
         "table (read)",
         "projectId (read)",
         "name (read)",
         "color (read)",
-        "isOperationalState (read)",
-        "isOfflineState (read)",
         "priority (read)",
+        // A picker leaves an archived one out.
         "isArchived (read)",
-        // Who archived it and when, which are read like the switch.
-        "archivedAt (read)",
-        "archivedByUser (read)",
-        "archivedByUserId (read)",
         // What every record has, which who reads the table reads.
         "_id (read)",
         "createdAt (read)",
@@ -736,39 +713,6 @@ describe("the rule, on every list of every model", () => {
         "deletedAt (read)",
       ].sort(),
     );
-
-    // What a picker shows of a probe: what Create Network Device reads.
-    const probe: Array<string> = readBy("Probe");
-
-    expect(probe).toEqual(
-      LISTS.filter((list: ListOfModel): boolean => {
-        return (
-          list.tableName === "Probe" &&
-          list.permissions.includes(Permission.CreateNetworkDevice)
-        );
-      }).map((list: ListOfModel): string => {
-        return `${list.where} (${list.operation})`;
-      }),
-    );
-    expect(probe).toEqual(
-      expect.arrayContaining(["table (read)", "name (read)"]),
-    );
-
-    // Its key, its labels and what it says of the host it runs on.
-    for (const column of [
-      "key",
-      "labels",
-      "egressIpAddress",
-      "interfaceIpAddresses",
-      "snmpTrapReceiver",
-    ]) {
-      expect(
-        LISTS.some((list: ListOfModel): boolean => {
-          return list.tableName === "Probe" && list.where === column;
-        }),
-      ).toBe(true);
-      expect(probe).not.toContain(`${column} (read)`);
-    }
   });
 
   test("every level on a list is its own product's, on that product's table", () => {

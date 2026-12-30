@@ -12,7 +12,6 @@ import SubscriptionPlan, {
 } from "../../../Types/Billing/SubscriptionPlan";
 import { LIMIT_PER_PROJECT } from "../../../Types/Database/LimitMax";
 import ExceptionCode from "../../../Types/Exception/ExceptionCode";
-import IconProp from "../../../Types/Icon/IconProp";
 import ObjectID from "../../../Types/ObjectID";
 import { BILLING_ENABLED, getAllEnvVars } from "../../Config";
 import ModelAPI, { ListResult } from "../../Utils/ModelAPI/ModelAPI";
@@ -29,6 +28,10 @@ import {
 } from "../../Utils/TranslateTemplate";
 import { withSearch } from "../EntityDropdown/EntityDropdownQuery";
 import {
+  PEOPLE_PICKER_AVATARS,
+  PeoplePickerAvatarStyle,
+} from "./PeoplePickerAvatars";
+import {
   PeoplePickerKind,
   PeoplePickerOption,
   toPeoplePickerIds,
@@ -41,15 +44,6 @@ import {
  * picker, its search list, the form field and the read-only lists all take
  * it from there.
  */
-
-// How a pick of the kind is drawn.
-export type PeoplePickerAvatarStyle =
-  // A profile picture, or the person's initials on a colour of their own.
-  | { type: "person" }
-  // The group's initials on a dark tile, with a small people badge.
-  | { type: "group" }
-  // Something that is not a person or a group of people.
-  | { type: "icon"; icon: IconProp };
 
 export interface PeoplePickerSearchData {
   projectId: ObjectID;
@@ -761,7 +755,7 @@ export const PEOPLE_PICKER_KIND_DEFINITIONS: Record<
     kind: PeoplePickerKind.User,
     groupTitle: "People",
     unknownName: "Unknown user",
-    avatar: { type: "person" },
+    avatar: PEOPLE_PICKER_AVATARS[PeoplePickerKind.User],
     relationSelect: {
       _id: true,
       name: true,
@@ -779,7 +773,7 @@ export const PEOPLE_PICKER_KIND_DEFINITIONS: Record<
     groupTitle: "Teams",
     tag: "Team",
     unknownName: "Deleted team",
-    avatar: { type: "group" },
+    avatar: PEOPLE_PICKER_AVATARS[PeoplePickerKind.Team],
     relationSelect: {
       _id: true,
       name: true,
@@ -795,7 +789,7 @@ export const PEOPLE_PICKER_KIND_DEFINITIONS: Record<
     groupTitle: ON_CALL_SCHEDULE_GROUP_TITLE,
     tag: ON_CALL_SCHEDULE_TAG,
     unknownName: UNKNOWN_ON_CALL_SCHEDULE_NAME,
-    avatar: { type: "icon", icon: IconProp.Calendar },
+    avatar: PEOPLE_PICKER_AVATARS[PeoplePickerKind.OnCallSchedule],
     relationSelect: {
       _id: true,
       name: true,
@@ -814,8 +808,8 @@ export const PEOPLE_PICKER_KIND_DEFINITIONS: Record<
     // The same schedule can be picked as itself too.
     isTagPartOfPick: true,
     unknownName: UNKNOWN_ON_CALL_SCHEDULE_NAME,
-    // Fast-forward: the one after.
-    avatar: { type: "icon", icon: IconProp.Forward },
+    avatar:
+      PEOPLE_PICKER_AVATARS[PeoplePickerKind.OnCallScheduleNextInRotation],
     relationSelect: {
       _id: true,
       name: true,
@@ -836,7 +830,7 @@ export const PEOPLE_PICKER_KIND_DEFINITIONS: Record<
     groupTitle: ON_CALL_POLICY_GROUP_TITLE,
     tag: ON_CALL_POLICY_TAG,
     unknownName: UNKNOWN_ON_CALL_POLICY_NAME,
-    avatar: { type: "icon", icon: IconProp.Call },
+    avatar: PEOPLE_PICKER_AVATARS[PeoplePickerKind.OnCallPolicy],
     relationSelect: {
       _id: true,
       name: true,

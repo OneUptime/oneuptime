@@ -105,7 +105,7 @@ Custom List 提供你输入的以逗号分隔的值。Text Input 让查看者输
 
 页面链接以 `?var-<name>=<value>` 的形式携带每个变量的选择，多个值用逗号分隔，因此复制的链接打开时会保留相同的选择，包括明确的 **全部** 。像下面这样的链接会打开 payments 服务：
 
-```text title="A dashboard link with a variable"
+```text title="带变量的仪表板链接"
 https://oneuptime.com/dashboard/<project-id>/dashboards/<dashboard-id>?var-service=payments
 ```
 

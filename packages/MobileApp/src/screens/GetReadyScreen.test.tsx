@@ -282,6 +282,29 @@ describe("notifications turned off in the phone's settings", () => {
   });
 });
 
+describe("notifications allowed on a phone without Google, and no push app", () => {
+  test("says what is missing, with no button that would not help", async () => {
+    setPlatform("android");
+    mockNotifications.current = {
+      state: NotificationPermissionState.NoPushApp,
+      isAsking: false,
+    };
+
+    await render(<GetReadyScreen />);
+
+    expect(textOf("get-ready-step-notifications-detail")).toBe(
+      GET_READY_TEXT.noPushApp,
+    );
+    expect(
+      screen.queryByTestId("get-ready-step-notifications-action"),
+    ).toBeNull();
+    // Notifications are allowed: critical alerts do not wait for them.
+    expect(
+      screen.queryByTestId("get-ready-step-critical_alerts-detail"),
+    ).toBeNull();
+  });
+});
+
 describe("ringing through silent mode", () => {
   beforeEach(() => {
     mockNotifications.current = {

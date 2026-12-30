@@ -445,7 +445,7 @@ JQL को URL में डालने के बजाय पोस्ट क
 इसे चालू करें, फिर Jira से इसे कॉल करवाएं, किसी ऑटोमेशन नियम से या किसी वेबहुक से:
 
 :::tabs
-@tab Automation rule
+@tab ऑटोमेशन नियम
 1. Jira में प्रोजेक्ट का ऑटोमेशन खोलें: **Space settings → Automation**, या पुरानी साइटों पर **Project settings → Automation**। कई प्रोजेक्ट के लिए **Settings → System → Global automation** इस्तेमाल करें।
 2. **Work item transitioned** ट्रिगर (पुरानी साइटों पर **Issue transitioned**) के साथ एक नियम बनाएं, जो स्टेटस के **Done** पर जाने पर चले। **Work item updated** ट्रिगर स्टेटस बदलाव शामिल नहीं करता।
 3. **Send web request** एक्शन जोड़ें: **Web request URL** में वर्कफ़्लो का URL, **HTTP method** में `POST`, एक `Content-Type: application/json` हेडर, और एक **Custom data** बॉडी:
@@ -465,7 +465,7 @@ JQL को URL में डालने के बजाय पोस्ट क
 यह पक्का करने के लिए कि अनुरोध आपके नियम से आया है, एक दूसरा हेडर, `X-OneUptime-Secret`, अपने बनाए मान के साथ जोड़ें, और उस पर एक्शन का **Hide** विकल्प इस्तेमाल करें। वर्कफ़्लो में अपडेट से पहले एक **अगर / वरना** ब्लॉक रखें: **जांचने वाला मान** `{{local.components.webhook-1.returnValues.request-headers.x-oneuptime-secret}}`, **तुलना** **इसके बराबर है**, और **इससे तुलना करें** वही मान, जो एक सीक्रेट ग्लोबल वेरिएबल में रखा हो।
 
 Send web request सिर्फ़ पोर्ट 80, 8080, 443, 6017, 8443, 8444, 7990, 8090, 8085, 8060, 8900 और 9900 को कॉल करता है। Jira Cloud नियम के रन को एक मासिक कोटे में गिनता है जो आपके प्लान पर निर्भर करता है, इसलिए किसी व्यस्त प्रोजेक्ट के हर ट्रांज़िशन पर चलने वाला नियम जल्दी जुड़ जाता है।
-@tab Jira webhook
+@tab Jira वेबहुक
 1. Jira एडमिन के रूप में **Settings → System → WebHooks** (**Advanced** के नीचे) पर जाएं और **Create a WebHook** पर क्लिक करें।
 2. वर्कफ़्लो का URL पेस्ट करें, **Issue updated** टिक करें, और एक JQL फ़िल्टर डालें, जैसे `project = OPS AND labels = oneuptime`।
 3. वर्कफ़्लो में Jira का अपना पेलोड पढ़ें: `issue` में इश्यू है, और `changelog.items` में हर बदला हुआ फ़ील्ड, पहले और बाद। स्टेटस बदलाव के लिए वह आइटम लें जिसका `field` `status` है। इसे पढ़ने का सबसे आसान तरीका **कस्टम JavaScript चलाएँ** ब्लॉक है।

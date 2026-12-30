@@ -177,8 +177,8 @@ const StateTrackPlaceholder: FunctionComponent = (): ReactElement => {
               {!isLast && <div className={`${classNames.line} bg-gray-100`} />}
             </div>
             <div
-              className={`${classNames.text} ${
-                isLast ? "" : classNames.textBeforeNext
+              className={`${classNames.details} ${
+                isLast ? "" : classNames.detailsBeforeNext
               }`}
             >
               <div className={classNames.nameRow}>

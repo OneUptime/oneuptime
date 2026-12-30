@@ -864,7 +864,7 @@ kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 El chart ejecuta `browser-runner` en el pod de cada sonda. Cuando el pod no tiene ese contenedor, `probes.<name>.browserRunner.enabled` es `false` en tus valores de Helm: ponlo en `true` y luego ejecuta `helm upgrade`. Una sonda que ejecutes tú necesita uno propio: consulta [Ejecutar monitores sintéticos](/docs/probe/custom-probe#ejecutar-monitores-sintéticos).
 :::
 
-A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.
+Una sonda anterior a la 18.8 ejecuta ella misma los navegadores. Actualízala, o dale Chromium y al menos 512 MiB de `/dev/shm`.
 
 ### Estado de réplicas de la sonda
 
@@ -1364,7 +1364,7 @@ OneUptime se comprueba desde dentro, así que no puede ver un contenedor propio 
 
 ### Visto desde el host o el clúster
 
-Cada hallazgo da lo que encontró el doctor, y su solución. Ejecuta el doctor para ver cada uno completo:
+Cada hallazgo da lo que encontró el doctor, y su solución. Cuando el doctor no pudo comprobar nada, ese es el hallazgo, con el motivo y lo que necesita. Ejecuta el doctor para ver cada uno completo:
 
 :::tabs
 @tab Docker Compose
@@ -1404,6 +1404,8 @@ Mira las últimas ejecuciones del CronJob y lee el registro de una:
 kubectl get cronjob,jobs -l app.kubernetes.io/component=doctor
 kubectl logs job/<job>
 ```
+
+Un Job que falló dice por qué en su registro. Mientras OneUptime se instala o se actualiza, una ejecución que aún no lo encuentra listo termina sin error, y la siguiente vuelve a comprobar. Kubernetes elimina un Job fallido un día después de que termine.
 
 Para detenerlo, define `doctor.schedule.enabled` en `false` en tus valores de Helm y ejecuta `helm upgrade`. Estado de OneUptime deja de esperar sus informes 7 días después del último.
 :::

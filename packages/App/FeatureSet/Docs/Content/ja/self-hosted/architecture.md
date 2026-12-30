@@ -55,7 +55,7 @@ flowchart TB
 | Critical worker | `app` の一部 | `criticalWorker` (medium の scale プロファイル以上でオン) | オンコールの呼び出しとエスカレーション、プローブの結果、テレメトリーモニターの評価、新しいインシデントのフォローアップを専用の Pod で処理し、大量のテレメトリーがあってもこれらが遅れないようにします。 |
 | Telemetry writer | `app` の一部 | `telemetryWriter` (既定ではオフ) | ClickHouse へのすべての挿入を行う固定サイズの層で、ワーカーがどれだけスケールしても挿入数を一定の範囲に保ちます。 |
 | プローブ | `probe-1` | `probes` | モニターのチェックを実行し、結果を送り返します。同梱のプローブはすべて、全プロジェクトが使えるグローバルプローブです。 |
-| Browser runner | `browser-runner` | `browserRunner` of each of `probes` | The browsers a probe runs its synthetic monitors in, beside the probe. Only that probe reaches it. |
+| Browser runner | `browser-runner` | `probes` の各項目の `browserRunner` | プローブが合成モニターを実行するブラウザー。プローブの隣で動きます。そこに接続できるのはそのプローブだけです。 |
 | グローバル Runner | `global-runner` | `globalRunner` | [グローバル Runner](/docs/runbooks/agents#グローバル-runner) です。自社の Runner を選ばないすべてのプロジェクトの JavaScript のステップを、それぞれインターネットにしかアクセスできないサンドボックスで実行し、Runner を選ばないすべてのコードリポジトリで OneUptime AI のコード修正を実行します。専用のキーを持ち、サーバーのそれ以外のものは何も持ちません。Bash、SSH、kubectl のステップは、実行すべき場所にインストールした [Runner](/docs/runbooks/agents) で実行されます。 |
 | PostgreSQL | `postgres` | `postgresql`、または `postgresOperator.cnpg` | プロジェクト、モニター、インシデント、ユーザー、その他すべての設定と状態。バックグラウンドジョブのキュー。 |
 | ClickHouse | `clickhouse` | `clickhouse`、または `clickhouseOperator.altinity` | ログ、メトリクス、トレース、例外、プロファイル、モニターのログ。 |
@@ -187,11 +187,12 @@ Valkey が停止していると、ページはプロセスを一覧表示でき�
 | --- | --- | --- |
 | メール (SMTP、または SendGrid の API) | 通知と招待 | [SMTP](/docs/emails/smtp) |
 | Twilio | SMS と電話 | [Twilio 連携](/docs/self-hosted/twilio-integration) |
-| OneUptime のプッシュリレー、または Expo | モバイルのプッシュ通知 | [プッシュ通知](/docs/self-hosted/push-notifications) |
+| OneUptime のプッシュリレー、Expo、または Google のないスマートフォンのプッシュサーバー | モバイルのプッシュ通知 | [プッシュ通知](/docs/self-hosted/push-notifications) |
 | Slack と Microsoft Teams | ワークスペースへの通知と操作 | [Slack 連携](/docs/self-hosted/slack-integration) |
 | OpenAI、Anthropic、Microsoft Foundry、自分で動かすモデルなどの LLM プロバイダー | OneUptime AI | [LLM プロバイダー](/docs/ai/llm-provider) |
 | `oneuptime.com` | Enterprise ライセンスのオンラインでの有効化 | [エンタープライズ版](/docs/self-hosted/enterprise) |
 | Let's Encrypt | OneUptime が自ら発行を依頼する証明書: `PROVISION_SSL=true` (Helm チャートでは `ssl.provision`) のときのインストールのアドレス用と、ステータスページ独自のドメイン用 | [ステータスページの証明書](/docs/status-pages/branding-and-domains#ssl-証明書) |
+| 証明書の発行者 (証明書に記されたアドレス) | モニターがチェックする `https` アドレスの証明書を失効させたかどうかを問い合わせる | [SSL 証明書モニター](/docs/monitor/ssl-certificate-monitor) |
 | ClamAV のシグネチャ更新 (`database.clamav.net` から) | 送られてくるファイルのマルウェアスキャン。OneUptime に同梱の ClamAV を有効にしたとき | [マルウェアスキャン](/docs/forms/sharing-and-security#マルウェアスキャン) |
 | 設定したハートビート URL (OneUptime Cloud の受信リクエストモニターのものなど) | OneUptime、そのデータベース、ワーカーが停止したときに、OneUptime の外の誰かに知らせる | [OneUptime を外から見守る](/docs/installation/docker-compose#oneuptime-を外から見守る) |
 

@@ -186,8 +186,8 @@ Hash:   Payment failed for [HASHED:5e29db14e508e09a]
 它的模式為空，因此它不會清理任何內容。編輯該規則，為它指定一個至少符合一個字元的模式。
 :::
 
-:::details A custom scrub rule says Hides whole values
-Its pattern is not a valid regular expression, or cannot run, such as one with a back-reference like `\1`. The rule then hides every value it reads whole, so that nothing it was made for is stored. Edit the rule and give it a pattern that can run, or delete it. Values it has already hidden can't be brought back.
+:::details 自訂清理規則顯示「隱藏整個值」
+它的模式不是有效的規則運算式，或無法執行，例如含有 `\1` 這類反向參照的模式。這時該規則會把它讀取的每個值整個隱藏，因此它原本要清理的內容都不會被儲存。編輯該規則，為它指定一個可以執行的模式，或刪除它。它已經隱藏的值無法復原。
 :::
 
 :::details 舊記錄仍然顯示新規則要清理的資料

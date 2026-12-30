@@ -59,7 +59,7 @@ Eine Synchronisation braucht einen API-Schlüssel, der das Inventar lesen darf. 
 
 ### Ihm nur geben, was er braucht
 
-Ein reiner Lese-Export braucht eine einzige Berechtigung, **Read Inventory Item**: Das Inventar nutzt die Telemetrie-Berechtigungen mit, statt eigene zu haben. Klicken Sie auf der Seite des Schlüssels auf **Berechtigung hinzufügen** und wählen Sie sie aus. Um Werte zurückzuschreiben, fügen Sie auch **Edit Inventory Item** hinzu.
+Ein reiner Lese-Export braucht eine einzige Berechtigung, **Read Inventory Item**. Klicken Sie auf der Seite des Schlüssels auf **Berechtigung hinzufügen** und wählen Sie sie aus. Um Werte zurückzuschreiben, fügen Sie auch **Edit Inventory Item** hinzu.
 
 ### Den Schlüssel kopieren
 

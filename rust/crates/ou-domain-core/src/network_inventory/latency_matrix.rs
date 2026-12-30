@@ -60,6 +60,8 @@ pub(super) async fn network_device_latency_matrix(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    // The page is about monitors, so that is what somebody who reads neither is told they lack.
+    assert_can_read("Monitor", &props)?;
     assert_can_read("Probe", &props)?;
     let Some(pool) = state.store.pg_pool() else {
         return answer(Matrix::default());

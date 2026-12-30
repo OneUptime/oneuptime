@@ -26,18 +26,24 @@
 #
 # It is plain bash, curl and POSIX awk, with no Node.js or extra packages, so
 # the CronJob runs it as it is (`bash -e -c`) on the Rust Runner image, which
-# has the bash, curl and kubectl diagnose.sh runs with. It exits 1 when
-# OneUptime Health was not told, so the Job says it failed.
-# Tests/Ops/HelmScheduledDoctor.test.js runs it against a stand-in app.
+# has the bash, curl and kubectl diagnose.sh runs with. It exits 1, so the Job
+# says it failed, when nothing in the cluster could be checked, or when
+# OneUptime Health was not told - unless OneUptime is being installed or
+# upgraded, when an app that does not answer yet is what to expect
+# (release_on_its_way, #22198).
+# Tests/Ops/HelmScheduledDoctor.test.js runs it against a stand-in app and a
+# fake cluster.
 
 set -u
 
 MARK_OK="✓"
 MARK_STOP="✗"
+MARK_WAIT="…"
 
 DIAGNOSE_PATH="/install/diagnose"
 HOST_CHECKS_PATH="/api/admin/health/host-checks"
 REQUEST_TIMEOUT_SECONDS=30
+KUBECTL_TIMEOUT_SECONDS=30
 DIAGNOSE_TIMEOUT_SECONDS=300
 
 trim_ws() {
@@ -67,6 +73,70 @@ stop_with() {
   printf '  %s %s\n' "$MARK_STOP" "$1"
   printf '      Fix: %s\n' "$2"
   exit 1
+}
+
+# Runs a command for at most this many seconds, where there is a timeout.
+within() {
+  local seconds="$1"
+  shift
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "$seconds" "$@"
+  else
+    "$@"
+  fi
+}
+
+# What is on its way while OneUptime is being installed or upgraded, from what
+# this pod's Role lets it read; fails when nothing is, or the cluster does not
+# say:
+#
+#   - the rollout of the app's Deployment. Kubernetes gives its Progressing
+#     condition the reason NewReplicaSetAvailable once it is done, and the
+#     status False once ten minutes went by without progress, as when an image
+#     cannot be pulled: neither is on its way.
+#   - the release's migrations, which the app's new pods wait for, however long
+#     they take: a pod of the migrate Job that runs.
+#
+# kubectl is given no --request-timeout: with a flag that changes its
+# configuration it does not read the pod's service account, and asks localhost.
+release_on_its_way() {
+  local progress migrating
+  if progress="$(within "$KUBECTL_TIMEOUT_SECONDS" kubectl get deployment "${RELEASE}-app" -n "$NAMESPACE" \
+    -o jsonpath='{range .status.conditions[?(@.type=="Progressing")]}{.status}={.reason}{end}' 2>/dev/null)"; then
+    case "$progress" in
+      True=NewReplicaSetAvailable) ;;
+      "" | True=*)
+        printf 'the rollout of deployment/%s-app is not done' "$RELEASE"
+        return 0
+        ;;
+    esac
+  fi
+  migrating="$(within "$KUBECTL_TIMEOUT_SECONDS" kubectl get pods -n "$NAMESPACE" -l "app=${RELEASE}-migrate" \
+    --field-selector=status.phase=Running -o name 2>/dev/null)" || return 1
+  [ -n "$migrating" ] || return 1
+  printf 'its migrations run in %s' "${migrating%%$'\n'*}"
+}
+
+# stop_with, for what the app answered, or that it did not. While OneUptime is
+# being installed or upgraded, its app may not answer yet, or may still be an
+# older one that does not know the doctor or its key: nothing to fix, no failed
+# Job, and the next run checks again. A run that could check nothing has
+# something to fix all the same.
+stop_at_the_app() {
+  local on_its_way
+  if [ -z "$NOTHING_CHECKED" ] && on_its_way="$(release_on_its_way)"; then
+    printf '  %s %s\n' "$MARK_WAIT" "$1"
+    printf '      Nothing to fix: OneUptime is being installed or upgraded (%s). The next run, in %s minutes, checks again.\n' \
+      "$on_its_way" "$EVERY_MINUTES"
+    exit 0
+  fi
+  stop_with "$1" "$2"
+}
+
+# "title" or "fix" of the one finding of a report that says that nothing could
+# be checked: diagnose.sh prints each on a line of its own, with \ and " escaped.
+text_of_the_finding() {
+  sed -n "s/^ *\"$1\": \"\(.*\)\",\$/\1/p" "$DIAG_OUT" | sed -e 's/\\\(["\\]\)/\1/g' -e 1q
 }
 
 # The rule of EnvironmentConfig.isShippedSecretValue: unset or blank, "secret",
@@ -292,6 +362,8 @@ printf 'Checking the cluster for OneUptime Health: release %s, namespace %s, eve
 TMP_BASE="${TMPDIR:-/tmp}"
 TMP_BASE="${TMP_BASE%/}"
 FOLDER="$(mktemp -d "${TMP_BASE}/oneuptime-doctor-XXXXXX")"
+# Set once diagnose.sh says that it could check nothing.
+NOTHING_CHECKED=""
 cleanup() {
   rm -rf "$FOLDER"
 }
@@ -308,12 +380,12 @@ DL_STATUS="$(curl -sS --max-time "$REQUEST_TIMEOUT_SECONDS" -o "$DIAGNOSE_FILE" 
 if [ "$DL_RC" -ne 0 ]; then
   DL_REASON="$(collapse_ws < "$DL_ERR")"
   [ -z "$DL_REASON" ] && DL_REASON="curl exited $DL_RC"
-  stop_with \
+  stop_at_the_app \
     "Could not download diagnose.sh from OneUptime at ${DIAG_URL} (${DL_REASON}), so the cluster was not checked." \
     "The app serves it: see whether an app pod runs, and why not: $(kubectl_cmd "get pods -l app=${RELEASE}-app")."
 fi
 if [ "$DL_STATUS" != "200" ] || [ ! -s "$DIAGNOSE_FILE" ]; then
-  stop_with \
+  stop_at_the_app \
     "Could not download diagnose.sh from OneUptime at ${DIAG_URL} (HTTP ${DL_STATUS}), so the cluster was not checked." \
     "The app serves it: see whether an app pod runs, and why not: $(kubectl_cmd "get pods -l app=${RELEASE}-app")."
 fi
@@ -323,11 +395,7 @@ DIAG_OUT="${FOLDER}/report.json"
 DIAG_ERR="${FOLDER}/diagnose.err"
 PAYLOAD_FILE="${FOLDER}/payload.json"
 DIAG_RC=0
-if command -v timeout >/dev/null 2>&1; then
-  timeout "$DIAGNOSE_TIMEOUT_SECONDS" bash "$DIAGNOSE_FILE" --scheduled --json --exit-zero -n "$NAMESPACE" -r "$RELEASE" >"$DIAG_OUT" 2>"$DIAG_ERR" || DIAG_RC=$?
-else
-  bash "$DIAGNOSE_FILE" --scheduled --json --exit-zero -n "$NAMESPACE" -r "$RELEASE" >"$DIAG_OUT" 2>"$DIAG_ERR" || DIAG_RC=$?
-fi
+within "$DIAGNOSE_TIMEOUT_SECONDS" bash "$DIAGNOSE_FILE" --scheduled --json --exit-zero -n "$NAMESPACE" -r "$RELEASE" >"$DIAG_OUT" 2>"$DIAG_ERR" || DIAG_RC=$?
 
 SUMMARY=""
 if ! SUMMARY="$(prepare_report_payload "$DIAG_OUT" "$PAYLOAD_FILE")"; then
@@ -335,12 +403,20 @@ if ! SUMMARY="$(prepare_report_payload "$DIAG_OUT" "$PAYLOAD_FILE")"; then
   if [ -z "$SAID" ]; then
     SAID="it exited ${DIAG_RC}"
   fi
-  stop_with \
+  stop_at_the_app \
     "diagnose.sh printed no report (${SAID}), so the cluster was not checked." \
     "An app of an older OneUptime than this chart serves a diagnose.sh without --scheduled: upgrade OneUptime with helm upgrade."
 fi
 
-printf '  %s Checked: %s\n' "$MARK_OK" "$SUMMARY"
+# diagnose.sh says that it could check nothing as something to fix, by this id:
+# OneUptime Health is told all the same, and the Job fails.
+if grep -q '"id": "nothing-checked"' "$DIAG_OUT"; then
+  NOTHING_CHECKED=1
+  printf '  %s %s.\n' "$MARK_STOP" "$(text_of_the_finding title)"
+  printf '      Fix: %s\n' "$(text_of_the_finding fix)"
+else
+  printf '  %s Checked: %s\n' "$MARK_OK" "$SUMMARY"
+fi
 
 # 3. Read the cluster key (ONEUPTIME_SECRET_FILE wins over ONEUPTIME_SECRET)
 #    and POST the report to /api/admin/health/host-checks without redirects.
@@ -390,33 +466,37 @@ POST_STATUS="$(printf 'header = "clusterkey: %s"\n' "$ENCODED_SECRET" | curl -sS
 if [ "$POST_RC" -ne 0 ]; then
   POST_REASON="$(collapse_ws < "$POST_ERR")"
   [ -z "$POST_REASON" ] && POST_REASON="curl exited $POST_RC"
-  stop_with \
+  stop_at_the_app \
     "OneUptime did not take the report (${POST_REASON}), so OneUptime Health was not told what the cluster's doctor found." \
     "See whether an app pod runs, and why not: $(kubectl_cmd "get pods -l app=${RELEASE}-app")."
 fi
 
 if [ "$POST_STATUS" = "200" ]; then
+  if [ -n "$NOTHING_CHECKED" ]; then
+    printf '  %s OneUptime Health was told that nothing was checked, and lists it under Seen from the cluster.\n' "$MARK_OK"
+    exit 1
+  fi
   printf '  %s OneUptime Health was told what the cluster'\''s doctor found, and lists it under Seen from the cluster.\n' "$MARK_OK"
   exit 0
 fi
 
 if [ "$POST_STATUS" = "404" ]; then
-  stop_with \
+  stop_at_the_app \
     "This OneUptime does not take the doctor's reports yet, so OneUptime Health does not show what the cluster's doctor sees." \
     "Upgrade OneUptime with helm upgrade, or turn the doctor off with doctor.schedule.enabled: false."
 fi
 
 if [ "$POST_STATUS" = "400" ] || [ "$POST_STATUS" = "401" ]; then
   if [ -n "$KEY_FILE" ]; then
-    stop_with \
+    stop_at_the_app \
       "OneUptime did not take the report (HTTP ${POST_STATUS}): it did not accept the cluster key this pod read from ${KEY_FILE} (ONEUPTIME_SECRET_FILE), as the app pods read it, so OneUptime Health was not told what the cluster's doctor found." \
       "The app pods run with the key the file held when they started, and it holds another now. Restart OneUptime's pods so that each reads it again: $(kubectl_cmd "rollout restart deployment")."
   fi
-  stop_with \
+  stop_at_the_app \
     "OneUptime did not take the report (HTTP ${POST_STATUS}): it did not accept the cluster key this pod presents, so OneUptime Health was not told what the cluster's doctor found." \
     "The app pods run with another key, as after a change to oneuptimeSecret or its Secret they were not restarted for: $(kubectl_cmd "rollout restart deployment/${RELEASE}-app")."
 fi
 
-stop_with \
+stop_at_the_app \
   "OneUptime did not take the report (HTTP ${POST_STATUS}), so OneUptime Health was not told what the cluster's doctor found." \
   "See whether an app pod runs, and why not: $(kubectl_cmd "get pods -l app=${RELEASE}-app")."

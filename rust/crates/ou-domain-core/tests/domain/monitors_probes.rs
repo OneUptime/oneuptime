@@ -2817,8 +2817,11 @@ async fn a_probes_device_poll_capacity_is_for_its_projects_readers() -> TestResu
         StatusCode::UNPROCESSABLE_ENTITY,
         "What a probe needs to keep up takes a role that can read network devices.",
     );
-    for permission in ["NetworkViewer", "ReadNetworkDevice"] {
-        grant(&fx.resolver, MEMBER, PROJECT, &[permission]);
+    for permissions in [
+        &["ReadProjectProbe", "NetworkViewer"][..],
+        &["ReadNetworkDevice"],
+    ] {
+        grant(&fx.resolver, MEMBER, PROJECT, permissions);
         fx.get(&uri).by_member().send().await?.assert_ok();
     }
     assert_a_project_probes_page(&fx, "device-poll-capacity").await
@@ -2856,12 +2859,7 @@ async fn a_probes_self_checks_and_key_refusal_are_for_its_projects_readers() -> 
         StatusCode::UNPROCESSABLE_ENTITY,
         "Why a probe was refused takes a role that can read probes.",
     );
-    for permission in [
-        "MonitorViewer",
-        "NetworkViewer",
-        "ReadMonitorProbe",
-        "ReadVMwareVCenter",
-    ] {
+    for permission in ["MonitorViewer", "ReadMonitorProbe", "ReadVMwareVCenter"] {
         grant(&fx.resolver, MEMBER, PROJECT, &[permission]);
         fx.get(&self_checks).by_member().send().await?.assert_ok();
         fx.get(&key_refusal).by_member().send().await?.assert_ok();

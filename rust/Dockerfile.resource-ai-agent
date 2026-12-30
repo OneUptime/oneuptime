@@ -20,7 +20,7 @@ COPY .cargo/ ./.cargo/
 COPY rust/ ./rust/
 WORKDIR /src/rust
 ARG APP_VERSION=unknown
-RUN APP_VERSION="${APP_VERSION}" cargo build --release -p oneuptime-agent
+RUN APP_VERSION="${APP_VERSION}" cargo build --release --locked -p oneuptime-agent
 
 # govc built from VMware's tagged govmomi source with a Go toolchain that
 # carries the standard library's fixes. VMware's own release binaries for the

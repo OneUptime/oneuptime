@@ -1,5 +1,6 @@
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import PageComponentProps from "../../PageComponentProps";
+import ProbeUtil from "../../../Utils/Probe";
 import {
   fetchAllNetworkSiteTypeOptions,
   fetchParentNetworkSiteOptions,
@@ -8,7 +9,6 @@ import ObjectID from "Common/Types/ObjectID";
 import AlertSeverity from "Common/Models/DatabaseModels/AlertSeverity";
 import NetworkSite from "Common/Models/DatabaseModels/NetworkSite";
 import NetworkSnmpCredentialProfile from "Common/Models/DatabaseModels/NetworkSnmpCredentialProfile";
-import Probe from "Common/Models/DatabaseModels/Probe";
 import SiteHealthRollupPolicy, {
   SITE_HEALTH_WORST_STATUS_LABEL,
   getSiteHealthRollupPolicyLabel,
@@ -202,11 +202,7 @@ const NetworkSiteSettings: FunctionComponent<
             description:
               "A device added here without a probe inherits it. A probe on the public internet cannot reach a private network.",
             fieldType: FormFieldSchemaType.Dropdown,
-            dropdownModal: {
-              type: Probe,
-              labelField: "name",
-              valueField: "_id",
-            },
+            ...ProbeUtil.getProjectProbeDropdown(),
             required: false,
             placeholder: "No default probe",
           },

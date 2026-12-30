@@ -33,16 +33,16 @@ flowchart TB
 
 形式は正しいものの、どのステータスページにも該当しない ID は、非公開ページと同じ経路をたどり、`401` が返されます。公開ページが `401` を返す場合は ID を確認してください。
 
-### Reading a private status page with an API key
+### API キーで非公開のステータスページを読み取る
 
-Server-side integrations and backend proxies can read a private status page by sending a project API key in the `ApiKey` header. The key must belong to the status page's project and have permission to read status pages (such as **Status Page Viewer**, **Viewer**, **Project Member**, **Project Admin**, **Project Owner**, or **Read Project Status Page**), including any label-scoped allow or block rules on the key. See [OneUptime API Reference](/docs/api-reference/api-reference).
+サーバー側の連携やバックエンドのプロキシは、`ApiKey` ヘッダーでプロジェクト API キーを送ると、非公開のステータスページを読み取れます。キーは、そのステータスページのプロジェクトのもので、ステータスページを読み取る権限 (**ステータスページ閲覧者**、**閲覧者**、**プロジェクトメンバー**、**プロジェクト管理者**、**プロジェクト所有者**、**Read Project Status Page** など) を持っている必要があります。キーに設定された、ラベルに限定した許可ルールやブロックルールも適用されます。[OneUptime API リファレンス](/docs/api-reference/api-reference) を参照してください。
 
 ```bash
 curl -H "ApiKey: $ONEUPTIME_API_KEY" \
   https://oneuptime.com/status-page-api/summary/YOUR_STATUS_PAGE_ID
 ```
 
-Keep your API key on the server and never embed a project API key in client-side browser code. Private status page responses always carry `Cache-Control: no-store`.
+API キーはサーバーに保管し、ブラウザーで動くクライアント側のコードにプロジェクト API キーを決して埋め込まないでください。非公開のステータスページの応答には、常に `Cache-Control: no-store` が付きます。
 
 ## 始める前に
 
@@ -420,10 +420,10 @@ for incident in incidents:
 | ------ | ---- |
 | `400` | オフにした一覧などページが表示しないものを求めた場合、稼働率の期間が 90 日を超えるか開始より前に終わる場合、または `ApiKey` ヘッダーが無効・期限切れ・無効化されている場合。 |
 | `401` | ページが非公開で、リクエストにサインイン済みのセッション、パスワード、または `ApiKey` ヘッダーがない場合。形式は正しいもののどのステータスページにも該当しない ID にも `401` が返されます。 |
-| `402` | The `ApiKey` header belongs to a project whose plan does not include API keys. |
+| `402` | `ApiKey` ヘッダーが、プランに API キーが含まれないプロジェクトのものである場合。 |
 | `403` | ページの IP 許可リストに呼び出し元のアドレスが含まれていない場合。 |
 | `404` | ID の形式が正しくない、一致する検証済みのカスタムドメインがない、ページがアーカイブ済み、または `ApiKey` ヘッダーが別のプロジェクトに属している場合。どのインシデントもページにないエピソードにも `404` が返されます。 |
-| `422` | The `ApiKey` header belongs to the page's project, but does not have permission to read this status page (or is excluded by label-scoped permissions or a block rule). |
+| `422` | `ApiKey` ヘッダーはページのプロジェクトのものだが、このステータスページを読み取る権限がない場合 (または、ラベルに限定した権限やブロックルールによって除外されている場合)。 |
 
 ## ステータスページを読むほかの方法
 

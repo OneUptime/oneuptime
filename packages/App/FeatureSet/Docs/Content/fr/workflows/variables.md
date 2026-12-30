@@ -225,7 +225,7 @@ Dans un champ de texte, vous pouvez répéter un morceau de texte pour chaque é
 
 Par exemple, ce **Texte du message** liste chaque alerte envoyée par un webhook :
 
-```text title="Message Text"
+```text title="Texte du message"
 {{#each local.components.ci-webhook.returnValues.request-body.alerts}}
 - {{@index}}: {{name}} is {{status}}
 {{/each}}
@@ -269,7 +269,7 @@ Si l'identifiant est un jeton d'accès OAuth 2.0, vous n'avez pas besoin de cons
 
 Envoyez `PUT /api/workflow-variable/<variable-id>` avec un en-tête `ApiKey` et — c'est le point qui piège les gens — les champs à modifier **enveloppés dans un objet `data`** :
 
-```json title="Request Body"
+```json title="Corps de la requête"
 {
   "data": {
     "content": "{{local.components.get-token.returnValues.response-body.access_token}}"

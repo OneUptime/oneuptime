@@ -152,7 +152,7 @@ Las plantillas de Dynamics 365 → OneUptime, tres para incidentes y tres para a
 Cada plantilla solo necesita saber qué fila cambió. Vuelve a leer esa fila en Dynamics 365 antes de hacer nada, así que nunca toma de la solicitud el título, el estado ni el vínculo de un caso, y le da igual cuál de los dos la envíe.
 
 :::tabs
-@tab Power Automate flow
+@tab Flujo de Power Automate
 En [Power Automate](https://make.powerautomate.com), crea un **Automated cloud flow** con el disparador **When a row is added, modified or deleted** de **Microsoft Dataverse**, configurado como se indica abajo, con **Scope** en **Organization**. Añade la acción integrada **HTTP**: **Method** `POST`, **URI** la URL del flujo de trabajo, una cabecera `Content-Type: application/json` y el cuerpo de abajo, con el ID de la fila tomado del contenido dinámico del disparador.
 
 | Plantilla | Change type | Table name | Select columns | Body |
@@ -162,7 +162,7 @@ En [Power Automate](https://make.powerautomate.com), crea un **Automated cloud f
 | Añadir las notas del caso al incidente / la alerta como notas privadas | Added | Notes | | `{"PrimaryEntityId": "<Note>"}` |
 
 Para enviar solo algunos casos, usa **Filter rows** del disparador, como `prioritycode eq 1` para los casos de prioridad alta. El cuerpo nombra la fila como `PrimaryEntityId`, como hace un webhook de Dataverse: las plantillas vuelven a leer la propia fila desde Dynamics 365.
-@tab Dataverse webhook
+@tab Webhook de Dataverse
 Registra la URL con la [Plug-in Registration Tool](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/register-web-hook): **Register New WebHook**, con autenticación **HttpHeader** y una cabecera propia; la URL en sí es el secreto. Después registra en él un paso por cada evento de abajo, con **Event Pipeline Stage of Execution** en **PostOperation** y **Execution Mode** en **Asynchronous**.
 
 | Plantilla | Message | Primary Entity | Filtering Attributes |
@@ -369,14 +369,14 @@ Primero construye el flujo de trabajo que recibe:
 Actívalo y luego haz que Dynamics 365 lo llame:
 
 :::tabs
-@tab Power Automate flow
+@tab Flujo de Power Automate
 1. En [Power Automate](https://make.powerautomate.com), crea un **Automated cloud flow** con el disparador **When a row is added, modified or deleted** de **Microsoft Dataverse**: **Change type** `Modified`, **Table name** `Cases`, **Scope** `Organization` y **Select columns** `statecode,statuscode`, para que solo se dispare con los cambios de estado.
 2. Añade **Get a row by ID** sobre `Cases`, con el ID de la fila del disparador: una actualización solo lleva las columnas que cambiaron.
 3. Añade la acción integrada **HTTP**: **Method** `POST`, **URI** la URL del flujo de trabajo, las cabeceras `Content-Type: application/json` y `X-OneUptime-Secret: <your secret>`, y un cuerpo construido a partir de la fila: `oneuptimeIncidentId` es la columna de vínculo sin `oneuptime-incident-`, como `replace(<link column>, 'oneuptime-incident-', '')`, junto a `ticketnumber` y `statecode`.
 4. Guarda el flujo y actívalo.
 
 El conector de Microsoft Dataverse es prémium: el propietario del flujo necesita la licencia, y el flujo se detiene si caduca. La entrega suele tardar segundos.
-@tab Dataverse webhook
+@tab Webhook de Dataverse
 1. Registra la URL del flujo de trabajo con la [Plug-in Registration Tool](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/register-web-hook): **Register New WebHook**, con autenticación **HttpHeader** y la cabecera `X-OneUptime-Secret`.
 2. Registra un paso para el mensaje **Update** sobre `incident`, con **Filtering Attributes** limitado a las columnas que necesitas, **PostOperation** y **Asynchronous**.
 3. En el flujo de trabajo, lee la carga útil: es el contexto de ejecución del plug-in, en el que `InputParameters` es una lista de pares `{key, value}` y la fila cambiada está en `Target`. Un bloque **Ejecutar JavaScript personalizado** es la forma más fácil de leerla.

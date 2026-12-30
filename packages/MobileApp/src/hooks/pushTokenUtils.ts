@@ -1,5 +1,6 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { unregisterPushDevice } from "../api/pushDevice";
+import { unregisterUnifiedPush } from "../notifications/unifiedPush";
 import { clearCriticalAlertsReport } from "../storage/preferences";
 
 export const PUSH_TOKEN_KEY: string = "oneuptime_expo_push_token";
@@ -26,6 +27,13 @@ export async function unregisterPushToken(): Promise<void> {
     if (await AsyncStorage.getItem(PREVIOUS_PUSH_TOKEN_KEY)) {
       await AsyncStorage.removeItem(PREVIOUS_PUSH_TOKEN_KEY);
     }
+  } catch {
+    // Best-effort: don't block logout
+  }
+
+  // The push app has nothing to deliver to a phone nobody is signed in on.
+  try {
+    await unregisterUnifiedPush();
   } catch {
     // Best-effort: don't block logout
   }

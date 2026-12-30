@@ -69,7 +69,7 @@ pveum acl modify / --roles PVEAuditor --tokens 'monitoring@pam!oneuptime'
 ```
 
 Det första kommandot misslyckas bara, ofarligt, om `monitoring@pam` redan finns: API-tokens har en egen hemlighet, så användaren behöver varken lösenord eller systemkonto. `pveum user token add` skriver ut tokenhemligheten en gång; token-ID:t är `monitoring@pam!oneuptime`.
-@tab Proxmox web UI
+@tab Proxmox webbgränssnitt
 1. Gå till *Datacenter → Permissions → API Tokens* och klicka på **Add**.
 2. Välj (eller skapa) en användare, ge token ett ID som `oneuptime`, och låt **Privilege Separation** vara markerat.
 3. Kopiera token-ID:t (`user@realm!tokenname`) och hemligheten: hemligheten visas bara en gång.

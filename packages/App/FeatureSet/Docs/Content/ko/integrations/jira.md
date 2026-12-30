@@ -445,7 +445,7 @@ JQL은 URL에 넣지 말고 본문으로 게시하세요. URL은 인코딩되지
 워크플로를 켠 다음, 자동화 규칙이나 웹훅으로 Jira가 이를 호출하게 하세요:
 
 :::tabs
-@tab Automation rule
+@tab 자동화 규칙
 1. Jira에서 프로젝트의 자동화를 엽니다: **Space settings → Automation**, 이전 사이트에서는 **Project settings → Automation**. 여러 프로젝트에는 **Settings → System → Global automation**을 사용합니다.
 2. 상태가 **Done**으로 바뀔 때 실행되도록 설정한 **Work item transitioned** 트리거(이전 사이트에서는 **Issue transitioned**)로 규칙을 만듭니다. **Work item updated** 트리거는 상태 변경을 포함하지 않습니다.
 3. **Send web request** 작업을 추가합니다: **Web request URL**에는 워크플로의 URL, **HTTP method**에는 `POST`, `Content-Type: application/json` 헤더, 그리고 **Custom data** 본문을 넣습니다:
@@ -465,7 +465,7 @@ JQL은 URL에 넣지 말고 본문으로 게시하세요. URL은 인코딩되지
 요청이 자신의 규칙에서 왔는지 확인하려면 직접 정한 값으로 두 번째 헤더 `X-OneUptime-Secret`을 추가하고, 그 헤더에 작업의 **Hide** 옵션을 사용하세요. 워크플로에서는 업데이트 앞에 **조건 분기** 블록을 둡니다: **확인할 값**은 `{{local.components.webhook-1.returnValues.request-headers.x-oneuptime-secret}}`, **비교**는 **같음**, **비교 대상**은 시크릿 전역 변수에 보관한 같은 값입니다.
 
 Send web request는 포트 80, 8080, 443, 6017, 8443, 8444, 7990, 8090, 8085, 8060, 8900, 9900만 호출합니다. Jira Cloud는 규칙 실행을 요금제에 따른 월간 할당량에서 차감하므로, 바쁜 프로젝트의 모든 전환에 거는 규칙은 금방 쌓입니다.
-@tab Jira webhook
+@tab Jira 웹훅
 1. Jira 관리자로 **Settings → System → WebHooks**(**Advanced** 아래)로 이동해 **Create a WebHook**을 클릭합니다.
 2. 워크플로의 URL을 붙여 넣고, **Issue updated**를 선택한 다음, `project = OPS AND labels = oneuptime` 같은 JQL 필터를 입력합니다.
 3. 워크플로에서 Jira 자체의 페이로드를 읽습니다. `issue`에는 이슈가, `changelog.items`에는 바뀐 각 필드의 변경 전과 후가 들어 있습니다. 상태 변경이라면 `field`가 `status`인 항목을 사용하세요. 읽는 데는 **사용자 지정 JavaScript 실행** 블록이 가장 쉽습니다.

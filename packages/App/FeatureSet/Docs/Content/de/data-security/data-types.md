@@ -7,7 +7,7 @@ Datensicherheit kennt 143 Arten sensibler Daten: Kartennummern, Bankkonten, nati
 - [Felder und Spalten](#felder-und-spalten): Wie eine ganze Spalte oder ein ganzes Attribut beurteilt wird.
 - [Namen und Anschriften in Freitext](#namen-und-anschriften-in-freitext): Das kleine Modell im Scanner und seine Messwerte.
 - [Jeder Datentyp](#integrierte-datentypen): Alle 143, nach Kategorie.
-- [Ihre eigenen Datentypen](#ihre-eigenen-datentypen): Personalnummern, Policennummern und das Feld Testen.
+- [Ihre eigenen Datentypen](#ihre-eigenen-datentypen): Personalnummern, Policennummern, Beschreiben und das Feld Testen.
 - [Datentypen, die OneUptime AI findet](#datentypen-die-oneuptime-ai-findet): Ihre eigenen Datentypen, gefunden in den Feldern, die kein Detektor zuordnen konnte.
 - [Die Einschätzungen von OneUptime AI](#die-einschätzungen-von-oneuptime-ai): Eine Einschätzung zu jedem Fund, der auf Sie wartet, mit den Entscheidungen Ihres Teams als Präzedenzfällen.
 :::

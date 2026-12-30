@@ -197,7 +197,7 @@ OneUptime lägger automatiskt till följande attribut på varje loggpost:
 | `syslog.structured.raw` | Den strukturerade RFC 5424-datan, som den skickades | `[env@32473 host="web-01"]` |
 | `syslog.structured.*` | Varje parameter i den strukturerade datan, utplattad | `syslog.structured.env_32473.host` = `web-01` |
 | `syslog.raw` | Det ursprungliga meddelandet, för spårbarhet | hela raden |
-| `syslog.deviceTime` | The device's own time, when the log is not stored at it | — |
+| `syslog.deviceTime` | Enhetens egen tid, när loggen inte lagras med den tiden | — |
 
 De här attributen blir sökbara i utforskaren **Produkter → Loggar** – till exempel `@syslog.severity.name:error` eller `@syslog.hostname:web-01`. Se [Söksyntax](/docs/telemetry/search-syntax).
 
@@ -216,7 +216,7 @@ Själva meddelandet stannar i loggens innehåll. Ett meddelande i en nätverksle
 
 Ett meddelande utan tidsstämpel sparas med tidpunkten då OneUptime tog emot det.
 
-An RFC 5424 time names its zone, and the log keeps it however late the message arrives. An RFC 3164 time, such as `Feb  5 17:32:18`, names neither a year nor a zone. OneUptime reads it as UTC, in the year that puts it nearest to when the message arrived. If the two are more than 5 minutes apart, as with a device that is set to its local time, the log is stored at the time the message arrived, and the device's time is kept in `syslog.deviceTime`. So let a relay that holds messages back send them as RFC 5424, as the rsyslog templates above do.
+En RFC 5424-tid anger sin tidszon, och loggen behåller tiden hur sent meddelandet än kommer fram. En RFC 3164-tid, till exempel `Feb  5 17:32:18`, anger varken år eller tidszon. OneUptime läser den som UTC, i det år som lägger den närmast tidpunkten då meddelandet kom in. Om de två skiljer sig mer än 5 minuter, som för en enhet som är ställd på sin lokala tid, lagras loggen med tidpunkten då meddelandet kom in, och enhetens tid sparas i `syslog.deviceTime`. Låt därför ett relä som håller kvar meddelanden skicka dem som RFC 5424, så som rsyslog-mallarna ovan gör.
 
 ### Tjänst
 

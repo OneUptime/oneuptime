@@ -75,7 +75,7 @@ sequenceDiagram
 
 Скрипт — это тело функции `async`. `page` — уже открытая страница, совместимая с Playwright; управляйте ею, верните результат через `return` и используйте `throw` (или дайте вызову Playwright завершиться по тайм-ауту), чтобы провалить запуск. Этот пример выполняет вход и проверяет, что панель загружается:
 
-```javascript title="Synthetic monitor script"
+```javascript title="Скрипт синтетического мониторинга"
 await page.goto("https://app.example.com/login");
 screenshots["login-page"] = await page.screenshot();
 

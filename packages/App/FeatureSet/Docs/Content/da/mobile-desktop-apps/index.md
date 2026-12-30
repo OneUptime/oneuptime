@@ -37,7 +37,7 @@ flowchart TB
     WebPush -->|"notifikation"| Desktop
 ```
 
-Mobilappen logger ind på dit OneUptime og registrerer telefonen i hvert projekt, du er medlem af. Derefter sender OneUptime telefonens push-notifikationer, heriblandt vagtalarmerne, gennem Expos push-tjeneste, som giver dem videre til Apple eller Google til levering. Som standard sender et selv-hostet OneUptime dem gennem OneUptimes push-relæ, så det behøver ingen egen konto hos Apple, Google eller Expo: se [Push-notifikationer](/docs/self-hosted/push-notifications).
+Mobilappen logger ind på dit OneUptime og registrerer telefonen i hvert projekt, du er medlem af. Derefter sender OneUptime telefonens push-notifikationer, heriblandt vagtalarmerne, gennem Expos push-tjeneste, som giver dem videre til Apple eller Google til levering. Som standard sender et selv-hostet OneUptime dem gennem OneUptimes push-relæ, så det behøver ingen egen konto hos Apple, Google eller Expo: se [Push-notifikationer](/docs/self-hosted/push-notifications). En Android-telefon uden Googles push-tjeneste får dem i stedet gennem en push-app: se [Nå telefoner uden Google](/docs/self-hosted/push-notifications#air-gapped-push-med-unifiedpush).
 
 Desktop-appen er selve dashboardet i sit eget vindue. Den viser notifikationer, når du har registreret dens browser til push-notifikationer: siderne om Windows, macOS og Linux viser hvordan.
 

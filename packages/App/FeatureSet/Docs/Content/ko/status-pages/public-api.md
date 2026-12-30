@@ -33,16 +33,16 @@ flowchart TB
 
 형식은 올바르지만 어떤 상태 페이지에도 해당하지 않는 ID는 비공개 페이지와 같은 경로를 거쳐 `401`을 받습니다. 공개 페이지가 `401`로 응답한다면 ID를 확인하세요.
 
-### Reading a private status page with an API key
+### API 키로 비공개 상태 페이지 읽기
 
-Server-side integrations and backend proxies can read a private status page by sending a project API key in the `ApiKey` header. The key must belong to the status page's project and have permission to read status pages (such as **Status Page Viewer**, **Viewer**, **Project Member**, **Project Admin**, **Project Owner**, or **Read Project Status Page**), including any label-scoped allow or block rules on the key. See [OneUptime API Reference](/docs/api-reference/api-reference).
+서버 측 통합과 백엔드 프록시는 `ApiKey` 헤더에 프로젝트 API 키를 보내 비공개 상태 페이지를 읽을 수 있습니다. 키는 상태 페이지의 프로젝트에 속하고 상태 페이지를 읽을 권한(**상태 페이지 뷰어**, **뷰어**, **프로젝트 구성원**, **프로젝트 관리자**, **프로젝트 소유자** 또는 **Read Project Status Page** 등)이 있어야 하며, 키에 있는 레이블 범위의 허용 또는 차단 규칙도 적용됩니다. [OneUptime API 참조](/docs/api-reference/api-reference)를 참고하세요.
 
 ```bash
 curl -H "ApiKey: $ONEUPTIME_API_KEY" \
   https://oneuptime.com/status-page-api/summary/YOUR_STATUS_PAGE_ID
 ```
 
-Keep your API key on the server and never embed a project API key in client-side browser code. Private status page responses always carry `Cache-Control: no-store`.
+API 키는 서버에 보관하고, 클라이언트 측 브라우저 코드에 프로젝트 API 키를 절대 넣지 마세요. 비공개 상태 페이지의 응답에는 항상 `Cache-Control: no-store`가 있습니다.
 
 ## 시작하기 전에
 
@@ -420,10 +420,10 @@ for incident in incidents:
 | ------ | ---- |
 | `400` | 꺼 둔 목록처럼 페이지가 보여 주지 않는 것을 요청했거나, 가동률 기간이 90일보다 길거나 시작보다 먼저 끝나거나, `ApiKey` 헤더가 잘못되었거나 만료되었거나 비활성화된 경우. |
 | `401` | 페이지가 비공개이고, 요청에 로그인한 세션, 비밀번호 또는 `ApiKey` 헤더가 없는 경우. 형식은 올바르지만 어떤 상태 페이지에도 해당하지 않는 ID도 `401`을 받습니다. |
-| `402` | The `ApiKey` header belongs to a project whose plan does not include API keys. |
+| `402` | `ApiKey` 헤더가 요금제에 API 키가 포함되지 않은 프로젝트의 것인 경우. |
 | `403` | 페이지의 IP 허용 목록에 호출자의 주소가 없는 경우. |
 | `404` | ID 형식이 올바르지 않거나, 일치하는 검증된 사용자 지정 도메인이 없거나, 페이지가 보관되었거나, `ApiKey` 헤더가 다른 프로젝트에 속한 경우. 인시던트가 하나도 페이지에 없는 에피소드도 `404`를 받습니다. |
-| `422` | The `ApiKey` header belongs to the page's project, but does not have permission to read this status page (or is excluded by label-scoped permissions or a block rule). |
+| `422` | `ApiKey` 헤더가 페이지의 프로젝트에 속하지만, 이 상태 페이지를 읽을 권한이 없는 경우(또는 레이블 범위의 권한이나 차단 규칙으로 제외된 경우). |
 
 ## 상태 페이지를 읽는 다른 방법
 

@@ -5,7 +5,7 @@
 use crate::incidents_rules_maintenance_pg::run_domain_job;
 use crate::on_call_world::{
     run_sql, signed_in, Kind, OnCallWorld, Severity, State as RecordState, TestResult, ADA, BOB,
-    PROJECT,
+    PROJECT, SECRET,
 };
 use axum::body::Bytes;
 use axum::extract::State;
@@ -52,7 +52,7 @@ impl Browser {
         });
         let device: Uuid = sqlx::query_scalar(
             r#"INSERT INTO "UserPush" ("version", "projectId", "userId", "deviceToken", "deviceType", "deviceName", "isVerified")
-               VALUES (1, $1, $2, $3, 'UnifiedPush', 'Browser', TRUE) RETURNING "_id""#,
+               VALUES (1, $1, $2, $3, 'Web', 'Browser', TRUE) RETURNING "_id""#,
         )
         .bind(PROJECT)
         .bind(person)
@@ -158,10 +158,12 @@ async fn what_an_owner_is_told_takes_away_no_page() -> TestResult {
         ));
     }
     run_sql(&world.pool, sql).await?;
-    let workers = world.workers().with_env(EnvSource::from_pairs([
+    let workers = world.workers().with_browsers_anywhere();
+    let workers = workers.with_env(EnvSource::from_pairs([
         ("HOST", "oneuptime.example.com"),
         ("HTTP_PROTOCOL", "https"),
-        ("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST", "127.0.0.1"),
+        // The pages' key pair is kept under it.
+        ("ENCRYPTION_SECRET", SECRET),
     ]));
     run_domain_job(&workers, "IncidentOwner:SendCreatedResourceEmail").await?;
     world

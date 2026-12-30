@@ -78,7 +78,7 @@ Ogni monitor viene controllato dalle sonde del tuo progetto, come uno che crei t
 
 ## Limiti
 
-Un'importazione crea al massimo 2.000 record: al massimo 1.000 monitor e 50 pagine di stato. Gli iscritti non contano per questo totale: un'importazione porta al massimo 5.000 iscritti. Ciò che supera un limite viene mostrato come non importato. Esegui di nuovo l'importazione per portare il resto.
+Un'importazione crea al massimo 2.000 record: al massimo 1.000 monitor e 50 pagine di stato. Gli iscritti non contano per questo totale: un'importazione porta al massimo 5.000 iscritti e salta quelli già portati da importazioni precedenti, senza elencarli di nuovo. Ciò che supera un limite viene mostrato come non importato. Esegui di nuovo l'importazione per portare il resto.
 
 Su OneUptime Cloud, i monitor che eseguono controlli hanno bisogno di un metodo di pagamento, e ciò per cui il tuo piano non ha spazio viene mostrato come non importato, con ciò che serve.
 

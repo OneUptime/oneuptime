@@ -152,7 +152,7 @@ OneUptime 的发现旁边的 **判断依据** 会展开其余内容：它还看�
 - 当一个已完成的步骤不再有效时，计划会在顶部说明，案例的 **时间线** 会记录 OneUptime 看到的情况，负责该案例的人会收到通知：参见 [通知](#通知)。
 - 当你的应用没有向 OneUptime 发送追踪或日志、其追踪没有说明每个请求来自哪个地址，或者追踪中记录的是你的应用前面的 Cloudflare 或负载均衡器的地址而不是访客的地址时，OneUptime 无法看到某个地址的请求。请在你的应用的服务器跨度上记录连接本身的地址和 `X-Forwarded-For` 标头，并确保它前面的代理是安全事件信任的代理：参见[事件指明的地址](/docs/telemetry/security-events#事件指明的地址)。
 - OneUptime 通过项目与持有账户和主机的产品之间的连接读取它们，也就是 [通过 OneUptime 响应](#通过-oneuptime-响应) 使用的连接。没有连接时，它无法判断。
-- 没有响应的产品或失败的读取，永远不会被算作未完成的步骤：步骤会说明 OneUptime 暂时无法检查它，OneUptime 会在几分钟后重试。
+- 没有响应的产品或失败的读取，永远不会被算作未完成的步骤：步骤会说明 OneUptime 暂时无法检查它，OneUptime 会在几分钟后重试，之后每次仍无法检查时等待时间加倍，并且至少每小时一次。某个地址向你的应用发出的请求只统计一次，以一刻钟为单位，在这一刻钟过去一小时后统计。因此，无论你的应用发送多少数据，每次检查都只读取大约最近一小时的追踪和日志：在请求发出一个多小时后才到达 OneUptime 的追踪或日志行不会计入。请求尚未统计的案例，例如在你升级之前就已打开的案例，会每次统计一小时的请求，每分钟再检查一次；在统计完之前，它的步骤会说明 OneUptime 暂时无法读取你的应用的请求。
 - 只有攻击本身被拒绝后，路由的修复才算已检查：仅有部署并不是修复。OneUptime 会一直等待，直到修复发布后被拒绝的攻击足够多：按照之前的通过率，如果什么都没有改变，几乎可以肯定（95%）至少会有一个通过，并且不少于 3 个。该步骤会说明它在等待多少个，并在修复发布后监视该路由 7 天，例如“正在监视 /api/search，直到 11月27日”。如果之前几乎没有攻击通过，这些攻击就无法表明修复有效，该步骤会保持 **看起来已完成**，由你来确认。
 - OneUptime 看到服务的部署，就能看到修复已发布：把部署发送到 OneUptime，或者在你的应用的遥测中报告 `service.version`（参见 [部署与变更](/docs/telemetry/change-events)）。**Fix the code with AI** 打开的拉取请求会保留在案例上，其部署会按其提交进行匹配。在你的边缘（例如 Cloudflare）被拦截的请求从未到达你的应用，因此无法说明修复的情况。
 - 在你自己的拉取请求中修复了路由？路由修复步骤上的 **关联拉取请求** 会接收它的地址。OneUptime 会像跟踪自己的拉取请求一样跟踪它：读取它何时合并，把它的合并提交与发布它的部署相匹配，然后该步骤会显示“自 v2.4.1 发布以来……”，拉取请求一键即达。它的存储库必须已在“代码”下连接（GitHub、GitLab、Forgejo 或 Gitea），OneUptime 才能读取它；其他地方的拉取请求会被拒绝并说明原因，而一旦记录到该服务的部署，修复仍会计入。关联拉取请求需要能处理案例任务的角色；能看到案例的人都能看到这些关联，也会在关联被添加或移除、合并以及发布它的部署发生时立即看到，无需刷新。案例的 **时间线** 会说明谁关联了拉取请求、它何时发布，以及谁移除了它。
@@ -364,45 +364,45 @@ OneUptime 会就案例上的七件事通知相关人员。无需任何人做任�
 
 | 类别 | 步骤 | 作用 |
 | --- | --- | --- |
-| 案例 | Assign the case | 把案例分配给某个人、某个团队或两者 |
-| 案例 | Set the priority | 提高或降低案例的优先级 |
-| 案例 | Set the status | 把案例移到项目的另一个状态；如果该状态会关闭案例，则附上你选择的结论 |
-| 案例 | Add a note | 在案例上写一条备注，例如给分析师的背景信息 |
-| 案例 | Add labels | 为案例添加标签 |
-| 案例 | Add tasks | 向案例的清单添加任务，交给某个人，或留给处理案例的人 |
-| 调查 | Check entities against threat intel | 在你的威胁情报中查找每个实体，匹配时可以提高优先级 |
-| 调查 | Look up entity activity | 统计每个实体在最近一段时间内的安全事件，并记录到案例上 |
-| 调查 | Preserve the evidence | 保留案例检测背后的事件及其请求的会话回放，并把它们的追踪和异常记录到案例上 |
-| 通知 | Email people | 通过电子邮件向用户和团队发送案例摘要及其链接 |
-| 通知 | Notify data store owners | 通过电子邮件向案例涉及的每个数据存储的所有者发送案例链接 |
-| 通知 | Post to Slack | 把案例摘要发布到某个 Slack 频道 |
-| 通知 | Post to Microsoft Teams | 把案例摘要发布到某个 Microsoft Teams 频道 |
-| 通知 | Post a status page announcement | 把你撰写的公告发布到你选择的状态页 |
-| 升级 | Page on-call | 运行一个值班策略 |
-| 升级 | Declare an incident | 打开一个与案例关联的 OneUptime 事件 |
-| 遏制 | Suspend the user in Okta | 在 Okta 中暂停案例涉及的用户 |
-| 遏制 | End the user's Okta sessions | 让案例涉及的用户退出 Okta 登录，并吊销其令牌 |
-| 遏制 | Contain the host in CrowdStrike | 通过 CrowdStrike Falcon 对案例涉及的主机进行网络遏制 |
-| 遏制 | Isolate the device in Microsoft Defender | 通过 Microsoft Defender for Endpoint 隔离案例涉及的主机 |
-| 遏制 | Quarantine the container in NeuVector | 在 NeuVector 中隔离案例涉及的容器或 Kubernetes Pod，阻止所有网络流量 |
-| 遏制 | Disable the user in Microsoft Entra ID | 在 Microsoft Entra ID 中禁用案例涉及的用户的账户 |
-| 遏制 | Sign the user out of Microsoft Entra ID | 将案例涉及的用户从所有位置注销 Microsoft Entra ID，并吊销其刷新令牌 |
-| 遏制 | Suspend the user in Google Workspace | 在 Google Workspace 中暂停案例涉及的用户 |
-| 遏制 | Sign the user out of Google Workspace | 在每个浏览器和设备上将案例涉及的用户从 Google Workspace 注销 |
-| 遏制 | Unsuspend the user in Okta | 在 Okta 中取消暂停案例涉及的用户 |
-| 遏制 | Lift containment in CrowdStrike | 解除 CrowdStrike Falcon 对案例涉及的主机施加的网络遏制 |
-| 遏制 | Release the device in Microsoft Defender | 在 Microsoft Defender for Endpoint 中将案例涉及的主机解除隔离 |
-| 遏制 | Release the container in NeuVector | 在 NeuVector 中解除案例涉及的容器或 Kubernetes Pod 的隔离 |
-| 遏制 | Enable the user in Microsoft Entra ID | 在 Microsoft Entra ID 中重新启用案例涉及的用户的账户 |
-| 遏制 | Unsuspend the user in Google Workspace | 在 Google Workspace 中解除暂停案例涉及的用户 |
+| 案例 | 分配案例 | 把案例分配给某个人、某个团队或两者 |
+| 案例 | 设置优先级 | 提高或降低案例的优先级 |
+| 案例 | 设置状态 | 把案例移到项目的另一个状态；如果该状态会关闭案例，则附上你选择的结论 |
+| 案例 | 添加备注 | 在案例上写一条备注，例如给分析师的背景信息 |
+| 案例 | 添加标签 | 为案例添加标签 |
+| 案例 | 添加任务 | 向案例的清单添加任务，交给某个人，或留给处理案例的人 |
+| 调查 | 用威胁情报检查实体 | 在你的威胁情报中查找每个实体，匹配时可以提高优先级 |
+| 调查 | 查询实体活动 | 统计每个实体在最近一段时间内的安全事件，并记录到案例上 |
+| 调查 | 保留证据 | 保留案例检测背后的事件及其请求的会话回放，并把它们的追踪和异常记录到案例上 |
+| 通知 | 发邮件给相关人员 | 通过电子邮件向用户和团队发送案例摘要及其链接 |
+| 通知 | 通知数据存储所有者 | 通过电子邮件向案例涉及的每个数据存储的所有者发送案例链接 |
+| 通知 | 发布到 Slack | 把案例摘要发布到某个 Slack 频道 |
+| 通知 | 发布到 Microsoft Teams | 把案例摘要发布到某个 Microsoft Teams 频道 |
+| 通知 | 在状态页面上发布公告 | 把你撰写的公告发布到你选择的状态页 |
+| 升级 | 呼叫值班人员 | 运行一个值班策略 |
+| 升级 | 声明事件 | 打开一个与案例关联的 OneUptime 事件 |
+| 遏制 | 在 Okta 中暂停用户 | 在 Okta 中暂停案例涉及的用户 |
+| 遏制 | 结束用户的 Okta 会话 | 让案例涉及的用户退出 Okta 登录，并吊销其令牌 |
+| 遏制 | 在 CrowdStrike 中遏制主机 | 通过 CrowdStrike Falcon 对案例涉及的主机进行网络遏制 |
+| 遏制 | 在 Microsoft Defender 中隔离设备 | 通过 Microsoft Defender for Endpoint 隔离案例涉及的主机 |
+| 遏制 | 在 NeuVector 中隔离容器 | 在 NeuVector 中隔离案例涉及的容器或 Kubernetes Pod，阻止所有网络流量 |
+| 遏制 | 在 Microsoft Entra ID 中禁用用户 | 在 Microsoft Entra ID 中禁用案例涉及的用户的账户 |
+| 遏制 | 将用户从 Microsoft Entra ID 注销 | 将案例涉及的用户从所有位置注销 Microsoft Entra ID，并吊销其刷新令牌 |
+| 遏制 | 在 Google Workspace 中暂停用户 | 在 Google Workspace 中暂停案例涉及的用户 |
+| 遏制 | 将用户从 Google Workspace 注销 | 在每个浏览器和设备上将案例涉及的用户从 Google Workspace 注销 |
+| 遏制 | 在 Okta 中解除暂停用户 | 在 Okta 中取消暂停案例涉及的用户 |
+| 遏制 | 在 CrowdStrike 中解除遏制 | 解除 CrowdStrike Falcon 对案例涉及的主机施加的网络遏制 |
+| 遏制 | 在 Microsoft Defender 中解除设备隔离 | 在 Microsoft Defender for Endpoint 中将案例涉及的主机解除隔离 |
+| 遏制 | 在 NeuVector 中解除容器隔离 | 在 NeuVector 中解除案例涉及的容器或 Kubernetes Pod 的隔离 |
+| 遏制 | 在 Microsoft Entra ID 中启用用户 | 在 Microsoft Entra ID 中重新启用案例涉及的用户的账户 |
+| 遏制 | 在 Google Workspace 中解除暂停用户 | 在 Google Workspace 中解除暂停案例涉及的用户 |
 | 遏制 | 阻止对数据存储的公开访问 | 通过其云连接，阻止对案例涉及的每个存储桶或存储账户的公开访问 |
 | 遏制 | 撤销数据存储共享 | 通过其云连接，停止在你的账户之外共享案例涉及的每个数据库的快照 |
 | 遏制 | 封禁地址 | 在执行你的封禁列表的每个目标上封禁或质询案例涉及的地址 |
 | 遏制 | 解除地址的封禁 | 解除案例涉及的地址的封禁 |
-| 自动化 | Send a webhook | 把案例以 JSON 格式 POST 到某个 URL |
-| 自动化 | Run a workflow | 以案例作为输入，启动一个 OneUptime 工作流 |
-| 自动化 | Run a runbook | 以案例作为输入，启动你的某个 OneUptime 运行手册 |
-| 自动化 | Fix the code with AI | 请 OneUptime AI 提交一个拉取请求，修复案例的请求所引发的异常 |
+| 自动化 | 发送 Webhook | 把案例以 JSON 格式 POST 到某个 URL |
+| 自动化 | 运行工作流 | 以案例作为输入，启动一个 OneUptime 工作流 |
+| 自动化 | 执行运行手册 | 以案例作为输入，启动你的某个 OneUptime 运行手册 |
+| 自动化 | 用 AI 修复代码 | 请 OneUptime AI 提交一个拉取请求，修复案例的请求所引发的异常 |
 | 流程控制 | 停止运行 | 在此处结束运行并视为完成：之后的步骤不会运行 |
 
 一个剧本最多有 25 个步骤。它们按顺序运行，每个步骤在前一个完成后才开始。每个步骤还可以设置：
@@ -442,7 +442,7 @@ OneUptime 会就案例上的七件事通知相关人员。无需任何人做任�
 - **Run a runbook** 以案例作为输入，启动你的某个[运行手册](/docs/runbooks/index)，Bash 步骤会把这些输入读作环境变量（参见[调用 Webhook](/docs/runbooks/triggers#调用-webhook)）。`ONEUPTIME_INPUT_IP`、`ONEUPTIME_INPUT_USER` 和 `ONEUPTIME_INPUT_HOST` 是案例所涉及的地址、用户和主机，按与遏制类步骤相同的规则选出，案例不涉及其中任何一个时为空。`ONEUPTIME_INPUT_IPS`、`ONEUPTIME_INPUT_USERS` 和 `ONEUPTIME_INPUT_HOSTS` 以 JSON 列出案例提到的所有对象，`ONEUPTIME_INPUT_CASE_NUMBER`、`ONEUPTIME_INPUT_CASE_TITLE` 和 `ONEUPTIME_INPUT_CASE_URL` 说明是哪个案例。受保护的用户或主机永远不会在其中。运行手册的运行记录会注明它是由 **Security playbook** 为该案例启动的。
 - **Preserve the evidence** 把案例每个检测的最新事件按原样保存到案例的 **证据** 页面，最多 100 个，将案例背后请求的会话回放保留到其保留期之后，并在案例上写一条备注，链接每个请求的追踪、每个回放和每个异常。日志和追踪的保存时间不能超过项目保留遥测数据的时间，因此请在此之前导出你需要的内容。
 - **Post a status page announcement** 按你撰写的原样，把你写的内容发布到你选择的状态页上。不会添加案例中的任何内容。只有开启 **通知订阅者** 时，才会通知这些状态页的订阅者。
-- **Fix the code with AI** 针对案例的请求所引发的每个异常（最多三个），请 OneUptime AI 提交一个修复它的拉取请求。该步骤需要开启 OneUptime AI、一个包含代码并通过 GitHub App 连接的代码仓库，以及一个运行器。缺少这些时，该步骤会被跳过并说明缺少什么。每个拉取请求都会保留在案例上，响应计划的修复步骤会读取它是否已发布并拒绝了攻击：参见 [OneUptime 如何检查一个步骤](#oneuptime-如何检查一个步骤)。 对于数据安全案例，它会改为在代码中修复案例的问题，每个都以与 **用 AI 修复** 相同的方式请求：为同一个错误造成的问题请求修复其原因的唯一拉取请求；为其他每个问题（最多五个）在声明其数据存储的代码所在的代码仓库中各请求一个拉取请求；对于服务遥测中的泄露，则在写入泄露的代码仓库中请求该服务修复其泄露的唯一拉取请求。在控制台中创建的数据存储没有可修复的代码：该步骤会把它留给人员，并说明原因。它绝不会通过云连接更改数据存储（参见 [同一原因的问题](/docs/data-security/checks-and-issues#同一原因的问题)）。
+- **Fix the code with AI** 针对案例的请求所引发的每个异常（最多三个），请 OneUptime AI 提交一个修复它的拉取请求。该步骤需要开启 OneUptime AI、一个包含代码并通过 GitHub App 连接的代码仓库，以及一个 Runner。缺少这些时，该步骤会被跳过并说明缺少什么。每个拉取请求都会保留在案例上，响应计划的修复步骤会读取它是否已发布并拒绝了攻击：参见 [OneUptime 如何检查一个步骤](#oneuptime-如何检查一个步骤)。 对于数据安全案例，它会改为在代码中修复案例的问题，每个都以与 **用 AI 修复** 相同的方式请求：为同一个错误造成的问题请求修复其原因的唯一拉取请求；为其他每个问题（最多五个）在声明其数据存储的代码所在的代码仓库中各请求一个拉取请求；对于服务遥测中的泄露，则在写入泄露的代码仓库中请求该服务修复其泄露的唯一拉取请求。在控制台中创建的数据存储没有可修复的代码：该步骤会把它留给人员，并说明原因。它绝不会通过云连接更改数据存储（参见 [同一原因的问题](/docs/data-security/checks-and-issues#同一原因的问题)）。
 
 ### 遏制
 
@@ -450,12 +450,12 @@ OneUptime 会就案例上的七件事通知相关人员。无需任何人做任�
 
 | 步骤 | 连接 | 所需权限 |
 | --- | --- | --- |
-| Suspend the user in Okta、End the user's Okta sessions、Unsuspend the user in Okta | Okta System Log | 一个有权管理用户的 API 令牌 |
-| Contain the host in CrowdStrike、Lift containment in CrowdStrike | CrowdStrike Falcon | 一个具有 Hosts 写入范围的 API 客户端 |
-| Isolate the device in Microsoft Defender、Release the device in Microsoft Defender | Microsoft Defender XDR | 一个具有 Machine.Isolate 权限的应用 |
-| Quarantine the container in NeuVector、Release the container in NeuVector | NeuVector | 控制器 URL 以及具有查看和隔离工作负载权限的 API 密钥或用户账号 |
-| Disable the user in Microsoft Entra ID, Sign the user out of Microsoft Entra ID, Enable the user in Microsoft Entra ID | Microsoft Entra ID | 具有 User.Read.All、User.EnableDisableAccount.All 和 User.RevokeSessions.All 应用程序权限的应用 |
-| Suspend the user in Google Workspace, Sign the user out of Google Workspace, Unsuspend the user in Google Workspace | Google Workspace | 具有 admin.directory.user 和 admin.directory.user.security 范围的全网域授权，以管理该用户的管理员身份执行 |
+| 在 Okta 中暂停用户、结束用户的 Okta 会话、在 Okta 中解除暂停用户 | Okta System Log | 一个有权管理用户的 API 令牌 |
+| 在 CrowdStrike 中遏制主机、在 CrowdStrike 中解除遏制 | CrowdStrike Falcon | 一个具有 Hosts 写入范围的 API 客户端 |
+| 在 Microsoft Defender 中隔离设备、在 Microsoft Defender 中解除设备隔离 | Microsoft Defender XDR | 一个具有 Machine.Isolate 权限的应用 |
+| 在 NeuVector 中隔离容器、在 NeuVector 中解除容器隔离 | NeuVector | 控制器 URL 以及具有查看和隔离工作负载权限的 API 密钥或用户账号 |
+| 在 Microsoft Entra ID 中禁用用户、将用户从 Microsoft Entra ID 注销、在 Microsoft Entra ID 中启用用户 | Microsoft Entra ID | 具有 User.Read.All、User.EnableDisableAccount.All 和 User.RevokeSessions.All 应用程序权限的应用 |
+| 在 Google Workspace 中暂停用户、将用户从 Google Workspace 注销、在 Google Workspace 中解除暂停用户 | Google Workspace | 具有 admin.directory.user 和 admin.directory.user.security 范围的全网域授权，以管理该用户的管理员身份执行 |
 | 阻止对数据存储的公开访问、撤销数据存储共享 | 数据存储的云连接 | 已开启 **数据安全响应**，并重新运行其设置命令 |
 
 用户或主机类步骤只作用于案例涉及的用户或主机，绝不会作用于案例提到的所有用户或主机：

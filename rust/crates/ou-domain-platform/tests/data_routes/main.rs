@@ -44,6 +44,7 @@ mod records;
 mod response_and_containment;
 mod saves;
 mod stores;
+mod suggestion_dismissals;
 mod support;
 mod table_page;
 mod telemetry_fixes_in_turn;

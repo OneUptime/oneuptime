@@ -12,7 +12,7 @@ use ou_notifications::email_settings::{
     global_email_provider_server, MailTransportType, ServerEmailSettings, ServerEmailSettingsRead,
 };
 use ou_notifications::push_support::{
-    send_push_to_device, DevicePushMessage, DEFAULT_WEB_PUSH_ICON,
+    generate_vapid_key_pair, send_push_to_device, DevicePushMessage, DEFAULT_WEB_PUSH_ICON,
 };
 use ou_notifications::telephony_config::{
     build_notification_sms, count_sms_segments, fit_notification_sms_for_sending,
@@ -195,6 +195,7 @@ async fn a_push_message_shows_the_installation_s_name_and_icon() -> TestResult {
         allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
         ..SsrfPolicy::default()
     };
+    let keys = generate_vapid_key_pair()?;
     let device = UnifiedPushDeviceKeys::generate()?;
     let subscription = json!({
         "endpoint": server.base,
@@ -220,12 +221,10 @@ async fn a_push_message_shows_the_installation_s_name_and_icon() -> TestResult {
     };
     for (at, (own, name)) in NAMES.into_iter().enumerate() {
         go_by(own);
-        for message in [
-            message(&subscription, "unifiedpush"),
-            message(to_an_app, "ios"),
-        ] {
+        for message in [message(&subscription, "web"), message(to_an_app, "ios")] {
             let sent =
-                send_push_to_device(&message, &app, None, VAPID_SUBJECT, false, &policy).await;
+                send_push_to_device(&message, &app, Some(&keys), VAPID_SUBJECT, false, &policy)
+                    .await;
             assert!(sent.accepted, "{sent:?}");
         }
         let title = format!("TEST: {name} On-Call Test Page");

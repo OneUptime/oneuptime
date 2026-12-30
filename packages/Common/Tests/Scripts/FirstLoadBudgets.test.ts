@@ -212,6 +212,10 @@ const RUNTIME_SENT: Sent = {
   gzip: shipped(RUNTIME).gzip + shipped(READING_DIRECTION).gzip,
 };
 
+// The last note beside a ceiling, where a change added to the page: what it measured, why, and how far the ceiling was raised.
+const RAISED_SINCE: RegExp =
+  /(?:^|\n)\s*\/\/ \d{4}-\d{2}-\d{2}: ([\d,]+) bytes \([\d.]+ KiB\)[^\n]*\(#\d+\)[^\n]* The ceiling raised to about 2% above it\.$/;
+
 describe("what a browser is sent for a file (#12520)", () => {
   const SCRIPT: Buffer = Buffer.from("render(page);".repeat(400));
 
@@ -997,9 +1001,9 @@ describe("a frontend's languages", () => {
         frontend: "Dashboard",
         locales: "src/Locales",
         fallbackLanguage: "en",
-        ceiling: 580 * 1024,
+        ceiling: 572 * 1024,
         // As the Enterprise Edition's build loads them (#13475): see "the Enterprise Edition's budgets".
-        enterpriseCeiling: 590 * 1024,
+        enterpriseCeiling: 584 * 1024,
       },
     ]);
 
@@ -1044,21 +1048,37 @@ describe("a frontend's languages", () => {
      * Lowered again as the command palette's and Ask AI's words left every
      * core: each is an area of its own, which brings its words with its
      * code (#12651). To about 2% above the heaviest it measured, in whole
-     * KiB.
+     * KiB. Later changes' notes may sit between it and the ceiling, which
+     * took more off.
      */
     const surfaces: RegExpMatchArray | null = source.match(
-      /\/\/ 2026-12-04: ([\d,]+) \([A-Za-z ]+\) to ([\d,]+) bytes \([A-Za-z ]+\), the command palette's and Ask AI's words loading with them[^\n]*\(#12651\): ([\d,]+) \([A-Za-z ]+\) to ([\d,]+) bytes \([A-Za-z ]+\) less a language[^\n]*The ceiling lowered to about 2% above the heaviest\.\n\s*ceiling: (\d+) \* KIB,/,
+      /\/\/ 2026-12-04: ([\d,]+) \([A-Za-z ]+\) to ([\d,]+) bytes \([A-Za-z ]+\), the command palette's and Ask AI's words loading with them[^\n]*\(#12651\): ([\d,]+) \([A-Za-z ]+\) to ([\d,]+) bytes \([A-Za-z ]+\) less a language[^\n]*The ceiling lowered to about 2% above the heaviest\.\n(?:\s*\/\/ [^\n]*\n)*\s*ceiling: (\d+) \* KIB,/,
     );
 
     expect(surfaces).not.toBeNull();
     // Every language's core lost the two surfaces' words.
     expect(Number(surfaces![3]!.replace(/,/g, ""))).toBeGreaterThan(0);
-    expect(Number(surfaces![5])).toBe(
+    expect(Number(surfaces![5])).toBeLessThanOrEqual(
       Math.ceil((Number(surfaces![2]!.replace(/,/g, "")) * 1.02) / 1024),
     );
     expect(Number(surfaces![5]) * 1024).toBe(
       Budgets.LANGUAGE_CORES[0]!.ceiling,
     );
+
+    // The last note beside either edition's ceiling is what it was set by.
+    const lastNotes: Array<RegExpMatchArray> = [
+      ...source.matchAll(
+        /\/\/ \d{4}-\d{2}-\d{2}: [\d,]+ \([A-Za-z ]+\) to ([\d,]+) bytes \([A-Za-z ]+\), [^\n]* The ceiling lowered to about 2% above the heaviest\.\n\s*(?:ceiling|enterpriseCeiling): (\d+) \* KIB,/g,
+      ),
+    ];
+
+    expect(lastNotes).toHaveLength(2);
+
+    for (const note of lastNotes) {
+      expect(Number(note[2])).toBe(
+        Math.ceil((Number(note[1]!.replace(/,/g, "")) * 1.02) / 1024),
+      );
+    }
   });
 });
 
@@ -1675,10 +1695,7 @@ describe("the pages' ceilings", () => {
       const ceiling: number = Number(note[4]);
       // Later changes' notes between it and the ceiling: most took more off.
       const later: string = note[3]!.trim();
-      // One that added to the page says what it measured, why, and how far it raised the ceiling.
-      const raised: RegExpMatchArray | null = later.match(
-        /(?:^|\n)\s*\/\/ \d{4}-\d{2}-\d{2}: ([\d,]+) bytes \([\d.]+ KiB\)[^\n]*\(#\d+\)[^\n]* The ceiling raised to about 2% above it\.$/,
-      );
+      const raised: RegExpMatchArray | null = later.match(RAISED_SINCE);
 
       // typeorm's browser build and what it brought: some 46 KiB of each page as a browser is sent it.
       expect(bytes(note[2]!)).toBeGreaterThan(40 * 1024);
@@ -1736,12 +1753,16 @@ describe("the pages' ceilings", () => {
       }
     }
 
-    // Under the ceiling's 2%, the checklist could come back unnoticed: the run fails on it instead.
+    // Under the ceiling's 2%, either could come back unnoticed: the run fails on it instead.
     expect(
       Budgets.PAGES.find((page: Page): boolean => {
         return page.page === "a project's home (/dashboard/:projectId/home)";
       })?.leavesOut,
-    ).toEqual(["Common/Types/ServerSetup/ServerSetupChecklist.ts"]);
+    ).toEqual([
+      "Common/Types/ServerSetup/ServerSetupChecklist.ts",
+      // Which a code repository's model brought to every page until 2026-12-30.
+      "Common/Types/DataSecurity/DataSecurityCheckCatalog.ts",
+    ]);
   });
 });
 
@@ -1833,23 +1854,32 @@ describe("the Enterprise Edition's budgets (#13475)", () => {
         (bytes(note[1]!) * 1.02) / 1024,
       );
       const ceiling: number = Number(note[4]);
+      const later: string = note[3]!.trim();
+      const raised: RegExpMatchArray | null = later.match(RAISED_SINCE);
+
+      // ee/'s UI adds to every page of these frontends.
+      expect(bytes(note[2]!)).toBeGreaterThan(0);
+
+      if (raised) {
+        expect(ceiling).toBe(Math.ceil((bytes(raised[1]!) * 1.02) / 1024));
+        continue;
+      }
 
       expect(ceiling).toBeLessThanOrEqual(twoPercentAbove);
       // A later change's note between it and the ceiling may lower it further.
-      if (note[3]!.trim().length === 0) {
+      if (later.length === 0) {
         expect(ceiling).toBe(twoPercentAbove);
       }
-      // ee/'s UI adds to every page of these frontends.
-      expect(bytes(note[2]!)).toBeGreaterThan(0);
     }
 
     // The Dashboard's languages, held by the heaviest.
     const languages: RegExpMatchArray | null = source.match(
-      /\/\/ 2026-12-10: first held to a ceiling as the Enterprise Edition, built as the Enterprise image builds it \(ONEUPTIME_EDITION=enterprise, #13475\): [\d,]+ \([^)]+\) to ([\d,]+) bytes \([^)]+\), [^\n]*; plain http's gzip counts up to [\d,]+ \([^)]+\)\. The ceiling about 2% above the heaviest\.\n\s*enterpriseCeiling: (\d+) \* KIB,/,
+      /\/\/ 2026-12-10: first held to a ceiling as the Enterprise Edition, built as the Enterprise image builds it \(ONEUPTIME_EDITION=enterprise, #13475\): [\d,]+ \([^)]+\) to ([\d,]+) bytes \([^)]+\), [^\n]*; plain http's gzip counts up to [\d,]+ \([^)]+\)\. The ceiling about 2% above the heaviest\.\n(?:\s*\/\/ [^\n]*\n)*\s*enterpriseCeiling: (\d+) \* KIB,/,
     );
 
     expect(languages).not.toBeNull();
-    expect(Number(languages![2])).toBe(
+    // About 2% above the heaviest that day, or lower since.
+    expect(Number(languages![2])).toBeLessThanOrEqual(
       Math.ceil((bytes(languages![1]!) * 1.02) / 1024),
     );
   });

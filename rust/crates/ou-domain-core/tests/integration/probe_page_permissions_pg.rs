@@ -156,8 +156,7 @@ impl World {
     }
 
     /// What `route` answers about `probe` to the person, who holds `probes` beside a permission
-    /// to read the network devices. That one reads the probes that poll them too, so it has the
-    /// limits of the first of `probes`.
+    /// to read every network device.
     async fn ask(
         &self,
         probes: &[UserPermission],
@@ -165,10 +164,7 @@ impl World {
         route: &str,
     ) -> Result<(StatusCode, Value), Box<dyn Error>> {
         let mut permissions = probes.to_vec();
-        permissions.extend(probes.first().map(|limited| UserPermission {
-            permission: "NetworkViewer".to_string(),
-            ..limited.clone()
-        }));
+        permissions.push(UserPermission::allow("NetworkViewer"));
         self.resolver.set_user_tenant_permissions(
             self.person.to_string(),
             self.project.to_string(),

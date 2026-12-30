@@ -69,7 +69,7 @@ Componenten worden als operationeel overgenomen. Het voorbeeld noemt elk compone
 
 ## Limieten
 
-Eén import maakt hooguit 2.000 records aan: hooguit 1.000 monitoren en 50 statuspagina's. Abonnees tellen daar niet bij: één import neemt hooguit 5.000 abonnees over. Alles boven een limiet wordt getoond als niet overgenomen. Voer de import opnieuw uit om de rest over te nemen.
+Eén import maakt hooguit 2.000 records aan: hooguit 1.000 monitoren en 50 statuspagina's. Abonnees tellen daar niet bij: één import neemt hooguit 5.000 abonnees over en slaat over wie eerdere importen al hebben overgenomen, zonder die opnieuw te tonen. Alles boven een limiet wordt getoond als niet overgenomen. Voer de import opnieuw uit om de rest over te nemen.
 
 In OneUptime Cloud worden statuspagina's en abonnees waarvoor uw abonnement geen ruimte meer heeft, getoond als niet overgenomen, met wat ze nodig hebben.
 

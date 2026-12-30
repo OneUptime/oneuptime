@@ -137,8 +137,8 @@ Um monitor de traces criado pela API ou pelo Terraform tem só os critérios que
 
 | Critério | Filtro | Efeito |
 | --- | --- | --- |
-| Check if … is offline | **Quantidade de spans** **Igual a** `0` | Coloca o monitor offline e declara um incidente, resolvido automaticamente |
-| Check if … is online | **Quantidade de spans** **Maior que** `0` | Coloca o monitor online |
+| Verificar se … está offline | **Quantidade de spans** **Igual a** `0` | Coloca o monitor offline e declara um incidente, resolvido automaticamente |
+| Verificar se … está online | **Quantidade de spans** **Maior que** `0` | Coloca o monitor online |
 
 ## Exemplo prático: requisições de checkout com falha
 

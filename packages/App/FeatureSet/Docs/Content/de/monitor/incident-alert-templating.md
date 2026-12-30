@@ -55,13 +55,13 @@ Klicken Sie auf **Änderungen speichern**. Der nächste Vorfall oder die nächst
 
 Ein Platzhalter ist der Name einer Variablen in doppelten geschweiften Klammern. Wenn der Vorfall erstellt wird, ersetzt OneUptime ihn durch den Wert der Variablen und lässt den Text darum herum so, wie Sie ihn geschrieben haben.
 
-```text title="Title template"
+```text title="Titelvorlage"
 {{monitorName}} returned {{responseStatusCode}} in {{responseTimeInMs}} ms
 ```
 
 Heißt der Monitor `Checkout API`, ist der Statuscode der Antwort `502` und hat die Antwort `842` Millisekunden gedauert, erhält der Vorfall den Titel:
 
-```text title="Title as created"
+```text title="Der Titel, der entsteht"
 Checkout API returned 502 in 842 ms
 ```
 
@@ -103,7 +103,7 @@ Jeder Kanal stellt den Text in einer Zeit dar, die mit seiner Länge wächst. Ei
 
 `{{#each path}}` wiederholt den Text bis `{{/each}}` einmal für jedes Element der Liste bei `path`:
 
-```text title="Loop syntax"
+```text title="Syntax einer Schleife"
 {{#each arrayPath}}
   ...text with {{field}} placeholders for each item...
 {{/each}}
@@ -119,7 +119,7 @@ Innerhalb der Schleife:
 
 Ein Beispiel: Ein [Eingehende-Anfrage-Monitor](/docs/monitor/incoming-request-monitor), der diese Warnungsbenachrichtigung empfängt:
 
-```json title="Request body"
+```json title="Anfragetext"
 {
   "receiver": "payments",
   "alerts": [
@@ -131,7 +131,7 @@ Ein Beispiel: Ein [Eingehende-Anfrage-Monitor](/docs/monitor/incoming-request-mo
 
 und diese Beschreibungsvorlage hat:
 
-```text title="Description template"
+```text title="Beschreibungsvorlage"
 Alerts for {{requestBody.receiver}}:
 {{#each requestBody.alerts}}
 - {{@index}}: {{labels.alertname}} ({{status}})
@@ -140,7 +140,7 @@ Alerts for {{requestBody.receiver}}:
 
 erstellt einen Vorfall mit der folgenden Beschreibung. Jedes Element behält die Zeilenumbrüche um sich herum, sodass eine Leerzeile die Elemente trennt, und die Beschreibung trotzdem eine einzige Liste zeigt:
 
-```text title="Description as created"
+```text title="Die Beschreibung, die entsteht"
 Alerts for payments:
 
 - 0: HighLatency (firing)
@@ -355,7 +355,7 @@ Ein synthetischer Monitor führt sein Skript einmal für jeden Browser und jede 
 
 Jeder Eintrag von `screenshots` ist ein Screenshot, den das Skript gemacht hat, unter dem Namen, den das Skript ihm gegeben hat (`screenshots["login-page"] = await page.screenshot()`), als Base64-Text. Um einen in der Beschreibung oder den Behebungs-Notizen eines Vorfalls oder einer Warnung zu zeigen, schreiben Sie ein Bild darum herum:
 
-```text title="Description template"
+```text title="Beschreibungsvorlage"
 {{syntheticResponses[0].scriptError}}
 
 ![Login page](data:image/png;base64,{{syntheticResponses[0].screenshots.login-page}})
@@ -373,7 +373,7 @@ Der Screenshot erscheint dann auf der Seite des Vorfalls oder der Warnung, auf d
 
 Um den Screenshot jedes fehlgeschlagenen Laufs zu zeigen, setzen Sie das Bild in eine Schleife. Hier speichert das Skript jeden Screenshot als `screenshots["failure"]`:
 
-```text title="Description template"
+```text title="Beschreibungsvorlage"
 ### What the page looked like
 {{#each syntheticResponses}}
 **{{browserType}} / {{screenSizeType}}**: {{scriptError}}
@@ -495,11 +495,11 @@ Logs-, Traces-, Security-Events-, AI-/LLM- und SQL-Query-Monitore haben keine ei
 
 ### Eine langsame API
 
-```text title="Title"
+```text title="Titel"
 {{monitorName}} is slow: {{responseTimeInMs}} ms
 ```
 
-```text title="Description"
+```text title="Beschreibung"
 ### API error
 Status: **{{responseStatusCode}}**
 Latency: **{{responseTimeInMs}} ms**
@@ -508,13 +508,13 @@ Message: `{{responseBody.error.message}}`
 
 ### Ein Zertifikat kurz vor dem Ablauf
 
-```text title="Title"
+```text title="Titel"
 Certificate for {{commonName}} expires {{expiresAt}}
 ```
 
 ### Ein Server, dem der Platz ausgeht
 
-```text title="Description"
+```text title="Beschreibung"
 ### {{hostname}}
 CPU: **{{cpuUsagePercent}}%**
 Memory: **{{memoryUsagePercent}}%**
@@ -532,7 +532,7 @@ Memory: **{{memoryUsagePercent}}%**
 
 ### Eine fehlgeschlagene Ping-, IP- oder Port-Prüfung
 
-```text title="Description"
+```text title="Beschreibung"
 {{monitorName}} could not be reached: {{failureCause}}
 Timed out: {{isTimeout}}
 Response time: {{responseTimeInMs}} ms
@@ -540,7 +540,7 @@ Response time: {{responseTimeInMs}} ms
 
 ### Jeder Lauf eines synthetischen Monitors
 
-```text title="Description"
+```text title="Beschreibung"
 ### Synthetic monitor results
 {{#each syntheticResponses}}
 - **{{browserType}} / {{screenSizeType}}**: {{result}} in {{executionTimeInMs}} ms
@@ -551,7 +551,7 @@ Response time: {{responseTimeInMs}} ms
 
 ### Eine Prüfung mit eigenem Code
 
-```text title="Description"
+```text title="Beschreibung"
 The script ran for {{executionTimeInMs}} ms and returned {{result}}.
 Last log line: {{logMessages[last]}}
 ```
@@ -560,11 +560,11 @@ Last log line: {{logMessages[last]}}
 
 Diese setzen voraus, dass das Gerät SNMP-Zugangsdaten hat: Bei einem reinen Ping-Gerät bleibt alles außer `{{isOnline}}` so stehen, wie es geschrieben wurde.
 
-```text title="Title"
+```text title="Titel"
 {{sysName}}: {{interfacesDown}} interfaces down
 ```
 
-```text title="Description"
+```text title="Beschreibung"
 ### {{sysName}} ({{sysLocation}})
 Online: {{isOnline}}
 SNMP walk: {{responseTimeInMs}} ms
@@ -576,11 +576,11 @@ SNMP walk: {{responseTimeInMs}} ms
 
 ### Ausnahmen in einem Dienst
 
-```text title="Title"
+```text title="Titel"
 {{exceptions[0].type}} in {{exceptions[0].serviceName}}: {{exceptions[0].message}}
 ```
 
-```text title="Description"
+```text title="Beschreibung"
 {{exceptionCount}} exceptions in the window. The most frequent:
 {{#each exceptions}}
 - {{type}} in {{serviceName}} ({{environment}}), {{occurrenceCount}} times: {{message}} [Open in OneUptime]({{url}})
@@ -589,11 +589,11 @@ SNMP walk: {{responseTimeInMs}} ms
 
 ### Warnungen von Alertmanager oder Grafana
 
-```text title="Title"
+```text title="Titel"
 [{{requestBody.status}}] {{requestBody.receiver}}
 ```
 
-```text title="Description"
+```text title="Beschreibung"
 ### Alerts from {{requestBody.receiver}}
 {{#each requestBody.alerts}}
 **Alert {{@index}}**: {{labels.alertname}}

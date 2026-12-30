@@ -37,7 +37,7 @@ flowchart TB
     WebPush -->|"Benachrichtigung"| Desktop
 ```
 
-Die mobile App meldet sich bei Ihrem OneUptime an und registriert das Telefon in jedem Projekt, dem Sie angehören. Von da an schickt OneUptime die Push-Benachrichtigungen des Telefons, darunter die Bereitschaftsalarme, über den Push-Dienst von Expo, der sie Apple oder Google zur Zustellung übergibt. Ein selbst gehostetes OneUptime schickt sie standardmäßig über das Push-Relay von OneUptime und braucht deshalb kein eigenes Konto bei Apple, Google oder Expo: siehe [Push-Benachrichtigungen](/docs/self-hosted/push-notifications).
+Die mobile App meldet sich bei Ihrem OneUptime an und registriert das Telefon in jedem Projekt, dem Sie angehören. Von da an schickt OneUptime die Push-Benachrichtigungen des Telefons, darunter die Bereitschaftsalarme, über den Push-Dienst von Expo, der sie Apple oder Google zur Zustellung übergibt. Ein selbst gehostetes OneUptime schickt sie standardmäßig über das Push-Relay von OneUptime und braucht deshalb kein eigenes Konto bei Apple, Google oder Expo: siehe [Push-Benachrichtigungen](/docs/self-hosted/push-notifications). Ein Android-Telefon ohne Googles Push-Dienst bekommt sie stattdessen über eine Push-App: siehe [Telefone ohne Google alarmieren](/docs/self-hosted/push-notifications#push-ohne-internetzugang-mit-unifiedpush).
 
 Die Desktop-App ist das Dashboard selbst, in einem eigenen Fenster. Sie zeigt Benachrichtigungen, sobald Sie ihren Browser für Push-Benachrichtigungen registrieren: Wie das geht, zeigen die Seiten zu Windows, macOS und Linux.
 

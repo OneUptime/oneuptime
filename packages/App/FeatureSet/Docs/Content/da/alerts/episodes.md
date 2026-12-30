@@ -11,7 +11,7 @@ Når en database går ned, kan tyve monitorer udløse tyve advarsler inden for f
 
 ## Sådan fungerer gruppering
 
-Gruppering kører én gang for hver ny advarsel, lige efter at dens vagtpolitikker har kørt. Advarslen kontrolleres mod dine aktiverede grupperingsregler, oppefra og ned i listen, og den første regel, der matcher den, afgør dens episode. En advarsel, som ingen regel matcher, forbliver alene.
+Gruppering kører én gang for hver ny advarsel, lige før dens vagtpolitikker kører. Advarslen kontrolleres mod dine aktiverede grupperingsregler, oppefra og ned i listen, og den første regel, der matcher den, afgør dens episode. En advarsel, som ingen regel matcher, forbliver alene.
 
 ```mermaid title="Hvor en ny advarsel ender"
 flowchart TB

@@ -148,7 +148,7 @@ Et niveau når aldrig et andet produkt og heller ikke projektets indstillinger, 
 - **AI / LLM, Inventar og Formularer** har kun niveauerne Seer og Administrator, fordi et Projektmedlem ikke ændrer noget i dem.
 - **Et niveau er en tilladelse som alle andre.** Du kan begrænse det til nogle labels eller til ejede poster i tabellen med tilladelser, blokere det, lægge det i en brugerdefineret rolle eller give det til en API-nøgle. Som med alle tilladelser kan du kun give et niveau, hvis du selv har det, medmindre du er Projektejer.
 - **Et niveau læser produktets poster, ikke dets telemetri.** Et team med `HostViewer` ser projektets værter og har også brug for `TelemetryViewer` til deres diagrammer.
-- **Niveauerne for Netværk læser også navnene på projektets monitorstatusser og sonder.** En lokation og en enhed vises med deres status, og en sonde poller en enhed. Ingen af niveauerne ændrer dem.
+- **Monitorstatusser og sonder er fælles for hele projektet.** Alle medlemmer læser, hvad en status hedder, ligesom de læser labels. Den, der må sætte noget op, som en sonde arbejder for, f.eks. en netværksenhed, et vCenter eller en database, vælger en af projektets sonder til det.
 
 ### Granulære tilladelser
 

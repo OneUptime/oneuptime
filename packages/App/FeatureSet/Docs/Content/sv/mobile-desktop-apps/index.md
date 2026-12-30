@@ -37,7 +37,7 @@ flowchart TB
     WebPush -->|"avisering"| Desktop
 ```
 
-Mobilappen loggar in på ditt OneUptime och registrerar telefonen i varje projekt du är medlem i. Därefter skickar OneUptime telefonens push-aviseringar, bland dem jourlarmen, genom Expos push-tjänst, som lämnar dem vidare till Apple eller Google för leverans. Som standard skickar ett OneUptime i egen drift dem genom OneUptimes push-relä, så det behöver inget eget konto hos Apple, Google eller Expo: se [Push-aviseringar](/docs/self-hosted/push-notifications).
+Mobilappen loggar in på ditt OneUptime och registrerar telefonen i varje projekt du är medlem i. Därefter skickar OneUptime telefonens push-aviseringar, bland dem jourlarmen, genom Expos push-tjänst, som lämnar dem vidare till Apple eller Google för leverans. Som standard skickar ett OneUptime i egen drift dem genom OneUptimes push-relä, så det behöver inget eget konto hos Apple, Google eller Expo: se [Push-aviseringar](/docs/self-hosted/push-notifications). En Android-telefon utan Googles push-tjänst får dem i stället via en push-app: se [Larma telefoner utan Google](/docs/self-hosted/push-notifications#air-gapped-push-med-unifiedpush).
 
 Skrivbordsappen är själva instrumentpanelen, i ett eget fönster. Den visar aviseringar när du har registrerat dess webbläsare för push-aviseringar: sidorna om Windows, macOS och Linux visar hur.
 

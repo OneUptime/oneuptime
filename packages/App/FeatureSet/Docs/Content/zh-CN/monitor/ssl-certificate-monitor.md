@@ -157,7 +157,7 @@ flowchart TB
 :::details 无法检查证书的吊销状态
 当探测器无法从证书的颁发机构获得签名答复时，监视器摘要中的 **吊销状态** 会显示为 **无法检查**，**显示更多详情** 下的 **吊销检查问题** 会说明原因：证书没有指明 OCSP 响应程序或 CRL，颁发机构没有及时答复，或者其答复无法验证。与浏览器一样，这样的证书不会被视为已吊销，探测器会在 5 分钟后再次询问。
 
-无法访问互联网的 [自定义探测器](/docs/probe/custom-probe) 无法连接任何颁发机构。它仍会检查证书：对于每个无法连接的响应程序，它大约每 5 分钟会等待几秒。要让它停止询问，请在探测器上将 `PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED` 设为 `false` 并重启它。
+无法访问互联网的 [自定义探测器](/docs/probe/custom-probe) 无法连接任何颁发机构。它仍会检查证书：对于每个无法连接的响应程序，它大约每 5 分钟会等待几秒。要让它停止询问，请在探测器上将 `PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED` 设为 `false` 并重启它。对于自托管 OneUptime 运行的探测器，在 Docker Compose 中请在 `config.env` 里设置 `GLOBAL_PROBE_1_CERTIFICATE_REVOCATION_CHECK_ENABLED=false` 并运行 `npm start`，或者在 Helm chart 的值中设置 `probes.<name>.certificateRevocationCheckEnabled: false` 并运行 `helm upgrade`。
 :::
 
 ## 后续步骤

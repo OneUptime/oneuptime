@@ -197,7 +197,7 @@ OneUptime به‌طور خودکار این attributeها را به هر ورو�
 | `syslog.structured.raw` | دادهٔ ساختاریافتهٔ RFC 5424، همان‌گونه که فرستاده شده | `[env@32473 host="web-01"]` |
 | `syslog.structured.*` | هر پارامتر دادهٔ ساختاریافته، به‌صورت تخت | `syslog.structured.env_32473.host` = `web-01` |
 | `syslog.raw` | پیام اصلی، برای ردگیری | کل خط |
-| `syslog.deviceTime` | The device's own time, when the log is not stored at it | — |
+| `syslog.deviceTime` | زمان خود دستگاه، وقتی لاگ با آن زمان ذخیره نشده باشد | — |
 
 این attributeها در کاوشگر **محصولات ← لاگ‌ها** قابل جستجو می‌شوند؛ برای نمونه `@syslog.severity.name:error` یا `@syslog.hostname:web-01`. [نحو جستجو](/docs/telemetry/search-syntax) را ببینید.
 

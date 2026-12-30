@@ -41,7 +41,7 @@ Abre **Nube → Gasto → Grupos de costos**. A un proyecto sin vistas se le ofr
 | **Por una etiqueta** | Un grupo por cada valor de una etiqueta que llevan tus costos, como `team` o `cost-center`. |
 | **Tus propios grupos** | Una vista vacía. Tú escribes las reglas de cada grupo. |
 
-OneUptime crea los grupos de una vista por etiqueta o por equipo propietario al guardarla, y luego cada hora a medida que aparecen nuevos valores de etiqueta y propietarios. Puedes cambiar el nombre de esos grupos, vincularlos a un equipo o compartirlos. Sus reglas siguen siendo de OneUptime. Para crear ahora los grupos que faltan, abre la vista y pulsa **Crear grupos ahora**. Así también se crean los que eliminaste, que OneUptime no vuelve a crear por sí solo.
+OneUptime crea los grupos de una vista por etiqueta o por equipo propietario cuando la guardas. Después, una vista por equipo propietario recibe en menos de una hora un grupo por cada nuevo propietario. Una vista por etiqueta recibe uno por cada nuevo valor de etiqueta en la hora siguiente a la lectura de tus costos, que es cuando llegan los valores nuevos. Puedes cambiar el nombre de esos grupos, vincularlos a un equipo o compartirlos. Sus reglas siguen siendo de OneUptime. Para crear ahora los grupos que faltan, abre la vista y pulsa **Crear grupos ahora**. Así también se crean los que eliminaste, que OneUptime no vuelve a crear por sí solo.
 
 Para ordenar por otra etiqueta, cambia la **Clave de la etiqueta** de la vista, o sus **Grupos** entre una etiqueta y los equipos propietarios. OneUptime pone los grupos de la nueva etiqueta, o de los equipos, en el lugar de los que creó antes. Los grupos que creaste tú conservan su lugar y sus reglas. OneUptime no quita ningún grupo que se haya cambiado desde que se creó, ni uno que nombren un presupuesto, una partida, un informe, un panel o los porcentajes de un grupo compartido. Mientras la vista tenga uno, el cambio se rechaza: crea una vista nueva en su lugar. Si cambias **Grupos** a **Grupos que escribes tú**, los grupos que creó OneUptime se quedan y puedes cambiar sus reglas.
 
@@ -157,7 +157,7 @@ Un costo conserva las etiquetas que tenía al leerse: las etiquetas de una expor
 :::
 
 :::details A una vista por etiqueta o por equipo propietario le falta un grupo
-OneUptime crea los grupos que faltan cada hora: uno por cada valor de etiqueta de los costos de los últimos 400 días, o por cada equipo propietario de recursos en la nube, hasta 500 grupos. Pulsa **Crear grupos ahora** en la página de la vista para crearlos al instante.
+OneUptime crea por sí solo los grupos que faltan, hasta 500. Una vista por equipo propietario recibe uno, cada hora, por cada equipo propietario de recursos en la nube. Una vista por etiqueta recibe uno por cada valor de etiqueta de los costos de los últimos 400 días, en la hora siguiente a la lectura de tus costos. Pulsa **Crear grupos ahora** en la página de la vista para crearlos al instante.
 :::
 
 :::details Las cifras dejan fuera una cuenta

@@ -100,6 +100,8 @@ De app registreert de telefoon bij elke start, wanneer u zich aanmeldt, en wanne
 
 Ook een browser kan stoppen met meldingen ontvangen, wanneer zijn pushabonnement verloopt. Het dashboard vernieuwt het als het kan; blijft de browser gemarkeerd, registreer hem dan opnieuw met **Apparaat registreren** in die browser.
 
+Een Android-telefoon zonder de pushdienst van Google krijgt zijn oproepen in plaats daarvan via een push-app, zoals ntfy. Wordt de push-app verwijderd of beëindigt hij de registratie van de telefoon, dan toont de telefoon een melding dat oproepen hem niet meer bereiken en wat er moet gebeuren. Zie [Telefoons zonder Google oproepen](/docs/self-hosted/push-notifications#push-zonder-internettoegang-met-unifiedpush).
+
 ## Probleemoplossing
 
 ### Aanmelden
@@ -125,6 +127,7 @@ Passkeys vereisen dat het adres van uw OneUptime met `https://` begint, en een p
 :::details Geen meldingen op de telefoon
 - Controleer of de telefoon meldingen van OneUptime On-Call toestaat, en of Niet storen of een Focus ze niet tegenhoudt.
 - Controleer in **Gebruikersinstellingen → Meldingsmethoden**, tabblad **Pushmeldingen**, of de telefoon in de lijst staat, en stuur hem een **Testmelding**.
+- Open op een Android-telefoon zonder de pushdienst van Google de **Settings** van de app: daar staat het als een push-app, zoals ntfy, ontbreekt.
 - Is hij gemarkeerd als **Ontvangt geen meldingen**, open dan de app terwijl u bent aangemeld: zie [Wanneer een telefoon zich opnieuw moet registreren](#wanneer-een-telefoon-zich-opnieuw-moet-registreren).
 - Controleer uw bereikbaarheidsregels onder **Gebruikersinstellingen → Hoe ik bereikbaar ben**: die bepalen welke oproepen welke methode bereiken.
 - Controleer bij een zelf gehost OneUptime of de server zijn push-relay bereikt: zie [Pushmeldingen](/docs/self-hosted/push-notifications#netwerktoegang).

@@ -488,7 +488,7 @@ oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--s
 
 ### `oneuptime completion`
 
-Генерирует скрипт автодополнения оболочки для `bash`, `zsh`, `fish` или `powershell`. The script completes the commands, a resource's subcommands, each command's flags, the formats `-o` takes and the shells. After `--context`, `context use` and `context delete` it offers the contexts saved in `~/.oneuptime/config.json`, read as you complete with `jq`, or with `node` where there is no `jq`, so a context saved after you loaded the script is offered too.
+Генерирует скрипт автодополнения оболочки для `bash`, `zsh`, `fish` или `powershell`. Скрипт дополняет команды, подкоманды ресурса, флаги каждой команды, форматы, которые принимает `-o`, и названия оболочек. После `--context`, `context use` и `context delete` он предлагает контексты, сохранённые в `~/.oneuptime/config.json`. Они читаются в момент дополнения, с помощью `jq` или, если `jq` нет, с помощью `node`, поэтому предлагается и контекст, сохранённый после загрузки скрипта.
 
 ```bash
 oneuptime completion <shell>
@@ -498,9 +498,9 @@ oneuptime completion <shell>
 | --- | --- | --- |
 | `<shell>` | Да | Целевая оболочка: `bash`, `zsh`, `fish` или `powershell` |
 
-Load the script in your shell's startup file:
+Загружайте скрипт в файле запуска вашей оболочки:
 
-| Shell | Line to add |
+| Shell | Какую строку добавить |
 | --- | --- |
 | bash (`~/.bashrc`) | `eval "$(oneuptime completion bash)"` |
 | zsh (`~/.zshrc`) | `eval "$(oneuptime completion zsh)"` |

@@ -107,9 +107,9 @@ callProvider:
 > [!NOTE]
 > در چارت Helm، مقادیر درون‌خطی `smsProvider.secretsJson` و `callProvider.secretsJson` در Secret با نام `<release>-integrations` ذخیره شده و به‌جای متغیر محیطی ساده پاد، از طریق `secretKeyRef` تزریق می‌شوند. برای کلاسترهای عملیاتی، یک Secret مدیریت‌شده در بیرون را با `existingSecret.name` معرفی کنید.
 
-### OAuth 2.0 and Token-Exchange Authentication for HTTP Templates
+### احراز هویت با OAuth 2.0 و مبادله توکن برای قالب‌های HTTP
 
-For sovereign or regulated REST SMS and voice gateways that require short-lived tokens (such as **Keycloak** OAuth 2.0 `client_credentials` or **Wazo `wazo-auth`** login tokens), configure `tokenAuthMode` (`oauth2-client-credentials` or `custom-login`), `tokenUrl`, `oauth2ClientId` / `oauth2ClientSecret`, `tokenResponseJsonPath`, and `tokenHeaderName` under **Advanced** on the **HTTP Template** provider. See [Air-Gapped SMS and Voice Calls](/docs/self-hosted/air-gapped-sms-and-calls#oauth2-and-token-exchange-authentication-http-template) for complete JSON examples.
+برای درگاه‌های پیامک و تماس صوتی حاکمیتی یا مشمول مقررات که با REST کار می‌کنند و به توکن‌های کوتاه‌عمر نیاز دارند (مانند `client_credentials` در OAuth 2.0 با **Keycloak** یا توکن‌های ورود **Wazo `wazo-auth`**)، `tokenAuthMode` (`oauth2-client-credentials` یا `custom-login`)، `tokenUrl`، `oauth2ClientId` / `oauth2ClientSecret`، `tokenResponseJsonPath` و `tokenHeaderName` را زیر **پیشرفته** در ارائه‌دهنده **قالب HTTP** پیکربندی کنید. برای نمونه‌های کامل JSON، [پیامک و تماس در شبکه ایزوله](/docs/self-hosted/air-gapped-sms-and-calls#احراز-هویت-با-oauth2-و-مبادلهٔ-توکن-قالب-http) را ببینید.
 
 ## فراخوان‌های بازگشتی تحویل
 
@@ -126,7 +126,7 @@ For sovereign or regulated REST SMS and voice gateways that require short-lived 
 | Sinch | `/notification/sms/sinch-status-callback/<id>/<token>` | `/notification/call/sinch-voice-callback` |
 | درگاه صوتی SIP | کاربرد ندارد | `/notification/call/sip-status-callback/<id>/<token>` |
 
-For **AWS End User Messaging / SNS** and **Azure Communication Services**, OneUptime generates the delivery report secret (`<token>`) automatically when you save the provider (or you can set a custom **Delivery Report Secret** under **Advanced**). Open the saved provider's settings to copy the finished callback URL, or pass `webhookVerifyToken` (AWS) / `webhookSecret` (Azure) in `GLOBAL_SMS_PROVIDER_SECRETS_JSON`.
+برای **AWS End User Messaging / SNS** و **Azure Communication Services**، ‏OneUptime هنگام ذخیره ارائه‌دهنده، راز گزارش تحویل (`<token>`) را به‌طور خودکار می‌سازد (یا می‌توانید زیر **پیشرفته** یک **راز گزارش تحویل** سفارشی تعیین کنید). برای کپی کردن نشانی فراخوان بازگشتی آماده، تنظیمات ارائه‌دهنده ذخیره‌شده را باز کنید، یا `webhookVerifyToken` (AWS) / `webhookSecret` (Azure) را در `GLOBAL_SMS_PROVIDER_SECRETS_JSON` بدهید.
 
 داشبورد مدیریت این گزارش‌ها را برای ارائه‌دهندهٔ خود سرور می‌خواند. وقتی در یک ساعت پنج پیامک به سه شماره یا بیشتر تحویل نشوند، با اینکه ارائه‌دهنده آن‌ها را پذیرفته است، می‌گوید پیامک ناموفق است، تا وقتی پیامکی از همان شماره تحویل شود. تماس‌هایی که برقرار نشدند هم به همین شکل حساب می‌شوند. برای Twilio کد خطا هم به حساب می‌آید: [تحویل و فراخوان‌های بازگشتی را جداگانه آزمایش کنید](/docs/self-hosted/twilio-integration#۴-تحویل-و-فراخوانهای-بازگشتی-را-جداگانه-آزمایش-کنید) را ببینید.
 
