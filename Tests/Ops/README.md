@@ -2291,6 +2291,18 @@ pushes touching them, and must filter those pushes by path too. A workflow
 whose `pull_request` trigger is limited to `closed` checks nothing of the pull
 request (Cancel Closed PR Runs), so the suite leaves it out.
 
+### `PackageTestsRunInCi.test.js`
+
+Every package that has tests has them run by a workflow. The browser runner's
+34 test files were run by the workflow of the Node.js probe they came from; it
+went away with that probe, and for two weeks nothing ran them, which nobody
+noticed, as tests that never run never fail (#22166). The suite takes every
+`package.json` in git with a `test` script and test files of its own, and holds
+the workflows to running that script, all of it (a shard counts, a run of some
+files does not), on a pull request that changes the package: the workflow runs
+on every one, or its `paths` name the package's whole folder. `packages/E2E` is
+listed with its reason: its `test` is the live suite the e2e image runs.
+
 ### `JobsAfterToleratedFailures.test.js`
 
 No job is skipped by a failure another job runs past. Actions reads an `if`
@@ -3069,6 +3081,11 @@ images whose release tags `push-release-tags` moves (`releaseTagImages`) and
 whether a job retags an image (`retagsImage`), and a bash array out of a
 script. `KubernetesAiAgentRelease.test.js` keeps its own
 copies of these helpers as written; new image release tests use this module.
+
+`Utils/CiScripts.js` reads what the workflows run of the repository's npm
+scripts: each step's, with the folder it runs in (its own, a `cd`'s, or the one
+a container works in when the checkout is mounted into it), what a script runs
+in turn, and the jest command lines.
 
 `Utils/WorkflowExpression.js` evaluates a workflow's `${{ }}` expressions for
 one run. `evaluateExpressions` writes out a string, for the suites that work
