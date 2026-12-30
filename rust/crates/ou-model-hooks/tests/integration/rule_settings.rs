@@ -20,12 +20,18 @@ const EMPTY_SETTINGS: &str =
 
 /// The settings that a kind of rule was given after [`EMPTY_SETTINGS`], with the migration that adds
 /// them. No rule had one when it ran, and what is written to a rule since empties them.
-const SETTINGS_SINCE: [(&str, &str, &str); 2] = [
+const SETTINGS_SINCE: [(&str, &str, &str); 6] = [
     ("AlertLabelRule", "monitorType", LABEL_BY_MONITOR_TYPE),
     ("IncidentLabelRule", "monitorType", LABEL_BY_MONITOR_TYPE),
+    ("AlertOwnerRule", "monitorType", OWNERS_BY_MONITOR_TYPE),
+    ("IncidentOwnerRule", "monitorType", OWNERS_BY_MONITOR_TYPE),
+    ("AlertPrivacyRule", "monitorType", OWNERS_BY_MONITOR_TYPE),
+    ("IncidentPrivacyRule", "monitorType", OWNERS_BY_MONITOR_TYPE),
 ];
 const LABEL_BY_MONITOR_TYPE: &str =
     include_str!("../../../ou-db-pg/migrations/1809359051000-LabelByMonitorType.sql");
+const OWNERS_BY_MONITOR_TYPE: &str =
+    include_str!("../../../ou-db-pg/migrations/1809359190000-OwnersAndPrivacyByMonitorType.sql");
 
 /// What an older Dashboard, and a trigger, wrote into a rule's first pattern beside its conditions.
 const NEVER_MATCHES: &str = "(?!)";
