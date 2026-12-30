@@ -37,6 +37,7 @@ import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import ProjectUtil from "../../../UI/Utils/Project";
 import TableFilterUrlState from "../../../UI/Utils/TableFilterUrlState";
 import { getJestSpyOn } from "../../Spy";
+import { getPickersRowRoom } from "../../Helpers/PickersRowRoom";
 import { PROJECT_ID, goTo } from "./SideMenuHarness";
 import { ATTENTION_ITEM_TEST_ID } from "../../../../App/FeatureSet/Dashboard/src/Components/DataObservability/AttentionItemList";
 import DataObservabilityApi from "../../../../App/FeatureSet/Dashboard/src/Components/DataObservability/DataObservabilityApi";
@@ -252,6 +253,22 @@ describe("opening the page", () => {
     expect(within(filters).getByText("All kinds")).toBeInTheDocument();
     expect(within(filters).getByText("All databases")).toBeInTheDocument();
     expect(within(filters).getByText("Anyone")).toBeInTheDocument();
+  });
+
+  test("the drop-downs go under the alert buttons where they have too little room beside them, never over one", async () => {
+    await openPage();
+
+    const filters: HTMLElement = await screen.findByTestId(
+      ISSUES_FILTERS_TEST_ID,
+    );
+
+    expect(filters).toHaveClass("xl:flex-row", "xl:flex-wrap");
+    // Three of 11rem, and the gaps between them.
+    expect(getPickersRowRoom(filters)).toEqual({
+      pickers: 3,
+      asksForInRem: 34,
+      needsInRem: 34,
+    });
   });
 
   test("a link with filters opens the page already filtered, and asks the server for just those", async () => {

@@ -83,10 +83,18 @@ import ErrorSentence from "Common/UI/Components/ErrorMessage/ErrorSentence";
  * Each picker as wide as "All namespaces" needs in one line: from sm up
  * they share a row, as many as fit, and the next one wraps under them
  * rather than squeezing its words onto two lines (beside the side menu at
- * 768px, three side by side did). From xl up they sit at the end of the
- * type buttons' line.
+ * 768px, three side by side did).
  */
-const PICKER_CLASS_NAME: string = "sm:min-w-[11rem] sm:flex-1 xl:max-w-[14rem]";
+const PICKER_CLASS_NAME: string = "sm:min-w-[11rem] sm:flex-1";
+
+/*
+ * From xl up the three sit at the end of the type buttons' line, 11 to 14rem
+ * each. Their row asks for that room, so it goes under the buttons where a
+ * language's words leave it less: a row that may shrink to nothing always
+ * fits the line, and lies over the last button.
+ */
+const PICKERS_CLASS_NAME: string =
+  "flex min-w-0 flex-col gap-2 sm:flex-row sm:flex-wrap xl:min-w-[34rem] xl:max-w-[43rem] xl:flex-1 xl:flex-nowrap";
 
 // What the type buttons say, looked up where they are drawn.
 const TYPE_LABELS: Record<KubernetesEventsTypeFilter, string> = {
@@ -499,7 +507,7 @@ const KubernetesClusterEvents: FunctionComponent<
                 }}
                 className="flex-wrap xl:flex-shrink-0 xl:flex-nowrap"
               />
-              <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:flex-wrap xl:flex-1 xl:flex-nowrap xl:justify-end">
+              <div className={PICKERS_CLASS_NAME}>
                 {renderPicker({
                   field: "namespace",
                   picked: view.namespace,
