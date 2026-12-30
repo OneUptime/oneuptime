@@ -189,6 +189,13 @@ export const MEANING_KEYS: ReadonlyArray<string> = [
    */
   "Read (message status)",
   /*
+   * An SMS or a call that waits for the one summary of all that are held in
+   * an alert storm: its status in the notification logs and the on-call
+   * timeline (#14381). The bare "Held" is what an OpenStack project's
+   * servers have of its quota (Gehalten, Détenu).
+   */
+  "Held (message status)",
+  /*
    * The room left on a store - a volume, a disk, a datastore: the Free
    * column of the storage lists and the Free figure of a store's usage
    * (StorageUsageBar, #9539). The bare "Free" is the price, free of charge

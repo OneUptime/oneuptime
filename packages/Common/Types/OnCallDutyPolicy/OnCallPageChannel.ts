@@ -185,17 +185,19 @@ export const ON_CALL_PAGE_SENT_STATUS_MESSAGE: string = "Alert Sent";
 
 /*
  * Whether a notification went out to its person: its provider took it
- * (Sent), the person answered it - acknowledged or escalated the page from
- * it - or it is a call that rang and was not picked up. Not one still on
- * its way (Sending): handed to its sender with no answer yet, it may still
- * fail. Nor one that failed or was skipped. What a page reached, wherever
- * OneUptime says so (see the header).
+ * (Sent), a summary told them of it, the person answered it - acknowledged
+ * or escalated the page from it - or it is a call that rang and was not
+ * picked up. Not one still on its way (Sending): handed to its sender with
+ * no answer yet, it may still fail. Nor one still held for a summary, nor
+ * one that failed or was skipped. What a page reached, wherever OneUptime
+ * says so (see the header).
  */
 export function isOnCallPageNotificationOut(
   status: UserNotificationStatus | string | null | undefined,
 ): boolean {
   return (
     status === UserNotificationStatus.Sent ||
+    status === UserNotificationStatus.SentInSummary ||
     status === UserNotificationStatus.Acknowledged ||
     status === UserNotificationStatus.PassedOn ||
     status === UserNotificationStatus.NotAnswered

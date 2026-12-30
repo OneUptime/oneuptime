@@ -11,6 +11,12 @@ import {
   OnCallEmptyLevelLine,
   readOnCallEmptyLevelLine,
 } from "Common/Types/OnCallDutyPolicy/OnCallEmptyLevel";
+import {
+  OnCallHeldChannel,
+  OnCallHeldLine,
+  readOnCallHeldLine,
+} from "Common/Types/OnCallDutyPolicy/OnCallHeldLine";
+import { OnCallPageChannel } from "Common/Types/OnCallDutyPolicy/OnCallPageChannel";
 import { isOnCallLevelSkippedByEscalationMessage } from "Common/Types/OnCallDutyPolicy/OnCallPagePassOn";
 import { isOnCallLevelNotDeliveredMessage } from "Common/Types/OnCallDutyPolicy/OnCallUndeliveredLevel";
 import {
@@ -115,6 +121,18 @@ export const LEVEL_NOT_DELIVERED_LABEL: string = translationKey(
 export const LEVEL_SKIPPED_BY_ESCALATION_LABEL: string = translationKey(
   "The page was escalated past this level",
 );
+
+/*
+ * Under the status of a person whose SMS or call was held, as they had as
+ * many as the project lets its pages send somebody within a few minutes
+ * (OnCallHeldLine): the step's status message says when the summary that
+ * tells them of it goes out, and what became of it.
+ */
+export const MESSAGE_HELD_LABELS: Readonly<Record<OnCallHeldChannel, string>> =
+  {
+    [OnCallPageChannel.SMS]: translationKey("SMS held"),
+    [OnCallPageChannel.Call]: translationKey("Call held"),
+  };
 
 /*
  * A line whose escalation rule was deleted after it was written (issue
@@ -692,15 +710,37 @@ const ExecutionLogTimelineTable: FunctionComponent<ComponentProps> = (
                 item["status"] ===
                 OnCallDutyExecutionLogTimelineStatus.NotificationSent
               ) {
+                const held: OnCallHeldLine | null = readOnCallHeldLine(
+                  item["statusMessage"] || "",
+                );
+
                 return (
-                  <Pill
-                    color={Green}
-                    text={
-                      ON_CALL_TIMELINE_STATUS_LABELS[
-                        OnCallDutyExecutionLogTimelineStatus.NotificationSent
-                      ]
-                    }
-                  />
+                  <span className="flex min-w-0 flex-col items-start gap-1">
+                    <Pill
+                      color={Green}
+                      text={
+                        ON_CALL_TIMELINE_STATUS_LABELS[
+                          OnCallDutyExecutionLogTimelineStatus.NotificationSent
+                        ]
+                      }
+                    />
+                    {held ? (
+                      <span
+                        data-testid="on-call-timeline-message-held"
+                        className="inline-flex items-center gap-1 text-xs text-gray-500"
+                      >
+                        <Icon
+                          icon={IconProp.Clock}
+                          className="h-3 w-3 flex-shrink-0 text-gray-400"
+                        />
+                        {translator.translateText(
+                          MESSAGE_HELD_LABELS[held.channel],
+                        )}
+                      </span>
+                    ) : (
+                      <></>
+                    )}
+                  </span>
                 );
               } else if (
                 item["status"] ===

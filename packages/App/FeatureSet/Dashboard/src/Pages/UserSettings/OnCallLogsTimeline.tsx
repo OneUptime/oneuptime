@@ -9,7 +9,7 @@ import IconProp from "Common/Types/Icon/IconProp";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import { withEscalatedStatusLabel } from "../../Components/OnCallPolicy/PassOn/PassedOnStatus";
-import { withNotAnsweredStatusLabel } from "../../Components/OnCallPolicy/NotAnsweredStatus";
+import { withNotificationStatusLabels } from "../../Components/OnCallPolicy/NotAnsweredStatus";
 import OnCallLogNotificationStatus from "../../Components/OnCallPolicy/OnCallLogNotificationStatus";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import { GetReactElementFunction } from "Common/UI/Types/FunctionTypes";
@@ -133,7 +133,7 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
              * offered as Escalated. A call you did not pick up: stored "Not
              * Answered", offered as Not answered.
              */
-            filterDropdownOptions: withNotAnsweredStatusLabel(
+            filterDropdownOptions: withNotificationStatusLabels(
               withEscalatedStatusLabel(
                 DropdownUtil.getDropdownOptionsFromEnum(UserNotificationStatus),
               ),

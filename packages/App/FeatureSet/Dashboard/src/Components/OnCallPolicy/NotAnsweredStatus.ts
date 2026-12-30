@@ -1,3 +1,4 @@
+import { HELD } from "Common/Types/Notification/NotificationLogStatus";
 import UserNotificationStatus from "Common/Types/UserNotification/UserNotificationStatus";
 import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 
@@ -13,13 +14,21 @@ import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
  */
 export const NOT_ANSWERED_STATUS_LABEL: string = "Not answered";
 
-// A status filter's options, the stored "Not Answered" labelled "Not answered".
-export function withNotAnsweredStatusLabel(
+/*
+ * A status filter's options, the stored "Not Answered" labelled "Not
+ * answered", and "Held" labelled as what a message is that waits for its
+ * summary: the bare word is a figure's.
+ */
+export function withNotificationStatusLabels(
   options: Array<DropdownOption>,
 ): Array<DropdownOption> {
   return options.map((option: DropdownOption): DropdownOption => {
-    return option.value === UserNotificationStatus.NotAnswered
-      ? { ...option, label: NOT_ANSWERED_STATUS_LABEL }
+    if (option.value === UserNotificationStatus.NotAnswered) {
+      return { ...option, label: NOT_ANSWERED_STATUS_LABEL };
+    }
+
+    return option.value === UserNotificationStatus.Held
+      ? { ...option, label: HELD }
       : option;
   });
 }
