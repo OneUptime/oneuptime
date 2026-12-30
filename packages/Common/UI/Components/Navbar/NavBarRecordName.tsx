@@ -1,7 +1,9 @@
+import { ReadingDirection } from "../../../Types/ReadingDirection";
 import { getNumberedRecordName } from "../../../Utils/Project/RecordNumber";
 import useRecordOnPage, { RecordOnPage } from "../../Utils/RecordOnPage";
 import { Translator } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
+import { getIsolatedLine } from "../IsolatedText/IsolatedLine";
 import IsolatedText from "../IsolatedText/IsolatedText";
 import { PAGE_RECORD_TITLE_SENTENCE } from "../Page/PageRecordTitle";
 import NavBarItem, { ComponentProps as NavBarItemProps } from "./NavBarItem";
@@ -122,11 +124,24 @@ const RecordName: FunctionComponent<RecordNameProps> = (
 ): ReactElement => {
   const translator: Translator = useTranslator();
   const { kind, number, name }: RecordOnPage = props.record;
+  const isKindDrawn: boolean = Boolean(kind && !number && props.isKindShown);
+  /*
+   * Cut short, a name ends at its own end: on a Persian page an English
+   * one's second line lost its start ("...ndefined (reading 'id')", #22183).
+   * After its kind, a word of the page's, it stays in the page's line.
+   */
+  const line: { dir: ReadingDirection | undefined; className: string } =
+    getIsolatedLine({
+      text: isKindDrawn ? null : name,
+      pageLanguage: translator.language,
+      className: `${RECORD_NAME_CLASS_NAME} ${props.className}`,
+    });
 
   return (
     <span
       aria-hidden="true"
-      className={`${RECORD_NAME_CLASS_NAME} ${props.className}`}
+      dir={line.dir}
+      className={line.className}
       title={
         kind && !number
           ? translator.translateTemplate(PAGE_RECORD_TITLE_SENTENCE, {
@@ -142,7 +157,7 @@ const RecordName: FunctionComponent<RecordNameProps> = (
           {number}{" "}
         </bdi>
       )}
-      {!number && kind && props.isKindShown && (
+      {isKindDrawn && (
         <span className="font-normal text-gray-500 [@container(max-width:36rem)]:hidden">
           {kind}{" "}
         </span>

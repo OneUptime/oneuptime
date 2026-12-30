@@ -15,6 +15,7 @@ import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement, useState } from "react";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
+import { nameException } from "../../Utils/TelemetryRecordName";
 import {
   getSplitIntoNoticeExceptions,
   isSplitNoticeShown,
@@ -57,22 +58,6 @@ function exceptionRoute(id: string): Route {
   return RouteUtil.populateRouteParams(
     RouteMap[PageMap.EXCEPTIONS_VIEW] as Route,
     { modelId: id },
-  );
-}
-
-function exceptionName(
-  exception: TelemetryException,
-  translator: Translator,
-): string {
-  const type: string = exception.exceptionType || "";
-  const message: string = (exception.message || "").split("\n")[0] || "";
-
-  if (type && message) {
-    return `${type}: ${message}`;
-  }
-
-  return (
-    type || message || (translator.translateText("another exception") as string)
   );
 }
 
@@ -204,7 +189,8 @@ const ExceptionSplitNotice: FunctionComponent<ComponentProps> = (
         to={exceptionRoute(exception.id!.toString())}
         dataTestId={testId}
       >
-        {exceptionName(exception, translator)}
+        {nameException(exception) ||
+          (translator.translateText("another exception") as string)}
       </AppLink>
     );
   };

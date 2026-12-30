@@ -16,9 +16,11 @@ import {
 } from "./TraceDetail/TracePerformanceSuggestionCopy";
 import TraceWaterfall from "./TraceDetail/TraceWaterfall";
 import ExceptionSegmentedControl from "../Exceptions/ExceptionSegmentedControl";
+import { useNameRecordInLayout } from "../../Utils/RecordNamedByItsPage";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import PageMap from "../../Utils/PageMap";
 import { isAiOfferedForSelectedProject } from "../../Utils/UseAiOffered";
+import { nameTraceOrProfile } from "../../Utils/TelemetryRecordName";
 import { PROFILE_SPAN_ID_LIMIT } from "../../Utils/TraceCorrelatedSignals";
 import {
   PodEntityKeySet,
@@ -795,6 +797,21 @@ const TraceExplorer: FunctionComponent<ComponentProps> = (
   const summary: TraceSummary = useMemo(() => {
     return summarizeTrace(tree, loadState.totalSpanCount);
   }, [tree, loadState.totalSpanCount]);
+
+  /*
+   * Its trail, the browser's tab and the top bar say which trace this is: the
+   * request the header names, its service when that has a name, and when.
+   */
+  useNameRecordInLayout({
+    recordId: spans[0]?.traceId?.toString(),
+    recordName: nameTraceOrProfile({
+      what: summary.rootSpan?.name,
+      source: services.find((service: Service): boolean => {
+        return service._id?.toString() === summary.rootSpan?.serviceId;
+      })?.name,
+      startedAt: summary.startTime,
+    }),
+  });
 
   const serviceSummaries: Array<ServiceSummary> = useMemo(() => {
     return summarizeServices({

@@ -17,6 +17,8 @@ import ProfileTypeSelector from "../../../Components/Profiles/ProfileTypeSelecto
 import DiffFlamegraphWithPresets from "../../../Components/Profiles/DiffFlamegraphWithPresets";
 import FunctionFocusPanel from "../../../Components/Profiles/FunctionFocusPanel";
 import ProfileUtil from "../../../Utils/ProfileUtil";
+import { useNameRecordInLayout } from "../../../Utils/RecordNamedByItsPage";
+import { nameTraceOrProfile } from "../../../Utils/TelemetryRecordName";
 import AnalyticsModelAPI from "Common/UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
 import Profile from "Common/Models/AnalyticsModels/Profile";
 import ProjectUtil from "Common/UI/Utils/Project";
@@ -312,7 +314,9 @@ const ProfileSummaryCard: FunctionComponent<ProfileSummaryCardProps> = (
   const translator: Translator = useTranslator();
   const p: Profile = props.profile;
   const type: string = p.profileType || "";
-  const displayName: string = ProfileUtil.getProfileTypeDisplayName(type);
+  const displayName: string | undefined = translator.translateText(
+    ProfileUtil.getProfileTypeDisplayName(type),
+  );
   const badge: string = ProfileUtil.getProfileTypeBadgeColor(type);
   const durationLabel: string = p.durationNano
     ? ProfileUtil.formatProfileValue(Number(p.durationNano), "nanoseconds")
@@ -360,6 +364,25 @@ const ProfileSummaryCard: FunctionComponent<ProfileSummaryCardProps> = (
         entityType: resolvedEntityType,
       })
     : undefined;
+
+  /*
+   * The trail, the browser's tab and the top bar say which profile this is,
+   * by what this card says of it: its type, its source when that has a name,
+   * and when it was captured.
+   */
+  useNameRecordInLayout({
+    recordId: p.profileId?.toString(),
+    recordName: nameTraceOrProfile({
+      what: type ? displayName : null,
+      source:
+        source.isResolved && resolvedEntityType !== ServiceType.Unknown
+          ? source.primary
+          : null,
+      startedAt: p.startTime
+        ? new Date(p.startTime as unknown as string)
+        : null,
+    }),
+  });
 
   /*
    * Anchor download (same idiom as attachment downloads): auth rides on

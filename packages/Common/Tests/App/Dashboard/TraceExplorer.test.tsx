@@ -18,7 +18,10 @@ import {
 } from "@jest/globals";
 import { Mock, SpyInstance } from "jest-mock";
 import * as React from "react";
+import { MemoryRouter, Route as PageRoute, Routes } from "react-router-dom";
 import TraceExplorer from "../../../../App/FeatureSet/Dashboard/src/Components/Traces/TraceExplorer";
+import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/PageComponentProps";
+import TracesViewLayout from "../../../../App/FeatureSet/Dashboard/src/Pages/Traces/View/Layout";
 import ExceptionInstance from "../../../Models/AnalyticsModels/ExceptionInstance";
 import Log from "../../../Models/AnalyticsModels/Log";
 import Span, {
@@ -34,9 +37,13 @@ import Includes from "../../../Types/BaseDatabase/Includes";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import EntityType from "../../../Types/Telemetry/EntityType";
 import Color from "../../../Types/Color";
+import OneUptimeDate from "../../../Types/Date";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
+import Timezone from "../../../Types/Timezone";
+import { ClockFormat } from "../../../Types/UserClock";
 import Clipboard from "../../../UI/Utils/Clipboard";
+import Navigation from "../../../UI/Utils/Navigation";
 import PermissionUtil from "../../../UI/Utils/Permission";
 import User from "../../../UI/Utils/User";
 import Permission, {
@@ -735,6 +742,79 @@ describe("loading the trace", () => {
     expect(
       within(screen.getByTestId("trace-header")).getByText("Server"),
     ).toBeInTheDocument();
+  });
+
+  describe("its layout says which trace it is, in the trail and the browser's tab (#22183)", () => {
+    const PAGE: string = `/dashboard/${PROJECT_ID}/traces/view/${TRACE_ID}`;
+
+    beforeEach(() => {
+      OneUptimeDate.setUserTimezone(Timezone.UTC);
+      OneUptimeDate.setUserClock(ClockFormat.TwentyFourHour);
+      window.history.replaceState({}, "", PAGE);
+      Navigation.setLocation({
+        pathname: PAGE,
+        search: "",
+        hash: "",
+        state: null,
+        key: "trace",
+      });
+    });
+
+    afterEach(() => {
+      OneUptimeDate.setUserTimezone(null);
+      OneUptimeDate.setUserClock(null);
+      (Navigation as unknown as { location: unknown }).location = undefined;
+    });
+
+    function openPage(): void {
+      render(
+        <MemoryRouter initialEntries={[PAGE]}>
+          <Routes>
+            <PageRoute
+              path="/dashboard/:projectId/traces/view/:id"
+              element={<TracesViewLayout {...({} as PageComponentProps)} />}
+            >
+              <PageRoute index element={<TraceExplorer traceId={TRACE_ID} />} />
+            </PageRoute>
+          </Routes>
+        </MemoryRouter>,
+      );
+    }
+
+    async function expectTab(says: string): Promise<void> {
+      await waitFor(() => {
+        expect(document.title).toBe(`OneUptime | Project - Traces - ${says}`);
+      });
+    }
+
+    test("by its first span, that span's service, and when it started", async () => {
+      const name: string =
+        "POST /api/v1/checkout · api-gateway · Sep 14, 12:00:00";
+
+      openPage();
+      await expectTab("Trace Details");
+      await expectTab(name);
+      expect(screen.getByTestId("breadcrumb-record-name")).toHaveTextContent(
+        name,
+      );
+    });
+
+    test("without the service, when nothing names it", async () => {
+      serviceListMock.mockImplementation(async () => {
+        return { data: [], count: 0, skip: 0, limit: 10 };
+      });
+
+      openPage();
+      await expectTab("POST /api/v1/checkout · Sep 14, 12:00:00");
+    });
+
+    test("a trace with no spans keeps the page's own word", async () => {
+      setBackend({ traceSpans: [] });
+
+      openPage();
+      await screen.findByTestId("trace-empty");
+      await expectTab("Trace Details");
+    });
   });
 
   test("the service breakdown lists every service by self time", async () => {
