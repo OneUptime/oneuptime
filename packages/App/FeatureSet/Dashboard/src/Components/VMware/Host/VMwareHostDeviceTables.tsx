@@ -60,7 +60,7 @@ function renderTroubleRate(value: number | null): ReactElement {
   const text: string = formatVMwarePerSecond(value);
 
   if (value === null || value <= 0) {
-    return <span className="text-gray-500">{text}</span>;
+    return <bdi className="text-gray-500">{text}</bdi>;
   }
 
   return (
@@ -72,7 +72,7 @@ function renderTroubleRate(value: number | null): ReactElement {
         className="h-1.5 w-1.5 rounded-full bg-amber-500"
         aria-hidden="true"
       />
-      {text}
+      <bdi>{text}</bdi>
     </span>
   );
 }
@@ -84,7 +84,7 @@ function renderLatency(
   const text: string = formatVMwareMilliseconds(value, translator);
 
   if (value === null || value < VMWARE_DISK_LATENCY_WARN_MS) {
-    return <span>{text}</span>;
+    return <bdi>{text}</bdi>;
   }
 
   const isDanger: boolean = value >= VMWARE_DISK_LATENCY_DANGER_MS;
@@ -104,9 +104,17 @@ function renderLatency(
         }`}
         aria-hidden="true"
       />
-      {text}
+      <bdi>{text}</bdi>
     </span>
   );
+}
+
+/*
+ * A reading in its cell. A number and its unit stand together on their own
+ * line of reading: "0/s" read "s/0" on a Persian page.
+ */
+function renderValue(value: ReactElement | string): ReactElement {
+  return typeof value === "string" ? <bdi>{value}</bdi> : value;
 }
 
 interface DeviceColumn<TRow> {
@@ -230,7 +238,7 @@ function DeviceTable<TRow>(props: DeviceTableProps<TRow>): ReactElement {
                             key={column.title}
                             className={`${CELL_CLASS_NAME} whitespace-nowrap text-right`}
                           >
-                            {column.render(row)}
+                            {renderValue(column.render(row))}
                           </td>
                         );
                       },
@@ -271,7 +279,7 @@ function DeviceTable<TRow>(props: DeviceTableProps<TRow>): ReactElement {
                       >
                         <dt className="text-gray-500">{tx(column.title)}</dt>
                         <dd className="tabular-nums text-gray-900">
-                          {column.render(row)}
+                          {renderValue(column.render(row))}
                         </dd>
                       </div>
                     );

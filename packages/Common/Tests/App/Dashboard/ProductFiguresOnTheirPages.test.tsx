@@ -17,6 +17,7 @@ import { MemoryRouter } from "react-router-dom";
 import SnmpInterfacesView from "../../../../App/FeatureSet/Dashboard/src/Components/Monitor/SummaryView/SnmpInterfacesView";
 import TransceiverHealthCard from "../../../../App/FeatureSet/Dashboard/src/Components/NetworkDevice/TransceiverHealthCard";
 import * as EntityDetailApi from "../../../../App/FeatureSet/Dashboard/src/Components/Topology/EntityDetailApi";
+import { VMwareHostNetworkAdaptersCard } from "../../../../App/FeatureSet/Dashboard/src/Components/VMware/Host/VMwareHostDeviceTables";
 import ServiceViewDependencies from "../../../../App/FeatureSet/Dashboard/src/Pages/Service/View/Dependencies";
 import InventoryItem from "../../../Models/DatabaseModels/InventoryItem";
 import NetworkDevice from "../../../Models/DatabaseModels/NetworkDevice";
@@ -199,6 +200,46 @@ describe("an SNMP monitor's interfaces", () => {
     });
 
     expect(drawn.slice(2)).toEqual(cells);
+  });
+});
+
+describe("an ESXi host's network adapters", () => {
+  test.each<[Language, Array<string>]>([
+    ["en", ["13.9 MB/s", "6.47 MB/s", "2.6K/s", "0.4/s", "0/s"]],
+    ["de", ["13,9 MB/s", "6,47 MB/s", "2,6K/s", "0,4/s", "0/s"]],
+    ["fa", ["۱۳٫۹ MB/s", "۶٫۴۷ MB/s", "۲٫۶K/s", "۰٫۴/s", "۰/s"]],
+  ])("in %s", async (language: Language, readings: Array<string>) => {
+    await speak(language);
+
+    render(
+      <VMwareHostNetworkAdaptersCard
+        adapters={[
+          {
+            name: "vmnic0",
+            receivedBytesPerSecond: 13_900_000,
+            sentBytesPerSecond: 6_470_000,
+            packetsPerSecond: 2600,
+            errorsPerSecond: 0.4,
+            dropsPerSecond: 0,
+          },
+        ]}
+      />,
+    );
+
+    // The table, and the list a narrow screen shows: each reading on a line
+    // of its own, or "0/s" would read "s/0" from the right.
+    for (const adapter of [
+      screen.getByTestId("vmware-host-network-adapter"),
+      screen.getByTestId("vmware-host-network-adapter-list"),
+    ]) {
+      expect(
+        Array.from(adapter.querySelectorAll("bdi")).map(
+          (reading: Element): string => {
+            return read(reading as HTMLElement);
+          },
+        ),
+      ).toEqual(readings);
+    }
   });
 });
 
