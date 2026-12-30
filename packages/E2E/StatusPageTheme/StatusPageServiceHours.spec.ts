@@ -6,8 +6,9 @@ import {
   Page,
   test,
 } from "@playwright/test";
-import { contrastOf } from "../SuiteHelpers/Popups";
+import { boxesInOneFrame, type FrameBox } from "../SuiteHelpers/Frames";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { contrastOf } from "../SuiteHelpers/Popups";
 
 /*
  * UPTIME MEASURED DURING SERVICE HOURS (#1599), on the real status page - its
@@ -163,9 +164,9 @@ test.describe("uptime measured during service hours (#1599)", () => {
       ).toBe(NOTES[language]);
 
       // It is read before the first resource's uptime, and as easily.
-      const [noteBox, firstResource] = await Promise.all([
-        note(page).boundingBox(),
-        page.getByTestId("status-page-resource-header").first().boundingBox(),
+      const [noteBox, firstResource]: Array<FrameBox> = await boxesInOneFrame([
+        note(page),
+        page.getByTestId("status-page-resource-header").first(),
       ]);
 
       expect(noteBox!.y + noteBox!.height).toBeLessThanOrEqual(
