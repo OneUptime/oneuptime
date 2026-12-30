@@ -17,11 +17,10 @@ import { MemoryRouter } from "react-router-dom";
 import MonitorOverviewStatBar from "../../../../App/FeatureSet/Dashboard/src/Components/Monitor/Overview/MonitorOverviewStatBar";
 import MonitorUptimeHistoryCard from "../../../../App/FeatureSet/Dashboard/src/Components/Monitor/Overview/MonitorUptimeHistoryCard";
 import { MonitorOpenWorkSide } from "../../../../App/FeatureSet/Dashboard/src/Components/Monitor/Overview/MonitorOverviewTypes";
-import ReplayRailDetail from "../../../../App/FeatureSet/Dashboard/src/Components/SessionReplay/Rail/ReplayRailDetail";
-import {
+import ReplayRailDetail, {
   ReplayRailLinks,
-  ReplaySignal,
-} from "../../../../App/FeatureSet/Dashboard/src/Components/SessionReplay/Rail/ReplaySignalTypes";
+} from "../../../../App/FeatureSet/Dashboard/src/Components/SessionReplay/Rail/ReplayRailDetail";
+import { ReplaySignal } from "../../../../App/FeatureSet/Dashboard/src/Components/SessionReplay/Rail/ReplaySignalTypes";
 import HistoryChartBarColorPreview, {
   BAR_COLOR_PREVIEW_TEST_ID,
   BAR_COLOR_PREVIEW_WARNING_TEST_ID,
