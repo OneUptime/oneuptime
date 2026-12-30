@@ -165,7 +165,7 @@ fn node() -> TestResult<Node> {
 fn every_event_type_rolls_up_in_the_category_node_filed_it_in() -> TestResult {
     let node = node()?;
     // Node's table is a `Record` over every event type.
-    assert_eq!(node.table.len(), 78);
+    assert_eq!(node.table.len(), 79);
     let ours: Vec<(String, String)> = ROLLUP_CATEGORY_BY_EVENT_TYPE
         .iter()
         .map(|(event, category)| ((*event).to_string(), (*category).to_string()))
@@ -275,7 +275,7 @@ const ROLLUP_ELIGIBLE_ON_CALL_ADMIN_MEMBERS: &[&str] = &[
 #[test]
 fn what_cannot_wait_is_what_node_never_rolled_up() -> TestResult {
     let event_words = event_words()?;
-    assert_eq!(event_words.len(), 78);
+    assert_eq!(event_words.len(), 79);
     let never = PINNED_NEVER_ROLLED_UP_MEMBERS
         .iter()
         .map(|name| {
@@ -300,7 +300,7 @@ fn what_cannot_wait_is_what_node_never_rolled_up() -> TestResult {
             }
         }
     }
-    assert_eq!(eligible_count, 67);
+    assert_eq!(eligible_count, 68);
     assert!(!may_roll_up("Not an event type"));
     Ok(())
 }
