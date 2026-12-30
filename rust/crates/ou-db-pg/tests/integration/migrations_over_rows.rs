@@ -360,3 +360,77 @@ async fn everyone_subscribed_before_goes_on_getting_the_reports() -> TestResult 
     assert_eq!(gets_them().await?, [true, false, true, true]);
     Ok(())
 }
+
+/// What is measured stays measured around the clock until somebody sets service hours, and a holiday
+/// calendar that is deleted takes only itself from them (#1599). Run again, the migration changes
+/// nothing that was set since.
+#[tokio::test]
+async fn service_hours_start_empty_and_outlive_their_holiday_calendar() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    // The database as the release before left it.
+    for table in ["ServiceLevelObjective", "StatusPage"] {
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            r#"ALTER TABLE public."{table}" DROP COLUMN "serviceHours",
+                 DROP COLUMN "serviceHoursTimezone", DROP COLUMN "serviceHoursHolidayCalendarId""#
+        )))
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::raw_sql(
+        r#"INSERT INTO public."Project" ("_id", "version", "name", "slug")
+           VALUES (lpad('1', 32, '0')::uuid, 1, 'Shop', 'shop');
+           INSERT INTO public."HolidayCalendar" ("_id", "version", "projectId", "name")
+           VALUES (lpad('2', 32, '0')::uuid, 1, lpad('1', 32, '0')::uuid, 'Holidays');
+           INSERT INTO public."ServiceLevelObjective" ("version", "projectId", "name", "slug", "targetPercentage")
+           VALUES (1, lpad('1', 32, '0')::uuid, 'Tills', 'tills', 99.9);
+           INSERT INTO public."StatusPage" ("version", "projectId", "name", "slug")
+           VALUES (1, lpad('1', 32, '0')::uuid, 'Status', 'status');"#,
+    )
+    .execute(&pool)
+    .await?;
+
+    let migration = rust_schema_migrations()
+        .into_iter()
+        .find(|migration| migration.name == "KeepServiceHours")
+        .ok_or("no such migration")?;
+    let run = || sqlx::raw_sql(AssertSqlSafe(migration.sql.clone())).execute(&pool);
+    let kept = || {
+        sqlx::query_as::<_, (Option<Value>, Option<String>, Option<Uuid>)>(
+            r#"SELECT "serviceHours", "serviceHoursTimezone", "serviceHoursHolidayCalendarId"
+               FROM public."ServiceLevelObjective"
+               UNION ALL
+               SELECT "serviceHours", "serviceHoursTimezone", "serviceHoursHolidayCalendarId"
+               FROM public."StatusPage""#,
+        )
+        .fetch_all(&pool)
+    };
+    run().await?;
+    assert_eq!(kept().await?, [(None, None, None), (None, None, None)]);
+
+    let (hours, zone) = (json!({ "restrictionType": "Daily" }), "Europe/London");
+    for table in ["ServiceLevelObjective", "StatusPage"] {
+        sqlx::query(AssertSqlSafe(format!(
+            r#"UPDATE public."{table}" SET "serviceHours" = $1, "serviceHoursTimezone" = $2,
+                 "serviceHoursHolidayCalendarId" = $3"#
+        )))
+        .bind(&hours)
+        .bind(zone)
+        .bind(Uuid::from_u128(2))
+        .execute(&pool)
+        .await?;
+    }
+    run().await?;
+    let set = (
+        Some(hours),
+        Some(zone.to_string()),
+        Some(Uuid::from_u128(2)),
+    );
+    assert_eq!(kept().await?, [set.clone(), set.clone()]);
+
+    sqlx::query(r#"DELETE FROM public."HolidayCalendar""#)
+        .execute(&pool)
+        .await?;
+    let without_calendar = (set.0, set.1, None);
+    assert_eq!(kept().await?, [without_calendar.clone(), without_calendar]);
+    Ok(())
+}

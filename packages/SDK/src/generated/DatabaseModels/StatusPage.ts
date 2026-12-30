@@ -4,6 +4,7 @@ import type { DatabaseModelDescriptor, PermissionList } from "../../runtime/Desc
 import type { JSONValue } from "../../runtime/Json";
 import type { File } from "./File";
 import type { Form } from "./Form";
+import type { HolidayCalendar } from "./HolidayCalendar";
 import type { Label } from "./Label";
 import type { MonitorStatus } from "./MonitorStatus";
 import type { Project } from "./Project";
@@ -89,6 +90,9 @@ export interface StatusPage {
   sendNextReportBy?: Date | null;
   sendReportsToNewSubscribers?: boolean;
   sendSubscriberNotifications?: boolean;
+  serviceHours?: JSONValue | null;
+  serviceHoursHolidayCalendarId?: string | null;
+  serviceHoursTimezone?: string | null;
   showAnnouncementHistoryInDays?: number;
   showAnnouncementsOnStatusPage?: boolean;
   showEpisodeHistoryInDays?: number;
@@ -124,6 +128,7 @@ export interface StatusPage {
   lastModifiedByUser?: User | null;
   logoFile?: File | null;
   project?: Project | null;
+  serviceHoursHolidayCalendar?: HolidayCalendar | null;
   smtpConfig?: ProjectSmtpConfig | null;
 }
 
@@ -199,6 +204,9 @@ export type StatusPageColumn =
   | "sendNextReportBy"
   | "sendReportsToNewSubscribers"
   | "sendSubscriberNotifications"
+  | "serviceHours"
+  | "serviceHoursHolidayCalendarId"
+  | "serviceHoursTimezone"
   | "showAnnouncementHistoryInDays"
   | "showAnnouncementsOnStatusPage"
   | "showEpisodeHistoryInDays"
@@ -237,6 +245,7 @@ export type StatusPageRelation =
   | "lastModifiedByUser"
   | "logoFile"
   | "project"
+  | "serviceHoursHolidayCalendar"
   | "smtpConfig";
 
 const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "StatusPageAdmin", "StatusPageMember", "CreateProjectStatusPage"];
@@ -342,6 +351,9 @@ export const StatusPageDescriptor: DatabaseModelDescriptor<
     sendNextReportBy: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, serverOwned: "always", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     sendReportsToNewSubscribers: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     sendSubscriberNotifications: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    serviceHours: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    serviceHoursHolidayCalendarId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    serviceHoursTimezone: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     showAnnouncementHistoryInDays: { type: "Number", sqlType: "integer", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     showAnnouncementsOnStatusPage: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     showEpisodeHistoryInDays: { type: "Number", sqlType: "integer", tsType: "number", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
@@ -379,6 +391,7 @@ export const StatusPageDescriptor: DatabaseModelDescriptor<
     lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
     logoFile: { type: "many-to-one", target: "File", joinColumn: "logoFileId", nullable: true, onDelete: "SET NULL", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    serviceHoursHolidayCalendar: { type: "many-to-one", target: "HolidayCalendar", joinColumn: "serviceHoursHolidayCalendarId", nullable: true, onDelete: "SET NULL", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     smtpConfig: { type: "many-to-one", target: "ProjectSMTPConfig", joinColumn: "smtpConfigId", nullable: true, onDelete: "SET NULL", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
   },
 };
