@@ -21,7 +21,6 @@
  */
 const fs = require("fs");
 const path = require("path");
-const esbuild = require("../../Common/node_modules/esbuild");
 const {
   RUNTIME_LOCALES_PLUGIN_NAME,
   createRuntimeLocalesPlugin,
@@ -107,6 +106,8 @@ function serveDashboardLocale(pathname, response) {
  * plugin it has gives way to the page's.
  */
 async function buildPublicDashboard(config) {
+  // Loaded here: Tests/Ops reads this file where Common's packages are not installed.
+  const esbuild = require("../../Common/node_modules/esbuild");
   const page = {
     ...config,
     plugins: [

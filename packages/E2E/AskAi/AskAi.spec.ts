@@ -2496,8 +2496,10 @@ test.describe("on a phone", () => {
      * As tall as the bar is: a phone's has two rows, and a height guessed
      * here put the way back behind it (#22181).
      */
-    const bar: Box = await boxOf(page.getByTestId("fixture-top-bar"));
-    const box: Box = await boxOf(page.getByTestId("ask-ai-resume"));
+    const [bar, box] = (await boxesInOneFrame([
+      page.getByTestId("fixture-top-bar"),
+      page.getByTestId("ask-ai-resume"),
+    ])) as [FrameBox, FrameBox];
     expect(Math.round(box.y - bar.y - bar.height)).toBe(8);
     expect(Math.round(390 - box.x - box.width)).toBe(16);
   });
