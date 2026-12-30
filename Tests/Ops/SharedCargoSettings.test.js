@@ -4,9 +4,9 @@
  * .cargo/config.toml holds Cargo's settings for both Rust workspaces, rust/ and
  * ee/Rust/: Cargo reads it from the folder it runs in and from every folder
  * above. An image has only what its Dockerfile copies, so one that builds the
- * server copies it beside rust/ first. Without it the build works all the same,
- * and the server only holds on to its memory for longer than it should
- * (JEMALLOC_SYS_WITH_MALLOC_CONF).
+ * server or the agent copies it beside rust/ first. Without it the build works
+ * all the same, and the program only holds on to its memory for longer than it
+ * should (JEMALLOC_SYS_WITH_MALLOC_CONF).
  */
 
 const { spawnSync } = require("child_process");
@@ -24,19 +24,20 @@ const {
 } = require("./Utils/DockerfileTemplate");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
-// The Community server, and the Enterprise one by its Dockerfile's argument.
-const BUILDS_THE_SERVER =
-  /\bcargo build\b.* --bin (oneuptime|"?\$\{ENTERPRISE_BIN\}"?)( |$)/;
+// The Community server, the Enterprise one by its Dockerfile's argument, and
+// the agent: the programs that allocate with jemalloc.
+const BUILDS_ONE =
+  /\bcargo build\b.* (--bin (oneuptime|"?\$\{ENTERPRISE_BIN\}"?)|-p oneuptime-agent)( |$)/;
 
 function read(relativePath) {
   return fs.readFileSync(path.join(REPO_ROOT, relativePath), "utf8");
 }
 
 /*
- * Each stage of a Dockerfile that builds the server, with where it and the
+ * Each stage of a Dockerfile that builds one of them, with where it and the
  * stages it is built from have put each folder of the repository by then.
  */
-function serverBuilds(dockerfile) {
+function buildsOf(dockerfile) {
   const stages = parseStages(dockerfile);
   return stages.flatMap((stage) => {
     const steps = ancestry(stages, stage.name)
@@ -47,7 +48,7 @@ function serverBuilds(dockerfile) {
         });
       });
     const build = steps.findIndex(({ step, isOwn }) => {
-      return isOwn && BUILDS_THE_SERVER.test(step);
+      return isOwn && BUILDS_ONE.test(step);
     });
     let folder = "/";
     const copied = {};
@@ -79,22 +80,24 @@ const dockerfiles = spawnSync("git", ["ls-files", "*Dockerfile*"], {
     return /Dockerfile(\.[\w-]+)?$/.test(file);
   });
 
-test("the images that build the server are found", () => {
+test("the images that build the server or the agent are found", () => {
   const found = dockerfiles.flatMap((file) => {
-    return serverBuilds(read(file)).map(({ stage }) => {
+    return buildsOf(read(file)).map(({ stage }) => {
       return `${file}: ${stage}`;
     });
   });
   expect(found).toEqual([
     "rust/Dockerfile.app: binary",
     "rust/Dockerfile.app: enterprise-binary",
+    "rust/Dockerfile.oneuptime-agent: builder",
     "rust/Dockerfile.probe: builder",
+    "rust/Dockerfile.resource-ai-agent: builder",
   ]);
 });
 
 test("they copy Cargo's settings beside rust/ before they build it", () => {
   for (const file of dockerfiles) {
-    for (const { stage, copied } of serverBuilds(read(file))) {
+    for (const { stage, copied } of buildsOf(read(file))) {
       expect({ file, stage, settings: copied[".cargo"] }).toEqual({
         file,
         stage,
@@ -109,7 +112,7 @@ test("a change of them is tested like one of rust/", () => {
   expect(on.pull_request.paths).toContain(".cargo/**");
 });
 
-test("the settings say what the server's allocator does with its memory", () => {
+test("the settings say what the allocator does with its memory", () => {
   expect(read(".cargo/config.toml")).toMatch(
     /^JEMALLOC_SYS_WITH_MALLOC_CONF = "dirty_decay_ms:1000,thp:never"$/m,
   );

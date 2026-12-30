@@ -48,6 +48,7 @@ const CI_IMAGE = "oneuptime-agent:ci";
 const IMAGE = process.env.AGENT_IMAGE || CI_IMAGE;
 // The world's Node.js: the image the frontends are built in.
 const NODE_IMAGE = "public.ecr.aws/docker/library/node:26-alpine3.24";
+const PROGRAM = "/usr/local/bin/oneuptime-agent";
 const describeRuntime = RUN ? describe : describe.skip;
 
 const WAIT_MS = 60 * 1000;
@@ -286,6 +287,18 @@ describeRuntime("the agent's image, started as the chart starts it", () => {
     expect(isHealthy(3876, "/status/ready")).toBe(true);
   });
 
+  test("its program allocates with jemalloc, with the settings of .cargo/config.toml built in", () => {
+    // Taken out of a container, as the image has nothing to read it with.
+    run("docker", ["cp", `${containers[0]}:${PROGRAM}`, `${directory}/agent`]);
+    const [, settings] = /^JEMALLOC_SYS_WITH_MALLOC_CONF = "([^"]+)"$/m.exec(
+      fs.readFileSync(path.join(REPO_ROOT, ".cargo", "config.toml"), "utf8"),
+    );
+
+    const program = fs.readFileSync(`${directory}/agent`);
+    expect(program.includes("<jemalloc>")).toBe(true);
+    expect(program.includes(`${settings}\0`)).toBe(true);
+  });
+
   test("runs as a user that is not root, and has no shell and no C library", () => {
     expect(
       run("docker", ["inspect", "-f", "{{.Config.User}}", IMAGE]).trim(),
@@ -297,7 +310,7 @@ describeRuntime("the agent's image, started as the chart starts it", () => {
       "sh",
       containers[0],
     ]).split("\n");
-    expect(files).toContain("usr/local/bin/oneuptime-agent");
+    expect(files).toContain(PROGRAM.slice(1));
     expect(
       files.filter((file) => {
         return /(^|\/)((ba|da|a)?sh|busybox|ld-[^/]*\.so[^/]*|libc[.-][^/]*|libssl[^/]*)$/.test(

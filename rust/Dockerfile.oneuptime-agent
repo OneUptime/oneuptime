@@ -13,6 +13,7 @@ ARG DISTROLESS_IMAGE=gcr.io/distroless/static-debian13:nonroot
 FROM ${RUST_IMAGE} AS builder
 RUN apk add --no-cache musl-dev gcc g++ cmake make perl linux-headers
 WORKDIR /src
+COPY .cargo/ ./.cargo/
 COPY rust/ ./rust/
 WORKDIR /src/rust
 RUN cargo build --release -p oneuptime-agent
