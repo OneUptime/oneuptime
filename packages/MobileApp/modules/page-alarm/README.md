@@ -74,7 +74,9 @@ has answered the page. A Samsung phone on Vibrate or Mute stays silent here too.
 Android goes on ringing for a page that is only updated to be silent, so
 `PageRinger` takes the page away and posts it again without a sound. The app's
 other notifications are posted silently while a page rings, since their sound
-would end the ringing.
+would end the ringing. Android does not tell the app that opening the shade has
+ended it, so they stay silent until somebody answers the page or its 10 minutes
+are over.
 
 Android ends a sound and a vibration with the notification they belong to, and a
 notification of another app can take them over from a page while they go on:
