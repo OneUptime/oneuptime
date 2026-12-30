@@ -416,7 +416,7 @@ describe("the project's log of SMS messages, and that of calls", () => {
     );
   });
 
-  test("and says any other line as the provider said it", async () => {
+  test("and says any other line as the on-call logs do, or as the provider said it", async () => {
     expect(
       await statusMessageOf(
         <SmsLogsTable />,
@@ -425,7 +425,7 @@ describe("the project's log of SMS messages, and that of calls", () => {
           statusMessage: "Message ID: SM1342fe1b2c904d1ab04f0fc7a58abca9",
         }),
       ),
-    ).toContain("Message ID: SM1342fe1b2c904d1ab04f0fc7a58abca9");
+    ).toContain("Sent with message ID SM1342fe1b2c904d1ab04f0fc7a58abca9.");
     expect(
       await statusMessageOf(
         <CallLogsTable />,

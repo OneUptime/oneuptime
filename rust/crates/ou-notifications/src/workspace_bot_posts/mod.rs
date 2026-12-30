@@ -1284,7 +1284,8 @@ impl WorkspaceBotPosts {
         read_project_auths(&self.service, &project_id.to_string()).await
     }
 
-    /// The project's connection to a workspace, its token decrypted.
+    /// The project's connection to a workspace, its token decrypted; or, for the line of what was
+    /// to be posted, that it could not be read. Why not is for the server's log.
     pub async fn project_auth(
         &self,
         project_id: Uuid,
@@ -1296,7 +1297,11 @@ impl WorkspaceBotPosts {
             workspace_type.as_str(),
         )
         .await
-        .map_err(|err| err.to_string())
+        .map_err(|error| {
+            let name = workspace_display_name(workspace_type);
+            tracing::error!(%project_id, %error, "Could not read a project's connection to {name}.");
+            format!("OneUptime could not read this project's connection to {name}.")
+        })
     }
 
     /// Posts a message in each channel and chat it names, as the project's bot, and says what

@@ -5,6 +5,7 @@ use chrono::Utc;
 use ou_db_pg::announce_insert;
 use ou_delivery_ledger::{DeliveryChannel, DeliveryDispatch, DeliveryProvider};
 use ou_i18n::DEFAULT_LANGUAGE;
+use ou_notifications::blocked_projects::PROJECT_BLOCKED_MESSAGE;
 use ou_notifications::delivery_reports::with_provider_config;
 use ou_notifications::email_log::{clip_text, redact_subscription_credentials};
 use ou_notifications::installation_brand;
@@ -27,7 +28,7 @@ use ou_notifications::twilio_numbers::PassedOver;
 use ou_notifications::voice_sms::{
     AlternativeProviderConfig, CallWords, MessageAbout, OutgoingMessage, ProviderDispatchResult,
     ProviderOwner, Sender, SpokenCall, TakenMessage, TelephonyProviderKind, TwimlStep,
-    VoicemailMessage,
+    VoicemailMessage, PLACING_CALL, SENDING_SMS,
 };
 use ou_runtime::job_places::WaitsOutside;
 use serde_json::{json, Value};
@@ -81,17 +82,9 @@ pub(super) struct CallLogEntry<'a> {
 /// project's own is used for instead, when it has one.
 type OwnSender = Result<Sender, Option<PassedOver>>;
 
-/// Why nothing is sent on `channel` while the project's settings cannot be read.
-fn could_not_verify(channel: PaidMessagingChannel, error: &sqlx::Error) -> NotSent {
-    let what = match channel {
-        PaidMessagingChannel::Sms => "SMS",
-        PaidMessagingChannel::Call => "call",
-        PaidMessagingChannel::WhatsApp => "WhatsApp",
-        PaidMessagingChannel::Telegram => "Telegram",
-    };
-    let why = format!("Could not verify project {what} settings: {error}");
-    NotSent::for_now(clip_text(&why, MAX_STATUS_MSG_LEN))
-}
+/// What an SMS or a call is sent with, as the server's log names it.
+const PROJECTS_SETTINGS: &str = "the project's settings";
+const SERVERS_SETTINGS: &str = "this server's SMS and call settings";
 
 /// What the log says of a message that its provider took.
 fn went(taken: &TakenMessage, cost_cents: i32) -> WhatBecame {
@@ -215,7 +208,7 @@ impl ChannelDispatcher {
                     from_number: from_number.as_deref(),
                     sms_text: &logged_text,
                     status: "Sending",
-                    status_message: "Sending SMS...",
+                    status_message: SENDING_SMS,
                     cost_cents: 0,
                     callback_token: self.hears_back().then_some(callback_token.as_str()),
                     provider_type: Some(sender.provider_name()),
@@ -297,14 +290,7 @@ impl ChannelDispatcher {
             self.previous_encryption_secret.as_deref(),
         )
         .await
-        .map_err(|error| {
-            let channel = if is_call {
-                PaidMessagingChannel::Call
-            } else {
-                PaidMessagingChannel::Sms
-            };
-            could_not_verify(channel, &error)
-        })?;
+        .map_err(|error| NotSent::without(PROJECTS_SETTINGS, &error))?;
         let Some(own) = own.map(|own| own.config) else {
             return Ok(Err(None));
         };
@@ -333,11 +319,7 @@ impl ChannelDispatcher {
         };
         let server = ServerTelephonyConfig::read(&self.pool, &self.env)
             .await
-            .map_err(|error| {
-                NotSent::for_now(format!(
-                    "Could not read this server's SMS and call settings: {error}"
-                ))
-            })?;
+            .map_err(|error| NotSent::without(SERVERS_SETTINGS, &error))?;
         let mut sender = server
             .sender(to, is_call, passed_over)
             .map_err(NotSent::for_good)?;
@@ -423,7 +405,9 @@ impl ChannelDispatcher {
         );
         let (log_status, why) = match gate.await {
             Ok(ChannelGateOutcome::Allowed) => return None,
-            Ok(ChannelGateOutcome::ProjectBlocked) => ("Error", "Project is blocked.".to_string()),
+            Ok(ChannelGateOutcome::ProjectBlocked) => {
+                ("Error", PROJECT_BLOCKED_MESSAGE.to_string())
+            }
             Ok(ChannelGateOutcome::ChannelDisabled(why)) => ("Error", why),
             Ok(ChannelGateOutcome::LowBalance {
                 current_cents,
@@ -432,7 +416,7 @@ impl ChannelDispatcher {
                 "Low Balance",
                 channel.low_balance_message(current_cents, required_cents),
             ),
-            Err(error) => return Some(("Error", could_not_verify(channel, &error))),
+            Err(error) => return Some(("Error", NotSent::without(PROJECTS_SETTINGS, &error))),
         };
         delivery.mark_not_sent();
         Some((log_status, NotSent::for_good(why)))
@@ -787,7 +771,7 @@ impl ChannelDispatcher {
                     from_number: from_number.as_deref(),
                     call_data: &call_data,
                     status: "Calling",
-                    status_message: "Placing call...",
+                    status_message: PLACING_CALL,
                     cost_cents: 0,
                     callback_token: self.hears_back().then_some(callback_token.as_str()),
                     provider_type: Some(sender.provider_name()),

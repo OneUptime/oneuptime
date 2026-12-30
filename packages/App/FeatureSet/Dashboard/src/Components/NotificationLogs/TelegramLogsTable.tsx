@@ -20,6 +20,8 @@ import UserElement from "../User/User";
 import User from "Common/Models/DatabaseModels/User";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 import NotificationLogStatusPill from "./NotificationLogStatusPill";
+import { getOnCallLogNotificationLineWords } from "../OnCallPolicy/ExecutionLogs/OnCallLogLineWords";
+import { OnCallPageChannel } from "Common/Types/OnCallDutyPolicy/OnCallPageChannel";
 import {
   getNotificationLogStatusFilterOptions,
   NotificationLogKind,
@@ -191,11 +193,13 @@ const TelegramLogsTable: FunctionComponent<TelegramLogsTableProps> = (
             buttonStyleType: ButtonStyleType.NORMAL,
             icon: IconProp.Error,
             onClick: (item: TelegramLog, onCompleteAction: VoidFunction) => {
-              const fallbackStatusMessage: string = (
-                (item["statusMessage"] as string) || ""
-              )
-                .split(" | ")
-                .join("\n");
+              const statusMessage: string =
+                (item["statusMessage"] as string) || "";
+              const fallbackStatusMessage: string =
+                getOnCallLogNotificationLineWords(translator, {
+                  statusMessage: statusMessage,
+                  channel: OnCallPageChannel.Telegram,
+                }) ?? statusMessage.split(" | ").join("\n");
               const fallbackMessageId: string | undefined =
                 (item["telegramMessageId"] as string) || undefined;
               const messageParts: Array<string> = [];

@@ -5,6 +5,8 @@
 //! or is not reached, and something of OneUptime's own that could not be read. What nobody can
 //! tell apart passes too, since a message that comes twice is better than one that never comes.
 
+use std::fmt::Display;
+
 use ou_db_pg::DbError;
 
 use crate::email::EmailError;
@@ -61,6 +63,10 @@ impl AnotherTry {
     }
 }
 
+/// What the line of a message says when the database did not answer what it is sent with. The
+/// database's own words are for the server's log: whoever reads the line can do nothing with them.
+pub const DATABASE_NOT_READ: &str = "OneUptime could not read its database.";
+
 /// Why a message was not sent, and when it is sent again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotSent {
@@ -83,6 +89,12 @@ impl NotSent {
             why: why.into(),
             another_try: AnotherTry::Soon,
         }
+    }
+
+    /// The database did not answer `what` it is sent with, for the `error` the server's log says.
+    pub fn without(what: &str, error: &impl Display) -> Self {
+        tracing::error!(%error, "A message was not sent, for {what} could not be read");
+        Self::for_now(DATABASE_NOT_READ)
     }
 }
 

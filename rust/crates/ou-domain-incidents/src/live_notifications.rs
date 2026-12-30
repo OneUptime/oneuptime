@@ -32,6 +32,8 @@ pub(crate) use held_records::{hold_pages_again, let_held_pages_through, HeldReco
 pub(crate) use on_its_way::sent_right_now;
 pub(crate) use page_facts::in_one_line;
 pub(crate) use summary::{DueSummary, HeldPage, Standing};
+#[cfg(test)]
+pub(crate) use waiting::{line_given_up, line_while_waiting, METHOD_IS_GONE};
 pub(crate) use waiting::{waits_for_its_next_try, DueAgain, NOT_KNOWN_YET, NOT_SENT_YET};
 
 use crate::escalation::{ON_CALL_PAGE_SENT_STATUS_MESSAGE, TEST_PAGE_RULES_RAN_MESSAGE};

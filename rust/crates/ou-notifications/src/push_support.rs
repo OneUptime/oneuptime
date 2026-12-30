@@ -523,10 +523,12 @@ impl SinglePushDispatchResult {
         }
     }
 
-    /// The push did not go to a browser: the server's keys for it could not be read.
+    /// The push did not go to a browser: the server's keys for it could not be read. Why is for
+    /// the server's log.
     pub fn without_browser_keys(error: &MessagingError) -> Self {
-        let why = format!("Could not read this server's keys for browser push: {error}");
-        Self::failed("Web Push", &clip_text(&why, 500), error.another_try())
+        tracing::error!(%error, "This server's keys for browser push could not be read");
+        let why = "OneUptime could not read this server's keys for browser push.";
+        Self::failed("Web Push", why, error.another_try())
     }
 
     /// The device takes no more pushes at this address.
