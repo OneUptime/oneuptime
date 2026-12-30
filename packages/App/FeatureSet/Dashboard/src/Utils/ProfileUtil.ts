@@ -6,6 +6,7 @@ import {
 } from "Common/Utils/Profiles/ProfileFrames";
 import {
   ProfileValueUnit,
+  formatProfileShare,
   formatProfileValue as formatCommonProfileValue,
 } from "Common/Utils/Profiles/ProfileTypes";
 
