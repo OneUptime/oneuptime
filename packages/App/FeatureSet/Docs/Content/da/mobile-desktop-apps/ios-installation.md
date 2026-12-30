@@ -33,7 +33,7 @@ flowchart TB
     SignIn["Du logger ind:<br/>adgangskode, Google,<br/>Microsoft, adgangsnøgle<br/>eller SSO"]
     Allow["Du tillader notifikationer"]
     Register["Appen registrerer<br/>enheden i hvert<br/>af dine projekter"]
-    Rules["Hvert projekt viser<br/>enheden, med<br/>standardvagtreglerne"]
+    Rules["Hvert projekt føjer<br/>enheden til dit<br/>»Sådan når man mig«"]
     Cloud --> Server --> SignIn --> Allow --> Register --> Rules
 ```
 
@@ -54,7 +54,7 @@ Med tofaktorgodkendelse slået til indtaster du den sekscifrede kode fra din god
 ### Tillad notifikationer
 Når iOS spørger, om OneUptime On-Call må sende dig notifikationer, trykker du på **Tillad**.
 
-Appen registrerer derefter din iPhone eller iPad i hvert af dine projekter. Hvert projekt viser den blandt dine push-enheder med standardvagtreglerne, så dine alarmer når den fra nu af.
+Appen registrerer derefter din iPhone eller iPad i hvert af dine projekter. Hvert projekt viser den blandt dine push-enheder og føjer den til dit »Sådan når man mig«, så dine alarmer når den fra nu af.
 :::
 
 Appen viser ét projekt ad gangen: tryk på projektets navn øverst på en skærm for at skifte. Et projekt, der kræver single sign-on, står som **SSO Required** under **Settings → Manage Projects**, indtil du trykker på **Authenticate with SSO** dér.
@@ -102,7 +102,7 @@ Når iOS spørger, om OneUptime On-Call må sende kritiske advarsler, trykker du
 Tryk på **Alarm Sound** under kontakten. Ud over enhedens egen lyd til kritiske advarsler tilbyder appen Klaxon, Siren, Digital alarm, Smoke alarm og Rising alarm, som starter blødt og bliver højere. Tryk på afspil ud for en lyd for at høre den. Vælg derefter den lydstyrke, en alarm spiller med: 25 %, 50 %, 75 % eller 100 %, standarden.
 :::
 
-Kun vagtalarmer ringer igennem, og kun fra vagtregler sat til **Kritisk advarsel**, standarden. En regel sat til **Normal** følger enhedens indstillinger, uanset hvad kontakten siger, så du kan blive vækket af en kritisk hændelse og tilkaldt stille for en mindre. Send en **Testnotifikation** med enheden på lydløs for at høre, hvad en alarm vil gøre. Eksemplet på skærmen **Alarm Sound** spiller med ringelydstyrken og slet ikke på lydløs; en rigtig alarm ringer igennem lydløs med den lydstyrke, du valgte.
+Kun vagtalarmer ringer igennem, og kun fra trin i »Sådan når man mig«, der er sat til **Kritisk advarsel**, standarden. Et trin sat til **Normal** følger enhedens indstillinger, uanset hvad kontakten siger, så du kan blive vækket af en kritisk hændelse og tilkaldt stille for en mindre. Send en **Testnotifikation** med enheden på lydløs for at høre, hvad en alarm vil gøre. Eksemplet på skærmen **Alarm Sound** spiller med ringelydstyrken og slet ikke på lydløs; en rigtig alarm ringer igennem lydløs med den lydstyrke, du valgte.
 
 > [!NOTE]
 > Kritiske advarsler kræver OneUptime On-Call 1.5.0 eller nyere fra App Store. Tidligere versioner blev bygget uden Apples tilladelse til kritiske advarsler, så iOS tilbød dem aldrig kontakten.
@@ -122,7 +122,7 @@ Slå **Biometric Unlock** til under **Settings** i appen, så spørger appen om 
 ## Opdater, log ud eller slet appen
 
 - **Opdater.** App Store opdaterer appen; du kan også opdatere den fra din konto i App Store. Appens version står nederst på dens skærm **Settings**.
-- **Log ud.** **Settings → Sign Out** logger dig ud og fjerner enheden fra dine push-enheder i alle projekter, sammen med dens vagtregler. Logger du ind igen, kommer den tilbage med standardreglerne.
+- **Log ud.** **Settings → Sign Out** logger dig ud og fjerner enheden fra dine push-enheder i alle projekter, sammen med dens trin i »Sådan når man mig«. Logger du ind igen, kommer den tilbage med standardtrinnene.
 - **Slet.** Hold fingeren på appens symbol, og tryk på **Fjern app** og derefter **Slet app**. Var du stadig logget ind, bliver enheden på din liste, indtil et push til den mislykkes: OneUptime markerer den så som **Modtager ikke notifikationer**. Installerer du appen igen og logger ind, kommer den post som regel tilbage med sine regler; bruger du ikke enheden mere, så slet posten med **Slet**.
 
 ## Fejlfinding

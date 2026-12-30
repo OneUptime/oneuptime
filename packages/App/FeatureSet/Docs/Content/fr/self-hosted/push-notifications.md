@@ -131,7 +131,7 @@ Si rien ne doit quitter votre réseau via Expo, le relais push ou le service pus
 Tant que le push est désactivé :
 
 - Rien n'est envoyé par push aux téléphones ni aux navigateurs, dans aucun projet.
-- Aucun appareil ne peut être enregistré. L'onglet **Notifications push** de chaque personne, sous **Paramètres utilisateur > Méthodes de notification**, indique que le push est désactivé, et les règles d'astreinte ne proposent aucun appareil push.
+- Aucun appareil ne peut être enregistré. L'onglet **Notifications push** de chaque personne, sous **Paramètres utilisateur > Méthodes de notification**, indique que le push est désactivé, et « Comment me joindre » ne propose aucun appareil push.
 - Une alerte passant par une règle push n'est pas envoyée. Le journal d'astreinte de la personne indique `Push notification not sent: Push notifications are turned off on this server.`
 - La disponibilité d'astreinte compte les appareils push comme inutilisables, et le repli les ignore. Une personne dont la seule méthode vérifiée est un appareil push apparaît comme injoignable.
 

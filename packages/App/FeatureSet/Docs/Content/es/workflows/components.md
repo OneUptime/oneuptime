@@ -230,7 +230,7 @@ Las conexiones a direcciones de loopback (`localhost`, `127.0.0.1`), de enlace l
 
 ## Paging
 
-Avisa a personas desde un flujo de trabajo: cada una recibe una llamada, un SMS, una notificación push o un correo, según indiquen sus propias reglas de guardia, hasta que alguien reconoce el aviso. Hay un bloque para cada forma de decir a quién avisar. En el panel **Añadir componente**, busca `page`.
+Avisa a personas desde un flujo de trabajo: cada una recibe una llamada, un SMS, una notificación push o un correo, como dice su «Cómo contactarme», hasta que alguien reconoce el aviso. Hay un bloque para cada forma de decir a quién avisar. En el panel **Añadir componente**, busca `page`.
 
 | Bloque                      | A quién avisa |
 | --------------------------- | ------------- |
@@ -258,7 +258,7 @@ Al crear un flujo de trabajo, las plantillas de **Guardia** tienen este ya prepa
 | **Título** y **Mensaje** | Para una alerta nueva. OneUptime crea una alerta con ellos, y se queda entre tus alertas como cualquier otra. |
 | **ID del incidente** o **ID de la alerta** | Para un incidente o una alerta que ya existe, normalmente aquel con el que empezó el flujo de trabajo: `{{local.components.incident-on-create-1.returnValues.model._id}}`. |
 | **Avisar como** | Para un incidente o una alerta que ya existe, en **Más campos**. Los **Respondedores** se hacen cargo. Los **Observadores** se mantienen informados mientras otros responden: confirmar su aviso solo indica que lo han visto, y el incidente o la alerta no se confirma. |
-| **Gravedad** | Para una alerta nueva, en **Más campos**. Decide cuáles de las reglas de guardia de cada persona le avisan. Si se deja vacía, es la más grave del proyecto. |
+| **Gravedad** | Para una alerta nueva, en **Más campos**. Decide qué pasos del «Cómo contactarme» de cada persona le avisan. Si se deja vacía, es la más grave del proyecto. |
 
 Un bloque añadido a un flujo de trabajo que empieza con un incidente o una alerta ya está configurado para avisar sobre ese registro, así que solo pregunta a quién avisar.
 

@@ -155,7 +155,7 @@ Gli stati arrivano solo dove il provider può riportarli:
 
 ### Tempo di invio
 
-`notification.time_to_send` va dall'attivazione di un avviso all'accettazione della notifica da parte del suo provider. Cronometra solo le notifiche dovute all'inizio dell'avviso: le persone della prima regola di escalation, secondo le loro regole di reperibilità che non aspettano nulla, e qualsiasi livello a cui l'avviso passa subito perché non ha raggiunto nessuno. Le attese richieste dalla configurazione di reperibilità non sono un ritardo della piattaforma, quindi sono escluse: si trovano nel [ritardo di invio](#ritardo-di-invio). Vengono cronometrate solo le notifiche che il provider ha accettato; un errore compare in `notification.send.count`.
+`notification.time_to_send` va dall'attivazione di un avviso all'accettazione della notifica da parte del suo provider. Cronometra solo le notifiche dovute all'inizio dell'avviso: le persone della prima regola di escalation, secondo i passaggi del loro «Come contattarmi» che non aspettano nulla, e qualsiasi livello a cui l'avviso passa subito perché non ha raggiunto nessuno. Le attese richieste dalla configurazione di reperibilità non sono un ritardo della piattaforma, quindi sono escluse: si trovano nel [ritardo di invio](#ritardo-di-invio). Vengono cronometrate solo le notifiche che il provider ha accettato; un errore compare in `notification.send.count`.
 
 | Attributo | Valori |
 | --- | --- |

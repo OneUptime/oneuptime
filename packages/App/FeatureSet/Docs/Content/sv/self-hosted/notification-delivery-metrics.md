@@ -155,7 +155,7 @@ Statusar kommer bara där leverantören kan rapportera dem:
 
 ### Tid till sändning
 
-`notification.time_to_send` löper från ett larms utlösare till att leverantören tar emot aviseringen. Den tidsmäter bara aviseringarna som förfaller när larmet startar: personerna i den första eskaleringsregeln, enligt deras jourregler som inte väntar på något, och varje nivå som larmet går vidare till direkt eftersom det inte nådde någon. Väntetider som jourkonfigurationen begär är inte plattformens fördröjning, så de lämnas utanför: de finns i [sändningsfördröjningen](#sändningsfördröjning). Bara aviseringar som leverantören tog emot tidsmäts; ett misslyckande syns i `notification.send.count`.
+`notification.time_to_send` löper från ett larms utlösare till att leverantören tar emot aviseringen. Den tidsmäter bara aviseringarna som förfaller när larmet startar: personerna i den första eskaleringsregeln, enligt de steg i deras ”Så når man mig” som inte väntar på något, och varje nivå som larmet går vidare till direkt eftersom det inte nådde någon. Väntetider som jourkonfigurationen begär är inte plattformens fördröjning, så de lämnas utanför: de finns i [sändningsfördröjningen](#sändningsfördröjning). Bara aviseringar som leverantören tog emot tidsmäts; ett misslyckande syns i `notification.send.count`.
 
 | Attribut | Värden |
 | --- | --- |

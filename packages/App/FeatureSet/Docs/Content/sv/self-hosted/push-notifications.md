@@ -131,7 +131,7 @@ Om ingenting får lämna ditt nätverk via Expo, push-reläet eller en webbläsa
 Så länge push är avstängt:
 
 - Ingenting pushas till telefoner eller webbläsare, i något projekt.
-- Ingen enhet kan registreras. Fliken **Push-aviseringar** under **Användarinställningar > Aviseringsmetoder** visar för varje person att push är avstängt, och jourregler erbjuder inga push-enheter.
+- Ingen enhet kan registreras. Fliken **Push-aviseringar** under **Användarinställningar > Aviseringsmetoder** visar för varje person att push är avstängt, och ”Så når man mig” erbjuder inga push-enheter.
 - Ett larm via en push-regel skickas inte. Personens jourlogg säger `Push notification not sent: Push notifications are turned off on this server.`
 - Beredskapen räknar push-enheter som oanvändbara, och reservlösningen hoppar över dem. Den vars enda verifierade metod är en push-enhet visas som onåbar.
 

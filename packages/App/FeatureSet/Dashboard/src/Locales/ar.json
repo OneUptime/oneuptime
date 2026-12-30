@@ -12031,7 +12031,7 @@
   "Create, change and delete status pages and what they show.": "إنشاء صفحات الحالة وما تعرضه وتغييرها وحذفها.",
   "Create, edit, test, or delete rules for the selected workspace and event type.": "أنشئ أو عدّل أو اختبر أو احذف القواعد لمساحة العمل ونوع الحدث المحددين.",
   "Create, find, update or delete incidents, alerts, monitors and every other record in this project.": "أنشئ الحوادث والتنبيهات والمراقبات وكل سجل آخر في هذا المشروع أو ابحث عنها أو حدّثها أو احذفها.",
-  "Created": "تاريخ الإنشاء",
+  "Created": "تم الإنشاء",
   "Created (UTC)": "وقت الإنشاء (UTC)",
   "Created (import result)": "تم الإنشاء",
   "Created At": "تاريخ الإنشاء",

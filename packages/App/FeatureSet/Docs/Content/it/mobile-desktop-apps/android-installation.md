@@ -43,7 +43,7 @@ flowchart TB
     SignIn["Accedi: password,<br/>Google, Microsoft,<br/>passkey o SSO"]
     Allow["Consenti le notifiche"]
     Register["L'app registra il<br/>telefono in ciascuno<br/>dei tuoi progetti"]
-    Rules["Ogni progetto elenca il<br/>telefono, con le regole<br/>di reperibilità predefinite"]
+    Rules["Ogni progetto aggiunge<br/>il telefono al tuo<br/>«Come contattarmi»"]
     Cloud --> Server --> SignIn --> Allow --> Register --> Rules
 ```
 
@@ -64,7 +64,7 @@ Con l'autenticazione a due fattori attiva, inserisci il codice a sei cifre della
 ### Consentire le notifiche
 Quando Android chiede se OneUptime On-Call può inviare notifiche, tocca **Consenti**. Android 13 e successivi lo chiedono; le versioni precedenti le consentono finché non le disattivi.
 
-L'app registra poi il telefono in ciascuno dei tuoi progetti. Ogni progetto lo elenca tra i tuoi dispositivi push, con le regole di reperibilità predefinite, così da ora i tuoi avvisi gli arrivano.
+L'app registra poi il telefono in ciascuno dei tuoi progetti. Ogni progetto lo elenca tra i tuoi dispositivi push e lo aggiunge al tuo «Come contattarmi», così da ora i tuoi avvisi gli arrivano.
 :::
 
 L'app mostra un progetto alla volta: tocca il nome del progetto in cima a una schermata per cambiarlo. Un progetto che richiede il single sign-on risulta **SSO Required** in **Settings → Manage Projects** finché non tocchi lì **Authenticate with SSO**.
@@ -115,7 +115,7 @@ Tocca **Alarm Sound** sotto l'interruttore. Oltre al suono del telefono, offre K
 Un avviso riproduce il suo suono una volta. Attiva **Ring Until Answered** sotto il suono di allarme e continuerà a suonare finché non lo apri o lo scarti, per 10 minuti al massimo.
 :::
 
-Suonano comunque solo gli avvisi di reperibilità, e solo quelli delle regole di reperibilità impostate su **Avviso critico**, il valore predefinito. Una regola su **Standard** segue le impostazioni del telefono qualunque cosa dica l'interruttore, così puoi essere svegliato per un incidente critico e avvisato in silenzio per uno minore. Invia una **Notifica di test** con il telefono silenziato come lo silenzi di notte, per sentire cosa farà un avviso.
+Suonano comunque solo gli avvisi di reperibilità, e solo quelli dei passaggi di «Come contattarmi» impostati su **Avviso critico**, il valore predefinito. Un passaggio su **Standard** segue le impostazioni del telefono qualunque cosa dica l'interruttore, così puoi essere svegliato per un incidente critico e avvisato in silenzio per uno minore. Invia una **Notifica di test** con il telefono silenziato come lo silenzi di notte, per sentire cosa farà un avviso.
 
 Nelle versioni successive alla 1.8.0, un avviso critico suona come una sveglia, quindi lo senti anche su un telefono in vibrazione o in silenzioso. Fino alla 1.8.0 suona solo attraverso Non disturbare: aggiorna l'app.
 
@@ -139,7 +139,7 @@ Attiva **Biometric Unlock** in **Settings** nell'app, e a ogni avvio ti chieder�
 ## Aggiornare, uscire o disinstallare
 
 - **Aggiornare.** Google Play aggiorna l'app. Per l'APK, installa sopra il più recente. La versione dell'app è in fondo alla sua schermata **Settings**.
-- **Uscire.** **Settings → Sign Out** ti disconnette e rimuove il telefono dai tuoi dispositivi push in ogni progetto, insieme alle sue regole di reperibilità. Se accedi di nuovo, torna con le regole predefinite.
+- **Uscire.** **Settings → Sign Out** ti disconnette e rimuove il telefono dai tuoi dispositivi push in ogni progetto, insieme ai suoi passaggi in «Come contattarmi». Se accedi di nuovo, torna con i passaggi predefiniti.
 - **Disinstallare.** Rimuovi l'app come qualsiasi altra. Se eri ancora connesso, il telefono resta nel tuo elenco finché un push verso di esso non fallisce: OneUptime lo segna allora come **Non riceve notifiche**. Elimina quella voce con **Elimina**: se reinstalli l'app e accedi, il telefono viene aggiunto come nuova voce, con le regole predefinite.
 
 ## Risoluzione dei problemi

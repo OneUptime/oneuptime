@@ -196,7 +196,7 @@ Muchas cosas en OneUptime se llaman regla. Cada una toma una decisión por ti cu
 | Qué se ejecuta sobre ello | Las **Reglas de runbook** inician runbooks, y las **Reglas de IA** deciden qué investiga y corrige OneUptime AI |
 | Cuándo hacer seguimiento | Las **Reglas de SLA** controlan los tiempos de respuesta y de resolución, y las **Reglas de recordatorio** avisan a los propietarios mientras sigue abierto |
 
-Las reglas propias de un monitor son sus criterios. Las reglas de guardia de **Ajustes de usuario** son otra cosa distinta: cada persona tiene las suyas, y deciden cómo le llega un aviso a esa persona.
+Las reglas propias de un monitor son sus criterios. «Cómo contactarme», en **Ajustes de usuario**, es otra cosa distinta: los pasos propios de cada persona, que deciden cómo le llega un aviso.
 
 :::cards
 - [Configuración y automatización de incidentes](/docs/incidents/settings#reglas-que-se-ejecutan-al-crear-un-incidente): Las reglas que se ejecutan cuando se crea un incidente, en orden.

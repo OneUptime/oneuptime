@@ -1,6 +1,6 @@
 # Benachrichtigungseinstellungen
 
-Benachrichtigungseinstellungen entscheiden, welche Neuigkeiten Sie erreichen, zu den Datensätzen, die Ihnen gehören, etwa einem Vorfall, einer Überwachung oder einer Statusseite, und zu Ihren eigenen Bereitschaftsschichten, und über welche Kanäle. Sie alarmieren Sie nie: Alarmieren ist die Aufgabe Ihrer Bereitschaftsregeln. Sie legen sie unter **Benutzereinstellungen → Benachrichtigungseinstellungen** fest, mit einem Schalter pro Ereignis und Kanal.
+Benachrichtigungseinstellungen entscheiden, welche Neuigkeiten Sie erreichen, zu den Datensätzen, die Ihnen gehören, etwa einem Vorfall, einer Überwachung oder einer Statusseite, und zu Ihren eigenen Bereitschaftsschichten, und über welche Kanäle. Sie alarmieren Sie nie: Alarmieren ist die Aufgabe von „Wie ich erreichbar bin“. Sie legen sie unter **Benutzereinstellungen → Benachrichtigungseinstellungen** fest, mit einem Schalter pro Ereignis und Kanal.
 
 :::cards
 - [So funktionieren die Einstellungen](#so-funktionieren-die-einstellungen): Ein Schalter pro Ereignis und Kanal, gesendet an jede verifizierte Methode.

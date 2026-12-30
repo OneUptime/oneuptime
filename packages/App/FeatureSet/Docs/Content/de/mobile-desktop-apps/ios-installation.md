@@ -33,7 +33,7 @@ flowchart TB
     SignIn["Sie melden sich an:<br/>Passwort, Google,<br/>Microsoft, Passkey<br/>oder SSO"]
     Allow["Sie erlauben Mitteilungen"]
     Register["Die App registriert<br/>das Gerät in jedem<br/>Ihrer Projekte"]
-    Rules["Jedes Projekt führt<br/>das Gerät, mit den<br/>Standard-<br/>Bereitschaftsregeln"]
+    Rules["Jedes Projekt fügt<br/>das Gerät unter<br/>„Wie ich erreichbar bin“<br/>hinzu"]
     Cloud --> Server --> SignIn --> Allow --> Register --> Rules
 ```
 
@@ -54,7 +54,7 @@ Ist die Zwei-Faktor-Authentifizierung eingeschaltet, geben Sie den sechsstellige
 ### Mitteilungen erlauben
 Wenn iOS fragt, ob OneUptime On-Call Ihnen Mitteilungen senden darf, tippen Sie auf **Erlauben**.
 
-Die App registriert das iPhone oder iPad dann in jedem Ihrer Projekte. Jedes Projekt führt es unter Ihren Push-Geräten, mit den Standard-Bereitschaftsregeln, sodass Ihre Alarme es von nun an erreichen.
+Die App registriert das iPhone oder iPad dann in jedem Ihrer Projekte. Jedes Projekt führt es unter Ihren Push-Geräten und fügt es unter „Wie ich erreichbar bin“ hinzu, sodass Ihre Alarme es von nun an erreichen.
 :::
 
 Die App zeigt jeweils ein Projekt: Tippen Sie oben auf einem Bildschirm auf den Namen des Projekts, um zu wechseln. Ein Projekt, das Single Sign-On verlangt, ist unter **Settings → Manage Projects** als **SSO Required** markiert, bis Sie dort auf **Authenticate with SSO** tippen.
@@ -102,7 +102,7 @@ Wenn iOS fragt, ob OneUptime On-Call kritische Hinweise senden darf, tippen Sie 
 Tippen Sie unter dem Schalter auf **Alarm Sound**. Neben dem eigenen Ton des Geräts für kritische Hinweise bietet die App Klaxon, Siren, Digital alarm, Smoke alarm und Rising alarm, der leise beginnt und immer lauter wird. Tippen Sie neben einem Ton auf Wiedergabe, um ihn anzuhören. Wählen Sie dann die Lautstärke, mit der ein Alarm spielt: 25 %, 50 %, 75 % oder 100 %, die Voreinstellung.
 :::
 
-Nur Bereitschaftsalarme klingeln durch, und nur aus Bereitschaftsregeln, die auf **Kritische Warnung** stehen, der Voreinstellung. Eine Regel auf **Normal** folgt den Einstellungen des Geräts, egal was der Schalter sagt, sodass Sie bei einem kritischen Vorfall geweckt und bei einem kleinen leise alarmiert werden können. Senden Sie bei stummgeschaltetem Gerät eine **Testbenachrichtigung**, um zu hören, was ein Alarm tun wird. Die Vorschau auf dem Bildschirm **Alarm Sound** spielt mit der Klingeltonlautstärke und im Stummmodus gar nicht; ein echter Alarm klingelt trotz Stummmodus in der Lautstärke, die Sie gewählt haben.
+Nur Bereitschaftsalarme klingeln durch, und nur aus Schritten unter „Wie ich erreichbar bin“, die auf **Kritische Warnung** stehen, der Voreinstellung. Ein Schritt auf **Normal** folgt den Einstellungen des Geräts, egal was der Schalter sagt, sodass Sie bei einem kritischen Vorfall geweckt und bei einem kleinen leise alarmiert werden können. Senden Sie bei stummgeschaltetem Gerät eine **Testbenachrichtigung**, um zu hören, was ein Alarm tun wird. Die Vorschau auf dem Bildschirm **Alarm Sound** spielt mit der Klingeltonlautstärke und im Stummmodus gar nicht; ein echter Alarm klingelt trotz Stummmodus in der Lautstärke, die Sie gewählt haben.
 
 > [!NOTE]
 > Kritische Warnungen brauchen OneUptime On-Call 1.5.0 oder neuer aus dem App Store. Frühere Versionen wurden ohne Apples Erlaubnis für kritische Hinweise gebaut, daher hat iOS ihnen den Schalter nie angeboten.
@@ -122,7 +122,7 @@ Schalten Sie in der App unter **Settings** den Schalter **Biometric Unlock** ein
 ## Aktualisieren, abmelden oder die App löschen
 
 - **Aktualisieren.** Der App Store aktualisiert die App; Sie können sie auch über Ihren Account im App Store aktualisieren. Die Version der App steht unten auf ihrem Bildschirm **Settings**.
-- **Abmelden.** **Settings → Sign Out** meldet Sie ab und entfernt das Gerät in jedem Projekt aus Ihren Push-Geräten, zusammen mit seinen Bereitschaftsregeln. Melden Sie sich wieder an, kommt es mit den Standardregeln zurück.
+- **Abmelden.** **Settings → Sign Out** meldet Sie ab und entfernt das Gerät in jedem Projekt aus Ihren Push-Geräten, zusammen mit seinen Schritten unter „Wie ich erreichbar bin“. Melden Sie sich wieder an, kommt es mit den Standardschritten zurück.
 - **Löschen.** Halten Sie das Symbol der App gedrückt und tippen Sie auf **App entfernen** und dann auf **App löschen**. Waren Sie noch angemeldet, bleibt das Gerät in Ihrer Liste, bis ein Push an es fehlschlägt: OneUptime markiert es dann mit **Keine Benachrichtigungen**. Installieren Sie die App erneut und melden sich an, kommt dieser Eintrag meist mit seinen Regeln zurück; brauchen Sie das Gerät nicht mehr, löschen Sie den Eintrag mit **Löschen**.
 
 ## Fehlerbehebung

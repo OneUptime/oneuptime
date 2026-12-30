@@ -13613,7 +13613,7 @@
   "Deployed {{time}}": "{{time}}にデプロイ",
   "Deployed, watching in production": "デプロイ済み、本番環境で監視中",
   "Deployed, with its power off": "デプロイ済み、電源オフ",
-  "Deployment": "デプロイメント",
+  "Deployment": "Deployment",
   "Deployment Available Replicas": "Deployment の利用可能レプリカ数",
   "Deployment Desired Replicas": "Deployment の希望レプリカ数",
   "Deployment Detail": "Deployment の詳細",

@@ -14,13 +14,13 @@ OneUptime vous joint de deux façons. Il vous alerte quand un incident ou une al
 
 ```mermaid title="Deux façons dont OneUptime vous joint, par les mêmes méthodes"
 flowchart TB
-    page["Un incident ou une<br/>alerte vous alerte<br/>pendant l'astreinte"] --> rules["Vos règles d'astreinte"]
+    page["Un incident ou une<br/>alerte vous alerte<br/>pendant l'astreinte"] --> rules["Comment me joindre"]
     owned["Il se passe quelque<br/>chose sur un élément<br/>qui vous appartient"] --> settings["Vos paramètres<br/>de notification"]
     rules --> methods["Vos méthodes vérifiées :<br/>e-mail, téléphone,<br/>push, chat"]
     settings --> methods
 ```
 
-- Une politique d'astreinte vous alerte quand l'une de ses règles d'escalade vous nomme, nomme une équipe dont vous faites partie, ou un planning dans lequel vous êtes d'astreinte. Vos règles d'astreinte décident alors quelles méthodes OneUptime essaie, et après combien de temps.
+- Une politique d'astreinte vous alerte quand l'une de ses règles d'escalade vous nomme, nomme une équipe dont vous faites partie, ou un planning dans lequel vous êtes d'astreinte. « Comment me joindre » décide alors quelles méthodes OneUptime essaie, et après combien de temps.
 - Quand il se passe quelque chose sur un élément dont vous êtes propriétaire, ou sur vos permanences, vos paramètres de notification décident par quels canaux passe la nouvelle.
 - Dans les deux cas, OneUptime n'utilise que des méthodes que vous avez vérifiées, dans le projet d'où viennent l'alerte ou la nouvelle.
 

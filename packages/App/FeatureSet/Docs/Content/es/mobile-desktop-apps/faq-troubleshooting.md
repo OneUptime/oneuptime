@@ -28,7 +28,7 @@ Sí. La aplicación registra el teléfono en cada proyecto del que usted es miem
 :::
 
 :::details ¿Puedo iniciar sesión en más de un teléfono?
-Sí. Cada teléfono o tableta es un dispositivo push propio, con sus propias reglas de guardia y su propio ajuste de alertas críticas.
+Sí. Cada teléfono o tableta es un dispositivo push propio, con sus propios pasos en «Cómo contactarme» y su propio ajuste de alertas críticas.
 :::
 
 :::details ¿Qué puedo hacer en la aplicación?

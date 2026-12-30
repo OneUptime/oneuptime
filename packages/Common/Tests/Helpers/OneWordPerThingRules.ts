@@ -35,6 +35,13 @@
  * Dashboard strings, where the Dashboard's page and 12 strings say
  * "tofaktorautentisering" (#8701).
  *
+ * Some said a word that names something else (#22195): Dutch read Discard
+ * as "ignore", Russian, French, Italian, Korean and Hindi as "cancel", and
+ * Dutch declared an incident as one explains a thing. Danish, Norwegian and
+ * Hindi named an on-call schedule two ways, as Hindi did an owner, Russian
+ * and both Chinese a private note, and Simplified Chinese declaring an
+ * incident.
+ *
  * Each language now says one word. A word like 알림 or "overvågning" also
  * has a meaning of its own (a notification, the act of monitoring), so a
  * check reads the texts whose English names the thing, and only those: a
@@ -155,6 +162,46 @@ const RUNNER_IN_OWN_LETTERS: Readonly<Record<string, RegExp>> = {
   ko: /러너/,
   "zh-CN": /运行器/,
 };
+
+/*
+ * DISCARD, AS WHAT IT DOES (#22195).
+ *
+ * Discard throws away what was not saved: the changes of a dashboard, a
+ * schedule or a form. Its buttons stand beside a dialog's Cancel, which goes
+ * back and keeps them. Five languages said "cancel" for it, so the two
+ * buttons of one dialog read alike, and Dutch and Persian said "ignore",
+ * which reads as if the changes stayed. Each says its word for throwing
+ * away. A text that names cancelling or ignoring too keeps the word for it.
+ */
+const DISCARD_WORDS: Readonly<
+  Record<string, { word: RegExp; dropped: RegExp }>
+> = {
+  fa: {
+    word: /دور ?(?:ریخ|ریز|بریز|می‌ریز|می‌انداز|انداخ)/,
+    dropped: /نادیده/,
+  },
+  fr: { word: /abandonn/i, dropped: /annul/i },
+  hi: { word: /छोड़/, dropped: /रद्द/ },
+  it: { word: /scart/i, dropped: /annull/i },
+  ko: { word: /버리|버려|버린|버릴|버림|폐기/, dropped: /취소/ },
+  nl: {
+    word: /verwerp|verworpen/i,
+    dropped: /\bneg(?:eer|eren|eert)|genegeerd/i,
+  },
+  ru: { word: /отбр[оа]/i, dropped: /отмен/i },
+};
+
+const DISCARD_RULES: ReadonlyArray<SentenceRule> = Object.keys(
+  DISCARD_WORDS,
+).map((language: string): SentenceRule => {
+  return {
+    language,
+    thing: "Discard",
+    english: /\bdiscard/i,
+    except: /cancel|ignor/i,
+    ...DISCARD_WORDS[language]!,
+  };
+});
 
 // The Runner's rule in each language that has no wider one below (Russian, Traditional Chinese).
 const RUNNER_RULES: ReadonlyArray<SentenceRule> = Object.keys(RUNNER_OLD_NAMES)
@@ -734,6 +781,107 @@ export const ONE_WORD_RULES: ReadonlyArray<SentenceRule> = [
     english: /\bevents?\b/i,
     word: /इवेंट/,
     dropped: /ईवेंट/,
+  },
+  ...DISCARD_RULES,
+  /*
+   * Declaring an incident opens it for everybody to see. Dutch says melden,
+   * as its Declare Incident button does; 13 strings and 41 docs lines said
+   * verklaren, to explain, so a pill read "explained". Code that declares a
+   * resource is declareren, a word of its own (#22195).
+   */
+  {
+    language: "nl",
+    thing: "Declare",
+    english: /\bdeclar(?:e|es|ed|ing|ation)\b/i,
+    word: /meld/i,
+    dropped: /verkla(?:ar|ren|rt)/i,
+  },
+  /*
+   * Simplified Chinese says 声明, as its Declare Incident button and 141
+   * strings do, not 宣布 or 宣告, to announce, which an announcement of a
+   * status page keeps (#22195).
+   */
+  {
+    language: "zh-CN",
+    thing: "Declare",
+    english: /\bdeclar(?:e|es|ed|ing|ation)\b/i,
+    except: /\bannounc/i,
+    word: /声明/,
+    dropped: /宣布|宣告/,
+  },
+  /*
+   * Hindi says an owner स्वामी, as its Owners pages and 535 strings do;
+   * 276 strings and 480 docs lines said मालिक, or ओनर in Latin's sound.
+   * मालिकाना (proprietary) and Android's device owner, डिवाइस ओनर, are
+   * words of their own (#22195).
+   */
+  {
+    language: "hi",
+    thing: "Owners",
+    english: /\bowner(?:s|ship)?\b/i,
+    word: /स्वामी|स्वामित्व/,
+    dropped: /मालिक(?!ाना)|(?<!डिवाइस )ओनर/,
+  },
+  /*
+   * A private note, as the button that adds one names it: the timeline, its
+   * form and its settings said it another way (#22195). An internal note,
+   * which the docs explain it with, keeps its own word.
+   */
+  {
+    language: "zh-CN",
+    thing: "Private Notes",
+    english: /\bprivate notes?\b/i,
+    word: /私密备注/,
+    dropped: /私有备注|私人备注|私[密有人]注释/,
+  },
+  {
+    language: "zh-TW",
+    thing: "Private Notes",
+    english: /\bprivate notes?\b/i,
+    word: /私人備註/,
+    dropped: /私人註記|私[密有]備註/,
+  },
+  {
+    language: "ru",
+    thing: "Private Notes",
+    english: /\bprivate notes?\b/i,
+    word: /приватн\p{L}* заметк/iu,
+    dropped: /(?<!\p{L})(?:личн|закрыт|частн)\p{L}* замет/iu,
+  },
+  /*
+   * An on-call schedule is a vagtplan and a vaktplan, as the page's title
+   * and its Create button say; the sentences said vagttidsplan,
+   * vagtordningstidsplan and vakttidsplan, or tidsplan alone, the word of a
+   * report's, a backup's and a workflow's schedule, which keep it, as does
+   * the Schedules section of the menu (#22195).
+   */
+  {
+    language: "da",
+    thing: "On-Call Schedules",
+    english: /\bon-call schedules?\b/i,
+    word: /vagtplan/i,
+    dropped: /tidsplan/i,
+    docsExcept: /\*\*Schedules\*\*/,
+  },
+  {
+    language: "no",
+    thing: "On-Call Schedules",
+    english: /\bon-call schedules?\b/i,
+    word: /vaktplan/i,
+    dropped: /tidsplan/i,
+    docsExcept: /\*\*Schedules\*\*/,
+  },
+  /*
+   * Hindi says every schedule शेड्यूल, as its docs' sentences and its other
+   * schedules do; the on-call pages were named अनुसूची, a list. अनुसूचित
+   * (scheduled, as maintenance is) is a word of its own (#22195).
+   */
+  {
+    language: "hi",
+    thing: "Schedules",
+    english: /\bschedules?\b/i,
+    word: /शेड्यूल/,
+    dropped: /अनुसूच(?:ी|ि(?!त))/,
   },
 ];
 

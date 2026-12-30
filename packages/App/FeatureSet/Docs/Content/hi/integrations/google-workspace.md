@@ -76,7 +76,7 @@ flowchart TB
 | OAuth टोकन (`token`) | ऐसा ऐप जिसे उसके स्कोप के साथ किसी के डेटा तक पहुंच मिली, या जिससे वह पहुंच छीन ली गई | Authorize Session (`3003`) | Informational |
 | SAML (`saml`) | किसी ऐप में सिंगल साइन-ऑन | Authentication (`3002`) | विफलता के लिए Low |
 | खाता सुरक्षा (`user_accounts`) | दो-चरणीय सत्यापन, पासवर्ड और रिकवरी में बदलाव | Account Change (`3001`) | जब यह खाते को कमज़ोर करे तो Low |
-| Drive (`drive`), विकल्प चालू होने पर | `change_user_access`, `change_document_visibility`, `change_document_access_scope`, `change_acl_editors`, `download` | File Hosting Activity (`6006`) | मालिक के डोमेन के बाहर शेयर की गई या किसी लिंक के लिए खोली गई फ़ाइल के लिए Low |
+| Drive (`drive`), विकल्प चालू होने पर | `change_user_access`, `change_document_visibility`, `change_document_access_scope`, `change_acl_editors`, `download` | File Hosting Activity (`6006`) | स्वामी के डोमेन के बाहर शेयर की गई या किसी लिंक के लिए खोली गई फ़ाइल के लिए Low |
 
 Google Workspace के लिए नियम लाइब्रेरी के नियम इन्हें वैसे ही पढ़ते हैं जैसे ये यहां आयात होते हैं, जैसे Google के चिह्नित साइन-इन, दिए गए एडमिन विशेषाधिकार और Drive में सार्वजनिक की गई फ़ाइल के नियम।
 

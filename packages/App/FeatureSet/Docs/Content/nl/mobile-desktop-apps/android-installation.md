@@ -43,7 +43,7 @@ flowchart TB
     SignIn["U meldt zich aan:<br/>wachtwoord, Google,<br/>Microsoft, passkey<br/>of SSO"]
     Allow["U staat meldingen toe"]
     Register["De app registreert<br/>de telefoon in elk<br/>van uw projecten"]
-    Rules["Elk project toont<br/>de telefoon,<br/>met de standaard<br/>bereikbaarheidsregels"]
+    Rules["Elk project voegt<br/>de telefoon toe aan uw<br/>Hoe ik bereikbaar ben"]
     Cloud --> Server --> SignIn --> Allow --> Register --> Rules
 ```
 
@@ -64,7 +64,7 @@ Met tweefactorauthenticatie aan voert u de zescijferige code uit uw authenticato
 ### Meldingen toestaan
 Wanneer Android vraagt of OneUptime On-Call meldingen mag sturen, tikt u op **Toestaan**. Android 13 en nieuwer vragen het; oudere versies staan ze toe zolang u ze niet uitschakelt.
 
-De app registreert de telefoon daarna in elk van uw projecten. Elk project toont hem tussen uw pushapparaten, met de standaard bereikbaarheidsregels, zodat uw oproepen hem vanaf nu bereiken.
+De app registreert de telefoon daarna in elk van uw projecten. Elk project toont hem tussen uw pushapparaten en voegt hem toe aan uw "Hoe ik bereikbaar ben", zodat uw oproepen hem vanaf nu bereiken.
 :::
 
 De app toont één project tegelijk: tik bovenaan een scherm op de naam van het project om te wisselen. Een project dat single sign-on vereist, staat onder **Settings → Manage Projects** als **SSO Required** tot u daar op **Authenticate with SSO** tikt.
@@ -115,7 +115,7 @@ Tik onder de schakelaar op **Alarm Sound**. Naast het eigen geluid van de telefo
 Een oproep speelt zijn geluid één keer af. Zet onder het alarmgeluid **Ring Until Answered** aan, dan blijft hij klinken tot u hem opent of wegveegt, maximaal 10 minuten.
 :::
 
-Alleen dienstoproepen klinken toch, en alleen van bereikbaarheidsregels die op **Kritieke waarschuwing** staan, de standaard. Een regel op **Normaal** volgt de instellingen van de telefoon, wat de schakelaar ook zegt, zodat u gewekt kunt worden voor een kritiek incident en stil opgeroepen voor een klein incident. Stuur een **Testmelding** terwijl de telefoon stil staat zoals u hem 's nachts stilzet, om te horen wat een oproep zal doen.
+Alleen dienstoproepen klinken toch, en alleen van stappen in "Hoe ik bereikbaar ben" die op **Kritieke waarschuwing** staan, de standaard. Een stap op **Normaal** volgt de instellingen van de telefoon, wat de schakelaar ook zegt, zodat u gewekt kunt worden voor een kritiek incident en stil opgeroepen voor een klein incident. Stuur een **Testmelding** terwijl de telefoon stil staat zoals u hem 's nachts stilzet, om te horen wat een oproep zal doen.
 
 In versies na 1.8.0 klinkt een kritieke oproep als een wekker, dus u hoort hem ook op een telefoon die op trillen of stil staat. Tot en met 1.8.0 klinkt hij alleen door Niet storen heen: werk de app bij.
 
@@ -139,7 +139,7 @@ Schakel in de app onder **Settings** de schakelaar **Biometric Unlock** in, en d
 ## Bijwerken, afmelden of verwijderen
 
 - **Bijwerken.** Google Play werkt de app bij. Installeer bij de APK de nieuwste eroverheen. De versie van de app staat onderaan het scherm **Settings**.
-- **Afmelden.** **Settings → Sign Out** meldt u af en haalt de telefoon in elk project uit uw pushapparaten, samen met zijn bereikbaarheidsregels. Meldt u zich weer aan, dan komt hij terug met de standaardregels.
+- **Afmelden.** **Settings → Sign Out** meldt u af en haalt de telefoon in elk project uit uw pushapparaten, samen met zijn stappen in "Hoe ik bereikbaar ben". Meldt u zich weer aan, dan komt hij terug met de standaardstappen.
 - **Verwijderen.** Verwijder de app zoals elke andere. Was u nog aangemeld, dan blijft de telefoon in uw lijst tot een push ernaar mislukt: OneUptime markeert hem dan als **Ontvangt geen meldingen**. Verwijder die vermelding met **Verwijderen**: installeert u de app opnieuw en meldt u zich aan, dan wordt de telefoon als nieuwe vermelding toegevoegd, met de standaardregels.
 
 ## Probleemoplossing

@@ -28,7 +28,7 @@ flowchart TB
 | Variable | Un sélecteur dans la barre d'outils qui restreint chaque widget compatible à un service, un hôte ou un client. |
 | Plage temporelle | La fenêtre que lisent tous les graphiques et nombres. Un tableau de bord s'ouvre sur sa valeur par défaut, la dernière heure sauf si quelqu'un en choisit une autre en le modifiant, et chaque lecteur peut choisir la sienne. |
 | Actualisation automatique | La fréquence à laquelle les widgets relisent leurs données : désactivée, ou toutes les 5 secondes à 15 minutes. |
-| Lecture et modification | Un tableau de bord s'ouvre en lecture. Le modifier est une étape à part, qui se termine en enregistrant ou en annulant vos modifications. |
+| Lecture et modification | Un tableau de bord s'ouvre en lecture. Le modifier est une étape à part, qui se termine en enregistrant ou en abandonnant vos modifications. |
 
 ## À quoi servent les tableaux de bord
 

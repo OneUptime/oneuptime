@@ -43,7 +43,7 @@ flowchart TB
     SignIn["Sie melden sich an:<br/>Passwort, Google,<br/>Microsoft, Passkey<br/>oder SSO"]
     Allow["Sie erlauben<br/>Benachrichtigungen"]
     Register["Die App registriert<br/>das Telefon in<br/>jedem Ihrer Projekte"]
-    Rules["Jedes Projekt führt<br/>das Telefon, mit den<br/>Standard-<br/>Bereitschaftsregeln"]
+    Rules["Jedes Projekt fügt<br/>das Telefon unter<br/>„Wie ich erreichbar bin“<br/>hinzu"]
     Cloud --> Server --> SignIn --> Allow --> Register --> Rules
 ```
 
@@ -64,7 +64,7 @@ Ist die Zwei-Faktor-Authentifizierung eingeschaltet, geben Sie den sechsstellige
 ### Benachrichtigungen erlauben
 Wenn Android fragt, ob OneUptime On-Call Benachrichtigungen senden darf, tippen Sie auf **Zulassen**. Android 13 und neuer fragen; ältere Versionen erlauben sie, solange Sie sie nicht ausschalten.
 
-Die App registriert das Telefon dann in jedem Ihrer Projekte. Jedes Projekt führt es unter Ihren Push-Geräten, mit den Standard-Bereitschaftsregeln, sodass Ihre Alarme es von nun an erreichen.
+Die App registriert das Telefon dann in jedem Ihrer Projekte. Jedes Projekt führt es unter Ihren Push-Geräten und fügt es unter „Wie ich erreichbar bin“ hinzu, sodass Ihre Alarme es von nun an erreichen.
 :::
 
 Die App zeigt jeweils ein Projekt: Tippen Sie oben auf einem Bildschirm auf den Namen des Projekts, um zu wechseln. Ein Projekt, das Single Sign-On verlangt, ist unter **Settings → Manage Projects** als **SSO Required** markiert, bis Sie dort auf **Authenticate with SSO** tippen.
@@ -115,7 +115,7 @@ Tippen Sie unter dem Schalter auf **Alarm Sound**. Neben dem eigenen Ton des Tel
 Ein Alarm spielt seinen Ton einmal. Schalten Sie unter dem Alarmton **Ring Until Answered** ein, dann klingelt er weiter, bis Sie ihn öffnen oder wegwischen, höchstens 10 Minuten lang.
 :::
 
-Nur Bereitschaftsalarme klingeln durch, und nur aus Bereitschaftsregeln, die auf **Kritische Warnung** stehen, der Voreinstellung. Eine Regel auf **Normal** folgt den Einstellungen des Telefons, egal was der Schalter sagt, sodass Sie bei einem kritischen Vorfall geweckt und bei einem kleinen leise alarmiert werden können. Senden Sie eine **Testbenachrichtigung**, während das Telefon so stummgeschaltet ist wie nachts, um zu hören, was eine Warnung tun wird.
+Nur Bereitschaftsalarme klingeln durch, und nur aus Schritten unter „Wie ich erreichbar bin“, die auf **Kritische Warnung** stehen, der Voreinstellung. Ein Schritt auf **Normal** folgt den Einstellungen des Telefons, egal was der Schalter sagt, sodass Sie bei einem kritischen Vorfall geweckt und bei einem kleinen leise alarmiert werden können. Senden Sie eine **Testbenachrichtigung**, während das Telefon so stummgeschaltet ist wie nachts, um zu hören, was eine Warnung tun wird.
 
 In Versionen nach 1.8.0 klingelt ein kritischer Alarm wie ein Wecker, Sie hören ihn also auch auf einem Telefon, das auf Vibrieren oder Lautlos steht. Bis einschließlich 1.8.0 klingelt er nur durch „Bitte nicht stören“ hindurch: Aktualisieren Sie die App.
 
@@ -139,7 +139,7 @@ Schalten Sie in der App unter **Settings** den Schalter **Biometric Unlock** ein
 ## Aktualisieren, abmelden oder deinstallieren
 
 - **Aktualisieren.** Google Play aktualisiert die App. Beim APK installieren Sie das neueste darüber. Die Version der App steht unten auf ihrem Bildschirm **Settings**.
-- **Abmelden.** **Settings → Sign Out** meldet Sie ab und entfernt das Telefon in jedem Projekt aus Ihren Push-Geräten, zusammen mit seinen Bereitschaftsregeln. Melden Sie sich wieder an, kommt es mit den Standardregeln zurück.
+- **Abmelden.** **Settings → Sign Out** meldet Sie ab und entfernt das Telefon in jedem Projekt aus Ihren Push-Geräten, zusammen mit seinen Schritten unter „Wie ich erreichbar bin“. Melden Sie sich wieder an, kommt es mit den Standardschritten zurück.
 - **Deinstallieren.** Entfernen Sie die App wie jede andere. Waren Sie noch angemeldet, bleibt das Telefon in Ihrer Liste, bis ein Push an es fehlschlägt: OneUptime markiert es dann mit **Keine Benachrichtigungen**. Löschen Sie diesen Eintrag mit **Löschen**: Installieren Sie die App erneut und melden Sie sich an, kommt das Telefon als neuer Eintrag hinzu, mit den Standardregeln.
 
 ## Fehlerbehebung

@@ -28,7 +28,7 @@ Ja. Appen registrerer telefonen i hvert prosjekt du er medlem av, så hvert pros
 :::
 
 :::details Kan jeg logge inn på mer enn én telefon?
-Ja. Hver telefon eller hvert nettbrett er en egen push-enhet, med egne vaktregler og egen innstilling for kritiske varsler.
+Ja. Hver telefon eller hvert nettbrett er en egen push-enhet, med egne trinn i «Slik når man meg» og egen innstilling for kritiske varsler.
 :::
 
 :::details Hva kan jeg gjøre i appen?

@@ -230,7 +230,7 @@ Anslutningar till loopback- (`localhost`, `127.0.0.1`), link-local- och molnmeta
 
 ## Paging
 
-Larma personer från ett arbetsflöde: varje person får ett samtal, ett sms, en pushavisering eller ett e-postmeddelande, så som personens egna jourregler säger, tills någon bekräftar. Det finns ett block för varje sätt att säga vem som ska larmas. Sök efter `page` i panelen **Lägg till komponent**.
+Larma personer från ett arbetsflöde: varje person får ett samtal, ett sms, en pushavisering eller ett e-postmeddelande, så som personens ”Så når man mig” säger, tills någon bekräftar. Det finns ett block för varje sätt att säga vem som ska larmas. Sök efter `page` i panelen **Lägg till komponent**.
 
 | Block                       | Vem det larmar |
 | --------------------------- | -------------- |
@@ -258,7 +258,7 @@ När du skapar ett arbetsflöde har mallarna under **Jour** det här färdigt, o
 | **Titel** och **Meddelande** | För ett nytt larm. OneUptime skapar ett larm av dem, och det finns kvar bland dina larm som alla andra. |
 | **Incident-ID** eller **Larm-ID** | För en incident eller ett larm som redan finns, oftast det som arbetsflödet startade på: `{{local.components.incident-on-create-1.returnValues.model._id}}`. |
 | **Larma som** | För en incident eller ett larm som redan finns, under **Fler fält**. **Mottagare** tar sig an den. **Observatörer** hålls informerade medan andra hanterar den: när de bekräftar sitt larm betyder det bara att de har sett det, och incidenten eller larmet bekräftas inte. |
-| **Allvarlighetsgrad** | För ett nytt larm, under **Fler fält**. Den avgör vilka av varje persons jourregler som larmar personen. Lämnas den tom är det projektets allvarligaste. |
+| **Allvarlighetsgrad** | För ett nytt larm, under **Fler fält**. Den avgör vilka steg i varje persons ”Så når man mig” som larmar personen. Lämnas den tom är det projektets allvarligaste. |
 
 Ett block som läggs till i ett arbetsflöde som startar på en incident eller ett larm är redan inställt på att larma om den posten, så det frågar bara vem som ska larmas.
 

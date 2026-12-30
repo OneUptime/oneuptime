@@ -28,7 +28,7 @@ Ja. De app registreert de telefoon in elk project waarvan u lid bent, zodat elk 
 :::
 
 :::details Kan ik me op meer dan één telefoon aanmelden?
-Ja. Elke telefoon of tablet is een eigen pushapparaat, met eigen bereikbaarheidsregels en een eigen instelling voor kritieke meldingen.
+Ja. Elke telefoon of tablet is een eigen pushapparaat, met eigen stappen in "Hoe ik bereikbaar ben" en een eigen instelling voor kritieke meldingen.
 :::
 
 :::details Wat kan ik in de app doen?

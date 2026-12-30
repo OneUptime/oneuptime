@@ -28,7 +28,7 @@ Ja. Appen registrerar telefonen i varje projekt du är medlem i, så att varje p
 :::
 
 :::details Kan jag logga in på mer än en telefon?
-Ja. Varje telefon eller surfplatta är en egen push-enhet, med egna jourregler och en egen inställning för kritiska larm.
+Ja. Varje telefon eller surfplatta är en egen push-enhet, med egna steg i ”Så når man mig” och en egen inställning för kritiska larm.
 :::
 
 :::details Vad kan jag göra i appen?

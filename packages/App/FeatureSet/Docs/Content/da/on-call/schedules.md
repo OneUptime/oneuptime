@@ -95,7 +95,7 @@ Hver person har sin egen farve, så du kan følge personen med et blik: i hvert 
 
 ## Når nogen er fraværende
 
-Når nogen tager på ferie, så spring dem over, til de er tilbage. Fold et lag ud på vagtplanens side **Lag**, og klik på **Spring over indtil…** ved siden af deres navn. Det åbner formularen for fravær med dem under **Hvem er fraværende?**, **Næste person i rotationen** under **Hvem dækker?** og **Starter** fra nu: sæt **Slutter** til, hvornår de er tilbage, og gem. **Gælder for** siger, hvor de springes over, og starter på **Denne tidsplan**. Vælg **Alle politikker** for en, der er helt fraværende, eller én politik, der bruger vagtplanen. Har personen allerede fravær på det tidspunkt, siger formularen det ved siden af tidspunkterne, mens du vælger dem, med **Rediger den tilsidesættelse** for i stedet at ændre den anden.
+Når nogen tager på ferie, så spring dem over, til de er tilbage. Fold et lag ud på vagtplanens side **Lag**, og klik på **Spring over indtil…** ved siden af deres navn. Det åbner formularen for fravær med dem under **Hvem er fraværende?**, **Næste person i rotationen** under **Hvem dækker?** og **Starter** fra nu: sæt **Slutter** til, hvornår de er tilbage, og gem. **Gælder for** siger, hvor de springes over, og starter på **Denne vagtplan**. Vælg **Alle politikker** for en, der er helt fraværende, eller én politik, der bruger vagtplanen. Har personen allerede fravær på det tidspunkt, siger formularen det ved siden af tidspunkterne, mens du vælger dem, med **Rediger den tilsidesættelse** for i stedet at ændre den anden.
 
 Mens de er fraværende:
 
@@ -110,7 +110,7 @@ Fravær, der tilføjes på denne måde, står på vagtplanens side **Tilsidesæt
 
 Via API'et springer en brugeroverride (`/api/on-call-duty-policy-user-override`), der oprettes uden `routeAlertsToUserId`, personen i `overrideUserId` over fra `startsAt` til `endsAt`, i vagtplanen i `onCallDutyPolicyScheduleId`, eller overalt, hvis feltet udelades.
 
-En vagtplans **Oversigt** har et kort **Bruges af**: de vagtpolitikker, hvis eskaleringsregler tilkalder den, der har vagt, med de regler, der gør det. Gør ingen det, siger kortet det og linker til vagtpolitikkerne. Når du sletter vagtplanen, på dens side eller fra listen, siges det først, hvilke politikker der tilkalder via den. Politikker, du ikke må åbne, tælles, men nævnes ikke. En vagtplan, der har samme navn som en anden vagtplan fra dengang, navne ikke behøvede at være forskellige, er markeret med **Samme navn som en anden tidsplan** på listen **Vagtplaner**, som viser, hvor mange der er: sammenlign deres lag, og omdøb så én af dem med **Omdøb** i dens række.
+En vagtplans **Oversigt** har et kort **Bruges af**: de vagtpolitikker, hvis eskaleringsregler tilkalder den, der har vagt, med de regler, der gør det. Gør ingen det, siger kortet det og linker til vagtpolitikkerne. Når du sletter vagtplanen, på dens side eller fra listen, siges det først, hvilke politikker der tilkalder via den. Politikker, du ikke må åbne, tælles, men nævnes ikke. En vagtplan, der har samme navn som en anden vagtplan fra dengang, navne ikke behøvede at være forskellige, er markeret med **Samme navn som en anden vagtplan** på listen **Vagtplaner**, som viser, hvor mange der er: sammenlign deres lag, og omdøb så én af dem med **Omdøb** i dens række.
 
 ## Helligdage
 

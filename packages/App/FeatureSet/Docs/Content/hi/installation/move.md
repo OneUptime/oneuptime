@@ -99,7 +99,7 @@ sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres clickhouse
 
 ### नए सर्वर पर ClickHouse रीस्टोर करें
 
-ClickHouse का बैकअप उसके वॉल्यूम में कॉपी करें, उसका मालिक ClickHouse को बनाएँ, और उसे रीस्टोर करें:
+ClickHouse का बैकअप उसके वॉल्यूम में कॉपी करें, उसका स्वामी ClickHouse को बनाएँ, और उसे रीस्टोर करें:
 
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse mkdir -p /var/lib/clickhouse/backups
@@ -213,7 +213,7 @@ kubectl exec -n $NAMESPACE $POD -c postgresql -- rm /var/lib/postgresql/data/$DU
 
 ### Kubernetes पर ClickHouse रीस्टोर करें
 
-ClickHouse का बैकअप उसके पॉड में कॉपी करें, उसका मालिक ClickHouse को बनाएँ, उसे रीस्टोर करें, फिर कॉपी हटा दें:
+ClickHouse का बैकअप उसके पॉड में कॉपी करें, उसका स्वामी ClickHouse को बनाएँ, उसे रीस्टोर करें, फिर कॉपी हटा दें:
 
 ```bash
 CLICKHOUSE_POD=$RELEASE-clickhouse-shard0-0
@@ -346,7 +346,7 @@ OneUptime के PostgreSQL को ऐसे PostgreSQL पर ले जाए�
 :::steps
 ### डेटाबेस बनाएँ
 
-मैनेज्ड PostgreSQL पर OneUptime के लिए एक उपयोगकर्ता बनाएँ, और एक डेटाबेस जिसका मालिक वह हो। उपयोगकर्ता को डेटाबेस बनाने की अनुमति भी हो: `npm run restore` एक नए डेटाबेस में रीस्टोर करता है, फिर उसका नाम बदलता है।
+मैनेज्ड PostgreSQL पर OneUptime के लिए एक उपयोगकर्ता बनाएँ, और एक डेटाबेस जिसका स्वामी वह हो। उपयोगकर्ता को डेटाबेस बनाने की अनुमति भी हो: `npm run restore` एक नए डेटाबेस में रीस्टोर करता है, फिर उसका नाम बदलता है।
 
 ```sql
 CREATE USER oneuptime WITH PASSWORD '<password>' CREATEDB;

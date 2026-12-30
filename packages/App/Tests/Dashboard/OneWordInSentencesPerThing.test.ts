@@ -430,6 +430,118 @@ describe("the check of the sentences", () => {
     );
   });
 
+  test("lets no language call Discard its word for cancel or ignore (#22195)", () => {
+    // Each language's Discard Changes, as it was and as it is now.
+    const discardChanges: ReadonlyArray<[string, string, string]> = [
+      ["fa", "نادیده گرفتن تغییرها", "دور ریختن تغییرها"],
+      ["fr", "Annuler les modifications", "Abandonner les modifications"],
+      ["hi", "परिवर्तन रद्द करें", "परिवर्तन छोड़ें"],
+      ["it", "Annulla modifiche", "Scarta modifiche"],
+      ["ko", "변경 사항 취소", "변경 사항 버리기"],
+      ["nl", "Wijzigingen negeren", "Wijzigingen verwerpen"],
+      ["ru", "Отменить изменения", "Отбросить изменения"],
+    ];
+
+    for (const [language, before, now] of discardChanges) {
+      const rule: SentenceRule = ruleOf(language, "Discard");
+
+      expect({
+        language,
+        before: rule.dropped.test(before),
+        now: rule.dropped.test(now),
+        word: rule.word.test(now),
+      }).toEqual({ language, before: true, now: false, word: true });
+
+      expect(rule.english.test("Discard unsaved changes?")).toBe(true);
+      expect(rule.english.test("{{count}} messages discarded")).toBe(true);
+      expect(rule.except!.test("Discard them, or cancel to go back")).toBe(
+        true,
+      );
+      expect(rule.except!.test("Discard Changes")).toBe(false);
+    }
+  });
+
+  test("lets Dutch and Chinese declare an incident one way, and code declare its own (#22195)", () => {
+    const dutch: SentenceRule = ruleOf("nl", "Declare");
+    const chinese: SentenceRule = ruleOf("zh-CN", "Declare");
+
+    expect(dutch.english.test("Declared By")).toBe(true);
+    expect(dutch.dropped.test("Verklaard door")).toBe(true);
+    expect(dutch.dropped.test("Verklaar een nieuw incident")).toBe(true);
+    expect(dutch.dropped.test("Gemeld door")).toBe(false);
+    // Code declares a resource, and a rule explains nothing.
+    expect(dutch.dropped.test("Gedeclareerd in {{tool}}")).toBe(false);
+
+    expect(chinese.dropped.test("宣布事件")).toBe(true);
+    expect(chinese.dropped.test("宣告新事件")).toBe(true);
+    expect(chinese.dropped.test("声明事件")).toBe(false);
+    // A status page's announcement is announced.
+    expect(
+      chinese.except!.test("Announce a problem without declaring an incident"),
+    ).toBe(true);
+    expect(chinese.except!.test("Declare Incident")).toBe(false);
+  });
+
+  test("lets Hindi say an owner and a schedule one way each, and keep the words beside them (#22195)", () => {
+    const owners: SentenceRule = ruleOf("hi", "Owners");
+    const schedules: SentenceRule = ruleOf("hi", "Schedules");
+
+    expect(owners.english.test("Owner Teams")).toBe(true);
+    expect(owners.english.test("Ownership")).toBe(true);
+    expect(owners.dropped.test("मालिक टीमें")).toBe(true);
+    expect(owners.dropped.test("ओनर अपडेट")).toBe(true);
+    expect(owners.dropped.test("स्वामी टीमें")).toBe(false);
+    // Proprietary, and the device owner of Android.
+    expect(owners.dropped.test("मालिकाना SDK")).toBe(false);
+    expect(owners.dropped.test("डिवाइस ओनर")).toBe(false);
+
+    expect(schedules.dropped.test("ऑन-कॉल अनुसूची")).toBe(true);
+    expect(schedules.dropped.test("ऑन-कॉल अनुसूचियों में")).toBe(true);
+    expect(schedules.dropped.test("ऑन-कॉल शेड्यूल")).toBe(false);
+    // Scheduled maintenance is another word.
+    expect(schedules.dropped.test("अनुसूचित रखरखाव")).toBe(false);
+  });
+
+  test("lets Chinese and Russian name a private note one way, and explain it as an internal one (#22195)", () => {
+    const simplified: SentenceRule = ruleOf("zh-CN", "Private Notes");
+    const traditional: SentenceRule = ruleOf("zh-TW", "Private Notes");
+    const russian: SentenceRule = ruleOf("ru", "Private Notes");
+
+    expect(simplified.dropped.test("编辑私有备注")).toBe(true);
+    expect(simplified.dropped.test("添加私密注释")).toBe(true);
+    expect(simplified.dropped.test("编辑私密备注")).toBe(false);
+    expect(simplified.dropped.test("私密备注（内部备注）")).toBe(false);
+
+    expect(traditional.dropped.test("新增私人註記")).toBe(true);
+    expect(traditional.dropped.test("新增私人備註")).toBe(false);
+
+    expect(russian.dropped.test("Добавить личную заметку")).toBe(true);
+    expect(russian.dropped.test("её закрытая заметка")).toBe(true);
+    expect(russian.dropped.test("Добавить приватную заметку")).toBe(false);
+    // "Публичные" holds "личные" in it.
+    expect(russian.dropped.test("Публичные заметки")).toBe(false);
+    expect(russian.dropped.test("Внутренняя заметка")).toBe(false);
+  });
+
+  test("lets Danish and Norwegian name an on-call schedule one way, and other schedules another (#22195)", () => {
+    const danish: SentenceRule = ruleOf("da", "On-Call Schedules");
+    const norwegian: SentenceRule = ruleOf("no", "On-Call Schedules");
+
+    expect(danish.english.test("On-Call Schedule Owner")).toBe(true);
+    // A report's, a backup's and a workflow's schedule is a tidsplan.
+    expect(danish.english.test("Report Schedule")).toBe(false);
+    expect(danish.dropped.test("Ejer af vagttidsplan")).toBe(true);
+    expect(danish.dropped.test("denne vagtordningstidsplan")).toBe(true);
+    expect(danish.dropped.test("Ejer af vagtplan")).toBe(false);
+
+    expect(norwegian.dropped.test("vakttidsplan-eier")).toBe(true);
+    expect(norwegian.dropped.test("vaktplan-eier")).toBe(false);
+    // The menu's Schedules section, which holds more than on-call schedules.
+    expect(
+      norwegian.docsExcept!.test("| **Schedules** | **On-Call Schedules** |"),
+    ).toBe(true);
+  });
+
   test("reads a plural form's key by its English", () => {
     expect(englishOf("Sync Criteria to {{count}} Linked Monitors_one")).toBe(
       "Sync Criteria to {{count}} Linked Monitors",
@@ -1200,6 +1312,71 @@ const DASHBOARD_LOCALE_LANGUAGES: Array<string> = fs
   .map((file: string): string => {
     return file.replace(/\.json$/, "");
   });
+
+/*
+ * A KUBERNETES DEPLOYMENT HAS ONE WORD ON ITS PAGES (#22195).
+ *
+ * The Deployments list, its description, its empty state, the kind on a
+ * workload and a deployment's events named it two or three ways in most
+ * languages: German titled the list Deployments and the kind Bereitstellung,
+ * its word for provisioning, Spanish listed "despliegues" and found no
+ * "deployments". Its English is any other deployment's too, a release's
+ * (deployment annotations, a freeze), so its pages' own texts are read, not
+ * every text that names one.
+ */
+const DEPLOYMENT_WORDS: Readonly<Record<string, RegExp>> = {
+  // Arabic and Persian keep Kubernetes's own name for it.
+  ar: /Deployment/,
+  da: /udrulning/i,
+  de: /Deployment/,
+  es: /despliegue/i,
+  fa: /Deployment/,
+  fr: /déploiement/i,
+  hi: /डिप्लॉयमेंट/,
+  it: /distribuzion/i,
+  ja: /Deployment/,
+  ko: /배포/,
+  nl: /implementatie/i,
+  no: /utrulling/i,
+  pt: /implantaç/i,
+  ru: /развёртыван/i,
+  sv: /distribution/i,
+  "zh-CN": /部署/,
+  "zh-TW": /部署/,
+};
+
+const DEPLOYMENT_TEXTS: ReadonlyArray<string> = [
+  "Deployment",
+  "Deployments",
+  "Deployment Events",
+  "All deployments running in this cluster.",
+  "Deployments in selected clusters or namespaces.",
+  "No deployments found",
+  "{{count}} deployments",
+];
+
+describe("a Kubernetes Deployment on its pages", () => {
+  test("every language of the Dashboard has its word", () => {
+    expect(["en", ...Object.keys(DEPLOYMENT_WORDS)].sort()).toEqual(
+      [...DASHBOARD_LOCALE_LANGUAGES].sort(),
+    );
+  });
+
+  test.each(Object.keys(DEPLOYMENT_WORDS))(
+    "%s names it with one word in the list, its empty state, the kind and the events",
+    (language: string) => {
+      const words: Record<string, string> = readDashboardLocale(language);
+
+      expect(
+        DEPLOYMENT_TEXTS.filter((key: string): boolean => {
+          return !DEPLOYMENT_WORDS[language]!.test(words[key] || "");
+        }).map((key: string): string => {
+          return `${key} → ${words[key]}`;
+        }),
+      ).toEqual([]);
+    },
+  );
+});
 
 describe("the states a page draws side by side", () => {
   test.each(DASHBOARD_LOCALE_LANGUAGES)(

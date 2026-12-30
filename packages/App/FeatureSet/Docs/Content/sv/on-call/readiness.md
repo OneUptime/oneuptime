@@ -30,7 +30,7 @@ En mottagare är vem som helst som en jourpolicy kan larma: en person som nämns
 
 | Status | Vad den betyder |
 | --- | --- |
-| **Klar** | Personen har en verifierad metod på en kanal som projektet har slagit på, och en fungerande regel för varje allvarlighetsgrad, på varje flik i sina jourregler. |
+| **Klar** | Personen har en verifierad metod på en kanal som projektet har slagit på, och en fungerande regel för varje allvarlighetsgrad, på varje flik i sitt ”Så når man mig”. |
 | **Behöver konfigureras** | Personen kan nås, men vissa allvarlighetsgrader saknar en regel som fungerar, eller de senaste larmen som skickades till en av personens metoder levererades inte. Raden räknar luckorna, eller säger **Inte levererat**. |
 | **Onåbar** | Inget når personen: ingen verifierad metod, varje verifierad metod finns på en kanal som projektet har stängt av eller dess senaste larm levererades inte, eller personen är inte medlem i projektet. |
 

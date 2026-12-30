@@ -131,7 +131,7 @@ Hvis ingenting får forlate nettverket ditt gjennom Expo, push-reléet eller pus
 Mens push er slått av:
 
 - Ingenting pushes til telefoner eller nettlesere, i noe prosjekt.
-- Ingen enhet kan registreres. Fanen **Push-varslinger** til hver person under **Brukerinnstillinger > Varslingsmetoder** sier at push er slått av, og vaktregler tilbyr ingen push-enheter.
+- Ingen enhet kan registreres. Fanen **Push-varslinger** til hver person under **Brukerinnstillinger > Varslingsmetoder** sier at push er slått av, og «Slik når man meg» tilbyr ingen push-enheter.
 - En varsling gjennom en push-regel sendes ikke. Vaktloggen til personen sier `Push notification not sent: Push notifications are turned off on this server.`
 - Beredskapen teller push-enheter som ubrukelige, og reserveløsningen hopper over dem. Den som bare har en push-enhet som verifisert metode, vises som utilgjengelig.
 

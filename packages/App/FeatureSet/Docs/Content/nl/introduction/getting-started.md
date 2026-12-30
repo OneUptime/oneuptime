@@ -99,7 +99,7 @@ De documentatie is net als de zijbalk ingedeeld in negen secties. Kies het deel 
 - [Incidenten](/docs/incidents/index): Incidenten melden, coördineren en oplossen, met een volledige tijdlijn.
 - [Waarschuwingen](/docs/alerts/index): Problemen bekijken voordat je gebruikers ze merken, en de ruis bundelen in episodes.
 - [Bereikbaarheid](/docs/on-call/index): Beleid, escalatieregels, roosters en wie wanneer wordt opgeroepen.
-- [Meldingen](/docs/notifications/index): Hoe OneUptime je bereikt: je methoden, bereikbaarheidsregels en meldingsinstellingen.
+- [Meldingen](/docs/notifications/index): Hoe OneUptime je bereikt: je methoden, "Hoe ik bereikbaar ben" en je meldingsinstellingen.
 - [Statuspagina's](/docs/status-pages/index): Klanten op de hoogte houden op openbare of privé-statuspagina's.
 - [Gepland onderhoud](/docs/scheduled-maintenance/index): Gepland werk aankondigen, en de monitoren die het raakt pauzeren.
 - [Workspace-koppelingen](/docs/workspace-connections/slack): Incidenten afhandelen vanuit Slack en Microsoft Teams.

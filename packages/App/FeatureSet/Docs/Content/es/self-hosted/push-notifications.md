@@ -131,7 +131,7 @@ Si nada puede salir de tu red a través de Expo, el relé de push o el servicio 
 Mientras el push está desactivado:
 
 - No se envía nada por push a teléfonos ni navegadores, en ningún proyecto.
-- No se puede registrar ningún dispositivo. La pestaña **Notificaciones push** de cada persona, en **Ajustes de usuario > Métodos de notificación**, indica que el push está desactivado, y las reglas de guardia no ofrecen dispositivos push.
+- No se puede registrar ningún dispositivo. La pestaña **Notificaciones push** de cada persona, en **Ajustes de usuario > Métodos de notificación**, indica que el push está desactivado, y «Cómo contactarme» no ofrece dispositivos push.
 - Un aviso a través de una regla push no se envía. El registro de guardia de la persona dice `Push notification not sent: Push notifications are turned off on this server.`
 - La preparación de guardia cuenta los dispositivos push como inutilizables, y la alternativa los omite. Quien tiene un dispositivo push como único método verificado aparece como inaccesible.
 

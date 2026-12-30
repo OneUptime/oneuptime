@@ -43,7 +43,7 @@ flowchart TB
     SignIn["Du loggar in: lösenord,<br/>Google, Microsoft,<br/>passnyckel eller SSO"]
     Allow["Du tillåter aviseringar"]
     Register["Appen registrerar<br/>telefonen i vart och<br/>ett av dina projekt"]
-    Rules["Varje projekt visar<br/>telefonen, med<br/>standardjourreglerna"]
+    Rules["Varje projekt lägger<br/>till telefonen i ditt<br/>”Så når man mig”"]
     Cloud --> Server --> SignIn --> Allow --> Register --> Rules
 ```
 
@@ -64,7 +64,7 @@ Med tvåfaktorsautentisering påslagen anger du den sexsiffriga koden från din 
 ### Tillåt aviseringar
 När Android frågar om OneUptime On-Call får skicka aviseringar trycker du på **Tillåt**. Android 13 och senare frågar; äldre versioner tillåter dem så länge du inte stänger av dem.
 
-Appen registrerar sedan telefonen i vart och ett av dina projekt. Varje projekt visar den bland dina push-enheter med standardjourreglerna, så att dina larm når den från och med nu.
+Appen registrerar sedan telefonen i vart och ett av dina projekt. Varje projekt visar den bland dina push-enheter och lägger till den i ditt ”Så når man mig”, så att dina larm når den från och med nu.
 :::
 
 Appen visar ett projekt i taget: tryck på projektets namn högst upp på en skärm för att byta. Ett projekt som kräver enkel inloggning står som **SSO Required** under **Settings → Manage Projects** tills du trycker på **Authenticate with SSO** där.
@@ -115,7 +115,7 @@ Tryck på **Alarm Sound** under reglaget. Förutom telefonens eget ljud erbjuder
 Ett larm spelar sitt ljud en gång. Slå på **Ring Until Answered** under larmljudet så fortsätter det att ringa tills du öppnar eller avfärdar det, i upp till 10 minuter.
 :::
 
-Bara jourlarm ringer igenom, och bara från jourregler satta till **Kritiskt larm**, standardvärdet. En regel satt till **Normal** följer telefonens inställningar oavsett vad reglaget säger, så att du kan väckas av en kritisk incident och larmas tyst för en mindre. Skicka en **Testavisering** med telefonen tystad på samma sätt som på natten, för att höra vad ett larm kommer att göra.
+Bara jourlarm ringer igenom, och bara från steg i ”Så når man mig” som är satta till **Kritiskt larm**, standardvärdet. Ett steg satt till **Normal** följer telefonens inställningar oavsett vad reglaget säger, så att du kan väckas av en kritisk incident och larmas tyst för en mindre. Skicka en **Testavisering** med telefonen tystad på samma sätt som på natten, för att höra vad ett larm kommer att göra.
 
 I versioner nyare än 1.8.0 ringer ett kritiskt larm som ett alarm, så du hör det också på en telefon som står på vibration eller tyst. Till och med 1.8.0 ringer det bara igenom Stör ej: uppdatera appen.
 
@@ -139,7 +139,7 @@ Slå på **Biometric Unlock** under **Settings** i appen, så frågar appen efte
 ## Uppdatera, logga ut eller avinstallera
 
 - **Uppdatera.** Google Play uppdaterar appen. För APK-filen installerar du den senaste ovanpå. Appens version står längst ner på dess skärm **Settings**.
-- **Logga ut.** **Settings → Sign Out** loggar ut dig och tar bort telefonen från dina push-enheter i alla projekt, tillsammans med dess jourregler. Loggar du in igen kommer den tillbaka med standardreglerna.
+- **Logga ut.** **Settings → Sign Out** loggar ut dig och tar bort telefonen från dina push-enheter i alla projekt, tillsammans med dess steg i ”Så når man mig”. Loggar du in igen kommer den tillbaka med standardstegen.
 - **Avinstallera.** Ta bort appen som vilken annan app som helst. Var du fortfarande inloggad ligger telefonen kvar i din lista tills en push till den misslyckas: OneUptime markerar den då som **Tar inte emot aviseringar**. Ta bort den posten med **Ta bort**: installerar du appen igen och loggar in läggs telefonen till som en ny post med standardreglerna.
 
 ## Felsökning

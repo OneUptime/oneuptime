@@ -134,7 +134,7 @@ app_service_config_files:
 
 ## नेटवर्क, आंतरिक CA और E2EE
 
-- **निजी नेटवर्क और एयर-गैप्ड परिनियोजन**: OneUptime HTTPS पर सीधे आपके Matrix होमसर्वर से जुड़ता है। RFC 1918 / आंतरिक होमसर्वर से जुड़ने वाले सेल्फ-होस्टेड इंस्टॉलेशन पर `ALLOW_PRIVATE_NETWORK_WEBHOOKS=true` सेट करें या अपने होमसर्वर होस्ट को `PRIVATE_NETWORK_WEBHOOK_ALLOWLIST` में जोड़ें।
+- **निजी नेटवर्क और एयर-गैप्ड डिप्लॉयमेंट**: OneUptime HTTPS पर सीधे आपके Matrix होमसर्वर से जुड़ता है। RFC 1918 / आंतरिक होमसर्वर से जुड़ने वाले सेल्फ-होस्टेड इंस्टॉलेशन पर `ALLOW_PRIVATE_NETWORK_WEBHOOKS=true` सेट करें या अपने होमसर्वर होस्ट को `PRIVATE_NETWORK_WEBHOOK_ALLOWLIST` में जोड़ें।
 - **आंतरिक एंटरप्राइज़ PKI / कस्टम CA**: यदि आपका Matrix होमसर्वर किसी आंतरिक सर्टिफ़िकेट अथॉरिटी द्वारा जारी प्रमाणपत्रों का उपयोग करता है, तो Helm में `ssl.trustedCaBundle` या Docker Compose में `NODE_EXTRA_CA_CERTS` कॉन्फ़िगर करें। OneUptime का आउटबाउंड Matrix क्लाइंट आपके कॉन्फ़िगर किए गए CA बंडल पर स्वचालित रूप से भरोसा करता है। [एयर-गैप्ड इंस्टॉलेशन](/docs/installation/air-gapped) देखें।
 - **एंड-टू-एंड एन्क्रिप्शन (E2EE)**: Matrix का मानक Client-Server API सादे पाठ वाले `m.room.message` इवेंट पोस्ट करता है। घटना रूम के लिए, OneUptime के लिए बनाए गए घटना रूम पर रूम एन्क्रिप्शन बंद करें ताकि बॉट डिवाइस कुंजी प्रबंधन के बिना सीधे पढ़ और पोस्ट कर सके। यदि आपकी सुरक्षा नीति हर रूम में E2EE की मांग करती है (उदाहरण के लिए सख्त Tchap या BwMessenger स्पेस में), तो OneUptime और अपने होमसर्वर के बीच [Pantalaimon](https://github.com/matrix-org/pantalaimon) को E2EE-सक्षम रिवर्स प्रॉक्सी के रूप में रखें और OneUptime के **होमसर्वर URL** को Pantalaimon पर पॉइंट करें।
 
