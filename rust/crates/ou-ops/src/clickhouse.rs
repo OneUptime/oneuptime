@@ -33,7 +33,7 @@ pub const EXCLUDED_TABLES: [&str; 4] = [
 
 /// The settings an export's rows are inserted with.
 const INSERT_SETTINGS: [(&str, &str); 3] = [
-    ("insert_deduplicate", "0"),
+    ("deduplicate_insert", "disable"),
     ("max_partitions_per_insert_block", "0"),
     ("async_insert", "0"),
 ];

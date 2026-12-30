@@ -665,13 +665,13 @@ echo "KILL MUTATION WHERE database = '<database>' AND table = '<table>' AND muta
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime पहले से टेलीमेट्री इंसर्ट को बैच करता है। बैच बड़े और कम करें: `config.env` में `TELEMETRY_FANIN_MAX_WAIT_MS` बढ़ाएँ और `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS` घटाएँ, फिर `npm start` चलाएँ। अगर मर्ज फिर भी पीछे रहें, तो सर्वर को ज़्यादा CPU दें।
+OneUptime पहले से टेलीमेट्री इंसर्ट को बैच करता है। बैच बड़े और कम करें: `config.env` में `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS=1` सेट करें, फिर `npm start` चलाएँ। तब इंसर्ट एक के बाद एक चलते हैं, हर एक में इस बीच आया डेटा होता है, और नई टेलीमेट्री एक-दो सेकंड बाद दिखती है। अगर मर्ज फिर भी पीछे रहें, तो सर्वर को ज़्यादा CPU दें।
 @tab Kubernetes
 ```bash
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | kubectl exec -i my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime पहले से टेलीमेट्री इंसर्ट को बैच करता है। बैच बड़े और कम करें: `app.telemetryFanInMaxWaitMs` बढ़ाएँ और `app.telemetryFanInMaxConcurrentInserts` घटाएँ (`worker.enabled` के साथ `worker` के अंतर्गत भी यही)। `clickhouse.resources` से ClickHouse को ज़्यादा CPU दें। फिर `helm upgrade` चलाएँ।
+OneUptime पहले से टेलीमेट्री इंसर्ट को बैच करता है। जब सिर्फ़ एक पॉड टेलीमेट्री लेता हो, तब बैच बड़े और कम करें: `app.telemetryFanInMaxConcurrentInserts` को `1` पर सेट करें (`worker.enabled` के साथ `worker` के अंतर्गत भी यही)। तब इंसर्ट एक के बाद एक चलते हैं, हर एक में इस बीच आया डेटा होता है, और नई टेलीमेट्री एक-दो सेकंड बाद दिखती है। ऐसे कई पॉड हों, तो इसे `4` पर रहने दें: ClickHouse उनके इंसर्ट खुद जोड़ता है, और कम संख्या से ज़्यादा पार्ट्स बन सकते हैं। `clickhouse.resources` से ClickHouse को ज़्यादा CPU दें। फिर `helm upgrade` चलाएँ।
 :::
 
 ### ClickHouse डिस्क
