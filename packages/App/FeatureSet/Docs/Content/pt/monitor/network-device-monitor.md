@@ -232,7 +232,7 @@ Todo lugar que mostra um dispositivo — a lista Dispositivos, a página Disposi
 | **Monitoramento desligado** | O monitoramento do monitor vinculado está desligado, então o dispositivo mostra **Pendente** em vez do status em que o monitor ficou. | Volte a ligar o monitoramento do monitor, ou vincule outro monitor. |
 | **Monitor arquivado** | O monitor vinculado está arquivado, então o dispositivo mostra **Pendente** em vez do status em que o monitor ficou. | Desarquive o monitor, ou vincule outro monitor. |
 
-A lista **Dispositivos** tem um filtro **SNMP** com três valores: **OK** (o último walk deu certo), **Com falha** (o último walk falhou) e **Not configured** (só ping, sem credenciais, ou nunca consultado). "Quais dispositivos têm credenciais que pararam de funcionar" está a um clique. A coluna **Interfaces (Up / Down)** da lista mostra **Sem SNMP** em vez de `0 / 0` para um dispositivo que recebe ping e nunca passa por walk: zero portas funcionando seria outra afirmação, e errada. Ela mostra **Não lido** quando **Walk Interfaces** está desativado, e um travessão quando ninguém consulta o dispositivo.
+A lista **Dispositivos** tem um filtro **SNMP** com três valores: **OK** (o último walk deu certo), **Com falha** (o último walk falhou) e **Not configured** (só ping, sem credenciais, ou nunca consultado). "Quais dispositivos têm credenciais que pararam de funcionar" está a um clique. A coluna **Interfaces (no ar / fora do ar)** da lista mostra **Sem SNMP** em vez de `0 / 0` para um dispositivo que recebe ping e nunca passa por walk: zero portas funcionando seria outra afirmação, e errada. Ela mostra **Não lido** quando **Walk Interfaces** está desativado, e um travessão quando ninguém consulta o dispositivo.
 
 ## Credenciais SNMP e perfis de credenciais
 
@@ -269,7 +269,7 @@ Um perfil para o qual um dispositivo ou site ainda aponta não pode ser excluíd
 
 ### Voltar um dispositivo a só ping
 
-Na página **Configurações** do dispositivo, **Editar definições** tem uma caixa **Ping only — clear this device's own SNMP credentials** na etapa **Credenciais SNMP**. Ela apaga a community string e o nome de usuário v3 do próprio dispositivo ao salvar. Ela existe porque esvaziar o campo certo não é óbvio: um dispositivo v3 continua passando por walk enquanto o nome de usuário existir, não importa o que mais você apague.
+Na página **Configurações** do dispositivo, **Editar configurações** tem uma caixa **Ping only — clear this device's own SNMP credentials** na etapa **Credenciais SNMP**. Ela apaga a community string e o nome de usuário v3 do próprio dispositivo ao salvar. Ela existe porque esvaziar o campo certo não é óbvio: um dispositivo v3 continua passando por walk enquanto o nome de usuário existir, não importa o que mais você apague.
 
 Apagar as credenciais próprias do dispositivo não apaga um perfil. Se o dispositivo ou o site dele ainda indicarem um, o dispositivo continua passando por walk com ele; remova também o perfil para que o dispositivo só receba ping.
 
@@ -291,11 +291,11 @@ Uma sonda anterior aos contextos SNMPv3 consultaria o contexto padrão no lugar,
 
 ## Padrões de monitoramento do site
 
-Um [site de rede](/docs/monitor/network-sites#padrões-de-monitoramento) carrega dois padrões para os dispositivos dele. A **Default Probe** dele é copiada para um dispositivo criado no site, ou movido para ele, sem sonda própria. O **Default SNMP Credential Profile** dele é lido a cada sondagem de um dispositivo do site que não tem credenciais próprias. Defina os dois em um site e um dispositivo dali pode ser adicionado só com o endereço, recebendo ping e walk desde a primeira sondagem. O guia de sites diz até onde cada padrão desce pela árvore de sites.
+Um [site de rede](/docs/monitor/network-sites#padrões-de-monitoramento) carrega dois padrões para os dispositivos dele. A **Sonda padrão** dele é copiada para um dispositivo criado no site, ou movido para ele, sem sonda própria. O **Perfil de credenciais SNMP padrão** dele é lido a cada sondagem de um dispositivo do site que não tem credenciais próprias. Defina os dois em um site e um dispositivo dali pode ser adicionado só com o endereço, recebendo ping e walk desde a primeira sondagem. O guia de sites diz até onde cada padrão desce pela árvore de sites.
 
 ## A substituição por monitor vinculado
 
-Alguns equipamentos nenhuma sonda consegue alcançar ou consultar com ping de forma útil: um dispositivo atrás de um NAT, um appliance cuja saúde é melhor avaliada por uma verificação HTTP, um serviço cujo sinal real é uma verificação de porta. Para esses, **Editar definições** na página **Configurações** do dispositivo tem um **Método de monitoramento**:
+Alguns equipamentos nenhuma sonda consegue alcançar ou consultar com ping de forma útil: um dispositivo atrás de um NAT, um appliance cuja saúde é melhor avaliada por uma verificação HTTP, um serviço cujo sinal real é uma verificação de porta. Para esses, **Editar configurações** na página **Configurações** do dispositivo tem um **Método de monitoramento**:
 
 | Método | O que significa |
 | --- | --- |
@@ -1024,7 +1024,7 @@ snmp-server host <probe-ip> traps version 2c <community>
 
 ### Traps e informs SNMPv3
 
-Um trap SNMPv3 é assinado, e normalmente criptografado, com as chaves de um usuário, então uma sonda só o aceita de um usuário que ela conhece: as credenciais SNMPv3 dos dispositivos atribuídos a ela e o perfil de credenciais padrão de cada site do qual ela é a **Default Probe**. As credenciais SNMP próprias de cada dispositivo, o perfil de credenciais dele e o padrão do site dele contam, então um dispositivo sondado por v2c ainda pode enviar seus traps como o usuário SNMPv3 do site, e um dispositivo ainda não adicionado pode enviar seus traps como o do site dele. Nada é configurado na sonda:
+Um trap SNMPv3 é assinado, e normalmente criptografado, com as chaves de um usuário, então uma sonda só o aceita de um usuário que ela conhece: as credenciais SNMPv3 dos dispositivos atribuídos a ela e o perfil de credenciais padrão de cada site do qual ela é a **Sonda padrão**. As credenciais SNMP próprias de cada dispositivo, o perfil de credenciais dele e o padrão do site dele contam, então um dispositivo sondado por v2c ainda pode enviar seus traps como o usuário SNMPv3 do site, e um dispositivo ainda não adicionado pode enviar seus traps como o do site dele. Nada é configurado na sonda:
 
 1. Dê ao dispositivo, ao perfil de credenciais dele ou ao site dele o usuário SNMPv3 com o qual o dispositivo envia seus traps: nome de usuário, nível de segurança e os protocolos e frases secretas de autenticação e de privacidade (veja [Credenciais SNMP e perfis de credenciais](#credenciais-snmp-e-perfis-de-credenciais)).
 2. Aponte os traps SNMPv3 do dispositivo para a sonda. No Cisco IOS, por exemplo:
@@ -1045,7 +1045,7 @@ Cada usuário vem com os endereços dos dispositivos que o carregam, e a sonda t
 | --- | --- |
 | As credenciais SNMPv3 próprias de um dispositivo | A sonda à qual o dispositivo está atribuído. |
 | O perfil de credenciais que um dispositivo indica | A sonda à qual o dispositivo está atribuído. |
-| O perfil de credenciais padrão de um site | A sonda de cada dispositivo do site, e a própria **Default Probe** do site, mesmo antes de um dispositivo do site ser adicionado. |
+| O perfil de credenciais padrão de um site | A sonda de cada dispositivo do site, e a própria **Sonda padrão** do site, mesmo antes de um dispositivo do site ser adicionado. |
 
 Os outros perfis de credenciais de um projeto, o padrão de outro site e o padrão de um site que só herda a sonda de um site pai não chegam a nenhuma sonda. Os usuários de um projeto nunca chegam à sonda de outro projeto. Uma sonda global recebe os usuários de cada projeto que a usa, cada um com os projetos que o têm, e um trap assinado com um deles só é guardado em um projeto cujas próprias credenciais o assinaram: os dispositivos de um projeto nunca recebem os traps de outro projeto, qualquer que seja o endereço de onde enviam.
 

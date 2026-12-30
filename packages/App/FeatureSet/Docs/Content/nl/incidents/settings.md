@@ -456,7 +456,7 @@ Alleen waarden **Recorded** worden punten in de grafiek. Een overgeslagen moment
 
 ### Op de pagina van elk incident
 
-De pagina van elk incident toont de eigen metingen op een kaart **Metingen**, direct onder **Incidentdetails**, in de volgorde van de lijst op deze instellingenpagina. Elke meting zegt wat ze meet — **Verklaard → Bevestigd** — en wat ze voor dit incident aangeeft:
+De pagina van elk incident toont de eigen metingen op een kaart **Metingen**, direct onder **Incidentdetails**, in de volgorde van de lijst op deze instellingenpagina. Elke meting zegt wat ze meet — **Gemeld → Bevestigd** — en wat ze voor dit incident aangeeft:
 
 | Ze toont                              | Wanneer                                                                                                                          |
 | ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |

@@ -14,13 +14,13 @@ OneUptime når deg på to måter. Det tilkaller deg når en hendelse eller et va
 
 ```mermaid title="To måter OneUptime når deg på, gjennom de samme metodene"
 flowchart TB
-    page["En hendelse eller et<br/>varsel tilkaller deg<br/>på vakt"] --> rules["Vaktreglene dine"]
+    page["En hendelse eller et<br/>varsel tilkaller deg<br/>på vakt"] --> rules["Slik når man meg"]
     owned["Noe skjer med<br/>noe du eier"] --> settings["Varslingsinnstillingene<br/>dine"]
     rules --> methods["De verifiserte metodene<br/>dine: e-post, telefon,<br/>push, chat"]
     settings --> methods
 ```
 
-- En vaktpolicy tilkaller deg når en av eskaleringsreglene dens nevner deg, et team du er med i, eller en vaktplan der du har vakt. Vaktreglene dine avgjør da hvilke av metodene dine OneUptime prøver, og etter hvor lang tid.
+- En vaktpolicy tilkaller deg når en av eskaleringsreglene dens nevner deg, et team du er med i, eller en vaktplan der du har vakt. «Slik når man meg» avgjør da hvilke av metodene dine OneUptime prøver, og etter hvor lang tid.
 - Når noe skjer med noe du eier, eller med vaktene dine, avgjør varslingsinnstillingene dine hvilke kanaler oppdateringen går gjennom.
 - I begge tilfeller bruker OneUptime bare metoder du har verifisert, i prosjektet tilkallingen eller oppdateringen kommer fra.
 

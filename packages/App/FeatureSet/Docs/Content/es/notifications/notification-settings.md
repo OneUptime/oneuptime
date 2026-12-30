@@ -1,6 +1,6 @@
 # Ajustes de notificaciones
 
-Los ajustes de notificaciones deciden qué novedades te llegan sobre los registros que son tuyos, como un incidente, un monitor o una página de estado, y sobre tus propios turnos de guardia, y por qué canales. Nunca te avisan: avisar es tarea de tus reglas de guardia. Los configuras en **Ajustes de usuario → Ajustes de notificaciones**, con un interruptor por evento y canal.
+Los ajustes de notificaciones deciden qué novedades te llegan sobre los registros que son tuyos, como un incidente, un monitor o una página de estado, y sobre tus propios turnos de guardia, y por qué canales. Nunca te avisan: avisar es tarea de «Cómo contactarme». Los configuras en **Ajustes de usuario → Ajustes de notificaciones**, con un interruptor por evento y canal.
 
 :::cards
 - [Cómo funcionan los ajustes](#cómo-funcionan-los-ajustes): Un interruptor por evento y canal, enviado a cada método verificado.

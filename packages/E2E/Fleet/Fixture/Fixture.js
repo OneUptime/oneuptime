@@ -18,9 +18,9 @@
  *               lays the page out right to left)
  *   ?theme=     dark adds html.dark (server.js)
  *
- * Every read is recorded on window.__fleetFixture: listRequests, countRequests
- * and unhandled - anything the fixture does not model. The spec keeps
- * `unhandled` empty. window.__fleetFixture.fleet holds the records.
+ * Every read is recorded on window.__fleetFixture: listRequests, countRequests,
+ * aiAgentRequests and unhandled - anything the fixture does not model. The spec
+ * keeps `unhandled` empty. window.__fleetFixture.fleet holds the records.
  */
 import React from "react";
 import { createRoot } from "react-dom/client";
@@ -45,7 +45,10 @@ import {
 import RouteMap from "../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
 import PageMap from "../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
 import Project from "Common/Models/DatabaseModels/Project";
+import { RESOURCE_AI_ACCESS_AGENTS_PATH } from "Common/Types/AI/ResourceAiAccessApi";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
+import HTTPResponse from "Common/Types/API/HTTPResponse";
+import BadDataException from "Common/Types/Exception/BadDataException";
 import ObjectID from "Common/Types/ObjectID";
 import Permission from "Common/Types/Permission";
 import API from "Common/UI/Utils/API/API";
@@ -58,7 +61,13 @@ import Realtime from "Common/UI/Utils/Realtime";
 import UserUtil from "Common/UI/Utils/User";
 import { followLanguageForPage } from "Common/UI/Utils/PageLanguage";
 import { followLanguageForDates } from "Common/UI/Utils/DateDisplayLanguage";
-import { PROJECT_ID, SERVER_VERSION, buildFleet, uuid } from "./Data";
+import {
+  PROJECT_ID,
+  SERVER_VERSION,
+  buildAiAgents,
+  buildFleet,
+  uuid,
+} from "./Data";
 
 /*
  * ---------------------------------------------------------------------------
@@ -91,22 +100,24 @@ const project = Object.assign(new Project(), {
   name: "Acme Retail",
 });
 
+const fleetScenario = {
+  fleet: scenario.fleet,
+  isCalm: scenario.calm === "1",
+};
 const store = {
-  ...buildFleet(
-    { fleet: scenario.fleet, isCalm: scenario.calm === "1" },
-    LOADED_AT,
-    (agentKind) => {
-      return getAgentLatestVersion(AgentKind[agentKind], SERVER_VERSION);
-    },
-  ),
+  ...buildFleet(fleetScenario, LOADED_AT, (agentKind) => {
+    return getAgentLatestVersion(AgentKind[agentKind], SERVER_VERSION);
+  }),
   // What the side menu counts and lists.
   InventoryItem: [],
 };
+const aiAgents = buildAiAgents(fleetScenario, LOADED_AT);
 
 const fixture = {
   fleet: store,
   listRequests: [],
   countRequests: [],
+  aiAgentRequests: [],
   unhandled: [],
 };
 window.__fleetFixture = fixture;
@@ -139,7 +150,8 @@ function serialize(value) {
 
 function rows(modelType, query) {
   const records = store[tableName(modelType)];
-  if (!records) {
+  // The server lists no kind of record without a path of its own.
+  if (!records || !new modelType().getCrudApiPath()) {
     return null;
   }
   return records
@@ -172,7 +184,8 @@ ModelAPI.getList = async (options) => {
   const data = rows(options.modelType, options.query);
   if (!data) {
     fixture.unhandled.push({ kind: "getList", modelName });
-    return { data: [], count: 0, skip: 0, limit: 0 };
+    // As the function it stands in for refuses it.
+    throw new BadDataException("This model does not support list operations.");
   }
   if (modelName !== "InventoryItem" && fails(modelName)) {
     throw new HTTPErrorResponse(500, { message: "Server Error" }, {});
@@ -244,8 +257,37 @@ function handleApi(method) {
     return new HTTPErrorResponse(404, { message: "Not modelled." }, {});
   };
 }
+const refuseUnknownPost = handleApi("POST");
+
+// The AI agents come two at a time, from where the answer before stopped.
+const AI_AGENTS_PER_ANSWER = 2;
+
 API.get = handleApi("GET");
-API.post = handleApi("POST");
+API.post = async (options) => {
+  if (!String(options.url).endsWith(RESOURCE_AI_ACCESS_AGENTS_PATH)) {
+    return await refuseUnknownPost(options);
+  }
+
+  const asked = serialize(options.data);
+  fixture.aiAgentRequests.push(asked);
+  if (fails("AI Agents")) {
+    return new HTTPErrorResponse(500, { message: "Server Error" }, {});
+  }
+
+  const rest = aiAgents.filter((agent) => {
+    return !asked.cursor || agent.agentId > asked.cursor;
+  });
+  const agents = rest.slice(0, AI_AGENTS_PER_ANSWER);
+  return new HTTPResponse(
+    200,
+    {
+      agents: agents,
+      nextCursor:
+        rest.length > agents.length ? agents[agents.length - 1].agentId : null,
+    },
+    {},
+  );
+};
 API.put = handleApi("PUT");
 API.delete = handleApi("DELETE");
 API.fetch = handleApi("GET");

@@ -7,7 +7,8 @@ import React, {
 import DashboardBaseComponent from "Common/Types/Dashboard/DashboardComponents/DashboardBaseComponent";
 import DashboardClockComponentType from "Common/Types/Dashboard/DashboardComponents/DashboardClockComponent";
 import { getClockLabel } from "Common/Utils/Dashboard/ClockWidgetFormat";
-import { DashboardWidgetIdContext } from "./DashboardWidgetColumns";
+import { getValueTileSidePaddingInPx } from "Common/Utils/Dashboard/ValueWidgetLayout";
+import { DashboardWidgetIdContext } from "./DashboardWidgetId";
 import { DashboardWidgetPreviewProvider } from "./DashboardWidgetPreview";
 import {
   DashboardWidgetRoomProvider,
@@ -39,7 +40,6 @@ import Icon from "Common/UI/Components/Icon/Icon";
 import Tooltip from "Common/UI/Components/Tooltip/Tooltip";
 import IconProp from "Common/Types/Icon/IconProp";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
-import { getWidgetTypeBadgeText } from "../Toolbar/WidgetCatalog";
 import { DashboardWidgetSortColumns } from "Common/Types/Dashboard/DashboardWidgetSort";
 import DataSourceTableResult from "Common/Types/DataSource/DataSourceTableResult";
 import {
@@ -146,6 +146,17 @@ export interface DashboardBaseComponentProps {
     | undefined;
 }
 
+/*
+ * A widget's type in the reader's words: its name in the widget catalog
+ * (Toolbar/WidgetCatalog, getWidgetTypeBadgeText). Handed in by the page a
+ * board is edited on, not imported here: a public dashboard draws this
+ * frame too, is never edited, and loaded the whole catalog for it (#22197).
+ */
+export type GetWidgetTypeText = (
+  componentType: unknown,
+  translator: Translator,
+) => string;
+
 export interface ComponentProps extends DashboardBaseComponentProps {
   onClick: () => void;
   /** Set while THIS widget is being dragged or resized. */
@@ -170,6 +181,8 @@ export interface ComponentProps extends DashboardBaseComponentProps {
    */
   onDuplicateWidgetClick?: (() => void) | undefined;
   onDeleteWidgetClick?: (() => void) | undefined;
+  // What its drag bar and its badge call its type while the board is edited.
+  getWidgetTypeText?: GetWidgetTypeText | undefined;
 }
 
 /*
@@ -795,6 +808,20 @@ const DRAG_BAR_CHROME_WIDTH_IN_PX: number = 26;
 const DRAG_BAR_BUTTON_WIDTH_IN_PX: number = 32;
 const DRAG_BAR_BUTTONS_WIDTH_IN_PX: number = 96;
 
+// The room every widget leaves inside its card, and at the top for the drag bar while it is edited.
+const WIDGET_PADDING_IN_PX: number = 12;
+const EDITED_WIDGET_TOP_PADDING_IN_PX: number = 28;
+
+// A tile that shows one number: the only widget that can be a single column wide.
+const isValueTile: (component: DashboardBaseComponent) => boolean = (
+  component: DashboardBaseComponent,
+): boolean => {
+  return (
+    component.componentType === DashboardComponentType.Value ||
+    component.componentType === DashboardComponentType.DataSourceValue
+  );
+};
+
 /*
  * Label for a widget's edit-mode drag bar. Compact 1-row value tiles drop
  * their inner title when edit-mode padding compacts their body, so their drag
@@ -829,10 +856,7 @@ const getWidgetBarLabel: (
     );
   }
 
-  if (
-    component.componentType !== DashboardComponentType.Value &&
-    component.componentType !== DashboardComponentType.DataSourceValue
-  ) {
+  if (!isValueTile(component)) {
     return fallbackTypeName;
   }
 
@@ -954,6 +978,9 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
     component.componentType === DashboardComponentType.Text &&
     !(component.arguments as { isMarkdown?: boolean } | undefined)?.isMarkdown;
   const isBorderlessHeading: boolean = isPlainTextWidget && !props.isEditMode;
+  const sidePaddingInPx: number = isValueTile(component)
+    ? getValueTileSidePaddingInPx(props.dashboardComponentWidthInPx)
+    : WIDGET_PADDING_IN_PX;
 
   // ── card styling ──────────────────────────────────────────────────────
 
@@ -1018,13 +1045,11 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
       return <></>;
     }
 
-    const typeBadgeText: string = getWidgetTypeBadgeText(
-      component.componentType,
-      translator,
-    );
+    const typeText: string =
+      props.getWidgetTypeText?.(component.componentType, translator) || "";
     const barLabel: string = getWidgetBarLabel(
       component,
-      typeBadgeText,
+      typeText,
       props.dashboardComponentHeightInPx,
     );
 
@@ -1193,12 +1218,10 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
       return <></>;
     }
 
-    const typeBadgeText: string = getWidgetTypeBadgeText(
-      component.componentType,
-      translator,
-    );
+    const typeText: string =
+      props.getWidgetTypeText?.(component.componentType, translator) || "";
 
-    if (!typeBadgeText) {
+    if (!typeText) {
       return <></>;
     }
 
@@ -1223,7 +1246,7 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
           }}
           data-testid={WIDGET_TYPE_BADGE_TEST_ID}
         >
-          {typeBadgeText}
+          {typeText}
         </span>
       </div>
     );
@@ -1450,10 +1473,10 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
         className="w-full h-full"
         style={{
           padding: props.isEditMode
-            ? "28px 12px 12px 12px"
+            ? `${EDITED_WIDGET_TOP_PADDING_IN_PX}px ${sidePaddingInPx}px ${WIDGET_PADDING_IN_PX}px`
             : isBorderlessHeading
               ? "2px 4px"
-              : "12px",
+              : `${WIDGET_PADDING_IN_PX}px ${sidePaddingInPx}px`,
         }}
       >
         {getWidgetContent()}

@@ -53,7 +53,7 @@ Un tableau de bord s'ouvre en mode lecture. Pour le modifier, ouvrez le menu **�
 flowchart TB
     view["Lecture : le tableau<br/>de bord s'ouvre ici"] -->|"⋯ → Modifier le<br/>tableau de bord"| edit["Modification : ajouter,<br/>changer, déplacer et<br/>redimensionner"]
     edit -->|"Enregistrer les<br/>modifications"| saved["Tout le monde voit<br/>les modifications"]
-    edit -->|"Annuler, puis Annuler<br/>les modifications"| dropped["Rien ne change"]
+    edit -->|"Annuler, puis Abandonner<br/>les modifications"| dropped["Rien ne change"]
     saved --> back["Retour en lecture"]
     dropped --> back
 ```
@@ -61,9 +61,9 @@ flowchart TB
 Vos modifications ne concernent que vous tant que vous ne les enregistrez pas. Rien n'est enregistré pendant la modification, donc les autres continuent de voir le tableau de bord tel qu'il était. Dès que vous changez quelque chose, la barre d'outils affiche **Modifications non enregistrées** à la place de **Modification**.
 
 - **Enregistrer les modifications** enregistre les widgets, leurs places et leurs tailles, les variables, la période et l'actualisation automatique par défaut, ainsi que la hauteur des lignes, tout à la fois, et revient en lecture. Si l'enregistrement est refusé, par exemple parce que vous avez perdu l'autorisation entre-temps, vous restez en modification avec vos changements, et la raison s'affiche au-dessus de la grille.
-- **Annuler** revient en mode lecture. Si vous avez changé quelque chose, il demande d'abord, car cela jette vos modifications : **Annuler les modifications** revient au tableau de bord tel qu'il a été enregistré, et **Continuer la modification** vous ramène à votre travail.
+- **Annuler** revient en mode lecture. Si vous avez changé quelque chose, il demande d'abord, car cela jette vos modifications : **Abandonner les modifications** revient au tableau de bord tel qu'il a été enregistré, et **Continuer la modification** vous ramène à votre travail.
 
-Quitter le tableau de bord avec des modifications non enregistrées demande aussi d'abord. Un lien du menu latéral, du fil d'Ariane ou de la barre supérieure, ou les boutons Précédent et Suivant de votre navigateur, ouvrent **Quitter sans enregistrer ?** avec trois choix : **Enregistrer les modifications** enregistre le tableau de bord puis poursuit vers la page que vous ouvriez, **Continuer la modification** reste sur le tableau de bord avec vos modifications, et **Annuler les modifications** poursuit sans enregistrer. Si l'enregistrement est refusé, vous restez sur le tableau de bord, et la question dit pourquoi. Fermer ou recharger l'onglet demande confirmation dans la boîte de dialogue de votre navigateur. Un tableau de bord ouvert en modification et laissé tel quel ne demande rien, pas plus qu'un tableau de bord que vous venez d'enregistrer.
+Quitter le tableau de bord avec des modifications non enregistrées demande aussi d'abord. Un lien du menu latéral, du fil d'Ariane ou de la barre supérieure, ou les boutons Précédent et Suivant de votre navigateur, ouvrent **Quitter sans enregistrer ?** avec trois choix : **Enregistrer les modifications** enregistre le tableau de bord puis poursuit vers la page que vous ouvriez, **Continuer la modification** reste sur le tableau de bord avec vos modifications, et **Abandonner les modifications** poursuit sans enregistrer. Si l'enregistrement est refusé, vous restez sur le tableau de bord, et la question dit pourquoi. Fermer ou recharger l'onglet demande confirmation dans la boîte de dialogue de votre navigateur. Un tableau de bord ouvert en modification et laissé tel quel ne demande rien, pas plus qu'un tableau de bord que vous venez d'enregistrer.
 
 Pendant la modification, l'actualisation automatique est en pause, et une plage temporelle zoomée revient à la plage que vous aviez choisie.
 
@@ -80,7 +80,7 @@ Cliquez dessus. Le widget se place au premier emplacement libre de la grille qui
 
 ### Définir ce qu'il affiche
 
-La boîte de dialogue des paramètres affiche un **Aperçu en direct** du widget au-dessus de ses paramètres, et l'aperçu suit chacune de vos modifications. Choisissez ce que lit le widget (une requête de métriques, un filtre, un texte) et son apparence, puis cliquez sur **Appliquer** pour conserver vos modifications ou sur **Annuler** pour annuler les modifications de ce widget.
+La boîte de dialogue des paramètres affiche un **Aperçu en direct** du widget au-dessus de ses paramètres, et l'aperçu suit chacune de vos modifications. Choisissez ce que lit le widget (une requête de métriques, un filtre, un texte) et son apparence, puis cliquez sur **Appliquer** pour conserver vos modifications ou sur **Annuler** pour abandonner les modifications de ce widget.
 
 ### Le mettre en place
 

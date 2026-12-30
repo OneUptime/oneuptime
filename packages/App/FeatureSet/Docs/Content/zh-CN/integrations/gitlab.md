@@ -16,7 +16,7 @@
 
 ```mermaid title="一个工作流，一个 GitLab issue"
 flowchart TB
-    declared["事件已宣布"] --> workflow["工作流：<br/>创建事件时"]
+    declared["事件已声明"] --> workflow["工作流：<br/>创建事件时"]
     workflow -->|"POST issues"| issue["GitLab issue"]
 ```
 

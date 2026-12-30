@@ -196,7 +196,7 @@ Mange ting i OneUptime kalles en regel. Hver av dem tar én avgjørelse for deg 
 | Hva som kjører på den | **Runbook-regler** starter runbooks, og **AI-regler** avgjør hva OneUptime AI undersøker og retter |
 | Når det skal følges opp | **SLA-regler** følger svar- og løsningstider, og **Påminnelsesregler** minner eierne på den mens den er åpen |
 
-En monitors egne regler er kriteriene dens. Vaktreglene under **Brukerinnstillinger** er noe helt annet: de er hver persons egne og avgjør hvordan en tilkalling når frem til den personen.
+En monitors egne regler er kriteriene dens. «Slik når man meg» under **Brukerinnstillinger** er noe helt annet: hver persons egne trinn, som avgjør hvordan en tilkalling når frem til den personen.
 
 :::cards
 - [Hendelsesinnstillinger og automatisering](/docs/incidents/settings#regler-som-kjører-når-en-hendelse-opprettes): Reglene som kjører når en hendelse opprettes, i rekkefølge.

@@ -66,6 +66,7 @@ import DashboardBaseComponentElement, {
   WIDGET_DRAG_BAR_TEST_ID,
   WIDGET_EDIT_BUTTON_TEST_ID,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardBaseComponent";
+import { getWidgetTypeBadgeText } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Toolbar/WidgetCatalog";
 import NeedsAttention, {
   AttentionGroupKey,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Home/NeedsAttention";
@@ -260,6 +261,7 @@ describe("DashboardBaseComponent section headers and tactile edit mode", () => {
         isAnyGestureActive={false}
         onMovePointerDown={noop}
         onResizePointerDown={noop}
+        getWidgetTypeText={getWidgetTypeBadgeText}
       />,
     );
 

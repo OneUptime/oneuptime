@@ -418,6 +418,10 @@ EXEC_CHECKS="OneUptime's own checks, the address people open, PostgreSQL, ClickH
 LOGS_CHECKS="each OneUptime component's log, nginx's access log, and the log of a container that stopped"
 EVENTS_CHECKS="the namespace's recent warning events"
 PVCS_CHECKS="the PersistentVolumeClaims, and how full they are"
+# How full they are the chart's doctor never reads: OneUptime does, by itself.
+if [ "$SCHEDULED" = 1 ]; then
+  PVCS_CHECKS="whether every PersistentVolumeClaim is bound"
+fi
 
 # Whether Kubernetes lets this kubeconfig do something in the namespace:
 # yes, no or unknown, from kubectl auth can-i <verb> <resource> [flags].
@@ -456,7 +460,7 @@ kubectl_words() {
 # can-i, $3 = the checks it leaves out, $4 = kubectl's refusal, when a
 # check met one rather than asking first.
 refused_access() {
-  local what="$1" asked="$2" checks="$3" why="${4:-}" id
+  local what="$1" asked="$2" checks="$3" why="${4:-}" id action
   # The doctor CronJob's Role gives neither, by design (--scheduled, #12820).
   if [ "$SCHEDULED" = 1 ]; then
     case "$asked" in
@@ -475,27 +479,36 @@ refused_access() {
     *replicasets*) id="access-replicasets-refused" ;;
     *) id="access-refused" ;;
   esac
-  skipped "Kubernetes does not let you $what in $NAMESPACE${why:+ ($why)}, so these are not checked: $checks"
+  action="Ask your cluster's admin to let you $what in $NAMESPACE (the Role in the chart's docs/troubleshooting.md gives all this script needs), then run it again. To see what you may do: $(kubectl_words) auth can-i $asked -n $NAMESPACE"
+  # The chart gives its doctor all it asks for: it only has to be put back (#22232).
+  if [ "$SCHEDULED" = 1 ]; then
+    action="Run helm upgrade: it puts back the Role and the RoleBinding the chart gives the doctor's ServiceAccount, ${RELEASE}-doctor. To see what it may do: $(kubectl_words) auth can-i $asked -n $NAMESPACE --as=system:serviceaccount:${NAMESPACE}:${RELEASE}-doctor"
+  fi
+  skipped "Kubernetes does not let $WHO $what in $NAMESPACE${why:+ ($why)}, so these are not checked: $checks"
   add_finding "SKIP" "$id" "access" \
-    "Kubernetes does not let you $what in namespace $NAMESPACE${why:+ ($why)}, so these were not checked: $checks" \
-    "Ask your cluster's admin to let you $what in $NAMESPACE (the Role in the chart's docs/troubleshooting.md gives all this script needs), then run it again. To see what you may do: $(kubectl_words) auth can-i $asked -n $NAMESPACE"
+    "Kubernetes does not let $WHO $what in namespace $NAMESPACE${why:+ ($why)}, so these were not checked: $checks" \
+    "$action"
 }
 
 # What a check prints when Kubernetes did not let it run.
 not_allowed() {
-  skipped "Not checked: Kubernetes does not let you $1 in $NAMESPACE."
+  skipped "Not checked: Kubernetes does not let $WHO $1 in $NAMESPACE."
 }
 
 # A check's kubectl call failed, and not because Kubernetes refused it: said,
 # with kubectl's error, as a check that could not run. $1 = its id,
 # $2 = component, $3 = what it could not do.
 could_not() {
-  local why
+  local why again="Run this again."
+  # The chart's doctor runs again by itself.
+  if [ "$SCHEDULED" = 1 ]; then
+    again="The doctor checks again at its next run."
+  fi
   why=$(kube_error)
   why="${why:-kubectl gave no reason}"
   skipped "Could not $3: $why"
   add_finding "SKIP" "$1" "$2" "Could not $3 ($why)" \
-    "Run this again. If it fails the same way, kubectl's error says what stopped it."
+    "$again If it fails the same way, kubectl's error says what stopped it."
 }
 
 # A check that read an object with its error captured ($4, kubectl's first
@@ -1131,7 +1144,7 @@ crash_cause() {
     printf '%s\n' "$left" | sed 's/^/          /'
   fi
   if [ "$ACCESS_LOGS" = "no" ]; then
-    step "        Its log was not read: Kubernetes does not let you read pod logs in $NAMESPACE."
+    step "        Its log was not read: Kubernetes does not let $WHO read pod logs in $NAMESPACE."
   elif ! log=$(kc logs "$pod" -c "$container" --previous --tail=200 2>"$KUBE_ERR_FILE"); then
     log=""
     if kube_refused; then
@@ -1330,7 +1343,7 @@ check_pod_signals() {
         probe=$(latest_event Pod "$pod" Unhealthy "Readiness probe")
         if [ -z "$probe" ]; then
           if [ "$ACCESS_EVENTS" = "no" ]; then
-            probe="its readiness probe's failures are in its events, which Kubernetes does not let you list"
+            probe="its readiness probe's failures are in its events, which Kubernetes does not let $WHO list"
           else
             probe="no event says why: kubectl -n $NAMESPACE describe pod $pod shows its readiness probe"
           fi
@@ -1571,7 +1584,7 @@ migrate_job_log() {
     return 0
   fi
   if [ "$ACCESS_LOGS" = "no" ]; then
-    step "        Its log was not read: Kubernetes does not let you read pod logs in $NAMESPACE."
+    step "        Its log was not read: Kubernetes does not let $WHO read pod logs in $NAMESPACE."
     return 0
   fi
   if ! log=$(kc logs "$pod" --tail="$MIGRATE_LOG_LINES" 2>"$KUBE_ERR_FILE"); then
@@ -2909,7 +2922,7 @@ check_storage() {
   )
 
   if [ "$ACCESS_EXEC" = "no" ]; then
-    skipped "How full the volumes are is not checked: Kubernetes does not let you exec into pods in $NAMESPACE."
+    skipped "How full the volumes are is not checked: Kubernetes does not let $WHO exec into pods in $NAMESPACE."
     return
   fi
   local entry

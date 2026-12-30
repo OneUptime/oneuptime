@@ -33,11 +33,11 @@ flowchart TB
 :::steps
 ### Abrir la importación de paneles
 
-Abre **Productos → Paneles** y luego **Más opciones → Import from Grafana or Datadog**.
+Abre **Productos → Paneles** y luego **Más opciones → Importar desde Grafana o Datadog**.
 
 ### Pegar el panel
 
-En Grafana, copia el modelo JSON desde los ajustes del panel. En Datadog, exporta el JSON del panel. Pégalo, o elige **Upload a File**, y luego elige **Vista previa**.
+En Grafana, copia el modelo JSON desde los ajustes del panel. En Datadog, exporta el JSON del panel. Pégalo, o elige **Subir un archivo**, y luego elige **Vista previa**.
 
 ### Crear el panel
 
@@ -53,7 +53,7 @@ Una consulta de Datadog se convierte en PromQL sobre las métricas que envió el
 :::steps
 ### Abrir la importación de alertas
 
-Abre **Productos → Monitores** y luego **Más opciones → Import Alerts**.
+Abre **Productos → Monitores** y luego **Más opciones → Importar alertas**.
 
 ### Pegar las reglas
 
@@ -61,7 +61,7 @@ Pega un archivo de reglas de Prometheus o un recurso PrometheusRule, la exportac
 
 ### Crear los monitores
 
-Desmarca las reglas que no quieras, elige en **When a rule fires** qué abre una regla que se dispara y elige **Crear monitores**.
+Desmarca las reglas que no quieras, elige en **Cuando se dispara una regla** qué abre una regla que se dispara y elige **Crear monitores**.
 :::
 
 Cada regla se convierte en un monitor de métricas con una consulta PromQL, la condición de la regla y su ventana. Abre una alerta, o un incidente, por cada serie que supera el umbral, y lo resuelve cuando la serie se recupera. Su título y su descripción salen del resumen o del mensaje de la regla, con las etiquetas de la serie ya completadas. En una regla de Grafana, `$__rate_interval` se convierte en `240s`, suficiente para una métrica que se envía una vez por minuto.
@@ -72,15 +72,15 @@ Un monitor de anomalías o de previsiones de Datadog se convierte en un monitor 
 
 | Estado | Qué significa |
 | --- | --- |
-| **Converted exactly** | Lee los mismos datos y los muestra de la misma manera. |
-| **Converted approximately** | Se crea, y sus notas dicen qué cambia. |
-| **Not converted** | No se crea nada para él, y sus notas dicen por qué. |
+| **Conversión exacta** | Lee los mismos datos y los muestra de la misma manera. |
+| **Conversión aproximada** | Se crea, y sus notas dicen qué cambia. |
+| **Sin convertir** | No se crea nada para él, y sus notas dicen por qué. |
 
 No se convierten las reglas de grabación, las reglas de alerta de Prometheus y Grafana sobre registros, los widgets de Datadog que leen trazas o eventos, los monitores de valores atípicos y de cambios de Datadog, ni sus monitores de cualquier cosa que no sean métricas o registros.
 
 ## Convertir una consulta con OneUptime AI
 
-Una consulta que ninguna regla convierte muestra **Convert with OneUptime AI**, que necesita la IA activada en el proyecto. Solo esa consulta, con los nombres de las variables del panel, se envía al [proveedor de LLM](/docs/ai/llm-provider) de tu proyecto. Su respuesta se comprueba como cualquier consulta y se te muestra: elige **Use This Query** para usarla. No se crea nada hasta que creas el panel o los monitores.
+Una consulta que ninguna regla convierte muestra **Convertir con OneUptime AI**, que necesita la IA activada en el proyecto. Solo esa consulta, con los nombres de las variables del panel, se envía al [proveedor de LLM](/docs/ai/llm-provider) de tu proyecto. Su respuesta se comprueba como cualquier consulta y se te muestra: elige **Usar esta consulta** para usarla. No se crea nada hasta que creas el panel o los monitores.
 
 ## Próximos pasos
 

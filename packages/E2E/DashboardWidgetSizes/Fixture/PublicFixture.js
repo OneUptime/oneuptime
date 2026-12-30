@@ -25,6 +25,7 @@ import {
   promQLSeries,
   promQLTable,
   readOptions,
+  withFigure,
 } from "./Boards";
 
 const record = {
@@ -67,7 +68,12 @@ const answer = (route, resource, body) => {
         }),
       };
     case "metrics-aggregate":
-      return aggregateAnswer(body, options.isEmpty, 100).body;
+      return {
+        data: withFigure(
+          aggregateAnswer(body, options.isEmpty, 100).body.data,
+          options,
+        ),
+      };
     case "resource-list":
       return resourceListAnswer(resource, body, options.isEmpty).body;
     case "promql-query":

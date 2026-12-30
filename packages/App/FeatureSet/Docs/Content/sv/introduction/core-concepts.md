@@ -196,7 +196,7 @@ Många saker i OneUptime kallas regel. Var och en fattar ett beslut åt dig när
 | Vad som körs på den | **Runbook-regler** startar runbooks, och **AI-regler** avgör vad OneUptime AI undersöker och åtgärdar |
 | När det ska följas upp | **SLA-regler** följer svars- och lösningstider, och **Påminnelseregler** påminner ägarna medan den är öppen |
 
-En monitors egna regler är dess kriterier. Jourreglerna under **Användarinställningar** är något helt annat: de är varje persons egna och avgör hur ett larm når den personen.
+En monitors egna regler är dess kriterier. ”Så når man mig” under **Användarinställningar** är något helt annat: varje persons egna steg, som avgör hur ett larm når den personen.
 
 :::cards
 - [Incidentinställningar och automatisering](/docs/incidents/settings#regler-som-körs-när-en-incident-skapas): Reglerna som körs när en incident skapas, i ordning.

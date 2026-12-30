@@ -155,7 +155,7 @@ Status kommen nur dort an, wo der Anbieter sie melden kann:
 
 ### Zeit bis zum Versand
 
-`notification.time_to_send` läuft vom Auslöser eines Alarms bis zur Annahme der Benachrichtigung durch ihren Anbieter. Sie misst nur die Benachrichtigungen, die beim Start des Alarms fällig sind: die Personen der ersten Eskalationsregel, nach ihren Bereitschaftsregeln, die auf nichts warten, und jede Stufe, zu der der Alarm sofort weitergeht, weil er niemanden erreicht hat. Wartezeiten, die die Bereitschaftskonfiguration verlangt, sind keine Verzögerung der Plattform, daher bleiben sie außen vor: Sie stehen im [Versandverzug](#versandverzug). Nur Benachrichtigungen, die ihr Anbieter angenommen hat, werden gemessen; ein Fehlschlag zeigt sich in `notification.send.count`.
+`notification.time_to_send` läuft vom Auslöser eines Alarms bis zur Annahme der Benachrichtigung durch ihren Anbieter. Sie misst nur die Benachrichtigungen, die beim Start des Alarms fällig sind: die Personen der ersten Eskalationsregel, nach ihren Schritten unter „Wie ich erreichbar bin“, die auf nichts warten, und jede Stufe, zu der der Alarm sofort weitergeht, weil er niemanden erreicht hat. Wartezeiten, die die Bereitschaftskonfiguration verlangt, sind keine Verzögerung der Plattform, daher bleiben sie außen vor: Sie stehen im [Versandverzug](#versandverzug). Nur Benachrichtigungen, die ihr Anbieter angenommen hat, werden gemessen; ein Fehlschlag zeigt sich in `notification.send.count`.
 
 | Attribut | Werte |
 | --- | --- |

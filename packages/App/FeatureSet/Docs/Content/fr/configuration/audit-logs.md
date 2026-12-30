@@ -91,10 +91,10 @@ Tout ce que les personnes créent, modifient ou suppriment dans un projet est en
 | Ce que signalent les agents et la télémétrie | Les ressources découvertes, les relevés et l'utilisation changent à chaque rapport, pas parce que quelqu'un les a modifiés. |
 | Flux d'activité | Un flux affiche des modifications que le journal d'audit enregistre déjà. |
 | L'état de travail de OneUptime | Les tâches en attente et les autres états que OneUptime conserve pendant son travail. |
-| La configuration des notifications propre à une personne | Les adresses, les numéros et les règles d'astreinte personnelles de chaque personne n'appartiennent qu'à elle. |
+| La configuration des notifications propre à une personne | Les adresses, les numéros et le « Comment me joindre » de chaque personne n'appartiennent qu'à elle. |
 | Les préférences propres à une personne | Les produits que chaque personne épingle dans sa propre barre supérieure n'appartiennent qu'à elle, et elle seule les voit. |
 
-Un administrateur qui ajoute ou retire une méthode de notification ou une règle d'astreinte personnelle sur le compte de quelqu'un d'autre est aussi enregistré, sans l'adresse ni le numéro lui-même.
+Un administrateur qui ajoute ou retire une méthode de notification ou une règle de « Comment me joindre » sur le compte de quelqu'un d'autre est aussi enregistré, sans l'adresse ni le numéro lui-même.
 
 Les champs que seul OneUptime écrit, comme le moment où un hôte a été vu pour la dernière fois, sont omis de chaque entrée, tout comme les champs que personne ne peut lire. Quand OneUptime en écrit un parce que quelqu'un le lui a demandé, comme fusionner une exception avec une autre ou réinitialiser l'URL d'un webhook, l'entrée l'enregistre comme une modification de cette personne. Les clés, jetons et mots de passe sont enregistrés comme `[REDACTED]` : l'entrée montre qu'ils ont changé, jamais leur valeur. Les étapes d'un flux de travail sont enregistrées comme ce qui a changé, en nommant les réglages d'une étape mais jamais ce qui y a été saisi, et le déplacement d'une étape sur le canevas n'est pas enregistré.
 

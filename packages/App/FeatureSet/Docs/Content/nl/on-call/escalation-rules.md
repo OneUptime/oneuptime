@@ -118,7 +118,7 @@ flowchart TB
     schedule -->|"wie er dienst heeft"| person["Opgeroepen persoon"]
     team -->|"elk lid"| person
     user -->|"rechtstreeks"| person
-    person --> rules["Diens bereikbaarheidsregels"]
+    person --> rules["Diens<br/>Hoe ik bereikbaar ben"]
     rules --> methods["Diens meldingsmethoden"]
 ```
 
@@ -159,7 +159,7 @@ OneUptime: Critical Incident INC-42 in Acme Prod is still not resolved:
 Checkout API is down. Ack or escalate: https://oneuptime.com/l/XJlaZRsd
 ```
 
-Roept iemand je op vanuit Slack of Microsoft Teams, dan zegt de sms na `OneUptime:` wie wie opriep, en ook die woorden worden nooit ingekort:
+Roept iemand u op vanuit Slack of Microsoft Teams, dan zegt de sms na `OneUptime:` wie wie opriep, en ook die woorden worden nooit ingekort:
 
 ```text
 OneUptime: Alice Kim paged Platform about Critical Incident INC-42

@@ -28,7 +28,7 @@ Ja. Appen registrerer telefonen i hvert prosjekt du er medlem av, så hvert pros
 :::
 
 :::details Kan jeg logge inn på mer enn én telefon?
-Ja. Hver telefon eller hvert nettbrett er en egen push-enhet, med egne vaktregler og egen innstilling for kritiske varsler.
+Ja. Hver telefon eller hvert nettbrett er en egen push-enhet, med egne trinn i «Slik når man meg» og egen innstilling for kritiske varsler.
 :::
 
 :::details Hva kan jeg gjøre i appen?
@@ -50,7 +50,7 @@ Appen snakker med ditt OneUptime bare over HTTPS. Innloggingen din lagres i appe
 :::
 
 :::details Fungerer appen uten nett?
-Nei. Uten tilkobling viser den **No internet connection** øverst på skjermen og fortsetter så snart tilkoblingen er tilbake.
+Bare delvis. Uten tilkobling viser den **No internet connection** øverst på skjermen og kan ikke hente noe nytt. Det du gjør i mellomtiden med **Acknowledge**, **Resolve** eller **Add Note**, lagres på telefonen og sendes så snart tilkoblingen er tilbake.
 :::
 
 ## Spørsmål om skrivebordsappen

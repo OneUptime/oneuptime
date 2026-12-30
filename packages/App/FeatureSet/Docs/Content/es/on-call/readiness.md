@@ -30,7 +30,7 @@ Un respondedor es cualquiera a quien una política de guardia puede avisar: una 
 
 | Estado | Qué significa |
 | --- | --- |
-| **Listo** | Tiene un método verificado en un canal que el proyecto tiene activado, y una regla que funciona para cada gravedad, en cada pestaña de sus reglas de guardia. |
+| **Listo** | Tiene un método verificado en un canal que el proyecto tiene activado, y una regla que funciona para cada gravedad, en cada pestaña de su «Cómo contactarme». |
 | **Necesita configuración** | Se le puede localizar, pero algunas gravedades no tienen ninguna regla que funcione, o los últimos avisos enviados a uno de sus métodos no se entregaron. La fila cuenta los huecos, o dice **No entregado**. |
 | **Inaccesible** | Nada le llega: no tiene ningún método verificado, cada método verificado está en un canal que el proyecto ha desactivado o sus últimos avisos no se entregaron, o no es miembro del proyecto. |
 

@@ -1,4 +1,4 @@
-import React, { useContext } from "react";
+import { useDashboardWidgetId } from "./DashboardWidgetId";
 import useResizableColumns, {
   ResizableColumns,
 } from "Common/UI/Components/Table/ColumnResize/useResizableColumns";
@@ -46,14 +46,6 @@ export const WIDGET_TABLE_NAME_LINE_CLASS_NAME: string =
  */
 export const WIDGET_TABLE_TEXT_CELL_CLASS_NAME: string =
   "[overflow-wrap:anywhere]";
-
-// Which widget is drawn: the id its dashboard gives it (DashboardBaseComponent).
-export const DashboardWidgetIdContext: React.Context<string | null> =
-  React.createContext<string | null>(null);
-
-export const useDashboardWidgetId: () => string | null = (): string | null => {
-  return useContext(DashboardWidgetIdContext);
-};
 
 // Where a widget's column widths are remembered, per person.
 export const getDashboardWidgetColumnWidthsKey: (

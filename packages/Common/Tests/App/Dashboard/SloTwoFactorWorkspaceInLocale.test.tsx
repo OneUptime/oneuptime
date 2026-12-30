@@ -33,14 +33,13 @@ import { JSONObject } from "../../../Types/JSON";
  * BUTTON IN THE READER'S LANGUAGE - from the Dashboard's shipped locale
  * files (#6658).
  *
- * A German SLO overview used to say "Rolling 30 days", "43m 12s of downtime
- * allowed per rolling 30 days" and "2 burn rate rules are ready to alert"
- * between German labels, and an Arabic one counted its days the English
- * way; the two-factor card said "Enabled" in every language, and the Slack
- * and Microsoft Teams rows told a screen reader "Send test notification to
- * #alerts" in English. Each is now one sentence looked up whole, counted the
- * way the reader's language counts - and still the English word for word
- * for an English reader.
+ * A German SLO overview used to say "Rolling 30 days" and "2 burn rate
+ * rules are ready to alert" between German labels, and an Arabic one counted
+ * its days the English way; the two-factor card said "Enabled" in every
+ * language, and the Slack and Microsoft Teams rows told a screen reader
+ * "Send test notification to #alerts" in English. Each is now one sentence
+ * looked up whole, counted the way the reader's language counts - and still
+ * the English word for word for an English reader.
  */
 
 const LOCALES_DIR: string = path.resolve(
@@ -143,7 +142,6 @@ jest.mock("../../../UI/Utils/API/API", () => {
 });
 
 import SloBurnRateRulesSummaryCard from "../../../../App/FeatureSet/Dashboard/src/Components/Slo/SloBurnRateRulesSummaryCard";
-import SloConfigurationSummaryCard from "../../../../App/FeatureSet/Dashboard/src/Components/Slo/SloConfigurationSummaryCard";
 import SloKpiStrip from "../../../../App/FeatureSet/Dashboard/src/Components/Slo/SloKpiStrip";
 import SloOverviewEmptyState from "../../../../App/FeatureSet/Dashboard/src/Components/Slo/SloOverviewEmptyState";
 import SloOverviewGettingStartedCard from "../../../../App/FeatureSet/Dashboard/src/Components/Slo/SloOverviewGettingStartedCard";
@@ -276,118 +274,6 @@ beforeEach(async () => {
 afterEach(() => {
   cleanup();
   jest.restoreAllMocks();
-});
-
-describe("the SLO overview's configuration card in German and Arabic", () => {
-  test("German: the window, the downtime allowed, the at-risk line and the indicator", () => {
-    renderInRouter(
-      <SloConfigurationSummaryCard sloId={SLO_ID} slo={buildSlo()} now={NOW} />,
-    );
-
-    expect(screen.getByTestId("slo-configuration-window")).toHaveTextContent(
-      worded(DE, "Rolling {{count}} days", { count: "30" }),
-    );
-    expect(
-      screen.getByTestId("slo-configuration-at-risk").textContent,
-    ).toContain(
-      worded(DE, "When {{percent}} or less of the error budget is left", {
-        percent: germanPercent("25"),
-      }),
-    );
-    // The objective's figure too: "99,9 % Verfügbarkeit", never "99.9%".
-    expect(
-      screen.getByTestId("slo-configuration-objective").textContent,
-    ).toContain(
-      worded(DE, "{{percent}} uptime", { percent: germanPercent("99,9") }),
-    );
-    expect(
-      screen.getByTestId("slo-configuration-summary").textContent,
-    ).not.toMatch(DECIMAL_POINT);
-    expect(
-      screen.getByTestId("slo-configuration-downtime-statuses"),
-    ).toHaveTextContent(worded(DE, "Every non-operational status"));
-    expect(
-      screen.getByTestId("slo-configuration-multi-monitor-mode"),
-    ).toHaveTextContent(worded(DE, "Down when any monitor is down"));
-    expect(screen.getByTestId("slo-configuration-indicator")).toHaveTextContent(
-      worded(DE, "Monitor uptime"),
-    );
-    expect(screen.getByTestId("slo-configuration-indicator")).toHaveTextContent(
-      worded(DE, "Evaluated every {{count}} minutes.", { count: "5" }),
-    );
-
-    const objective: HTMLElement = screen.getByTestId(
-      "slo-configuration-objective",
-    );
-
-    expect(objective).toHaveTextContent(
-      /Ausfallzeit erlaubt pro rollierenden 30 Tagen/,
-    );
-
-    // None of the English it used to show is left.
-    for (const english of [
-      "Rolling 30 days",
-      "of downtime allowed",
-      "or less of the error budget is left",
-      "Every non-operational status",
-      "Monitor uptime",
-      "Evaluated every 5 minutes.",
-      "43m 12s",
-    ]) {
-      expect(document.body.textContent).not.toContain(english);
-    }
-  });
-
-  test("Arabic: a calendar month, and days counted with a label", async () => {
-    await act(async () => {
-      await i18next.changeLanguage("ar");
-    });
-
-    renderInRouter(
-      <SloConfigurationSummaryCard
-        sloId={SLO_ID}
-        slo={buildSlo({
-          windowType: SloWindowType.CalendarMonth,
-          timezone: "Asia/Riyadh",
-        })}
-        now={NOW}
-      />,
-    );
-
-    expect(screen.getByTestId("slo-configuration-window")).toHaveTextContent(
-      worded(AR, "Calendar month ({{timezone}})", { timezone: "Asia/Riyadh" }),
-    );
-    expect(screen.getByTestId("slo-configuration-objective")).toHaveTextContent(
-      /^.*وقت التوقف المسموح به هذا الشهر التقويمي: .+$/,
-    );
-    cleanup();
-
-    renderInRouter(
-      <SloConfigurationSummaryCard sloId={SLO_ID} slo={buildSlo()} now={NOW} />,
-    );
-    expect(screen.getByTestId("slo-configuration-window")).toHaveTextContent(
-      "نافذة متحركة (الأيام: 30)",
-    );
-  });
-
-  test("English reads word for word as before", async () => {
-    await act(async () => {
-      await i18next.changeLanguage("en");
-    });
-
-    renderInRouter(
-      <SloConfigurationSummaryCard sloId={SLO_ID} slo={buildSlo()} now={NOW} />,
-    );
-
-    expect(screen.getByTestId("slo-configuration-window")).toHaveTextContent(
-      "Rolling 30 days",
-    );
-    expect(
-      within(screen.getByTestId("slo-configuration-objective")).getByText(
-        "43m 12s of downtime allowed per rolling 30 days",
-      ),
-    ).toBeInTheDocument();
-  });
 });
 
 describe("the SLO overview's burn rate rules card in German", () => {

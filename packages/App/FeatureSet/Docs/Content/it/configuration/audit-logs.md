@@ -91,10 +91,10 @@ Viene registrato tutto ciò che le persone creano, modificano o eliminano in un 
 | Ciò che riportano agenti e telemetria | Le risorse scoperte, le letture e l'utilizzo cambiano a ogni rapporto, non perché qualcuno li abbia modificati. |
 | Feed di attività | Un feed mostra modifiche che il log di audit registra già. |
 | Lo stato di lavoro di OneUptime | Job in coda e altri stati che OneUptime conserva mentre lavora. |
-| La configurazione delle notifiche di una persona | Gli indirizzi, i numeri e le regole di reperibilità personali di ogni persona sono solo suoi. |
+| La configurazione delle notifiche di una persona | Gli indirizzi, i numeri e il «Come contattarmi» di ogni persona sono solo suoi. |
 | Le preferenze di una persona | I prodotti che ogni persona fissa nella propria barra in alto sono solo suoi, e solo quella persona li vede. |
 
-Viene registrato anche quando un amministratore aggiunge o rimuove un metodo di notifica o una regola di reperibilità personale sull'account di un'altra persona, senza l'indirizzo o il numero stesso.
+Viene registrato anche quando un amministratore aggiunge o rimuove un metodo di notifica o una regola di «Come contattarmi» sull'account di un'altra persona, senza l'indirizzo o il numero stesso.
 
 I campi che scrive solo OneUptime, come quando un host è stato visto l'ultima volta, sono esclusi da ogni voce, così come i campi che nessuno può leggere. Quando OneUptime ne scrive uno perché qualcuno gliel'ha chiesto, come unire un'eccezione a un'altra o reimpostare l'URL di un webhook, la voce lo registra come una modifica di quella persona. Chiavi, token e password vengono registrati come `[REDACTED]`: la voce mostra che sono cambiati, mai il loro valore. I passaggi di un flusso di lavoro vengono registrati come ciò che è cambiato, con i nomi delle impostazioni di un passaggio ma mai ciò che vi è stato scritto, e lo spostamento di un passaggio sull'area di lavoro non viene registrato.
 

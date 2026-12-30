@@ -157,11 +157,13 @@ WORKDIR /usr/src/app
 
 # The browsers, with the runner's own Playwright, so they are the revisions
 # it drives, and started with node, for there is no npx here. Chromium and
-# Firefox only: BrowserType enables no other. FFmpeg (libavcodec59), xvfb and
-# xserver-common go again in the same layer: the browsers run headless and
-# play WebM and Ogg with their own decoders.
+# Firefox only: BrowserType enables no other. And no headless shell, the
+# smaller second Chromium that Playwright installs beside the first: every
+# check runs in Chromium itself (findBrowserExecutable, #22178). FFmpeg
+# (libavcodec59), xvfb and xserver-common go again in the same layer: the
+# browsers run headless and play WebM and Ogg with their own decoders.
 RUN apt-get update \
-    && node node_modules/playwright/cli.js install --with-deps chromium firefox \
+    && node node_modules/playwright/cli.js install --with-deps --no-shell chromium firefox \
     && apt-get purge -y --auto-remove libavcodec59 xvfb xserver-common \
     && rm -rf /var/lib/apt/lists/* \
     && chmod -R a+rX /ms-playwright-browsers

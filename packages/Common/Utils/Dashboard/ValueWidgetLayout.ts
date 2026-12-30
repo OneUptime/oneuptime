@@ -19,24 +19,35 @@
  */
 
 /**
- * Padding the widget chrome puts between the tile edge and the widget's own
+ * What the widget chrome puts between the tile edge and the widget's own
  * content box. DashboardBaseComponent draws every widget in a card with a 1px
- * `border` and wraps the child in `padding: 12px`, widened to
- * `28px 12px 12px 12px` in edit mode for the drag handle it overlays.
+ * `border` and wraps the child in `padding: 12px`, 28px of it at the top in
+ * edit mode for the drag handle it overlays.
  *
  * The canvas hands each widget its OUTER tile size, so a sizer that skips this
  * overstates the box by 26px (42px while editing). On the shipped 3x1 default
  * that is around a third of the usable height, which is most of the reason the
  * big number ended up sliced.
  *
- * ClockWidgetFormat.ts uses 24/24/40 for the same three constants — it is
+ * ClockWidgetFormat.ts uses 24/24/40 for the same three sums — it is
  * missing the card's 1px border. That is a separate (much smaller) bug; the
  * clock keeps 4px of its own vertical breathing room which absorbs it, and
  * correcting it there would churn 300 lines of unrelated tests.
  */
-const VALUE_CHROME_HORIZONTAL_IN_PX: number = 26;
-const VALUE_CHROME_VERTICAL_IN_PX: number = 26;
-const VALUE_CHROME_VERTICAL_EDIT_MODE_IN_PX: number = 42;
+const TILE_BORDER_IN_PX: number = 1;
+const TILE_PADDING_IN_PX: number = 12;
+const TILE_TOP_PADDING_EDIT_MODE_IN_PX: number = 28;
+
+/**
+ * A tile that shows one number is the only widget that can be a single column
+ * wide, and beside the side menu a column is 38px wide in a 1024px window and
+ * 60 in a 1280px one. The padding at its two sides took 24 of them, and "54.9"
+ * was cut to "5…" (issue #22194). So the sides of such a tile get less with
+ * its width: the whole padding from 120px up, and 2px on one of 40px or less.
+ */
+const LEAST_SIDE_PADDING_IN_PX: number = 2;
+const LEAST_SIDE_PADDING_TILE_WIDTH_IN_PX: number = 40;
+const WHOLE_SIDE_PADDING_TILE_WIDTH_IN_PX: number = 120;
 
 /** Breathing room kept inside the content box so text never sits flush. */
 const VALUE_HORIZONTAL_PADDING_IN_PX: number = 8;
@@ -61,6 +72,26 @@ export const VALUE_UNIT_FONT_SCALE: number = 0.36;
  */
 const VALUE_CHAR_WIDTH_RATIO: number = 0.62;
 const UNIT_CHAR_WIDTH_RATIO: number = 0.58;
+
+/**
+ * What the characters of a number take one by one, each a little more than
+ * Inter's bold does at that letter-spacing. Read where the estimate above
+ * would draw a number smaller than it can be, on a tile one column wide: a
+ * point takes less than half of a digit's room, which is what "99.95" fits by.
+ * What is not listed (a scale in words, "Mio." or "万") takes what it does in
+ * a word.
+ */
+const NUMBER_CHARACTER_WIDTH_RATIOS: ReadonlyArray<{
+  characters: string;
+  widthRatio: number;
+}> = [
+  { characters: "0123456789+-−", widthRatio: 0.62 },
+  { characters: "۰۱۲۳۴۵۶۷۸۹", widthRatio: 0.68 },
+  { characters: ".,’ \u00A0\u202F", widthRatio: 0.25 },
+  { characters: "٫٬", widthRatio: 0.45 },
+  { characters: "KBTP", widthRatio: 0.69 },
+  { characters: "M", widthRatio: 0.9 },
+];
 
 /**
  * The same for words in the number's place (issue #16498): a value mapping's
@@ -108,13 +139,19 @@ export const MIN_VALUE_FONT_SIZE_IN_PX: number = 14;
 export const MAX_VALUE_FONT_SIZE_IN_PX: number = 96;
 
 /**
- * Words may be drawn a little smaller than a number: a tile one column wide
- * says "DOWN" at 10px, where 14 cut it short. The number that stays beside
- * them, in the unit's place, never gets smaller than 11px, as a unit may:
- * the words get smaller first, and under MIN_VALUE_FONT_SIZE_IN_PX they
- * stand alone.
+ * A number is written whole for as long as that leaves it this size, and with
+ * fewer figures on a tile too narrow for it (hasRoomForNumber).
  */
-export const MIN_WORDS_FONT_SIZE_IN_PX: number = 10;
+const MIN_WHOLE_NUMBER_FONT_SIZE_IN_PX: number = 11;
+
+/**
+ * Where 14px would cut it short, the value line is drawn a little smaller: a
+ * tile one column wide says "DOWN" at 10px, and "99.95" at 12. The number
+ * that stays beside words, in the unit's place, never gets smaller than 11px,
+ * as a unit may: the words get smaller first, and under
+ * MIN_VALUE_FONT_SIZE_IN_PX they stand alone.
+ */
+export const MIN_NARROW_VALUE_FONT_SIZE_IN_PX: number = 10;
 export const MIN_VALUE_BESIDE_WORDS_FONT_SIZE_IN_PX: number = 11;
 
 /**
@@ -145,10 +182,10 @@ const STATUS_GATE_VALUE_ROW_IN_PX: number = 40;
 const COMPACT_HEADER_MIN_CONTENT_WIDTH_IN_PX: number = 180;
 
 /**
- * What the trend needs, "↓ 32.6%" at its smallest: one of a laptop's columns
- * has less, and cut its last figure off.
+ * What the trend needs, "↓ 32.6%" or German's "↓ 32,6 %", in multiples of its
+ * font size: one of a laptop's columns has less, and cut its last figure off.
  */
-const STATUS_MIN_CONTENT_WIDTH_IN_PX: number = 48;
+const STATUS_WIDTH_IN_FONT_UNITS: number = 5.2;
 
 /** The value row height at which the value font reaches its ceiling. */
 const MAX_VALUE_ROW_HEIGHT_IN_PX: number =
@@ -198,6 +235,30 @@ const clamp: ClampFunction = (
 };
 
 /**
+ * The padding at each side of a tile that shows one number, for the width it
+ * has. The card around it (DashboardBaseComponent) and the sizer below both
+ * ask here, so the number is sized to the box it is drawn in.
+ */
+export type GetValueTileSidePaddingFunction = (widthInPx: number) => number;
+
+export const getValueTileSidePaddingInPx: GetValueTileSidePaddingFunction = (
+  widthInPx: number,
+): number => {
+  const share: number = clamp(
+    (widthInPx - LEAST_SIDE_PADDING_TILE_WIDTH_IN_PX) /
+      (WHOLE_SIDE_PADDING_TILE_WIDTH_IN_PX -
+        LEAST_SIDE_PADDING_TILE_WIDTH_IN_PX),
+    0,
+    1,
+  );
+
+  return (
+    LEAST_SIDE_PADDING_IN_PX +
+    (TILE_PADDING_IN_PX - LEAST_SIDE_PADDING_IN_PX) * share
+  );
+};
+
+/**
  * Turn the OUTER tile size the dashboard canvas reports into the box the
  * widget actually gets to draw in, by subtracting the chrome around it.
  *
@@ -216,12 +277,15 @@ export const getValueContentBox: GetValueContentBoxFunction = (data: {
   heightInPx: number;
   isEditMode?: boolean | undefined;
 }): ValueContentBox => {
-  const verticalChrome: number = data.isEditMode
-    ? VALUE_CHROME_VERTICAL_EDIT_MODE_IN_PX
-    : VALUE_CHROME_VERTICAL_IN_PX;
+  const horizontalChrome: number =
+    2 * (TILE_BORDER_IN_PX + getValueTileSidePaddingInPx(data.widthInPx));
+  const verticalChrome: number =
+    2 * TILE_BORDER_IN_PX +
+    (data.isEditMode ? TILE_TOP_PADDING_EDIT_MODE_IN_PX : TILE_PADDING_IN_PX) +
+    TILE_PADDING_IN_PX;
 
   return {
-    widthInPx: Math.max(data.widthInPx - VALUE_CHROME_HORIZONTAL_IN_PX, 0),
+    widthInPx: Math.max(data.widthInPx - horizontalChrome, 0),
     heightInPx: Math.max(data.heightInPx - verticalChrome, 0),
   };
 };
@@ -263,6 +327,69 @@ export const getWordsWidthInFontUnits: GetWordsWidthInFontUnitsFunction = (
 
   return width;
 };
+
+/** How wide a number reads, character by character, in multiples of its font size. */
+type GetNumberWidthInFontUnitsFunction = (valueText: string) => number;
+
+const getNumberWidthInFontUnits: GetNumberWidthInFontUnitsFunction = (
+  valueText: string,
+): number => {
+  let width: number = 0;
+
+  for (const character of valueText) {
+    width +=
+      NUMBER_CHARACTER_WIDTH_RATIOS.find(
+        (entry: { characters: string; widthRatio: number }): boolean => {
+          return entry.characters.includes(character);
+        },
+      )?.widthRatio ?? getWordsWidthInFontUnits(character);
+  }
+
+  return width;
+};
+
+/**
+ * Whether a tile this wide has room for a number as it is written. The
+ * renderer writes one it has not with fewer figures: "12.35K" cut to "12.3…"
+ * reads as twelve, and "12.3K" is what it is.
+ */
+export type HasRoomForNumberFunction = (data: {
+  widthInPx: number;
+  valueText: string;
+}) => boolean;
+
+export const hasRoomForNumber: HasRoomForNumberFunction = (data: {
+  widthInPx: number;
+  valueText: string;
+}): boolean => {
+  return (
+    getNumberWidthInFontUnits(data.valueText) *
+      MIN_WHOLE_NUMBER_FONT_SIZE_IN_PX <=
+    getValueContentBox({ widthInPx: data.widthInPx, heightInPx: 0 }).widthInPx
+  );
+};
+
+/**
+ * The smallest a number is drawn: 14px, or on a tile too narrow for that what
+ * its characters have room for, down to 10px.
+ */
+type GetSmallestNumberFontSizeFunction = (data: {
+  contentWidthInPx: number;
+  valueText: string;
+}) => number;
+
+const getSmallestNumberFontSizeInPx: GetSmallestNumberFontSizeFunction =
+  (data: { contentWidthInPx: number; valueText: string }): number => {
+    const widthInFontUnits: number = getNumberWidthInFontUnits(data.valueText);
+
+    return widthInFontUnits <= 0
+      ? MIN_VALUE_FONT_SIZE_IN_PX
+      : clamp(
+          data.contentWidthInPx / widthInFontUnits,
+          MIN_NARROW_VALUE_FONT_SIZE_IN_PX,
+          MIN_VALUE_FONT_SIZE_IN_PX,
+        );
+  };
 
 /**
  * How wide the value line reads, in multiples of the value font size — the
@@ -404,7 +531,7 @@ export const getValueWidgetLayout: GetValueWidgetLayoutFunction = (data: {
    */
   const hasStatus: boolean =
     (data.hasTrend || data.hasSparklineData) &&
-    contentWidthInPx >= STATUS_MIN_CONTENT_WIDTH_IN_PX;
+    contentWidthInPx >= statusFontSizeInPx * STATUS_WIDTH_IN_FONT_UNITS;
 
   /*
    * A short tile stacks title / value / trend and runs out of height; putting
@@ -551,7 +678,12 @@ export const getValueWidgetLayout: GetValueWidgetLayoutFunction = (data: {
 
   const valueFontSizeInPx: number = clamp(
     Math.min(heightLimitedFontInPx, widthLimitedFontInPx),
-    isWords ? MIN_WORDS_FONT_SIZE_IN_PX : MIN_VALUE_FONT_SIZE_IN_PX,
+    isWords
+      ? MIN_NARROW_VALUE_FONT_SIZE_IN_PX
+      : getSmallestNumberFontSizeInPx({
+          contentWidthInPx: contentWidthInPx,
+          valueText: data.valueText,
+        }),
     MAX_VALUE_FONT_SIZE_IN_PX,
   );
 

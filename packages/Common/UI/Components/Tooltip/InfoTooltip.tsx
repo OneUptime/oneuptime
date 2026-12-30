@@ -6,10 +6,11 @@ import { translatableTerm, Translator } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
 
 /*
- * A small (i) beside a label that explains it on hover or keyboard focus -
- * "what does p95 mean?" answered where the number is, rather than in the
- * docs. Built for metric tiles and chart headers, but nothing here is
- * metric-specific.
+ * A small (i) beside a label that explains it on hover, keyboard focus or a
+ * press - "what does p95 mean?" answered where the number is, rather than in
+ * the docs. Built for metric tiles and chart headers, but nothing here is
+ * metric-specific. A press keeps it shown until the next one, on the (i) or
+ * anywhere else: a tap is all a phone has to ask with.
  *
  * The trigger is a real <button> so it is reachable with Tab and announced
  * as a control; Tippy shows the text on focus as well as on hover and links
@@ -50,7 +51,7 @@ const InfoTooltip: FunctionComponent<ComponentProps> = (
   }
 
   return (
-    <Tooltip text={text} lazy={true}>
+    <Tooltip text={text} lazy={true} isShownOnPress={true}>
       <button
         type="button"
         aria-label={translator.translateTemplate("About {{label}}", {

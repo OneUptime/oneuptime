@@ -64,7 +64,7 @@ Nunca atrasado e nunca contado:
 | Chamadas de plantão | Toda chamada de uma política de escalonamento e todo pedido de reconhecimento |
 | Horários de plantão | "Você está de plantão agora", "você é o próximo de plantão", "seu turno começa em breve", "seu turno foi reatribuído" |
 | Segurança da conta | Redefinição de senha, verificação de e-mail, senha alterada, código de backup de dois fatores usado ou gerado de novo |
-| Avisos administrativos sobre sua conta | Um administrador alterou seus métodos de notificação ou suas regras de plantão |
+| Avisos administrativos sobre sua conta | Um administrador alterou seus métodos de notificação ou seu “Como me contatar” |
 | Cobrança e saldo | Faturas, assinatura vencida, "não conseguimos chamar ninguém porque o cartão foi recusado" |
 | Saúde da instância | Avisos de Postgres, Valkey e ClickHouse para os administradores da instância |
 | Assinantes de páginas de status | Todo e-mail que sua página de status envia aos seus próprios assinantes |

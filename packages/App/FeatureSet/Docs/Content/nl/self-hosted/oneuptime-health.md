@@ -722,17 +722,17 @@ Met `migrate.enabled: false` synchroniseren de app-pods het terwijl ze starten: 
 
 ### Auditlogvermeldingen niet opgeslagen
 
-Een worker slaat elke auditlogvermelding op in ClickHouse, en probeert het ongeveer een dag opnieuw wanneer ClickHouse haar weigert. De bevinding zegt hoeveel vermeldingen minstens nog niet zijn opgeslagen: de wachtrij van het auditlog bewaart de taken die ze bevatten, de nieuwste 10.000 taken, tot een hoofdbeheerder ze opnieuw probeert of negeert, en de vermeldingen worden nergens anders opgeslagen. Zoek eerst uit waarom ClickHouse inserts weigert, zoals een schijf zonder ruimte: zie [Wanneer ClickHouse telemetrie weigert](/docs/self-hosted/clickhouse-disk#wanneer-clickhouse-telemetrie-weigert). Zodra het ze aanneemt, kiest u **Opnieuw proberen** onder deze bevinding op de eerste pagina van **OneUptime-gezondheid** in het Admin Dashboard. **Negeren** verwijdert ze voorgoed. Zie [Wanneer auditlogvermeldingen niet konden worden opgeslagen](/docs/self-hosted/architecture#wanneer-auditlogvermeldingen-niet-konden-worden-opgeslagen).
+Een worker slaat elke auditlogvermelding op in ClickHouse, en probeert het ongeveer een dag opnieuw wanneer ClickHouse haar weigert. De bevinding zegt hoeveel vermeldingen minstens nog niet zijn opgeslagen: de wachtrij van het auditlog bewaart de taken die ze bevatten, de nieuwste 10.000 taken, tot een hoofdbeheerder ze opnieuw probeert of verwerpt, en de vermeldingen worden nergens anders opgeslagen. Zoek eerst uit waarom ClickHouse inserts weigert, zoals een schijf zonder ruimte: zie [Wanneer ClickHouse telemetrie weigert](/docs/self-hosted/clickhouse-disk#wanneer-clickhouse-telemetrie-weigert). Zodra het ze aanneemt, kiest u **Opnieuw proberen** onder deze bevinding op de eerste pagina van **OneUptime-gezondheid** in het Admin Dashboard. **Verwerpen** verwijdert ze voorgoed. Zie [Wanneer auditlogvermeldingen niet konden worden opgeslagen](/docs/self-hosted/architecture#wanneer-auditlogvermeldingen-niet-konden-worden-opgeslagen).
 
 :::tabs
 @tab Docker Compose
-`npm run doctor` zegt hoeveel vermeldingen niet zijn opgeslagen, tot ze zijn opgeslagen of genegeerd:
+`npm run doctor` zegt hoeveel vermeldingen niet zijn opgeslagen, tot ze zijn opgeslagen of verworpen:
 
 ```bash
 npm run doctor
 ```
 @tab Kubernetes
-`helm test` zegt hoeveel vermeldingen niet zijn opgeslagen, tot ze zijn opgeslagen of genegeerd:
+`helm test` zegt hoeveel vermeldingen niet zijn opgeslagen, tot ze zijn opgeslagen of verworpen:
 
 ```bash
 helm test my-oneuptime --logs
@@ -1364,7 +1364,7 @@ OneUptime controleert zichzelf van binnenuit, dus het kan niet zien dat een eige
 
 ### Gezien vanaf de host of vanuit het cluster
 
-Elke bevinding geeft wat de doctor vond, en de oplossing. Kon de doctor niets controleren, dan is dat de bevinding, met de reden en wat hij nodig heeft. Voer de doctor uit om elk ervan volledig te zien:
+Elke bevinding geeft wat de doctor vond, en de oplossing. Een controle die niet kon worden uitgevoerd, staat eronder, met de reden en wat eraan te doen is. Kon de doctor niets controleren, dan is dat de bevinding, met de reden en wat hij nodig heeft. Voer de doctor uit om elk ervan volledig te zien:
 
 :::tabs
 @tab Docker Compose

@@ -26,6 +26,7 @@ import {
   PANEL_HTML,
   PANEL_LIBRARY_NOT_IN_FILE,
   PANEL_NEGATIVE_Y,
+  PANEL_PIE_FROM_CHART,
   PANEL_QUERY_LEFT_OUT,
   PANEL_READS_GRAFANA,
   PANEL_REPEATED,
@@ -754,6 +755,13 @@ describe("a dashboard over Prometheus and Loki at once", () => {
       (pie.component?.arguments as Record<string, unknown>)["chartType"],
     ).toBe(DashboardChartType.Pie);
     expect(queriesOf(pie.component)[0]).toContain("[$__range]");
+    // Which chart it became, for the page to name in the reader's language.
+    expect(pie.notes).toContainEqual({
+      kind: ImportNoteKind.Approximation,
+      text: PANEL_PIE_FROM_CHART,
+      values: { type: "piechart" },
+      chose: { chart: DashboardChartType.Pie },
+    });
   });
 
   test("its variables: a picked value kept, All left open, Loki's said, a constant written in", () => {
@@ -797,7 +805,13 @@ describe("a dashboard over Prometheus and Loki at once", () => {
 
   test("a range OneUptime has no default of opens on the nearest, and says so", () => {
     expect(mixed.viewConfigDefaults.timeRange).toBe(TimeRange.PAST_ONE_DAY);
-    expect(noteTexts(mixed.notes)).toContain(DASHBOARD_TIME_RANGE_NEAREST);
+    // Which range it opens on, for the page to name in the reader's language.
+    expect(mixed.notes).toContainEqual({
+      kind: ImportNoteKind.Approximation,
+      text: DASHBOARD_TIME_RANGE_NEAREST,
+      values: { from: "now-6h", to: "now" },
+      chose: { range: TimeRange.PAST_ONE_DAY },
+    });
     expect(mixed.viewConfigDefaults.refreshInterval).toBe(
       AutoRefreshInterval.THIRTY_SECONDS,
     );

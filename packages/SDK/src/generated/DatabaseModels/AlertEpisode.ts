@@ -20,6 +20,9 @@ import type { User } from "./User";
  */
 export interface AlertEpisode {
   _id?: string | null;
+  acknowledgedAt?: Date | null;
+  acknowledgedByActorType?: string | null;
+  acknowledgedByUserId?: string | null;
   alertCount?: number;
   alertGroupingRuleId?: string | null;
   alertSeverityId?: string | null;
@@ -60,6 +63,7 @@ export interface AlertEpisode {
   titleTemplate?: string | null;
   updatedAt?: Date | null;
   version?: number | null;
+  acknowledgedByUser?: User | null;
   alertGroupingRule?: AlertGroupingRule | null;
   alertSeverity?: AlertSeverity | null;
   assignedToTeam?: Team | null;
@@ -75,6 +79,9 @@ export interface AlertEpisode {
 /** The names of AlertEpisode's columns. */
 export type AlertEpisodeColumn =
   | "_id"
+  | "acknowledgedAt"
+  | "acknowledgedByActorType"
+  | "acknowledgedByUserId"
   | "alertCount"
   | "alertGroupingRuleId"
   | "alertSeverityId"
@@ -118,6 +125,7 @@ export type AlertEpisodeColumn =
 
 /** The names of AlertEpisode's relations. */
 export type AlertEpisodeRelation =
+  | "acknowledgedByUser"
   | "alertGroupingRule"
   | "alertSeverity"
   | "assignedToTeam"
@@ -163,6 +171,9 @@ export const AlertEpisodeDescriptor: DatabaseModelDescriptor<
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
     _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    acknowledgedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
+    acknowledgedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
+    acknowledgedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     alertCount: { type: "Number", sqlType: "integer", tsType: "number", required: true, computed: true, access: { read: TABLE_READ } },
     alertGroupingRuleId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, serverOwned: "always", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     alertSeverityId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, serverOwned: "shared", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
@@ -205,6 +216,7 @@ export const AlertEpisodeDescriptor: DatabaseModelDescriptor<
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {
+    acknowledgedByUser: { type: "many-to-one", target: "User", joinColumn: "acknowledgedByUserId", nullable: true, access: { read: TABLE_READ } },
     alertGroupingRule: { type: "many-to-one", target: "AlertGroupingRule", joinColumn: "alertGroupingRuleId", nullable: true, onDelete: "SET NULL", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     alertSeverity: { type: "many-to-one", target: "AlertSeverity", joinColumn: "alertSeverityId", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     assignedToTeam: { type: "many-to-one", target: "Team", joinColumn: "assignedToTeamId", nullable: true, onDelete: "SET NULL", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },

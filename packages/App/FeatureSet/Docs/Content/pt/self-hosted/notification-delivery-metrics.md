@@ -155,7 +155,7 @@ Os status só chegam onde o provedor consegue informá-los:
 
 ### Tempo de envio
 
-`notification.time_to_send` vai do gatilho de um acionamento até o provedor aceitar a notificação. Ele cronometra apenas as notificações devidas quando o acionamento começa: as pessoas da primeira regra de escalonamento, pelas regras de plantão delas que não esperam nada, e qualquer nível para o qual o acionamento passa na hora porque não alcançou ninguém. As esperas que a configuração de plantão pede não são um atraso da plataforma, por isso ficam de fora: estão no [atraso de envio](#atraso-de-envio). Só são cronometradas as notificações que o provedor aceitou; uma falha aparece em `notification.send.count`.
+`notification.time_to_send` vai do gatilho de um acionamento até o provedor aceitar a notificação. Ele cronometra apenas as notificações devidas quando o acionamento começa: as pessoas da primeira regra de escalonamento, pelas etapas do “Como me contatar” delas que não esperam nada, e qualquer nível para o qual o acionamento passa na hora porque não alcançou ninguém. As esperas que a configuração de plantão pede não são um atraso da plataforma, por isso ficam de fora: estão no [atraso de envio](#atraso-de-envio). Só são cronometradas as notificações que o provedor aceitou; uma falha aparece em `notification.send.count`.
 
 | Atributo | Valores |
 | --- | --- |

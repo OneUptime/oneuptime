@@ -108,7 +108,7 @@ An item's **Connections** page lists its neighbours in both directions, grouped 
 
 ## See every agent in one list
 
-**Fleet** lists everything you installed or connected so that data reaches OneUptime: agents and collectors, what a probe reads without an agent, custom probes, Runners, and cloud, security and data connections. What needs attention comes first: what has stopped reporting, and what reports an error. A server with two agents, such as the host collector and the Docker agent, has a row for each, because each can stop on its own.
+**Fleet** lists everything you installed or connected so that data reaches OneUptime: agents and collectors, what a probe reads without an agent, custom probes, Runners, AI agents, and cloud, security and data connections. What needs attention comes first: what has stopped reporting, and what reports an error. A server with two agents, such as the host collector and the Docker agent, has a row for each, because each can stop on its own.
 
 - **Find one among thousands.** Narrow the list by status and by type, or search by name, type or version. The page's address keeps what you picked, so you can bookmark it or send it to somebody.
 - **Keep versions up to date.** **Update Available** lists what runs an older version than the newest one OneUptime knows. **Upgrade** shows the steps, and you run them where the agent is.

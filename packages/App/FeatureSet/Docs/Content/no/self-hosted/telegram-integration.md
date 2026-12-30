@@ -66,7 +66,7 @@ Teammedlemmer åpner **Brukerinnstillinger → Varslingsmetoder → Telegram** o
 
 ### Velg hendelser og vaktregler
 
-Når kontoen er bekreftet, legges standard vaktregler til med en gang. Vakthavende kan velge hvilke oppdateringer som sendes til Telegram under **Brukerinnstillinger → Varslingsinnstillinger**, og justere eskaleringsrekkefølgen under **Brukerinnstillinger → Hvordan nå meg**.
+Når kontoen er bekreftet, legges standard vaktregler til med en gang. Vakthavende kan velge hvilke oppdateringer som sendes til Telegram under **Brukerinnstillinger → Varslingsinnstillinger**, og justere eskaleringsrekkefølgen under **Brukerinnstillinger → Slik når man meg**.
 :::
 
 ## Polling vs. webhook

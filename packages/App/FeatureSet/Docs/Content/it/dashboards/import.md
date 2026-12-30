@@ -33,11 +33,11 @@ flowchart TB
 :::steps
 ### Aprire l'importazione della dashboard
 
-Apri **Prodotti → Dashboard**, poi **Altre opzioni → Import from Grafana or Datadog**.
+Apri **Prodotti → Dashboard**, poi **Altre opzioni → Importa da Grafana o Datadog**.
 
 ### Incollare la dashboard
 
-In Grafana, copia il modello JSON dalle impostazioni della dashboard. In Datadog, esporta il JSON della dashboard. Incollalo, o scegli **Upload a File**, poi scegli **Anteprima**.
+In Grafana, copia il modello JSON dalle impostazioni della dashboard. In Datadog, esporta il JSON della dashboard. Incollalo, o scegli **Carica un file**, poi scegli **Anteprima**.
 
 ### Creare la dashboard
 
@@ -53,7 +53,7 @@ Una query di Datadog diventa PromQL sulle metriche inviate dal Datadog Agent: `a
 :::steps
 ### Aprire l'importazione degli avvisi
 
-Apri **Prodotti → Monitor**, poi **Altre opzioni → Import Alerts**.
+Apri **Prodotti → Monitor**, poi **Altre opzioni → Importa avvisi**.
 
 ### Incollare le regole
 
@@ -61,7 +61,7 @@ Incolla un file di regole di Prometheus o una risorsa PrometheusRule, l'esportaz
 
 ### Creare i monitor
 
-Togli la spunta alle regole che non vuoi, scegli in **When a rule fires** che cosa apre una regola che scatta e scegli **Crea monitor**.
+Togli la spunta alle regole che non vuoi, scegli in **Quando una regola scatta** che cosa apre una regola che scatta e scegli **Crea monitor**.
 :::
 
 Ogni regola diventa un monitor Metrics con una query PromQL, la condizione della regola e la sua finestra. Apre un avviso, o un incidente, per ogni serie che supera la soglia, e lo risolve quando la serie si riprende. Titolo e descrizione vengono dal riepilogo o dal messaggio della regola, con le etichette della serie già inserite. In una regola di Grafana, `$__rate_interval` diventa `240s`, abbastanza per una metrica inviata una volta al minuto.
@@ -72,15 +72,15 @@ Un monitor di anomalie o di previsioni di Datadog diventa un monitor Metrics con
 
 | Stato | Che cosa significa |
 | --- | --- |
-| **Converted exactly** | Legge gli stessi dati e li mostra allo stesso modo. |
-| **Converted approximately** | Viene creato, e le sue note dicono che cosa cambia. |
-| **Not converted** | Non viene creato nulla, e le sue note dicono perché. |
+| **Conversione esatta** | Legge gli stessi dati e li mostra allo stesso modo. |
+| **Conversione approssimativa** | Viene creato, e le sue note dicono che cosa cambia. |
+| **Senza conversione** | Non viene creato nulla, e le sue note dicono perché. |
 
 Non vengono convertite le regole di registrazione, le regole di avviso di Prometheus e Grafana sui log, i widget di Datadog che leggono tracce o eventi, i monitor di valori anomali e di cambiamenti di Datadog, né i suoi monitor di tutto ciò che non sono metriche e log.
 
 ## Convertire una query con OneUptime AI
 
-Una query che nessuna regola converte mostra **Convert with OneUptime AI**, che richiede l'IA attiva per il progetto. Solo quella query, con i nomi delle variabili della dashboard, va al [provider LLM](/docs/ai/llm-provider) del tuo progetto. La risposta viene verificata come qualsiasi query e ti viene mostrata: scegli **Use This Query** per usarla. Non viene creato nulla finché non crei la dashboard o i monitor.
+Una query che nessuna regola converte mostra **Converti con OneUptime AI**, che richiede l'IA attiva per il progetto. Solo quella query, con i nomi delle variabili della dashboard, va al [provider LLM](/docs/ai/llm-provider) del tuo progetto. La risposta viene verificata come qualsiasi query e ti viene mostrata: scegli **Usa questa query** per usarla. Non viene creato nulla finché non crei la dashboard o i monitor.
 
 ## Passaggi successivi
 

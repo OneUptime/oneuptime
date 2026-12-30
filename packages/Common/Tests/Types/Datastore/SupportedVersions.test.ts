@@ -118,7 +118,7 @@ describe("a version as a datastore writes it", () => {
     [Datastore.PostgreSQL, "15.10 (Debian 15.10-1.pgdg120+1)", "15"],
     [Datastore.PostgreSQL, "17.2", "17"],
     [Datastore.PostgreSQL, "16beta1", "16"],
-    [Datastore.ClickHouse, "26.7.38.18", "26.7"],
+    [Datastore.ClickHouse, "26.8.80.15", "26.8"],
     [Datastore.ClickHouse, "25.12.1.649", "25.12"],
     [Datastore.Valkey, "9.1.0", "9.1"],
     [Datastore.Valkey, "v8.0.2", "8.0"],
@@ -158,6 +158,9 @@ describe("a version as a datastore writes it", () => {
     ).toBeNull();
     expect(
       SupportedVersionsUtil.getEndOfLife(Datastore.ClickHouse, "26.7"),
+    ).toBe("2026-10-24");
+    expect(
+      SupportedVersionsUtil.getEndOfLife(Datastore.ClickHouse, "26.8"),
     ).toBeNull();
   });
 });

@@ -196,7 +196,7 @@ Vieles in OneUptime heißt Regel. Jede trifft eine Entscheidung für Sie, wenn e
 | Was darauf läuft | **Runbook-Regeln** starten Runbooks, und **KI-Regeln** entscheiden, was OneUptime AI untersucht und behebt |
 | Wann nachgefasst wird | **SLA-Regeln** verfolgen Reaktions- und Lösungszeiten, und **Erinnerungsregeln** erinnern die Eigentümer, solange etwas offen ist |
 
-Die eigenen Regeln eines Monitors sind seine Kriterien. Die Bereitschaftsregeln unter **Benutzereinstellungen** sind wieder etwas anderes: Sie gehören jeder Person selbst und entscheiden, wie eine Alarmierung diese Person erreicht.
+Die eigenen Regeln eines Monitors sind seine Kriterien. „Wie ich erreichbar bin“ unter **Benutzereinstellungen** ist wieder etwas anderes: die eigenen Schritte jeder Person, die entscheiden, wie eine Alarmierung diese Person erreicht.
 
 :::cards
 - [Vorfalleinstellungen & Automatisierung](/docs/incidents/settings#regeln-die-beim-anlegen-eines-vorfalls-laufen): Die Regeln, die laufen, wenn ein Vorfall angelegt wird, der Reihe nach.

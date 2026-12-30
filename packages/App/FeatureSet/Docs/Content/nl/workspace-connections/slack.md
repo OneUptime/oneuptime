@@ -295,7 +295,7 @@ OneUptime antwoordt alleen op wat aan OneUptime gericht is.
 
 ## Iemand oproepen vanuit Slack
 
-`/oneuptime page @nawaz The checkout API is throwing 500s` roept Nawaz meteen op. Hij krijgt een telefoontje, een sms, een pushmelding of een e-mail, zoals zijn eigen bereikbaarheidsregels zeggen, en elk daarvan vertelt hem wie hem opriep, via welk team of schema, en je bericht. Waar je de opdracht geeft, bepaalt waar de oproep over gaat:
+`/oneuptime page @nawaz The checkout API is throwing 500s` roept Nawaz meteen op. Hij krijgt een telefoontje, een sms, een pushmelding of een e-mail, zoals zijn "Hoe ik bereikbaar ben" zegt, en elk daarvan vertelt hem wie hem opriep, via welk team of schema, en je bericht. Waar je de opdracht geeft, bepaalt waar de oproep over gaat:
 
 - **In het eigen kanaal van een incident of een waarschuwing**, het kanaal dat OneUptime ervoor aanmaakte, gaat de oproep over dat incident of die waarschuwing, en wordt er niets nieuws aangemaakt. Een bericht is daar optioneel: `/oneuptime page @nawaz` is genoeg. De mensen die je oproept, worden opgeroepen tot een van hen antwoordt, vanuit de oproep of door het incident of de waarschuwing te bevestigen; als iemand anders het bevestigt, stopt de oproep niet, en oplossen stopt hem wel.
 - **Overal elders**, zoals in een ander kanaal, een direct bericht, het tabblad **Home** van de app of het kanaal van een opgelost incident of een opgeloste waarschuwing, maakt OneUptime een waarschuwing aan met je bericht als titel, en roept op tot iemand de waarschuwing bevestigt. Het formulier zegt dat, en ook het antwoord dat alleen jij ziet voordat iemand wordt opgeroepen.
@@ -373,7 +373,7 @@ Als de openbare notities van uw project goedgekeurd moeten worden en u Slack aan
 - Wanneer een Slack-beheerder OneUptime uit de werkruimte verwijdert of de toegang ervan intrekt, wordt er in OneUptime niets losgekoppeld. De Slack-kaart van het project zegt meteen **Werkt niet**, en de Projecteigenaren en Projectbeheerders krijgen een e-mail. Druk op **Opnieuw verbinden** op de kaart om de app opnieuw te installeren: de meldingsregels en samenvattingen blijven behouden.
 
 > [!WARNING]
-> Verwijderen ontkoppelt ook het Slack-account van elk lid van het project, en verwijdert de Slack-meldingsmethoden en de bereikbaarheidsregels die ze gebruikten. Wie in Slack werd opgeroepen, wordt via zijn andere meldingsmethoden opgeroepen tot hij Slack opnieuw toevoegt.
+> Verwijderen ontkoppelt ook het Slack-account van elk lid van het project, en verwijdert de Slack-meldingsmethoden en de stappen in "Hoe ik bereikbaar ben" die ze gebruikten. Wie in Slack werd opgeroepen, wordt via zijn andere meldingsmethoden opgeroepen tot hij Slack opnieuw toevoegt.
 
 ## Je Slack-gegevens
 

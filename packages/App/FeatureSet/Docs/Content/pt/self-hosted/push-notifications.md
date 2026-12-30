@@ -133,7 +133,7 @@ Se nada pode sair da sua rede pelo Expo, pelo relay de push ou pelo serviço de 
 Enquanto o push estiver desativado:
 
 - Nada é enviado por push a celulares ou navegadores, em nenhum projeto. Isso vale também para os celulares que recebem os seus alertas pelo [UnifiedPush](#push-em-redes-isoladas-com-o-unifiedpush).
-- Nenhum dispositivo pode ser registrado. A aba **Notificações push** de cada pessoa, em **Configurações do usuário > Métodos de notificação**, diz que o push está desativado, e as regras de plantão não oferecem dispositivos de push.
+- Nenhum dispositivo pode ser registrado. A aba **Notificações push** de cada pessoa, em **Configurações do usuário > Métodos de notificação**, diz que o push está desativado, e “Como me contatar” não oferece dispositivos de push.
 - Um alerta por uma regra de push não é enviado. O registro de plantão da pessoa diz `Push notification not sent: Push notifications are turned off on this server.`
 - A prontidão do plantão conta os dispositivos de push como inutilizáveis, e a alternativa os ignora. Quem tem um dispositivo de push como único método verificado aparece como inacessível.
 

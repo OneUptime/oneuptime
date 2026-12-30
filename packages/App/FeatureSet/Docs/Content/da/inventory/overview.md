@@ -108,7 +108,7 @@ Et elements side **Forbindelser** viser dets naboer i begge retninger, grupperet
 
 ## Se alle agenter på én liste
 
-**Flåde** viser alt, hvad du har installeret eller forbundet, for at data kan nå OneUptime: agenter og collectors, det en sonde læser uden agent, brugerdefinerede sonder, Runners samt cloud-, sikkerheds- og dataforbindelser. Det, der kræver handling, står først: det, der er holdt op med at sende, og det, der melder en fejl. En server med to agenter, for eksempel værts-collectoren og Docker-agenten, har en række til hver, fordi hver af dem kan stoppe for sig.
+**Flåde** viser alt, hvad du har installeret eller forbundet, for at data kan nå OneUptime: agenter og collectors, det en sonde læser uden agent, brugerdefinerede sonder, Runners, AI-agenter samt cloud-, sikkerheds- og dataforbindelser. Det, der kræver handling, står først: det, der er holdt op med at sende, og det, der melder en fejl. En server med to agenter, for eksempel værts-collectoren og Docker-agenten, har en række til hver, fordi hver af dem kan stoppe for sig.
 
 - **Find én blandt tusinder.** Afgræns listen efter status og type, eller søg efter navn, type eller version. Sidens adresse husker, hvad du valgte, så du kan gemme den som bogmærke eller sende den til nogen.
 - **Hold versionerne opdateret.** **Opdatering tilgængelig** viser det, der kører en ældre version end den nyeste, OneUptime kender. **Opgrader** viser trinnene, og du udfører dem, hvor agenten kører.

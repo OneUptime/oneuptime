@@ -1,5 +1,11 @@
 import React from "react";
-import { StyleSheet, Text, type TextStyle, type ViewStyle } from "react-native";
+import {
+  Platform,
+  StyleSheet,
+  Text,
+  type TextStyle,
+  type ViewStyle,
+} from "react-native";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { fireEvent, render, screen } from "@testing-library/react-native";
 import { beforeEach, describe, expect, jest, test } from "@jest/globals";
@@ -12,6 +18,8 @@ import AuthLayout, {
   AuthStep,
   AuthTextField,
 } from "./AuthLayout";
+import { AppTopContext } from "../layout/appTop";
+import { styleAboveKeyboard } from "../__tests__/keyboard";
 import { ThemeProvider } from "../theme";
 import { darkColors, lightColors } from "../theme/colors";
 import { radius } from "../theme/tokens";
@@ -97,6 +105,23 @@ describe("The auth frame", () => {
     expect(screen.getByRole("header", { name: "Sign in" })).toBeTruthy();
     expect(screen.getByText("Continue to your team")).toBeTruthy();
     expect(screen.getByTestId("auth-form")).toBeTruthy();
+  });
+
+  test("a line above the app, that it is offline, leaves none of the form under the keyboard", async () => {
+    // The app starts 60 below the top of the window, and ends at 760.
+    const style: ViewStyle = await styleAboveKeyboard(
+      <AppTopContext.Provider value={60}>
+        <AuthLayout title="Sign in">
+          <Text>Form</Text>
+        </AuthLayout>
+      </AppTopContext.Provider>,
+      "auth-scroll",
+      { height: 700, keysTop: 460 },
+    );
+
+    expect(style).toMatchObject(
+      Platform.OS === "ios" ? { paddingBottom: 300 } : { height: 400 },
+    );
   });
 
   test("compact login branding avoids a repeated wordmark without reducing safe-area clearance", async () => {

@@ -33,11 +33,11 @@ flowchart TB
 :::steps
 ### De dashboardimport openen
 
-Open **Producten → Dashboards** en daarna **Meer opties → Import from Grafana or Datadog**.
+Open **Producten → Dashboards** en daarna **Meer opties → Importeren uit Grafana of Datadog**.
 
 ### Het dashboard plakken
 
-Kopieer in Grafana het JSON-model uit de instellingen van het dashboard. Exporteer in Datadog de JSON van het dashboard. Plak het, of kies **Upload a File**, en kies daarna **Voorbeeld**.
+Kopieer in Grafana het JSON-model uit de instellingen van het dashboard. Exporteer in Datadog de JSON van het dashboard. Plak het, of kies **Een bestand uploaden**, en kies daarna **Voorbeeld**.
 
 ### Het dashboard aanmaken
 
@@ -53,7 +53,7 @@ Een Datadog-query wordt PromQL over de metrics die de Datadog Agent heeft gestuu
 :::steps
 ### De waarschuwingsimport openen
 
-Open **Producten → Monitoren** en daarna **Meer opties → Import Alerts**.
+Open **Producten → Monitoren** en daarna **Meer opties → Waarschuwingen importeren**.
 
 ### De regels plakken
 
@@ -61,7 +61,7 @@ Plak een Prometheus-regelbestand of een PrometheusRule-resource, de export van d
 
 ### De monitors aanmaken
 
-Vink elke regel uit die u niet wilt, kies onder **When a rule fires** wat een afgaande regel opent, en kies **Monitors aanmaken**.
+Vink elke regel uit die u niet wilt, kies onder **Als een regel afgaat** wat een afgaande regel opent, en kies **Monitors aanmaken**.
 :::
 
 Elke regel wordt een Metrics-monitor met één PromQL-query, de voorwaarde van de regel en zijn venster. Hij opent een waarschuwing, of een incident, voor elke reeks die de drempel overschrijdt, en lost die op als de reeks herstelt. Titel en beschrijving komen uit de samenvatting of het bericht van de regel, met de labels van de reeks ingevuld. In een Grafana-regel wordt `$__rate_interval` `240s`, lang genoeg voor een metric die één keer per minuut wordt verstuurd.
@@ -72,15 +72,15 @@ Een anomalie- of voorspellingsmonitor van Datadog wordt een Metrics-monitor met 
 
 | Status | Wat hij betekent |
 | --- | --- |
-| **Converted exactly** | Het leest dezelfde gegevens en toont ze op dezelfde manier. |
-| **Converted approximately** | Het wordt aangemaakt, en de notities zeggen wat anders is. |
-| **Not converted** | Er wordt niets voor aangemaakt, en de notities zeggen waarom. |
+| **Precies omgezet** | Het leest dezelfde gegevens en toont ze op dezelfde manier. |
+| **Bij benadering omgezet** | Het wordt aangemaakt, en de notities zeggen wat anders is. |
+| **Niet omgezet** | Er wordt niets voor aangemaakt, en de notities zeggen waarom. |
 
 Opnameregels, waarschuwingsregels van Prometheus en Grafana over logs, Datadog-widgets die traces of gebeurtenissen lezen, de uitschieter- en wijzigingsmonitors van Datadog en zijn monitors van alles behalve metrics en logs worden niet omgezet.
 
 ## Een query omzetten met OneUptime AI
 
-Een query die geen regel omzet, toont **Convert with OneUptime AI**, waarvoor AI voor het project aan moet staan. Alleen die query, met de namen van de variabelen van het dashboard, gaat naar de [LLM-provider](/docs/ai/llm-provider) van uw project. Het antwoord wordt gecontroleerd zoals elke query en aan u getoond: kies **Use This Query** om het te gebruiken. Er wordt niets aangemaakt totdat u het dashboard of de monitors aanmaakt.
+Een query die geen regel omzet, toont **Omzetten met OneUptime AI**, waarvoor AI voor het project aan moet staan. Alleen die query, met de namen van de variabelen van het dashboard, gaat naar de [LLM-provider](/docs/ai/llm-provider) van uw project. Het antwoord wordt gecontroleerd zoals elke query en aan u getoond: kies **Deze query gebruiken** om het te gebruiken. Er wordt niets aangemaakt totdat u het dashboard of de monitors aanmaakt.
 
 ## Volgende stappen
 

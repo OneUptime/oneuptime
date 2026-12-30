@@ -753,7 +753,7 @@ describe("the first-met areas' model names", () => {
     expect(valueOf("pt", "Status Page Subscribers")).toBe(
       "Assinantes da página de status",
     );
-    expect(valueOf("no", "On-Call Schedule")).toBe("Vakttidsplan");
+    expect(valueOf("no", "On-Call Schedule")).toBe("Vaktplan");
   });
 
   test("a create button drawn from one reads whole: Opret Monitorgruppe", () => {

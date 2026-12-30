@@ -28,7 +28,7 @@ Sim. O aplicativo registra o celular em cada projeto de que você participa, par
 :::
 
 :::details Posso entrar em mais de um celular?
-Sim. Cada celular ou tablet é um dispositivo push próprio, com as suas próprias regras de plantão e a sua própria configuração de alertas críticos.
+Sim. Cada celular ou tablet é um dispositivo push próprio, com as suas próprias etapas em “Como me contatar” e a sua própria configuração de alertas críticos.
 :::
 
 :::details O que posso fazer no aplicativo?
@@ -50,7 +50,7 @@ O aplicativo fala com o seu OneUptime só por HTTPS. O seu login fica guardado n
 :::
 
 :::details O aplicativo funciona offline?
-Não. Sem conexão, ele mostra **No internet connection** no topo da tela, e continua assim que a conexão volta.
+Só em parte. Sem conexão, ele mostra **No internet connection** no topo da tela e não consegue carregar nada novo. O que você fizer nesse meio-tempo com **Acknowledge**, **Resolve** ou **Add Note** fica guardado no celular e é enviado assim que a conexão volta.
 :::
 
 ## Perguntas sobre o aplicativo de desktop

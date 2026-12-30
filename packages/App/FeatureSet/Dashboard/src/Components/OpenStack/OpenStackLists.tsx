@@ -962,7 +962,7 @@ const BARE_METAL_NODE_COLUMNS: Array<OpenStackColumn | OpenStackListColumn> = [
   OpenStackColumn.Status,
   getOpenStackFactColumn({
     id: "power-state",
-    title: "Power",
+    title: "Power State",
     getText: (row: OpenStackResource): string => {
       return getOpenStackFactText(row, "powerState");
     },
@@ -1022,7 +1022,7 @@ export const OpenStackBareMetalNodeList: FunctionComponent<
       getOpenStackStatusFacet(OpenStackResourceKind.BareMetalNode),
       getOpenStackFactFacet({
         key: "power-state",
-        label: "Power",
+        label: "Power State",
         factName: "powerState",
         options: BARE_METAL_POWER_OPTIONS,
       }),

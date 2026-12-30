@@ -28,7 +28,7 @@ Ja. De app registreert de telefoon in elk project waarvan u lid bent, zodat elk 
 :::
 
 :::details Kan ik me op meer dan één telefoon aanmelden?
-Ja. Elke telefoon of tablet is een eigen pushapparaat, met eigen bereikbaarheidsregels en een eigen instelling voor kritieke meldingen.
+Ja. Elke telefoon of tablet is een eigen pushapparaat, met eigen stappen in "Hoe ik bereikbaar ben" en een eigen instelling voor kritieke meldingen.
 :::
 
 :::details Wat kan ik in de app doen?
@@ -50,7 +50,7 @@ De app praat met uw OneUptime alleen via HTTPS. Uw aanmelding wordt bewaard in d
 :::
 
 :::details Werkt de app offline?
-Nee. Zonder verbinding toont hij bovenaan het scherm **No internet connection**, en gaat hij verder zodra de verbinding terug is.
+Maar deels. Zonder verbinding toont hij bovenaan het scherm **No internet connection** en kan hij niets nieuws laden. Wat u intussen met **Acknowledge**, **Resolve** of **Add Note** doet, blijft op de telefoon bewaard en wordt verzonden zodra de verbinding terug is.
 :::
 
 ## Vragen over de desktop-app

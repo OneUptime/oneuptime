@@ -33,11 +33,11 @@ flowchart TB
 :::steps
 ### Ouvrir l'import de tableau de bord
 
-Ouvrez **Produits → Tableaux de bord**, puis **Plus d'options → Import from Grafana or Datadog**.
+Ouvrez **Produits → Tableaux de bord**, puis **Plus d'options → Importer depuis Grafana ou Datadog**.
 
 ### Coller le tableau de bord
 
-Dans Grafana, copiez le modèle JSON depuis les paramètres du tableau de bord. Dans Datadog, exportez le JSON du tableau de bord. Collez-le, ou choisissez **Upload a File**, puis choisissez **Aperçu**.
+Dans Grafana, copiez le modèle JSON depuis les paramètres du tableau de bord. Dans Datadog, exportez le JSON du tableau de bord. Collez-le, ou choisissez **Téléverser un fichier**, puis choisissez **Aperçu**.
 
 ### Créer le tableau de bord
 
@@ -53,7 +53,7 @@ Une requête Datadog devient du PromQL sur les métriques que le Datadog Agent a
 :::steps
 ### Ouvrir l'import d'alertes
 
-Ouvrez **Produits → Moniteurs**, puis **Plus d'options → Import Alerts**.
+Ouvrez **Produits → Moniteurs**, puis **Plus d'options → Importer des alertes**.
 
 ### Coller les règles
 
@@ -61,7 +61,7 @@ Collez un fichier de règles Prometheus ou une ressource PrometheusRule, l'expor
 
 ### Créer les moniteurs
 
-Décochez les règles dont vous ne voulez pas, choisissez sous **When a rule fires** ce qu'ouvre une règle qui se déclenche, puis choisissez **Créer des moniteurs**.
+Décochez les règles dont vous ne voulez pas, choisissez sous **Quand une règle se déclenche** ce qu'ouvre une règle qui se déclenche, puis choisissez **Créer des moniteurs**.
 :::
 
 Chaque règle devient un moniteur Metrics avec une requête PromQL, la condition de la règle et sa fenêtre. Il ouvre une alerte, ou un incident, pour chaque série qui dépasse le seuil, et le résout quand la série se rétablit. Son titre et sa description viennent du résumé ou du message de la règle, avec les étiquettes de la série remplies. Dans une règle Grafana, `$__rate_interval` devient `240s`, ce qui suffit pour une métrique envoyée une fois par minute.
@@ -72,15 +72,15 @@ Un moniteur d'anomalies ou de prévisions de Datadog devient un moniteur Metrics
 
 | Statut | Ce qu'il signifie |
 | --- | --- |
-| **Converted exactly** | Il lit les mêmes données et les montre de la même façon. |
-| **Converted approximately** | Il est créé, et ses notes disent ce qui diffère. |
-| **Not converted** | Rien n'est créé pour lui, et ses notes disent pourquoi. |
+| **Conversion exacte** | Il lit les mêmes données et les montre de la même façon. |
+| **Conversion approximative** | Il est créé, et ses notes disent ce qui diffère. |
+| **Sans conversion** | Rien n'est créé pour lui, et ses notes disent pourquoi. |
 
 Les règles d'enregistrement, les règles d'alerte Prometheus et Grafana sur des journaux, les widgets Datadog qui lisent des traces ou des événements, les moniteurs de valeurs aberrantes et de changements de Datadog, et ses moniteurs de tout ce qui n'est ni une métrique ni un journal ne sont pas convertis.
 
 ## Convertir une requête avec OneUptime AI
 
-Une requête qu'aucune règle ne convertit affiche **Convert with OneUptime AI**, qui demande que l'IA soit activée pour le projet. Seule cette requête, avec les noms des variables du tableau de bord, part vers le [fournisseur LLM](/docs/ai/llm-provider) de votre projet. Sa réponse est vérifiée comme n'importe quelle requête et vous est montrée : choisissez **Use This Query** pour l'utiliser. Rien n'est créé tant que vous ne créez pas le tableau de bord ou les moniteurs.
+Une requête qu'aucune règle ne convertit affiche **Convertir avec OneUptime AI**, qui demande que l'IA soit activée pour le projet. Seule cette requête, avec les noms des variables du tableau de bord, part vers le [fournisseur LLM](/docs/ai/llm-provider) de votre projet. Sa réponse est vérifiée comme n'importe quelle requête et vous est montrée : choisissez **Utiliser cette requête** pour l'utiliser. Rien n'est créé tant que vous ne créez pas le tableau de bord ou les moniteurs.
 
 ## Prochaines étapes
 

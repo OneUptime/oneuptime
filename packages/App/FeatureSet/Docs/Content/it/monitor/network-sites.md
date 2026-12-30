@@ -39,13 +39,13 @@ Lo stato di ogni sito deriva da tutti i dispositivi e i monitor del suo sottoalb
 
 ## La gerarchia
 
-I siti formano un albero. Ogni sito ha un **Tipo di sito** e, facoltativamente, un sito padre. I tipi di sito sono l'elenco del progetto, in **Rete → Impostazioni → Tipi di sito**, e un nuovo progetto parte con Account Type, Region, Franchisee, Market e Unit, in quest'ordine dall'alto, più Data Center e Other. I tipi formano una propria gerarchia (**Parent Site Type**), che decide quali siti possono essere padre di un sito. Un tipo contrassegnato come **Is Unit Level** è il livello foglia del tuo parco, il singolo negozio o la singola filiale: i suoi siti contengono dispositivi e monitor, non altri siti.
+I siti formano un albero. Ogni sito ha un **Tipo di sito** e, facoltativamente, un sito padre. I tipi di sito sono l'elenco del progetto, in **Rete → Impostazioni → Tipi di sito**, e un nuovo progetto parte con Account Type, Region, Franchisee, Market e Unit, in quest'ordine dall'alto, più Data Center e Other. I tipi formano una propria gerarchia (**Tipo di sito padre**), che decide quali siti possono essere padre di un sito. Un tipo contrassegnato come **È il livello unità** è il livello foglia del tuo parco, il singolo negozio o la singola filiale: i suoi siti contengono dispositivi e monitor, non altri siti.
 
-Il tipo, il nome, la descrizione, il padre e la posizione di un sito si modificano in un unico punto: la scheda **Site Settings** nella pagina **Impostazioni** del sito. La panoramica del sito li mostra con un link **Modifica nelle impostazioni**, e l'elenco **Siti** aggiunge siti ma non li modifica.
+Il tipo, il nome, la descrizione, il padre e la posizione di un sito si modificano in un unico punto: la scheda **Impostazioni del sito** nella pagina **Impostazioni** del sito. La panoramica del sito li mostra con un link **Modifica nelle impostazioni**, e l'elenco **Siti** aggiunge siti ma non li modifica.
 
 I siti che non contengono nulla se ne vanno in un passo: **Elimina siti vuoti**, nel menu in cima all'elenco **Siti**, elenca ogni sito senza dispositivi né monitor (anche archiviati), senza siti al suo interno e senza endpoint, collegamento, regola o evento di manutenzione che lo usi. Nomina i primi dieci e, quando confermi, elimina esattamente i siti elencati: un sito che nel frattempo riceve un dispositivo o un monitor viene mantenuto. È per chi può eliminare i siti.
 
-La scheda **Hierarchy** in cima alla pagina **Siti** disegna l'albero. Resta chiusa finché non premi **Mostra la gerarchia**, e resta aperta la volta successiva se la lasci aperta. Elenca prima i siti del livello principale, cinquanta alla volta, e i siti figli di un sito quando lo apri. **Cerca siti per nome** trova un sito in qualsiasi punto dell'albero e apre i siti sopra di esso, e **Nascondi i siti senza dispositivi né monitor** esclude ogni sito che non ne ha né in esso né sotto.
+La scheda **Gerarchia** in cima alla pagina **Siti** disegna l'albero. Resta chiusa finché non premi **Mostra la gerarchia**, e resta aperta la volta successiva se la lasci aperta. Elenca prima i siti del livello principale, cinquanta alla volta, e i siti figli di un sito quando lo apri. **Cerca siti per nome** trova un sito in qualsiasi punto dell'albero e apre i siti sopra di esso, e **Nascondi i siti senza dispositivi né monitor** esclude ogni sito che non ne ha né in esso né sotto.
 
 Un dispositivo o un monitor è in un solo sito alla volta. Il sottoalbero di un sito è il sito stesso più ogni sito sotto di esso, e i dispositivi e i monitor del sottoalbero sono ciò da cui si riepiloga la sua salute, quindi una regione senza nulla di proprio ha comunque uno stato, perché ce l'hanno le unità sotto di essa.
 
@@ -59,13 +59,13 @@ Un dispositivo o un monitor è in un solo sito alla volta. Il sottoalbero di un 
 Vai su **Rete → Siti** e fai clic su **Aggiungi: Sito**.
 
 ### Dire cos'è il sito
-Nel passaggio **Site Details**, scegli il **Tipo di sito** (che tipo di luogo è: una regione, un negozio, un data center) e digita un **Nome**. Il **Codice del sito**, la descrizione, l'indirizzo e la latitudine e la longitudine che collocano il sito sulla mappa sono chiusi sotto **Altri campi**: compilali ora o più tardi. Il codice di un sito è un codice breve, come il numero di un negozio o di un punto vendita (`1216`); le [regole di denominazione](/docs/monitor/network-device-monitor#dare-un-nome-ai-dispositivi-secondo-la-tua-convenzione-di-denominazione) lo inseriscono nei nomi dei dispositivi con `{site.code}`.
+Nel passaggio **Dettagli del sito**, scegli il **Tipo di sito** (che tipo di luogo è: una regione, un negozio, un data center) e digita un **Nome**. Il **Codice del sito**, la descrizione, l'indirizzo e la latitudine e la longitudine che collocano il sito sulla mappa sono chiusi sotto **Altri campi**: compilali ora o più tardi. Il codice di un sito è un codice breve, come il numero di un negozio o di un punto vendita (`1216`); le [regole di denominazione](/docs/monitor/network-device-monitor#dare-un-nome-ai-dispositivi-secondo-la-tua-convenzione-di-denominazione) lo inseriscono nei nomi dei dispositivi con `{site.code}`.
 
 ### Collocarlo nell'albero
-Nel passaggio **Hierarchy**, scegli il **Parent Site** se il sito si trova sotto un altro. Lascialo vuoto per tenere il sito al livello più alto.
+Nel passaggio **Gerarchia**, scegli il **Sito padre** se il sito si trova sotto un altro. Lascialo vuoto per tenere il sito al livello più alto.
 
 ### Impostarne i valori predefiniti
-Nel passaggio **Monitoring Defaults**, scegli la [sonda e il profilo di credenziali predefiniti](#valori-predefiniti-di-monitoraggio) per i dispositivi aggiunti al sito, e fai clic su **Aggiungi: Sito**.
+Nel passaggio **Impostazioni di monitoraggio predefinite**, scegli la [sonda e il profilo di credenziali predefiniti](#valori-predefiniti-di-monitoraggio) per i dispositivi aggiunti al sito, e fai clic su **Aggiungi: Sito**.
 :::
 
 Nella pagina **Siti figli** di un sito, **Aggiungi: Sito figlio** chiede solo il tipo e il nome, in una sola pagina con la posizione chiusa, e colloca il nuovo sito sotto quello.
@@ -136,12 +136,12 @@ Un progetto ancora senza siti ha comunque una mappa: la Map mostra invece la top
 
 ## Valori predefiniti di monitoraggio
 
-Un sito è anche il posto in cui dici, una volta sola, come vengono monitorati i suoi dispositivi. **Modifica impostazioni** nella scheda **Site Settings** ha un passaggio **Monitoring Defaults** con due campi:
+Un sito è anche il posto in cui dici, una volta sola, come vengono monitorati i suoi dispositivi. **Modifica impostazioni** nella scheda **Impostazioni del sito** ha un passaggio **Impostazioni di monitoraggio predefinite** con due campi:
 
 | Impostazione | Effetto |
 | --- | --- |
-| **Default Probe** | La sonda che invia il ping ai dispositivi di questo sito, e ne esegue il walk SNMP quando hanno le credenziali. Un dispositivo creato nel sito senza una sonda propria la prende, e così fa un dispositivo spostato nel sito senza averne una. |
-| **Default SNMP Credential Profile** | Il [profilo di credenziali](/docs/monitor/network-device-monitor#credenziali-snmp-e-profili-di-credenziali) con cui vengono sottoposti a walk i dispositivi di questo sito quando né il dispositivo né il suo profilo hanno credenziali. |
+| **Sonda predefinita** | La sonda che invia il ping ai dispositivi di questo sito, e ne esegue il walk SNMP quando hanno le credenziali. Un dispositivo creato nel sito senza una sonda propria la prende, e così fa un dispositivo spostato nel sito senza averne una. |
+| **Profilo di credenziali SNMP predefinito** | Il [profilo di credenziali](/docs/monitor/network-device-monitor#credenziali-snmp-e-profili-di-credenziali) con cui vengono sottoposti a walk i dispositivi di questo sito quando né il dispositivo né il suo profilo hanno credenziali. |
 
 Imposta entrambi su un sito e un nuovo dispositivo può esservi aggiunto con il solo indirizzo: riceve il ping dal suo primo polling e il walk dal suo primo polling.
 
@@ -157,7 +157,7 @@ Arrivano anche a profondità diverse nell'albero:
 
 ## Come si calcola la salute del padre
 
-Ogni sito sceglie una di due policy di riepilogo, nella scheda **Health Rollup** della sua pagina **Impostazioni** (**Rollup Policy**).
+Ogni sito sceglie una di due policy di riepilogo, nella scheda **Aggregazione dell'integrità** della sua pagina **Impostazioni** (**Policy di aggregazione**).
 
 ### Stato peggiore (predefinito)
 
@@ -177,7 +177,7 @@ Lo stato del sito è deciso dalla quota di dispositivi e monitor del sottoalbero
 | Sopra lo 0%, sotto la soglia | Degraded: lo stato del progetto che non è né operativo né offline, oppure Offline quando il progetto non ne ha |
 | Pari o sopra la soglia | Offline |
 
-La soglia si imposta per sito, come **Offline Threshold (%)**, ed è 50 per impostazione predefinita.
+La soglia si imposta per sito, come **Soglia offline (%)**, ed è 50 per impostazione predefinita.
 
 Senza nulla di inattivo il sito è Operational per quanto bassa sia la soglia: una soglia di 0 significa «qualsiasi cosa inattiva lo rende offline», non «una regione sana è offline».
 
@@ -263,7 +263,7 @@ Collegare un monitor allo stesso evento fa ancora ciò che ha sempre fatto: il m
 
 ## Avvisi su un sito
 
-La scheda **Alerting** nella pagina **Impostazioni** di un sito ha **Alert When Unhealthy**: un avviso si apre quando il riepilogo del sito passa a uno stato non operativo, e si risolve da solo quando il sito si riprende. **Gravità avviso** ne imposta la gravità; se lasciato vuoto, è la più grave del progetto. I proprietari del sito, nella sua pagina **Proprietari**, sono i proprietari dell'avviso.
+La scheda **Avvisi** nella pagina **Impostazioni** di un sito ha **Avvisa quando non è integro**: un avviso si apre quando il riepilogo del sito passa a uno stato non operativo, e si risolve da solo quando il sito si riprende. **Gravità avviso** ne imposta la gravità; se lasciato vuoto, è la più grave del progetto. I proprietari del sito, nella sua pagina **Proprietari**, sono i proprietari dell'avviso.
 
 Genera avvisi solo sul cambiamento: attivarlo su un sito che è già non in salute arma il cambiamento successivo invece di avvisare sul passato. Degraded non è operativo, quindi un sito con la policy a percentuale genera un avviso appena uno dei suoi dispositivi o monitor che riferiscono diventa inattivo, come fa un sito con la policy dello stato peggiore; l'avviso resta aperto, senza un secondo, mentre il sito passa tra Degraded e Offline, e il suo titolo indica lo stato raggiunto per primo dal sito.
 
@@ -272,7 +272,7 @@ Quando nulla in un sito riferisce più uno stato, perché il polling dei suoi di
 ## Risoluzione dei problemi
 
 :::details Una regione è sempre rossa
-Il sito usa la policy dello stato peggiore, quindi un solo dispositivo o monitor offline in qualsiasi punto sotto di esso lo rende offline. Passa la regione a **Percentuale non raggiungibile** nella sua scheda **Health Rollup**, con una soglia che corrisponda a quanta parte della regione deve essere inattiva perché tu la consideri inattiva.
+Il sito usa la policy dello stato peggiore, quindi un solo dispositivo o monitor offline in qualsiasi punto sotto di esso lo rende offline. Passa la regione a **Percentuale non raggiungibile** nella sua scheda **Aggregazione dell'integrità**, con una soglia che corrisponda a quanta parte della regione deve essere inattiva perché tu la consideri inattiva.
 :::
 
 :::details Un sito mostra — invece di un uptime
@@ -292,7 +292,7 @@ Nulla nel sito riferisce uno stato: i suoi dispositivi hanno il polling disattiv
 :::
 
 :::details L'avviso di un sito non è scattato
-**Alert When Unhealthy** scatta su un passaggio da uno stato operativo a qualsiasi altro, quindi un sito che era già non in salute quando lo hai attivato genera un avviso al suo cambiamento successivo, dopo essersi ripreso. Controlla anche che voti ciò che vi si trova: i dispositivi e i monitor archiviati, i dispositivi in attesa del primo polling, quelli che nessuno interroga e i monitor con il monitoraggio disattivato non lo fanno mai, e nulla di ciò che si trova in un sito in manutenzione vota nei riepiloghi superiori.
+**Avvisa quando non è integro** scatta su un passaggio da uno stato operativo a qualsiasi altro, quindi un sito che era già non in salute quando lo hai attivato genera un avviso al suo cambiamento successivo, dopo essersi ripreso. Controlla anche che voti ciò che vi si trova: i dispositivi e i monitor archiviati, i dispositivi in attesa del primo polling, quelli che nessuno interroga e i monitor con il monitoraggio disattivato non lo fanno mai, e nulla di ciò che si trova in un sito in manutenzione vota nei riepiloghi superiori.
 :::
 
 ## Passaggi successivi

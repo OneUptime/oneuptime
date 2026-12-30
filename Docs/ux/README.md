@@ -539,6 +539,15 @@ work out, starts from a default for everything else, and folds what most people 
   least 44px across, or 24px with room around it: the list's page buttons were 28px, 24px in a
   compact list, with nothing larger for touch (#9136). A mouse keeps the compact size. Not enforced:
   use judgement.
+- **A tooltip goes once its control is pressed.** It says what a link or a button is for, and after
+  the press it only covers what the press opened. Under a finger it stayed until the next tap: the
+  collapsed side menu's names hung over every page a tap opened (#22182). The shared `Tooltip` puts
+  it away on a press with the mouse, a finger or the keyboard and shows it again at the next hover
+  or focus, so no caller does. What does nothing when it is pressed, such as a cut name or a locked
+  button, keeps its tooltip, and a tap opens it. A button that only explains, an (i), says so
+  (`isShownOnPress`), and so do words that answer the press, such as "Copied!" (`isAnswerToPress`).
+  Enforced by
+  [TooltipPress](../../packages/Common/Tests/UI/Components/TooltipPress.test.tsx).
 - **A button keeps its words from a tablet to a wide screen.** A bell alone, named only by its
   tooltip, is found by hovering: the Logs and Traces explorers drew Create monitor so from 768px
   until their toolbars were 77rem wide, a service's Logs tab at 1280px too (#9455). A row with no
@@ -1695,9 +1704,15 @@ then `npm run i18n:validate` from the root.
   no constant holding "Created", no lookup that falls back to the word, no options translated up
   front to get the English right (#8180). A word one list words for its own noun takes such a key
   too: an invoice's Deleted is "Eliminada" beside its "Pagada", where the Dashboard's shared
-  "Deleted" is "Eliminado" (#8181). Enforced by
+  "Deleted" is "Eliminado" (#8181). And "Dismiss" is two buttons. The bare word puts a notice, a
+  hint or a message away for its reader, most languages' Hide. Where it is the answer "no" to a
+  proposal or a finding, holds for the project and leaves the thing "Dismissed", the button is
+  "Dismiss (turn down)", and it, the question before it, the toast after it and the docs say the
+  verb of that status: German pressed "Ausblenden" and then read "Verworfen" (#22202). Enforced by
   [MatchConditionAnyWordGuard](../../packages/Common/Tests/UI/Components/Forms/MatchConditionAnyWordGuard.test.ts),
   [OneMeaningPerKey](../../packages/App/Tests/Dashboard/OneMeaningPerKey.test.ts),
+  [DismissWordsInEveryLanguage](../../packages/App/Tests/Dashboard/DismissWordsInEveryLanguage.test.ts),
+  [DismissAnswersInLocale](../../packages/Common/Tests/App/Dashboard/DismissAnswersInLocale.test.tsx),
   [MeaningKeys](../../packages/Common/Tests/Types/MeaningKeys.test.tsx)
   and
   [MeaningKeyFallbacksGuard](../../packages/Common/Tests/Types/MeaningKeyFallbacksGuard.test.ts).
@@ -1880,7 +1895,10 @@ then `npm run i18n:validate` from the root.
 - **Never ask for a click that does nothing where it is drawn.** A dashboard widget is drawn on the
   board being edited, in its settings' Live Preview, on a board out of edit mode and on a public
   dashboard: "Click to configure metric" is true only on the first, so a widget that is not set up
-  takes its line for each place from `DashboardWidgetSetupCopy`. Enforced by
+  takes its line for each place from `DashboardWidgetSetupCopy`. The same goes for every sentence
+  about what to do next: say what is wrong to everyone, and what to do about it only where the
+  reader can do it. The SLO widget told a visitor of a public dashboard to edit it (#22194).
+  Enforced by
   [WidgetSetupLineGuard](../../packages/Common/Tests/App/Dashboard/WidgetSetupLineGuard.test.ts).
 - **No jargon, no made-up words, no vendor names in examples.** "Not Operational", not
   "Inoperational"; neutral model names (chat-large), not a vendor's model ids. Not enforced: use

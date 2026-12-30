@@ -108,7 +108,7 @@ De pagina **Verbindingen** van een item toont zijn buren in beide richtingen, ge
 
 ## Elke agent in één lijst zien
 
-**Vloot** toont alles wat je hebt geïnstalleerd of verbonden zodat er gegevens bij OneUptime aankomen: agents en collectors, wat een sonde zonder agent uitleest, aangepaste sondes, Runners, en cloud-, beveiligings- en gegevensverbindingen. Wat aandacht nodig heeft, staat vooraan: wat niets meer meldt en wat een fout meldt. Een server met twee agents, zoals de host-collector en de Docker-agent, heeft voor elk een rij, want elk kan op zichzelf stoppen.
+**Vloot** toont alles wat je hebt geïnstalleerd of verbonden zodat er gegevens bij OneUptime aankomen: agents en collectors, wat een sonde zonder agent uitleest, aangepaste sondes, Runners, AI-agents, en cloud-, beveiligings- en gegevensverbindingen. Wat aandacht nodig heeft, staat vooraan: wat niets meer meldt en wat een fout meldt. Een server met twee agents, zoals de host-collector en de Docker-agent, heeft voor elk een rij, want elk kan op zichzelf stoppen.
 
 - **Er één vinden tussen duizenden.** Beperk de lijst op status en op type, of zoek op naam, type of versie. Het adres van de pagina bewaart wat je koos, zodat je het als bladwijzer kunt opslaan of naar iemand kunt sturen.
 - **Versies bijhouden.** **Update beschikbaar** toont wat een oudere versie draait dan de nieuwste die OneUptime kent. **Upgraden** toont de stappen, en je voert ze uit waar de agent draait.
