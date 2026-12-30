@@ -99,6 +99,8 @@ const AS_WRITTEN: Readonly<Record<string, string>> = {
     "an estimate's description no page draws: the docs' facts test holds the docs' table to its words",
   "packages/Common/Types/Monitor/NtpMonitor/NtpMonitorUtil.ts":
     "an NTP check's figures, stored in its root cause and read back exactly by RootCauseFacts, which draws them held in the reader's words",
+  "packages/Common/Types/OnCallDutyPolicy/OnCallHeldLine.ts":
+    "the line of a page whose SMS or call the server held for a summary, as it stores it, read back exactly for OnCallLogLineWords, which draws it in the reader's words, each number kept with its unit",
   "packages/Common/Types/Runbook/RunbookWebhook.ts":
     "a runbook webhook's answer to the system that called it",
   "packages/Common/Types/Monitor/SnmpMonitor/NetworkDeviceAlertPack.ts":
