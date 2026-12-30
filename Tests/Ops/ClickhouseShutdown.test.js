@@ -7,9 +7,9 @@
  * connections: 5 seconds up to 26.7, 120 since 26.8. Measured with OneUptime
  * storing logs, on 26.7.38.18 and on 26.8.80.15: each stop answered the insert
  * that ran with an error, and OneUptime sent its rows again. ClickHouse drops
- * them when it had stored them, but not where it had stored them together with
- * another server's. And 120 seconds is twice what Docker gives the container
- * before it kills it.
+ * them when it had stored them; with several shards, not where it had stored
+ * them together with another server's. And 120 seconds is twice what Docker
+ * gives the container before it kills it.
  *
  * Held here: each path lets the queries that run end, and waits for them for
  * three quarters of the time the container has. The chart computes it from

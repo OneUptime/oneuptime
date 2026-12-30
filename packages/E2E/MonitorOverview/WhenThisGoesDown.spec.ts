@@ -750,11 +750,11 @@ test.describe("When this goes down", () => {
     card = await open(page, { whoIsTold: "gaps", lang: "de" });
     await card.getByTestId("who-is-told-chain-toggle").click();
     await expect(card.getByTestId("who-is-told-reached-through")).toHaveText([
-      "Dienstplan Weekly Rotation (nächste in der Rotation)",
+      "Bereitschaftsplan Weekly Rotation (nächste in der Rotation)",
     ]);
     await expect(card.getByTestId("who-is-told-not-paged")).toHaveText([
       "Team Night Shift hat keine Mitglieder.",
-      "Im Dienstplan Holiday Cover hat gerade niemand Bereitschaft.",
+      "Im Bereitschaftsplan Holiday Cover hat gerade niemand Bereitschaft.",
     ]);
     await shoot(card, "gaps-de-chain");
 

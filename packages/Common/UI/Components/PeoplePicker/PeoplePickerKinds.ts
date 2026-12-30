@@ -410,7 +410,9 @@ const getTeamsByIds: (
  */
 export const ON_CALL_SCHEDULE_GROUP_TITLE: string =
   translationKey("On-call schedules");
-export const ON_CALL_SCHEDULE_TAG: string = translationKey("Schedule");
+export const ON_CALL_SCHEDULE_TAG: string = translationKey(
+  "Schedule (on-call schedule)",
+);
 export const UNKNOWN_ON_CALL_SCHEDULE_NAME: string =
   translationKey("Unknown schedule");
 

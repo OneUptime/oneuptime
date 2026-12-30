@@ -10,7 +10,7 @@ use crate::config::AgentRuntimeConfig;
 use crate::framework::build_http_client;
 use crate::health::HealthState;
 use crate::otlp::OtlpExporter;
-use crate::test_support::{joined, serve_https, LogCapture};
+use crate::test_support::{environment_given, joined, serve_https, LogCapture};
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -1861,15 +1861,6 @@ fn environment_canary(
     Ok((canary.to_string_lossy().to_string(), seen))
 }
 
-/// The environment a canary wrote down, by name (PWD is the shell's own).
-fn seen_environment(text: &str) -> std::collections::BTreeMap<String, String> {
-    text.lines()
-        .filter_map(|line| line.split_once('='))
-        .filter(|(name, _)| *name != "PWD")
-        .map(|(name, value)| (name.to_string(), value.to_string()))
-        .collect()
-}
-
 #[cfg(unix)]
 #[tokio::test]
 async fn a_command_never_sees_the_agents_own_environment() -> Result<(), Box<dyn std::error::Error>>
@@ -1956,7 +1947,7 @@ async fn a_command_never_sees_the_agents_own_environment() -> Result<(), Box<dyn
         )?;
         let outcome = told_of_job(&cfg, &agent_env, &job, Some(&canary)).await?;
         assert!(outcome.success, "{resource_type}: {outcome:?}");
-        let environment = seen_environment(&fs::read_to_string(&seen)?);
+        let environment = environment_given(&fs::read_to_string(&seen)?);
         // Exactly what was built for this command: nothing of the agent's (or this test
         // process's) own environment, whatever it holds.
         assert_eq!(

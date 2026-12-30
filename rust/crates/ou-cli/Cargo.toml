@@ -33,6 +33,10 @@ uuid.workspace = true
 # Raw mode for `oneuptime login`'s hidden API key prompt (`tcgetattr`/`tcsetattr`).
 rustix = { workspace = true, features = ["termios"] }
 
+[target.'cfg(windows)'.dependencies]
+# The same of a Windows console (`GetConsoleMode`/`SetConsoleMode`).
+winsafe.workspace = true
+
 [dev-dependencies]
 axum.workspace = true
 # The server the CLI's tests run against: the app the `oneuptime` binary serves, composed whole.

@@ -526,23 +526,141 @@ describe("the check of the sentences", () => {
     expect(russian.dropped.test("Внутренняя заметка")).toBe(false);
   });
 
-  test("lets Danish and Norwegian name an on-call schedule one way, and other schedules another (#22195)", () => {
-    const danish: SentenceRule = ruleOf("da", "On-Call Schedules");
-    const norwegian: SentenceRule = ruleOf("no", "On-Call Schedules");
+  test("lets each language name an on-call schedule one way, and other schedules another (#22195)", () => {
+    // Each language's word before, and now: "the on-call schedule", or a text about one.
+    const onCallSchedules: ReadonlyArray<[string, string, string]> = [
+      ["da", "Ejer af vagttidsplan", "Ejer af vagtplan"],
+      ["de", "Bereitschaftszeitplan löschen", "Bereitschaftsplan löschen"],
+      ["es", "calendario de guardias", "programación de guardia"],
+      ["fa", "برنامهٔ آنکال", "زمان‌بندی آنکال"],
+      ["fr", "la planification d'astreinte", "le planning d'astreinte"],
+      ["it", "calendario di reperibilità", "pianificazione di reperibilità"],
+      ["ko", "온콜 일정", "온콜 스케줄"],
+      ["nl", "bereikbaarheidsschema", "bereikbaarheidsrooster"],
+      ["no", "vakttidsplan-eier", "vaktplan-eier"],
+      ["pt", "agendamento de plantão", "escala de plantão"],
+      ["ru", "график дежурств", "расписание дежурств"],
+      ["zh-CN", "值班计划", "值班排班"],
+      ["zh-TW", "待命排程", "待命排班"],
+    ];
 
-    expect(danish.english.test("On-Call Schedule Owner")).toBe(true);
-    // A report's, a backup's and a workflow's schedule is a tidsplan.
-    expect(danish.english.test("Report Schedule")).toBe(false);
-    expect(danish.dropped.test("Ejer af vagttidsplan")).toBe(true);
-    expect(danish.dropped.test("denne vagtordningstidsplan")).toBe(true);
-    expect(danish.dropped.test("Ejer af vagtplan")).toBe(false);
+    for (const [language, before, now] of onCallSchedules) {
+      const rule: SentenceRule = ruleOf(language, "On-Call Schedules");
 
-    expect(norwegian.dropped.test("vakttidsplan-eier")).toBe(true);
-    expect(norwegian.dropped.test("vaktplan-eier")).toBe(false);
-    // The menu's Schedules section, which holds more than on-call schedules.
+      expect({
+        language,
+        before: rule.dropped.test(before),
+        now: rule.dropped.test(now),
+        word: rule.word.test(now),
+      }).toEqual({ language, before: true, now: false, word: true });
+    }
+
+    // Every language held to one name is tried here.
     expect(
-      norwegian.docsExcept!.test("| **Schedules** | **On-Call Schedules** |"),
+      RULES.filter((rule: SentenceRule): boolean => {
+        return rule.thing === "On-Call Schedules";
+      })
+        .map((rule: SentenceRule): string => {
+          return rule.language;
+        })
+        .sort(),
+    ).toEqual(
+      onCallSchedules
+        .map(([language]: [string, string, string]): string => {
+          return language;
+        })
+        .sort(),
+    );
+  });
+
+  test("tells an on-call schedule from a schedule something runs on, by what its English speaks of", () => {
+    const german: SentenceRule = ruleOf("de", "On-Call Schedules");
+    const names: (english: string) => boolean = (english: string): boolean => {
+      return german.english.test(english) && !german.except!.test(english);
+    };
+
+    for (const english of [
+      "On-Call Schedule Owner",
+      "Every shift you hold on this project's schedules.",
+      "Add people, a team or a schedule to each escalation rule",
+      "The schedule has no layers yet",
+      "Nobody is next in the rotation of schedule {{name}}.",
+      "An override on a schedule stays with the schedule",
+    ]) {
+      expect({ english, onCall: names(english) }).toEqual({
+        english,
+        onCall: true,
+      });
+    }
+
+    for (const english of [
+      "Report Schedule",
+      "Backed up on a schedule.",
+      "Put this runbook on a schedule",
+      // A layer's section of its form: how the turns go, not the schedule.
+      "Rotation schedule",
+      "Sigma rules that run on a schedule, and open alerts that page on-call.",
+      "Links refresh on the calendar app's own schedule, with your on-call shifts.",
+      "Declare an incident, schedule maintenance, see who is on call",
+      // A placeholder's name and a link's address say nothing to a reader.
+      "Mentions whoever is on call in {{schedules}}",
+      "See [Holidays](/docs/on-call/schedules#holidays)",
+    ]) {
+      expect({ english, onCall: names(english) }).toEqual({
+        english,
+        onCall: false,
+      });
+    }
+
+    // Words that mean something else beside an on-call schedule keep their place.
+    const kept: ReadonlyArray<[string, string]> = [
+      ["es", "fuera del horario de guardia de la programación"],
+      ["es", "durante el horario laboral"],
+      ["it", "i tuoi turni di reperibilità"],
+      ["ko", "일정한 차이"],
+      ["zh-CN", "计划维护"],
+      ["zh-CN", "计划内维护"],
+      ["zh-TW", "排程維護"],
+    ];
+
+    for (const [language, text] of kept) {
+      expect({
+        text,
+        dropped: ruleOf(language, "On-Call Schedules").dropped.test(text),
+      }).toEqual({ text, dropped: false });
+    }
+
+    // A calendar's event is 일정, and a feed's text may name both.
+    expect(
+      ruleOf("ko", "On-Call Schedules").except!.test(
+        "One calendar event per shift, on every schedule",
+      ),
     ).toBe(true);
+  });
+
+  test("lets Traditional Chinese say on call one way, and Dutch an on-call policy", () => {
+    const chinese: SentenceRule = ruleOf("zh-TW", "On-Call");
+    const dutch: SentenceRule = ruleOf("nl", "On-Call Policies");
+
+    expect(chinese.english.test("Page whoever is on call")).toBe(true);
+    expect(chinese.dropped.test("呼叫值班人員")).toBe(true);
+    expect(chinese.dropped.test("呼叫待命人員")).toBe(false);
+    // A turn in a rotation is another word.
+    expect(chinese.dropped.test("輪值中的下一位")).toBe(false);
+
+    for (const before of [
+      "bereikbaarheidsdienstbeleid",
+      "oproepdienstbeleid",
+      "piketbeleid",
+      "dienstroosterbeleid",
+    ]) {
+      expect({ before, dropped: dutch.dropped.test(before) }).toEqual({
+        before,
+        dropped: true,
+      });
+    }
+
+    expect(dutch.dropped.test("bereikbaarheidsbeleid")).toBe(false);
   });
 
   test("reads a plural form's key by its English", () => {

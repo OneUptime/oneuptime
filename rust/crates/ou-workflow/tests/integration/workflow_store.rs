@@ -704,7 +704,7 @@ async fn a_run_is_written_where_nodes_dashboard_reads_it() -> TestResult {
     let kept = kept.ok_or("kept values")?;
     assert!(kept.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX));
     assert_eq!(
-        ou_crypto::decrypt(&kept, SECRET)?,
+        ou_crypto::decrypt_strict(&kept, SECRET).ok_or("not encrypted with this secret")?,
         "{\"data\":{\"ok\":true}}"
     );
     assert_eq!(

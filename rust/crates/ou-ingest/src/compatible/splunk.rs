@@ -6,6 +6,7 @@ use crate::otlp_fields::{
     drop_repeated, epoch_unix_nano, logs_by_origin, metrics_by_origin, name_of, names_bytes,
     numeric_text_value, push_fields, severity_from_syslog_number, MAX_FIELD_LEVELS,
 };
+use memchr::memmem;
 
 /// Where an event comes from: its service, its host, and Splunk's own metadata, "" for none.
 type Origin = [String; 5];
@@ -82,9 +83,10 @@ fn splunk_too_large(err: UnpackedTooLarge) -> Response {
     splunk_json(StatusCode::PAYLOAD_TOO_LARGE, &err.to_string(), 6)
 }
 
-/// The answer to events that were not stored: they are sent again, unless they are too many.
+/// The answer to events that were not stored: they are sent again, unless they cannot be read or
+/// are too many.
 fn splunk_not_stored(refusal: Response) -> Response {
-    if refusal.status() == StatusCode::PAYLOAD_TOO_LARGE {
+    if refusal.status().is_client_error() {
         return refusal;
     }
     splunk_shed_response(5)
@@ -142,15 +144,31 @@ pub(super) async fn splunk_hec_events(
         let events = read_events(&String::from_utf8_lossy(&decoded))?;
         events_to_otlp(&events, &query, Utc::now()).map_err(splunk_too_large)
     };
-    let (logs, metrics) = out_of_the_way(decoded.len(), read).await?;
+    let events = out_of_the_way(decoded.len(), read);
 
     let payload_bytes = decoded.len() as u64;
-    if !logs.resource_logs.is_empty() {
+    // Whose budget a body with metrics is held to is known once it is read.
+    if !may_hold_metrics(&decoded) {
+        let logs = async { events.await.map(|(logs, _)| Some(logs)) };
         ingest_otlp_logs(
             &state,
             &policy,
             &headers,
             logs,
+            payload_bytes,
+            OverBudget::Dropped,
+        )
+        .await
+        .map_err(splunk_not_stored)?;
+        return Ok(splunk_json(StatusCode::OK, "Success", 0));
+    }
+    let (logs, metrics) = events.await?;
+    if !logs.resource_logs.is_empty() {
+        ingest_otlp_logs(
+            &state,
+            &policy,
+            &headers,
+            ready(Ok(Some(logs))),
             payload_bytes,
             OverBudget::Dropped,
         )
@@ -162,7 +180,7 @@ pub(super) async fn splunk_hec_events(
             &state,
             &policy,
             &headers,
-            metrics,
+            ready(Ok(Some(metrics))),
             payload_bytes,
             OverBudget::Dropped,
         )
@@ -191,24 +209,32 @@ pub(super) async fn splunk_hec_raw(
     }
 
     let decoded = read_body_http(&headers, &body, LARGE_BODY_LIMIT, false).await?;
-    let read = || lines_to_otlp(&String::from_utf8_lossy(&decoded), &query, Utc::now());
-    let logs = out_of_the_way(decoded.len(), read)
-        .await
-        .map_err(splunk_too_large)?;
-    if logs.resource_logs.is_empty() {
-        return Ok(no_data());
-    }
+    let read = || {
+        let body = String::from_utf8_lossy(&decoded);
+        let logs = lines_to_otlp(&body, &query, Utc::now()).map_err(splunk_too_large)?;
+        if logs.resource_logs.is_empty() {
+            return Err(no_data());
+        }
+        Ok(Some(logs))
+    };
     ingest_otlp_logs(
         &state,
         &policy,
         &headers,
-        logs,
+        out_of_the_way(decoded.len(), read),
         decoded.len() as u64,
         OverBudget::Dropped,
     )
     .await
     .map_err(splunk_not_stored)?;
     Ok(splunk_json(StatusCode::OK, "Success", 0))
+}
+
+/// Whether one of a body's events may be the text `metric`: the only way to write it without that
+/// word is with a letter of it as `\u006d` or alike.
+fn may_hold_metrics(body: &[u8]) -> bool {
+    let texts: [&[u8]; 3] = [br#""metric""#, br"\u006", br"\u007"];
+    texts.iter().any(|text| memmem::find(body, text).is_some())
 }
 
 /// The events of a body: JSON objects one after another, or a list of them. HEC refuses a body

@@ -82,7 +82,11 @@ import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import { describeLogsTimeRange } from "./LogsInsightsCopy";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
-import { getReaderNumberLocale } from "Common/Types/DateLanguage";
+import {
+  formatReaderFigure,
+  formatReaderNumber,
+  getReaderNumberLocale,
+} from "Common/Types/DateLanguage";
 import TelemetryResourceScopePicker from "../Telemetry/TelemetryResourceScopePicker";
 import { SERVICE_SCOPE_FACET_KEY } from "../Telemetry/TelemetryResourceScope";
 import {
@@ -871,7 +875,7 @@ const LogsDashboard: FunctionComponent = (): ReactElement => {
                       other: "{{reporting}} of {{count}} services",
                     },
                     coverage.scopedServiceCount,
-                    { reporting: reportingServices },
+                    { reporting: formatReaderNumber(reportingServices) },
                   )
                 : (translator.translateText("sending logs") as string)
           }
@@ -929,7 +933,10 @@ const LogsDashboard: FunctionComponent = (): ReactElement => {
                   <span>{share.severity}</span>
                   <span className="opacity-70">
                     {share.count.toLocaleString(getReaderNumberLocale())} ·{" "}
-                    {share.percent}%
+                    {formatReaderFigure(share.percent, {
+                      decimals: 0,
+                      isPercent: true,
+                    })}
                   </span>
                 </div>
               );

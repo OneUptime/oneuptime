@@ -525,7 +525,11 @@ async fn registers_global_probes_as_node_does() -> TestResult {
         stored_key.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX),
         "the key is kept encrypted"
     );
-    assert_eq!(ou_crypto::decrypt(&stored_key, &secret())?, key);
+    assert_eq!(
+        ou_crypto::decrypt_strict(&stored_key, &secret())
+            .ok_or("not encrypted with this secret")?,
+        key
+    );
     assert_eq!(row.try_get::<String, _>("name")?, "Frankfurt");
     assert_eq!(
         row.try_get::<Option<String>, _>("description")?.as_deref(),

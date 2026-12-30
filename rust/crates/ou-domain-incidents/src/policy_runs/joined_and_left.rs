@@ -15,7 +15,9 @@
 //!
 //! Whoever joined the project while they are on call in a schedule, or next, is also told of to
 //! the policies that page it ([`handoff_posts`](super::handoff_posts)): the hand-off that put them
-//! there said that nothing pages them.
+//! there said that nothing pages them. The turns that an override has them cover are theirs from
+//! then on ([`tell_overrides`](super::schedule_roster::tell_overrides)): whoever is away had kept
+//! them.
 
 use super::handoff_posts::{Handoff, JustJoined};
 use super::policy_notices::{named, rules_in_words, PolicyNotice};
@@ -226,6 +228,8 @@ pub(crate) struct News {
     pub(crate) notices: Vec<(Uuid, PolicyNotice)>,
     /// What the policies are told: the shifts that somebody joined the project in.
     pub(crate) shifts: Vec<Handoff>,
+    /// Whom somebody who joined covers for, now or later.
+    pub(crate) covers_for: Vec<Uuid>,
 }
 
 /// What somebody who `joined` is told, and at `now` the policies that page them by a schedule.
@@ -274,7 +278,28 @@ pub(crate) async fn read_news_of_joining(
             // The policies were told as they joined the project.
             Joined::Project | Joined::Team(_) => Vec::new(),
         },
+        covers_for: read_whom_they_cover_for(pool, joined, now)
+            .await
+            .map_err(db_err)?,
     })
+}
+
+/// Whom somebody who `joined` is named to cover for, in overrides that are not over at `now`.
+async fn read_whom_they_cover_for(
+    pool: &PgPool,
+    joined: &MemberJoined,
+    now: DateTime<Utc>,
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT DISTINCT "overrideUserId" FROM "OnCallDutyPolicyUserOverride"
+           WHERE "projectId" = $1 AND "routeAlertsToUserId" = $2 AND "endsAt" > $3
+             AND "overrideUserId" IS NOT NULL AND "deletedAt" IS NULL"#,
+    )
+    .bind(joined.project_id)
+    .bind(joined.user_id)
+    .bind(now)
+    .fetch_all(pool)
+    .await
 }
 
 /// The shifts at `now` in which somebody who `joined` the project is on call, or next, one for
@@ -387,7 +412,7 @@ pub(crate) async fn read_news_of_leaving(
     }
     Ok(News {
         notices,
-        shifts: Vec::new(),
+        ..News::default()
     })
 }
 

@@ -146,7 +146,7 @@ Open bij **Gebruikers** het rijmenu van de persoon, **⋯**, en klik op **Verwij
 
 Als uw rol mensen alleen uit sommige teams kan verwijderen, zoals de teams waarvan u eigenaar bent, is **Verwijderen uit project** vergrendeld voor iemand die ook in een team zit waaruit u die persoon niet kunt verwijderen, en noemt het de teams die de persoon in het project houden, voor zover u ze mag zien. Bij het verwijderen van meerdere mensen tegelijk wordt die persoon overgeslagen, en dat wordt gemeld.
 
-Verwijderen haalt iemand uit elk team van het project. Die persoon verliest meteen de toegang, ook als die is ingelogd, gaat uit de piketroosters en escalatieregels en krijgt de meldingen van het project niet meer. Het OneUptime-account wordt niet verwijderd, en u kunt die persoon opnieuw uitnodigen. [Gebruikers, teams en machtigingen](/docs/permissions/index#gebruikers) somt alles op wat het verlaten van een project meeneemt.
+Verwijderen haalt iemand uit elk team van het project. Die persoon verliest meteen de toegang, ook als die is ingelogd, gaat uit de bereikbaarheidsroosters en escalatieregels en krijgt de meldingen van het project niet meer. Het OneUptime-account wordt niet verwijderd, en u kunt die persoon opnieuw uitnodigen. [Gebruikers, teams en machtigingen](/docs/permissions/index#gebruikers) somt alles op wat het verlaten van een project meeneemt.
 
 ## Andere manieren om toe te treden
 

@@ -108,7 +108,7 @@ test.describe("Runners live under Runbooks", () => {
       await expect(
         page
           .locator(
-            "aside[role='navigation'][aria-label='Pages in this section']",
+            "[data-testid='side-menu'][aria-label='Pages in this section']",
           )
           .locator("xpath=.//h6[normalize-space(.)='Runners']"),
       ).toHaveCount(0);

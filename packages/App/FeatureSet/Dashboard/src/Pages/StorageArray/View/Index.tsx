@@ -1,6 +1,5 @@
 import PageComponentProps from "../../PageComponentProps";
 import { getValueOrQuietDash } from "Common/UI/Components/Table/TableEmptyValue";
-import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import ObjectID from "Common/Types/ObjectID";
 import Navigation from "Common/UI/Utils/Navigation";
 import StorageArray from "Common/Models/DatabaseModels/StorageArray";
@@ -222,15 +221,6 @@ interface TopObjectRow {
 }
 
 const SEVERITY_ORDER: Array<string> = ["critical", "warning", "info"];
-
-const formatPercent: (value: number | null) => string = (
-  value: number | null,
-): string => {
-  if (value === null || !isFinite(value)) {
-    return EMPTY_VALUE_MARK;
-  }
-  return `${value.toFixed(1)}%`;
-};
 
 const toNumberOrNull: (value: unknown) => number | null = (
   value: unknown,
@@ -1726,7 +1716,7 @@ const StorageArrayOverview: FunctionComponent<
           description={STORAGE_ARRAY_METRIC_DESCRIPTIONS.capacityUsed}
           icon={IconProp.ChartBar}
           iconColor="blue"
-          value={formatPercent(usedPercent)}
+          value={StorageArrayResourceUtils.formatPercent(usedPercent)}
           sublabel={capacitySublabel}
           percent={usedPercent}
           thresholds={{ warn: 80, danger: 90 }}

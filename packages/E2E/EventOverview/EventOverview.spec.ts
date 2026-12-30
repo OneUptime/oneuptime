@@ -1009,7 +1009,7 @@ async function expectHeaderActionsOnTheRight(
 
 function sideMenu(page: Page): Locator {
   return page
-    .locator("aside[role='navigation'][aria-label='Pages in this section']")
+    .locator("[data-testid='side-menu'][aria-label='Pages in this section']")
     .first();
 }
 

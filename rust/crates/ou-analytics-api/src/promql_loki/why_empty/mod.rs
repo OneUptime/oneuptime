@@ -21,6 +21,7 @@ mod wording;
 use std::collections::BTreeSet;
 use std::time::Duration;
 
+use chrono::DateTime;
 use futures::{StreamExt, TryStreamExt};
 use serde::Serialize;
 use tokio::sync::OnceCell;
@@ -34,7 +35,7 @@ use super::metric_names::{
 };
 use super::metric_sql::{MetricSource, ReadWindow, Reading};
 use super::*;
-use crate::promql_check::{apply_grafana_interval_macros, default_step_in_seconds};
+use crate::promql_check::default_step_in_seconds;
 use crate::scope::CallerContext;
 use crate::telemetry_api::parse_opt_body_datetime;
 use clauses::{labels_not_there, Picked};
@@ -149,24 +150,25 @@ enum Verdict {
     NotKnown,
 }
 
-/// A query that answered nothing, as it was worked out.
-struct EmptyQuery {
-    /// With Grafana's interval macros filled in.
-    text: String,
-    expr: RichPromExpr,
-    /// The first and the last time it was worked out at.
-    query_ms: (i64, i64),
+/// A query that answered nothing, as it was run.
+struct EmptyQuery<'b> {
+    text: &'b str,
+    /// The time it was worked out for.
+    time: (DateTime<Utc>, DateTime<Utc>),
+    step_in_seconds: u64,
+    /// Whether it was worked out once, at the end of that time, as a table is.
+    is_instant: bool,
 }
 
-impl EmptyQuery {
-    fn of(body: &Value) -> Result<Self, AnalyticsApiError> {
+impl<'b> EmptyQuery<'b> {
+    fn of(body: &'b Value) -> Result<Self, AnalyticsApiError> {
         let refused = AnalyticsApiError::BadData;
-        let nothing = Map::new();
-        let fields = body.as_object().unwrap_or(&nothing);
-        let text = fields.get("query").and_then(Value::as_str).map(str::trim);
+        let text = body.get("query").and_then(Value::as_str).map(str::trim);
         let text = text
             .filter(|text| !text.is_empty())
             .ok_or_else(|| refused("The query is required.".to_string()))?;
+        let nothing = Map::new();
+        let fields = body.as_object().unwrap_or(&nothing);
         let time = |name: &str| {
             parse_opt_body_datetime(fields, &[name])?
                 .ok_or_else(|| refused(format!("{name} is required.")))
@@ -176,24 +178,21 @@ impl EmptyQuery {
             return Err(refused("startTime is after endTime.".to_string()));
         }
         let step = fields.get("stepInSeconds").and_then(Value::as_u64);
-        let step = step
-            .filter(|step| *step > 0)
-            .unwrap_or_else(|| default_step_in_seconds(start, end));
-        let text = apply_grafana_interval_macros(text, start, end, step);
-        let expr = parse_promql_rich(&text).map_err(refused)?;
-        let end_ms = end.timestamp_millis();
-        // A table is worked out once, at the end of its time.
-        let is_instant = fields.get("isInstant").and_then(Value::as_bool) == Some(true);
-        let start_ms = if is_instant {
-            end_ms
-        } else {
-            start.timestamp_millis()
-        };
         Ok(Self {
             text,
-            expr,
-            query_ms: (start_ms, end_ms),
+            time: (start, end),
+            step_in_seconds: step
+                .filter(|step| *step > 0)
+                .unwrap_or_else(|| default_step_in_seconds(start, end)),
+            is_instant: fields.get("isInstant").and_then(Value::as_bool) == Some(true),
         })
+    }
+
+    /// The first and the last time it was worked out at.
+    const fn query_ms(&self) -> (i64, i64) {
+        let (start, end) = self.time;
+        let first = if self.is_instant { end } else { start };
+        (first.timestamp_millis(), end.timestamp_millis())
     }
 }
 
@@ -211,14 +210,19 @@ pub(crate) async fn explain_empty_query(
         Ok(reader) => reader,
         Err(refusal) => return refusal,
     };
-    let EmptyQuery {
-        text,
-        expr,
-        query_ms,
-    } = match EmptyQuery::of(&body) {
+    let query = match EmptyQuery::of(&body) {
         Ok(query) => query,
         Err(refusal) => return refusal.into_response(),
     };
+    let (time, step) = (query.time, query.step_in_seconds);
+    let text = state
+        .fill_in_grafana_macros(&project_id, &filter, query.text, time, step)
+        .await;
+    let expr = match parse_promql_rich(&text) {
+        Ok(expr) => expr,
+        Err(problem) => return AnalyticsApiError::BadData(problem).into_response(),
+    };
+    let query_ms = query.query_ms();
     let asked = CompatibleAnswerKey {
         api,
         route: CompatibleAnswerRoute::WhyEmpty,
@@ -578,44 +582,32 @@ mod tests {
     const END: &str = "2026-12-29T10:15:00.000Z";
     const END_MS: i64 = 1_798_539_300_000;
 
-    fn asked(more: Value) -> Result<EmptyQuery, AnalyticsApiError> {
+    fn asked(more: &Value) -> Value {
         let mut body = json!({ "query": "up", "startTime": START, "endTime": END });
         if let (Some(body), Some(more)) = (body.as_object_mut(), more.as_object()) {
             body.extend(more.clone());
         }
-        EmptyQuery::of(&body)
+        body
     }
 
     #[test]
-    fn a_query_is_asked_about_as_it_was_worked_out() -> Result<(), Box<dyn std::error::Error>> {
+    fn a_query_is_asked_about_as_it_was_run() -> Result<(), AnalyticsApiError> {
         const QUARTER_MS: i64 = 15 * MINUTE_MS;
         let over_time = (END_MS - QUARTER_MS, END_MS);
-        for (more, text, query_ms) in [
-            (json!({}), "up", over_time),
-            (json!({ "query": "  up\n" }), "up", over_time),
+        for (more, query_ms, step) in [
+            (json!({}), over_time, 10),
+            (json!({ "query": "  up\n" }), over_time, 10),
             // As a table: at the end alone.
-            (json!({ "isInstant": true }), "up", (END_MS, END_MS)),
-            (json!({ "isInstant": false }), "up", over_time),
-            // Grafana's macros, for the step that was sent or that of a chart.
-            (
-                json!({ "query": "rate(up[$__rate_interval])" }),
-                "rate(up[60s])",
-                over_time,
-            ),
-            (
-                json!({ "query": "rate(up[$__rate_interval])", "stepInSeconds": 300 }),
-                "rate(up[315s])",
-                over_time,
-            ),
-            (
-                json!({ "query": "increase(up[$__range])", "stepInSeconds": 0 }),
-                "increase(up[900s])",
-                over_time,
-            ),
+            (json!({ "isInstant": true }), (END_MS, END_MS), 10),
+            (json!({ "isInstant": false }), over_time, 10),
+            // The step that was sent, or that of a chart.
+            (json!({ "stepInSeconds": 300 }), over_time, 300),
+            (json!({ "stepInSeconds": 0 }), over_time, 10),
         ] {
-            let query = asked(more)?;
-            assert_eq!((query.text.as_str(), query.query_ms), (text, query_ms));
-            assert_eq!(query.expr, parse_promql_rich(text)?);
+            let body = asked(&more);
+            let query = EmptyQuery::of(&body)?;
+            let run = (query.text, query.query_ms(), query.step_in_seconds);
+            assert_eq!(run, ("up", query_ms, step), "{more}");
         }
         Ok(())
     }
@@ -634,18 +626,13 @@ mod tests {
                 "startTime is after endTime.",
             ),
         ] {
-            let refused = asked(more.clone()).err();
+            let body = asked(&more);
+            let refused = EmptyQuery::of(&body).err();
             assert!(
                 matches!(&refused, Some(AnalyticsApiError::BadData(told)) if told == refusal),
                 "{more}: {refused:?}"
             );
         }
-        // What the parser says of it is told as it is.
-        let refused = asked(json!({ "query": "sum(up" })).err();
-        assert!(
-            matches!(&refused, Some(AnalyticsApiError::BadData(told)) if !told.is_empty()),
-            "{refused:?}"
-        );
     }
 
     /// The Dashboard's test words each reason of the same file

@@ -11,6 +11,7 @@ use futures::future::try_join_all;
 use ou_domain_incidents::on_their_way;
 use ou_testkit::SilentRelay;
 use sqlx::postgres::PgPoolOptions;
+use uuid::Uuid;
 
 /// How many worlds, each with a database of its own, share the messages of a test.
 const WORLDS: usize = 8;
@@ -21,25 +22,47 @@ const NEXT_RUNS: [i64; 2] = [8, 10];
 /// The minutes after which it runs later: nobody is paged again.
 const LATER_RUNS: [i64; 2] = [18, 44];
 
-/// A world that asks its database through a relay. Only its mail service asks directly: an email
-/// that the database stops is not sent again yet (#17752).
-async fn world_behind_a_relay() -> TestResult<Option<(OnCallWorld, SilentRelay)>> {
-    let Some(db) = ou_db_pg::testing::fresh_database().await? else {
-        return Ok(None);
-    };
-    let mails = PgPoolOptions::new()
-        .max_connections(2)
-        .connect(db.url())
-        .await?;
-    let relay = SilentRelay::start(db.url()).await?;
-    let pool = PgPoolOptions::new()
-        .max_connections(10)
-        .connect(relay.url())
-        .await?;
-    Ok(Some((
-        OnCallWorld::on(db, pool.clone(), pool, mails).await?,
-        relay,
-    )))
+/// An incident that has just paged Ada, in a world that asks its database through a relay. The
+/// job that is to page the next runs from there, once for each answer that is lost.
+struct AdaPaged {
+    w: OnCallWorld,
+    relay: SilentRelay,
+    incident: Uuid,
+}
+
+impl AdaPaged {
+    async fn before(job: Job) -> TestResult<Option<Self>> {
+        let Some(db) = ou_db_pg::testing::fresh_database().await? else {
+            return Ok(None);
+        };
+        // Only the mail service asks directly: an email that the database stops is not sent
+        // again yet (#17752).
+        let mails = PgPoolOptions::new()
+            .max_connections(2)
+            .connect(db.url())
+            .await?;
+        let relay = SilentRelay::start(db.url()).await?;
+        let pool = PgPoolOptions::new()
+            .max_connections(10)
+            .connect(relay.url())
+            .await?;
+        let w = OnCallWorld::on(db, pool.clone(), pool, mails).await?;
+        let levels: &[(&[_], _)] = match job {
+            Job::NextLevel => &[(&[ADA], 5), (&[BOB], 5)],
+            Job::LaterNotification => {
+                w.notify(ADA, 5).await?;
+                &[(&[ADA], 60)]
+            }
+        };
+        let policy = w.policy("Payments", levels).await?;
+        let incident = w
+            .open(Kind::Incident, Severity::Critical, &[policy])
+            .await?;
+        w.wait_for_people(Kind::Incident, incident, 1).await?;
+        w.settle().await;
+        w.keep_pages().await?;
+        Ok(Some(Self { w, relay, incident }))
+    }
 }
 
 /// The job whose answer is lost.
@@ -89,32 +112,17 @@ impl Job {
         }
     }
 
-    /// Opens an incident that pages Ada, and loses the answer to the `message`th message of the
-    /// job that is to page the next.
-    async fn without_the_answer(
-        self,
-        w: &OnCallWorld,
-        relay: &SilentRelay,
-        message: u64,
-    ) -> TestResult<Paged> {
-        let levels: &[(&[_], _)] = match self {
-            Self::NextLevel => &[(&[ADA], 5), (&[BOB], 5)],
-            Self::LaterNotification => &[(&[ADA], 60)],
-        };
-        let policy = w.policy("Payments", levels).await?;
-        let incident = w
-            .open(Kind::Incident, Severity::Critical, &[policy])
-            .await?;
-        w.wait_for_people(Kind::Incident, incident, 1).await?;
-        w.settle().await;
-
+    /// Loses the answer to the `message`th message of the job that is to page the next.
+    async fn without_the_answer(self, ada_paged: &AdaPaged, message: u64) -> TestResult<Paged> {
+        let AdaPaged { w, relay, incident } = ada_paged;
+        w.pages_again().await?;
         relay.lose_the_answer_after(message);
         let ended = format!("{:?}", self.run(w, 6).await);
         let was_lost = relay.stop_losing().await;
         for minutes in NEXT_RUNS {
             self.go_on(w, minutes).await?;
         }
-        let soon = w.people_notified(Kind::Incident, incident).await?;
+        let soon = w.people_notified(Kind::Incident, *incident).await?;
         for minutes in LATER_RUNS {
             self.go_on(w, minutes).await?;
         }
@@ -122,7 +130,7 @@ impl Job {
             was_lost,
             ended,
             soon,
-            in_the_end: w.people_notified(Kind::Incident, incident).await?,
+            in_the_end: w.people_notified(Kind::Incident, *incident).await?,
         })
     }
 }
@@ -132,14 +140,11 @@ impl Job {
 async fn everybody_is_paged_once(job: Job, first: u64) -> TestResult {
     let worlds = (first..).step_by(2).take(WORLDS).map(|first| async move {
         let mut paged = Vec::new();
-        let Some((w, relay)) = world_behind_a_relay().await? else {
+        let Some(ada_paged) = AdaPaged::before(job).await? else {
             return Ok((paged, None));
         };
-        if matches!(job, Job::LaterNotification) {
-            w.notify(ADA, 5).await?;
-        }
         for message in (first..).step_by(2 * WORLDS) {
-            let test = job.without_the_answer(&w, &relay, message).await?;
+            let test = job.without_the_answer(&ada_paged, message).await?;
             let was_lost = test.was_lost;
             paged.push((message, test));
             if !was_lost {
@@ -148,7 +153,7 @@ async fn everybody_is_paged_once(job: Job, first: u64) -> TestResult {
         }
         // A world that is through waits for the others. Its end deletes its database, which holds
         // them all up, and PostgreSQL waits with that for their connections that just begin.
-        TestResult::Ok((paged, Some((w, relay))))
+        TestResult::Ok((paged, Some(ada_paged)))
     });
     let worlds = try_join_all(worlds).await?;
     let paged: Vec<_> = worlds.iter().flat_map(|(paged, _)| paged).collect();

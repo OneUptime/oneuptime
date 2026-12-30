@@ -20,6 +20,7 @@ import { MemoryRouter } from "react-router-dom";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 import { PROJECT_ID, goTo } from "./SideMenuHarness";
 import { serveCoverageFrom } from "./MonitorCoverageServer";
+import "./RecommendationsPageLoaded";
 import MonitorRecommendationCoverageApi from "../../../../App/FeatureSet/Dashboard/src/Components/Recommendations/MonitorRecommendationCoverageApi";
 import type { SpyInstance } from "jest-mock";
 

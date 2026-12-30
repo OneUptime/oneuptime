@@ -527,7 +527,7 @@
   "SNMP is failing on {{monitorName}}": "SNMP werkt niet op {{monitorName}}",
   "Same name as another label": "Zelfde naam als een ander label",
   "Same name as another policy": "Zelfde naam als een ander beleid",
-  "Same name as another schedule": "Zelfde naam als een ander schema",
+  "Same name as another schedule": "Zelfde naam als een ander rooster",
   "Same name as another team": "Zelfde naam als een ander team",
   "Savings waiting": "Openstaande besparingen",
   "Scheduled": "Gepland",

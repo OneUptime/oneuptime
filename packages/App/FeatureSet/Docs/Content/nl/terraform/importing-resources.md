@@ -28,7 +28,7 @@ Schrijf het `resource`-blok zo dat het zegt wat het record al is. Waar ze versch
 
 Elke resource van de provider kan via zijn ID worden geïmporteerd, behalve `oneuptime_file`: de API van OneUptime kan een bestand niet teruglezen, dus de provider antwoordt `Import Not Supported`. Data sources worden nooit geïmporteerd. Om een record in je configuratie te gebruiken zonder het te beheren, lees je het in plaats daarvan met een [data source](/docs/terraform/complete-guide#lezen-wat-al-bestaat).
 
-Rijen die twee records verbinden, zoals de leden van een team, de eigenaren van een monitor en de mensen in een laag van een bereikbaarheidsschema, hebben ID's die geen scherm toont. Ze worden ook geïmporteerd via wat ze verbinden: de ID van het record waar ze bij horen, een schuine streep en het e-mailadres van de persoon of de ID van het andere record, zoals `68a1b2c3-d4e5-4f6a-8b9c-0d1e2f3a4b01/bob@example.com`. Zie [Leden importeren die je al hebt](/docs/terraform/people-and-teams#leden-importeren-die-je-al-hebt).
+Rijen die twee records verbinden, zoals de leden van een team, de eigenaren van een monitor en de mensen in een laag van een bereikbaarheidsrooster, hebben ID's die geen scherm toont. Ze worden ook geïmporteerd via wat ze verbinden: de ID van het record waar ze bij horen, een schuine streep en het e-mailadres van de persoon of de ID van het andere record, zoals `68a1b2c3-d4e5-4f6a-8b9c-0d1e2f3a4b01/bob@example.com`. Zie [Leden importeren die je al hebt](/docs/terraform/people-and-teams#leden-importeren-die-je-al-hebt).
 
 ## Voordat je begint
 

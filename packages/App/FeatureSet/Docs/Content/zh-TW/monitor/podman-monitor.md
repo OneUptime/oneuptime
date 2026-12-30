@@ -301,5 +301,5 @@ OneUptime 以 `resource.host.name` 識別主機，代理程式從 `PODMAN_HOST_N
 - [Podman 代理程式](/docs/telemetry/podman-host): 安裝、升級本監測器讀取的代理程式並排解其問題。
 - [Docker 監控](/docs/monitor/docker-monitor): 適用於 Docker 主機的同類監測器。
 - [事件概觀](/docs/incidents/index): 條件宣告事件之後會發生什麼事。
-- [待命排程](/docs/on-call/schedules): 決定容器出問題時要呼叫誰。
+- [待命排班](/docs/on-call/schedules): 決定容器出問題時要呼叫誰。
 :::

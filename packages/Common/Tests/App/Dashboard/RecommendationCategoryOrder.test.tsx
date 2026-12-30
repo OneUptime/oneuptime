@@ -13,6 +13,7 @@ import { MemoryRouter } from "react-router-dom";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 import { PROJECT_ID, goTo } from "./SideMenuHarness";
 import { serveCoverageFrom } from "./MonitorCoverageServer";
+import "./RecommendationsPageLoaded";
 
 /*
  * A resource's Recommendations list their templates under the same headings

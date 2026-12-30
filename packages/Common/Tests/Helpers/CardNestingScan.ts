@@ -1021,32 +1021,61 @@ class CardNestingScanner {
   }
 }
 
+/*
+ * Reading the modules is nearly all of the work, and the trees of every front
+ * end take a gigabyte: a guard that asks several things about the same
+ * sources has them read once (#22185).
+ */
+const scanners: WeakMap<
+  Array<CardNestingSource>,
+  CardNestingScanner
+> = new WeakMap<Array<CardNestingSource>, CardNestingScanner>();
+
+function scannerOf(
+  sources: Array<CardNestingSource>,
+  resolveImport: ImportResolver,
+): CardNestingScanner {
+  const known: CardNestingScanner | undefined = scanners.get(sources);
+
+  if (known) {
+    return known;
+  }
+
+  const scanner: CardNestingScanner = new CardNestingScanner(
+    sources,
+    resolveImport,
+  );
+  scanners.set(sources, scanner);
+
+  return scanner;
+}
+
 export function scanCardNesting(
   sources: Array<CardNestingSource>,
   resolveImport: ImportResolver,
 ): Array<CardNesting> {
-  return new CardNestingScanner(sources, resolveImport).nestings();
+  return scannerOf(sources, resolveImport).nestings();
 }
 
 export function scanCardSectionsChildren(
   sources: Array<CardNestingSource>,
   resolveImport: ImportResolver,
 ): Array<CardSectionsChild> {
-  return new CardNestingScanner(sources, resolveImport).sectionsChildren();
+  return scannerOf(sources, resolveImport).sectionsChildren();
 }
 
 export function listCardDrawingModules(
   sources: Array<CardNestingSource>,
   resolveImport: ImportResolver,
 ): Array<string> {
-  return new CardNestingScanner(sources, resolveImport).cardModuleFiles();
+  return scannerOf(sources, resolveImport).cardModuleFiles();
 }
 
 export function scanCardRows(
   sources: Array<CardNestingSource>,
   resolveImport: ImportResolver,
 ): Array<CardRow> {
-  return new CardNestingScanner(sources, resolveImport).cardRows();
+  return scannerOf(sources, resolveImport).cardRows();
 }
 
 /*

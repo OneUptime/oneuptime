@@ -61,6 +61,7 @@ import {
   LogsResourceEntityMaps,
 } from "../LogsEntityNames";
 import EmptyValue from "../../Detail/EmptyValue";
+import { formatReaderNumber } from "../../../../Types/DateLanguage";
 
 type LogDetailTab = "details" | "context";
 
@@ -1114,7 +1115,7 @@ const LogDetailsPanel: FunctionComponent<LogDetailsPanelProps> = (
                 <span className="flex items-center gap-1.5 text-[11px] uppercase tracking-wide text-gray-500">
                   {translator.translateText("Attributes")}
                   <span className="rounded-full bg-gray-100 px-1.5 py-px text-xs font-medium normal-case tracking-normal tabular-nums text-gray-500">
-                    {attributeEntries.length}
+                    {formatReaderNumber(attributeEntries.length)}
                   </span>
                 </span>
                 <div className="flex items-center gap-1.5">

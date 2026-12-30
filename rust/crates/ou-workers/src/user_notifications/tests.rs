@@ -1070,7 +1070,7 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
     base_dispatcher.alternative_dispatcher =
         std::mem::take(&mut base_dispatcher.alternative_dispatcher).asking_instead(stand_in);
 
-    let blocked = "Project is blocked.";
+    let blocked = "This project has been blocked. Please contact your administrator.";
     let used_up = "This project's balance is used up. A Project Owner or someone";
     for (proj, expected_status, why_no_sms, why_no_call) in [
         (blocked_proj, "Error", blocked, blocked),
@@ -1988,7 +1988,7 @@ async fn live_push_whatsapp_telegram_webhook_and_email_branches(
     // 2. WhatsApp & Telegram gates (Blocked, Disabled, LowBalance, DB error) + missing/incomplete credentials + OK/Error
     let wa_vars = HashMap::from([("1".to_string(), "Incident #1".to_string())]);
     let wa_order = vec!["1".to_string()];
-    let blocked = "Project is blocked.";
+    let blocked = "This project has been blocked. Please contact your administrator.";
     let used_up = "This project's balance is used up. A Project Owner or someone";
     for (proj, expected_status, why_no_whatsapp, why_no_telegram) in [
         (blocked_proj, "Error", blocked, blocked),

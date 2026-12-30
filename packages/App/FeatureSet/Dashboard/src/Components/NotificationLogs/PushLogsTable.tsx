@@ -20,6 +20,8 @@ import User from "Common/Models/DatabaseModels/User";
 import MarkdownViewer from "Common/UI/Components/Markdown.tsx/LazyMarkdownViewer";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 import NotificationLogStatusPill from "./NotificationLogStatusPill";
+import LogStatusMessage from "./LogStatusMessage";
+import { OnCallPageChannel } from "Common/Types/OnCallDutyPolicy/OnCallPageChannel";
 import {
   getNotificationLogStatusFilterOptions,
   NotificationLogKind,
@@ -36,7 +38,7 @@ const PushLogsTable: FunctionComponent<PushLogsTableProps> = (
 ): ReactElement => {
   const translator: Translator = useTranslator();
   const [showModal, setShowModal] = useState<boolean>(false);
-  const [modalText, setModalText] = useState<string>("");
+  const [modalText, setModalText] = useState<string | ReactElement>("");
   const [modalTitle, setModalTitle] = useState<string>("");
   const defaultColumns: Columns<PushNotificationLog> = [
     {
@@ -179,7 +181,7 @@ const PushLogsTable: FunctionComponent<PushLogsTableProps> = (
               const title: string = item["title"] as string;
               const body: string = item["body"] as string;
               const combinedMessage: string = `${title ? `**${title}**\n\n` : ""}${body ? `${body}` : ""}`;
-              setModalText(combinedMessage);
+              setModalText(<MarkdownViewer text={combinedMessage} />);
               setModalTitle("Push Notification Message");
               setShowModal(true);
               onCompleteAction();
@@ -193,7 +195,12 @@ const PushLogsTable: FunctionComponent<PushLogsTableProps> = (
               item: PushNotificationLog,
               onCompleteAction: VoidFunction,
             ) => {
-              setModalText(item["statusMessage"] as string);
+              setModalText(
+                <LogStatusMessage
+                  statusMessage={item["statusMessage"]}
+                  channel={OnCallPageChannel.Push}
+                />,
+              );
               setModalTitle("Status Message");
               setShowModal(true);
               onCompleteAction();
@@ -205,7 +212,7 @@ const PushLogsTable: FunctionComponent<PushLogsTableProps> = (
       {showModal && (
         <ConfirmModal
           title={modalTitle}
-          description={<MarkdownViewer text={modalText} />}
+          description={modalText}
           onSubmit={() => {
             setShowModal(false);
           }}

@@ -44,7 +44,9 @@ Kopier JSON-modellen fra dashbordets innstillinger i Grafana. Eksporter dashbord
 Sjekk hva hvert panel og hver variabel blir til, gi dashbordet et navn, og velg **Opprett dashbord**. Det nye dashbordet åpnes.
 :::
 
-PromQL fra Grafana beholdes slik den er skrevet: OneUptime fyller inn `$__interval`, `$__rate_interval` og `$__range` slik Grafana gjør, og en variabel på All passer med alle verdier. En Datadog-spørring blir PromQL over målingene Datadog Agent har sendt: `avg:system.cpu.user{host:web-1}` leser `system_cpu_user{resource_host_name="web-1"}`, og `.as_count()` gjør en telling som Agent sendte som en rate, tilbake til antallet som ble talt i hvert intervall. En Datadog-widget som lister opp logger, blir en **Loggstrøm**, og en tidsserie som teller dem, et **Loggdiagram**, begge over loggene Datadog Agent har sendt og filtrert med Datadogs søk.
+PromQL fra Grafana beholdes slik den er skrevet: OneUptime fyller inn `$__interval`, `$__rate_interval` og `$__range` slik Grafana gjør, og en variabel på All passer med alle verdier. Fra 19.1.0 følger `$__rate_interval` hvor ofte en måling sendes, noe Grafana må få vite: Den ser minst ett minutt tilbake for en måling som sendes hvert 15. sekund, og minst fire minutter for en som sendes én gang i minuttet.
+
+En Datadog-spørring blir PromQL over målingene Datadog Agent har sendt: `avg:system.cpu.user{host:web-1}` leser `system_cpu_user{resource_host_name="web-1"}`, og `.as_count()` gjør en telling som Agent sendte som en rate, tilbake til antallet som ble talt i hvert intervall. En Datadog-widget som lister opp logger, blir en **Loggstrøm**, og en tidsserie som teller dem, et **Loggdiagram**, begge over loggene Datadog Agent har sendt og filtrert med Datadogs søk.
 
 ## Importer varslingsregler
 
@@ -62,7 +64,7 @@ Lim inn en Prometheus-regelfil eller en PrometheusRule-ressurs, Grafanas eksport
 Fjern haken for regler du ikke vil ha, velg under **Når en regel utløses** hva en regel som utløses åpner, og velg **Opprett monitorer**.
 :::
 
-Hver regel blir en Metrics-monitor med én PromQL-spørring, regelens betingelse og tidsvinduet dens. Den åpner et varsel, eller en hendelse, for hver serie som går over grensen, og løser det når serien er tilbake. Tittel og beskrivelse kommer fra regelens sammendrag eller melding, med seriens etiketter fylt inn.
+Hver regel blir en Metrics-monitor med én PromQL-spørring, regelens betingelse og tidsvinduet dens. Den åpner et varsel, eller en hendelse, for hver serie som går over grensen, og løser det når serien er tilbake. Tittel og beskrivelse kommer fra regelens sammendrag eller melding, med seriens etiketter fylt inn. I en Grafana-regel blir `$__rate_interval` til `240s`, som er langt nok for en måling som sendes én gang i minuttet.
 
 En avviks- eller prognosemonitor fra Datadog blir en Metrics-monitor med OneUptimes betingelse for avvik eller prognoser, og en loggmonitor fra Datadog en Logs-monitor som teller loggene søket dens treffer.
 

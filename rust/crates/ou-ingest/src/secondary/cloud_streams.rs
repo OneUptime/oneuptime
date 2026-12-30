@@ -5,7 +5,7 @@ use super::*;
 use crate::auth::CloudStreamConnection;
 use crate::cloud_logging::{read_message, PushedMessage};
 use crate::cloudwatch_logs::{log_of_line, read_document, to_otlp, GroupedLogs};
-use crate::wire::{note_project, text_of_bytes, BodyRefusal};
+use crate::wire::{note_project, text_of_bytes};
 use ou_security::log_parsers::cloud_audit_resources::is_aws_region;
 use ou_telemetry::aws_stream_stack::AwsStreamStack;
 use ou_telemetry::unpacked::{Unpacked, UnpackedTooLarge};
@@ -1447,25 +1447,21 @@ pub(super) async fn vercel_log_drain_ingest(
         ));
     }
 
+    // A delivery may hold nothing: Vercel only wants to hear that it arrived.
     let read = || {
-        let records = vercel_records(&decoded)?;
+        let records = vercel_records(&decoded)
+            .map_err(|refusal| json_refusal(refusal.status(), refusal.to_string()))?;
         Ok((!records.is_empty()).then(|| vercel_logs(&records, Utc::now())))
     };
-    let logs = out_of_the_way(decoded.len(), read)
-        .await
-        .map_err(|refusal: BodyRefusal| json_refusal(refusal.status(), refusal.to_string()))?;
-    // A delivery may hold nothing: Vercel only wants to hear that it arrived.
-    if let Some(logs) = logs {
-        ingest_otlp_logs(
-            &state,
-            &policy,
-            &headers,
-            logs,
-            decoded.len() as u64,
-            OverBudget::Refused(TelemetryIngestSurface::VercelLogDrain),
-        )
-        .await?;
-    }
+    ingest_otlp_logs(
+        &state,
+        &policy,
+        &headers,
+        out_of_the_way(decoded.len(), read),
+        decoded.len() as u64,
+        OverBudget::Refused(TelemetryIngestSurface::VercelLogDrain),
+    )
+    .await?;
     Ok(Json(json!({})).into_response())
 }
 

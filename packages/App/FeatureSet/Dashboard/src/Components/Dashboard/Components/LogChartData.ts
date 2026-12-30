@@ -12,7 +12,10 @@ import {
 import DashboardVariableInterpolation from "Common/Utils/Dashboard/VariableInterpolation";
 import { getAppliedDictionaryFilterValue } from "Common/UI/Components/Dictionary/DictionaryFilterOperator";
 import DashboardChartType from "Common/Types/Dashboard/Chart/ChartType";
-import { getReaderNumberLocale } from "Common/Types/DateLanguage";
+import {
+  formatReaderFigure,
+  getReaderNumberLocale,
+} from "Common/Types/DateLanguage";
 
 export type LogChartArguments = DashboardLogChartComponent["arguments"];
 
@@ -323,12 +326,15 @@ export function formatLogChartTickTime(
   });
 }
 
+// "1.5K" on the axis, "1,5K" in German: the scale's letter stays (#8060).
 export function formatLogCount(value: number): string {
   if (value >= 1000000) {
-    return `${(value / 1000000).toFixed(1)}M`;
+    return `${formatReaderFigure(value / 1000000, { decimals: 1 })}M`;
   }
   if (value >= 1000) {
-    return `${(value / 1000).toFixed(value >= 10000 ? 0 : 1)}K`;
+    return `${formatReaderFigure(value / 1000, {
+      decimals: value >= 10000 ? 0 : 1,
+    })}K`;
   }
   return Math.round(value).toLocaleString(getReaderNumberLocale());
 }

@@ -143,7 +143,7 @@ test.describe.skip("Inventory Product", () => {
       if (subpage.section) {
         const sectionToggle: Locator = page
           .locator(
-            "aside[role='navigation'][aria-label='Pages in this section']",
+            "[data-testid='side-menu'][aria-label='Pages in this section']",
           )
           .locator(
             `xpath=.//h6[normalize-space(.)='${subpage.section}']/ancestor::button[1]`,

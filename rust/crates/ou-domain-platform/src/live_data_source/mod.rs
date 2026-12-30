@@ -39,7 +39,7 @@ use http_body_util::BodyExt as _;
 use ou_analytics_api::caller::CallerResolver;
 use ou_analytics_api::promql_check::{apply_grafana_interval_macros, default_step_in_seconds};
 use ou_analytics_api::promql_loki::{build_promql_loki_router, KnownMetrics};
-use ou_analytics_api::scope::{CallerContext, SnappedWindowCache};
+use ou_analytics_api::scope::{CallerContext, SnappedWindowCache, TelemetryReadScope};
 use ou_analytics_api::{AnalyticsApiError, AnalyticsApiState};
 use ou_cache::CacheBackend;
 use ou_config::js_json::{self, JsValue};
@@ -373,8 +373,7 @@ pub(super) fn normalize_data_source_type(raw: &str) -> NormalizedDataSourceType<
 /// metric, narrowed to those services.
 pub(super) struct ProjectPromCallerResolver {
     pub(super) project_id: String,
-    pub(super) service_ids: Option<Vec<String>>,
-    pub(super) excluded_service_ids: Vec<String>,
+    pub(super) scope: TelemetryReadScope,
 }
 
 #[async_trait]
@@ -388,8 +387,8 @@ impl CallerResolver for ProjectPromCallerResolver {
             tenant_id: Some(self.project_id.clone()),
             user_id: Some("platform-promql".to_string()),
             permissions: BTreeSet::from(["ProjectOwner".to_string()]),
-            readable_resource_ids: self.service_ids.clone(),
-            blocked_resource_ids: self.excluded_service_ids.clone(),
+            readable_resource_ids: self.scope.readable_ids.clone(),
+            blocked_resource_ids: self.scope.blocked_ids.clone(),
             ..CallerContext::default()
         })
     }
@@ -414,23 +413,29 @@ impl LiveDataSourceExecutor {
         let step_secs = req
             .step_in_seconds
             .unwrap_or_else(|| default_step_in_seconds(req.start_date, req.end_date));
-        let query =
-            apply_grafana_interval_macros(req.query, req.start_date, req.end_date, step_secs);
-
+        let scope = TelemetryReadScope {
+            readable_ids: req.service_ids.map(<[String]>::to_vec),
+            blocked_ids: req
+                .excluded_service_ids
+                .map(<[String]>::to_vec)
+                .unwrap_or_default(),
+        };
         let resolver = Arc::new(ProjectPromCallerResolver {
             project_id: req.project_id.to_string(),
-            service_ids: req.service_ids.map(|ids| ids.to_vec()),
-            excluded_service_ids: req
-                .excluded_service_ids
-                .map(|ids| ids.to_vec())
-                .unwrap_or_default(),
+            scope: scope.clone(),
         });
         let mut api_state = AnalyticsApiState::new(ch.clone(), resolver)
             .with_known_metrics(self.known_metrics.clone());
         if let Some(pool) = &self.metric_catalogue {
             api_state = api_state.with_pg_pool(pool.clone());
         }
-        let router = build_promql_loki_router(Arc::new(api_state));
+        let api_state = Arc::new(api_state);
+        let time = (req.start_date, req.end_date);
+        let filter = scope.to_service_filter(None, None);
+        let query = api_state
+            .fill_in_grafana_macros(req.project_id, &filter, req.query, time, step_secs)
+            .await;
+        let router = build_promql_loki_router(api_state);
 
         let is_table = is_table(req);
         let (path, form_pairs): (&str, Vec<(&str, String)>) = if is_table {

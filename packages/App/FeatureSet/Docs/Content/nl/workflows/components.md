@@ -236,7 +236,7 @@ Roep mensen op vanuit een workflow: ieder krijgt een telefoontje, een sms, een p
 | --------------------------- | --------------- |
 | **Gebruikers oproepen**              | De mensen die je noemt. |
 | **Een team oproepen**             | Elk lid van een team. |
-| **Wie bereikbaar is oproepen** | Wie in een bereikbaarheidsschema dienst heeft op het moment dat het blok draait. |
+| **Wie bereikbaar is oproepen** | Wie in een bereikbaarheidsrooster dienst heeft op het moment dat het blok draait. |
 | **Een bereikbaarheidsbeleid starten**  | Een bereikbaarheidsbeleid, dat oproept via zijn escalatieregels en zich herhaalt zoals het is ingesteld. |
 
 De eerste drie roepen iedereen die ze noemen tegelijk op, en daarna niemand meer. Gebruik voor escalatie **Een bereikbaarheidsbeleid starten**.
@@ -253,7 +253,7 @@ Als je een workflow maakt, hebben de sjablonen onder **Bereikbaarheid** deze kla
 
 | Instelling | Wat het doet |
 | ---------- | ------------ |
-| **Gebruikers**, **Teams**, **Bereikbaarheidsschema's** of **Bereikbaarheidsbeleid** | Wie wordt opgeroepen: elk blok heeft de instelling die bij zijn naam hoort. Kies op naam, of druk op **{ }** aan het eind van de rij om een waarde uit een eerder blok toe te voegen. Een waarde kan één ID of meerdere bevatten en, bij **Gebruikers**, een e-mailadres. |
+| **Gebruikers**, **Teams**, **Bereikbaarheidsroosters** of **Bereikbaarheidsbeleid** | Wie wordt opgeroepen: elk blok heeft de instelling die bij zijn naam hoort. Kies op naam, of druk op **{ }** aan het eind van de rij om een waarde uit een eerder blok toe te voegen. Een waarde kan één ID of meerdere bevatten en, bij **Gebruikers**, een e-mailadres. |
 | **Oproep gaat over** | Waar de oproep over gaat: **Een nieuwe waarschuwing**, **Een incident** of **Een waarschuwing**. De oproep bevestigen bevestigt dat ook. |
 | **Titel** en **Bericht** | Voor een nieuwe waarschuwing. OneUptime maakt er een waarschuwing van, en die blijft tussen je waarschuwingen staan zoals elke andere. |
 | **Incident-ID** of **Waarschuwings-ID** | Voor een incident of een waarschuwing die er al is, meestal die waarmee de workflow begon: `{{local.components.incident-on-create-1.returnValues.model._id}}`. |
@@ -262,9 +262,9 @@ Als je een workflow maakt, hebben de sjablonen onder **Bereikbaarheid** deze kla
 
 Een blok dat wordt toegevoegd aan een workflow die met een incident of een waarschuwing begint, is al ingesteld om over dat record op te roepen, zodat het alleen nog vraagt wie wordt opgeroepen.
 
-**Succes** draait zodra ten minste één persoon is opgeroepen, of één beleid is gestart. **Fout** draait wanneer niemand is opgeroepen, en de waarde **Fout** van het blok zegt waarom, bijvoorbeeld dat niemand in het schema dienst heeft. **Samenvatting** zegt in één zin wie is opgeroepen en wie is overgeslagen, klaar om in een kanaal te plaatsen, en **Opgeroepen gebruikers** somt de opgeroepen mensen op.
+**Succes** draait zodra ten minste één persoon is opgeroepen, of één beleid is gestart. **Fout** draait wanneer niemand is opgeroepen, en de waarde **Fout** van het blok zegt waarom, bijvoorbeeld dat niemand in het rooster dienst heeft. **Samenvatting** zegt in één zin wie is opgeroepen en wie is overgeslagen, klaar om in een kanaal te plaatsen, en **Opgeroepen gebruikers** somt de opgeroepen mensen op.
 
-Iemand die afwezig is, wordt niet opgeroepen: in plaats daarvan wordt opgeroepen wie de override van die persoon als vervanger noemt. Iemand die er al door een bereikbaarheidsbeleid of een andere oproep over wordt opgeroepen, wordt niet opnieuw opgeroepen en staat toch bij **Opgeroepen gebruikers**: eindigt die oproep zonder antwoord van diegene, dan roept de oproep van het blok diegene zelf op. Een oproep noemt hoogstens 100 personen, teams en schema's. Zie [Hoe iedere persoon wordt bereikt](/docs/on-call/escalation-rules#hoe-iedere-persoon-wordt-bereikt).
+Iemand die afwezig is, wordt niet opgeroepen: in plaats daarvan wordt opgeroepen wie de override van die persoon als vervanger noemt. Iemand die er al door een bereikbaarheidsbeleid of een andere oproep over wordt opgeroepen, wordt niet opnieuw opgeroepen en staat toch bij **Opgeroepen gebruikers**: eindigt die oproep zonder antwoord van diegene, dan roept de oproep van het blok diegene zelf op. Een oproep noemt hoogstens 100 personen, teams en roosters. Zie [Hoe iedere persoon wordt bereikt](/docs/on-call/escalation-rules#hoe-iedere-persoon-wordt-bereikt).
 
 Een oproep zonder bereikbaarheidsbeleid erachter staat tussen de uitvoeringen van het beleid als **Directe oproep**: in de bereikbaarheidslogboeken van het incident of de waarschuwing, in de feed en het Slack- of Microsoft Teams-kanaal daarvan, en in de logboeken van elke opgeroepen persoon. Hij blijft 30 minuten open, en daarna zolang er nog oproepen uitgaan. Heeft tegen die tijd niemand bevestigd, dan eindigt hij zonder iemand anders op te roepen.
 

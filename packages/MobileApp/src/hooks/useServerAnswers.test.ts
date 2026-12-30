@@ -8,12 +8,17 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import { ASK_SERVER_EVERY_MS, useServerAnswers } from "./useServerAnswers";
+import {
+  ASK_SERVER_EVERY_MS,
+  ASK_SILENT_SERVER_EVERY_MS,
+  useServerAnswers,
+} from "./useServerAnswers";
 import { clearServerUrl, setServerUrl } from "../storage/serverUrl";
 
 /*
  * On a network without the internet the OneUptime server itself is asked
  * whether it is there (#22236), for as long as the phone is on such a network.
+ * To an iPhone every network is one.
  */
 
 const get: jest.SpiedFunction<typeof axios.get> = jest.spyOn(axios, "get");
@@ -51,7 +56,7 @@ afterEach(async () => {
 });
 
 describe("useServerAnswers", () => {
-  test("asks the server the app is signed in to, and again every fifteen seconds", async () => {
+  test("asks the server the app is signed in to every minute, and sooner while it does not answer", async () => {
     const hook: Hook = await ask(true);
     await later(0);
     expect(hook.result.current).toBe(true);
@@ -63,10 +68,23 @@ describe("useServerAnswers", () => {
     await later(ASK_SERVER_EVERY_MS);
     expect(hook.result.current).toBe(false);
 
-    get.mockResolvedValue(OK);
-    await later(ASK_SERVER_EVERY_MS);
+    get.mockReset().mockResolvedValue(OK);
+    await later(ASK_SILENT_SERVER_EVERY_MS);
     expect(hook.result.current).toBe(true);
-    expect(get).toHaveBeenCalledTimes(3);
+
+    await later(ASK_SERVER_EVERY_MS - 1);
+    expect(get).toHaveBeenCalledTimes(1);
+    await later(1);
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  test("one question that gets lost, as when the phone wakes up, does not count", async () => {
+    get.mockRejectedValueOnce(new Error("Network Error"));
+    const hook: Hook = await ask(true);
+    await later(0);
+
+    expect(hook.result.current).toBe(true);
+    expect(get).toHaveBeenCalledTimes(2);
   });
 
   test("asks nothing on a network with the internet", async () => {

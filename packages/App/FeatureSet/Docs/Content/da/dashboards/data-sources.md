@@ -141,6 +141,8 @@ Prometheus og Loki får dashboardets tidsinterval med hver anmodning, så deres 
 
 SQL-makroer skrives i UTC, så kør dine databasesessioner i UTC, eller omregn i forespørgslen.
 
+PromQL kender også Grafanas `$__interval`, `$__rate_interval` og `$__range`. Fra 19.1.0 ser `rate(http_requests_total[$__rate_interval])` på dette projekts metrikker mindst fire gange så langt tilbage, som der er mellem metrikkens punkter, så den finder nok af dem i ethvert tidsinterval. På din egen Prometheus regnes der med 15 sekunder mellem dem, som i Grafana. Én gang i timen slår OneUptime op, hvor ofte en metrik i dette projekt sendes. I omkring en time efter at du har ændret det, bruger metrikkens diagrammer det gamle vindue, og de kan have huller, hvis den nu sendes sjældnere.
+
 ### Dashboard-variabler
 
 Skriv `{{name}}` hvor som helst i en forespørgsel, så sætter widgetten variablens værdi ind der, før den sender forespørgslen. En forespørgsel på dette projekts metrikker eller på en Prometheus udfyldes, som Grafanas Prometheus-datakilde udfylder den: i `job=~"{{job}}"` matcher flere værdier af en flervalgsvariabel en hvilken som helst af dem, hver som den er skrevet, og en variabel uden noget valgt matcher alle værdier. I enhver anden forespørgsel sættes flere værdier sammen med `|`, hvilket er det, en matcher med regulære udtryk i LogQL har brug for, og en variabel uden noget valgt lader pladsholderen stå, som den er skrevet, så fejlen nævner den. [Dashboard-variabler & filtre](/docs/dashboards/variables) viser, hvordan du tilføjer en.

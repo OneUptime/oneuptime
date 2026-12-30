@@ -47,6 +47,7 @@ const Projects: FunctionComponent = (): ReactElement => {
           isTitleTranslated: true,
           to: RouteUtil.populateRouteParams(
             RouteMap[PageMap.PROJECT_VIEW] as Route,
+            { modelId: modelId },
           ),
         },
       ]}

@@ -1,9 +1,12 @@
 import { APP_API_URL, NOTIFICATION_URL } from "../Config";
 import API from "./API/API";
 import ServerSendingStatusLoader from "./ServerSending";
-import UserUtil from "./User";
+import {
+  fetchServerSetupChecklist,
+  isServerSetupShownToReader,
+  SERVER_SETUP_CHECKLIST_ROUTE,
+} from "./ServerSetupChecklistRequest";
 import HTTPErrorResponse from "../../Types/API/HTTPErrorResponse";
-import HTTPMethod from "../../Types/API/HTTPMethod";
 import HTTPResponse from "../../Types/API/HTTPResponse";
 import Route from "../../Types/API/Route";
 import URL from "../../Types/API/URL";
@@ -24,11 +27,11 @@ import { useCallback, useEffect, useState } from "react";
 /*
  * THE SERVER'S SETUP CHECKLIST, AS A MASTER ADMIN'S PAGE READS IT.
  *
- *   - ServerSetupChecklistLoader.load(): GET /global-config/setup-checklist,
- *     once per page load for every component that draws it (the Admin
- *     Dashboard's Server setup page and where it lands, the Dashboard's
- *     card). Anyone but a master admin is never asked for it, and a read
- *     that fails draws nothing and is asked again next time.
+ *   - ServerSetupChecklistLoader.load(): GET /global-config/setup-checklist
+ *     (ServerSetupChecklistRequest), once per page load for every component
+ *     that draws it (the Admin Dashboard's Server setup page, the
+ *     Dashboard's card). Anyone but a master admin is never asked for it,
+ *     and a read that fails draws nothing and is asked again next time.
  *   - choose() and hide(): an admin's choice on a check, and hiding the
  *     card; each answers the checklist as it now stands.
  *   - sendServerTest(): "Send test email", "Send test SMS", "Make test
@@ -36,16 +39,13 @@ import { useCallback, useEffect, useState } from "react";
  *     checklist and the banner say, so both are read again after it.
  */
 
-export const SERVER_SETUP_CHECKLIST_ROUTE: string =
-  "/global-config/setup-checklist";
-
 export default class ServerSetupChecklistLoader {
   private static pending: Promise<ServerSetupChecklistAnswer | null> | null =
     null;
 
   // Whether this reader may be told: a master admin, the only one who can act on it.
   public static isShownToReader(): boolean {
-    return Boolean(UserUtil.isMasterAdmin());
+    return isServerSetupShownToReader();
   }
 
   public static load(): Promise<ServerSetupChecklistAnswer | null> {
@@ -87,24 +87,9 @@ export default class ServerSetupChecklistLoader {
   }
 
   private static async fetch(): Promise<ServerSetupChecklistAnswer | null> {
-    try {
-      const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
-        await API.fetch<JSONObject>({
-          method: HTTPMethod.GET,
-          url: URL.fromURL(APP_API_URL).addRoute(
-            new Route(SERVER_SETUP_CHECKLIST_ROUTE),
-          ),
-        });
-
-      if (!response.isSuccess()) {
-        return null;
-      }
-
-      return ServerSetupChecklistUtil.parseAnswer(response.data);
-    } catch {
-      // Nothing to draw: the checklist only ever helps.
-      return null;
-    }
+    return ServerSetupChecklistUtil.parseAnswer(
+      await fetchServerSetupChecklist(),
+    );
   }
 
   private static async post(

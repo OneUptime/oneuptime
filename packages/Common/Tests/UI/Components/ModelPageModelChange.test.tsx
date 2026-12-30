@@ -206,7 +206,7 @@ describe("ModelPage", () => {
     expect(screen.getByTestId("child-page")).toHaveTextContent(
       `Body of ${INCIDENT_A}`,
     );
-    expect(document.title).toBe("OneUptime | Incident - Checkout is slow");
+    expect(document.title).toBe("Checkout is slow | Incident | OneUptime");
 
     expect(getItemMock).toHaveBeenCalledTimes(1);
     expect(getItemMock.mock.calls[0]![0]).toMatchObject({
@@ -267,7 +267,7 @@ describe("ModelPage", () => {
     expect(heading()).toHaveTextContent("Incident - Payments failing");
     expect(screen.getByText("billing")).toBeInTheDocument();
     expect(screen.queryByText("production")).toBeNull();
-    expect(document.title).toBe("OneUptime | Incident - Payments failing");
+    expect(document.title).toBe("Payments failing | Incident | OneUptime");
     expect(screen.getByTestId("child-page")).toHaveTextContent(
       `Body of ${INCIDENT_B}`,
     );
@@ -406,7 +406,7 @@ describe("ModelPage", () => {
     const view: RenderResult = render(layoutFor(INCIDENT_A));
     await flush();
 
-    expect(document.title).toBe("OneUptime | Incident");
+    expect(document.title).toBe("Incident | OneUptime");
 
     view.unmount();
 
@@ -415,7 +415,7 @@ describe("ModelPage", () => {
     });
     await flush();
 
-    expect(document.title).toBe("OneUptime | Incident");
+    expect(document.title).toBe("Incident | OneUptime");
     expect(screen.queryByText(/Too late/)).toBeNull();
   });
 });
@@ -464,7 +464,7 @@ describe("ModelPage - refreshing the header", () => {
     expect(heading()).toHaveTextContent("Incident - Checkout is fast");
     expect(screen.getByText("staging")).toBeInTheDocument();
     expect(screen.queryByText("production")).toBeNull();
-    expect(document.title).toBe("OneUptime | Incident - Checkout is fast");
+    expect(document.title).toBe("Checkout is fast | Incident | OneUptime");
 
     // Mounted once, and never shown the loader in between.
     expect(childMounts).toEqual([INCIDENT_A]);

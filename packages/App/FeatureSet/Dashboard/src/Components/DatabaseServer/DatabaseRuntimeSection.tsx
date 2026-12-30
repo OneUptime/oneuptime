@@ -18,6 +18,7 @@ import React, { FunctionComponent, ReactElement } from "react";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import EmptyValue from "Common/UI/Components/Detail/EmptyValue";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 /*
  * Section 2 of a database's Overview, for a database that runs on
@@ -101,7 +102,7 @@ const DatabaseRuntimeSection: FunctionComponent<ComponentProps> = (
               {props.instanceCount === null ? (
                 <EmptyValue />
               ) : (
-                props.instanceCount
+                formatReaderNumber(props.instanceCount)
               )}
             </dd>
           </div>
@@ -114,7 +115,7 @@ const DatabaseRuntimeSection: FunctionComponent<ComponentProps> = (
               )}
             </dt>
             <dd className="mt-1 text-gray-900">
-              {props.memberCount}
+              {formatReaderNumber(props.memberCount)}
               <span className="ml-1 text-xs text-gray-500">
                 {translator.translateText("(last 30 days)")}
               </span>

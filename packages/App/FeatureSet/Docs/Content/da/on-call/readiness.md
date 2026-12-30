@@ -56,7 +56,7 @@ Over listen tæller felterne **Modtagere**, **Klar**, **Kræver opsætning** og 
 | **Status** | **Klar**, **Utilgængelig**, hvor mange huller personen har, eller **Ikke leveret**. |
 | **Kanaler** | Et segment pr. kanal: udfyldt for en bekræftet metode, hult for en, der ikke er bekræftet endnu. |
 | **Dækning** | Hvor mange alvorligheder der har en regel, på hver fane, ud af dem alle. |
-| **Nås via** | Hvordan politikkerne når personen: hvert team, der tilkalder personen via en eskaleringsregel, med dets navn, eller **Direkte**, **Tidsplan** eller **Tilsidesættelse**. |
+| **Nås via** | Hvordan politikkerne når personen: hvert team, der tilkalder personen via en eskaleringsregel, med dets navn, eller **Direkte**, **Vagtplan** eller **Tilsidesættelse**. |
 
 **Dækning** i en række viser personens notifikationsmetoder, hvorfor personen har sin status, og et gitter over hver alvorlighed med eller uden regel. Tragten filtrerer listen efter **Modtager**, **Status**, **Team** eller **Nås via**. Svaret kan være et minut gammelt: **Opdater** fastlægger det igen.
 

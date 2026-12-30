@@ -1792,12 +1792,12 @@ clickhouseOperator:
     #
     # These tune ClickHouse's background Distributed-insert sender — the step that forwards
     # rows from the app-facing Distributed tables (MetricItemV3 / LogItemV3 / SpanItemV3)
-    # into the local ReplicatedMergeTree tables. They are ON BY DEFAULT because EVERY
-    # OneUptime deployment writes through that sender: the analytics schema is always a
-    # Distributed table over a local table, even on a single-node "cluster of one". Without
-    # batching, the sender ships one spooled file per insert and cannot keep up with high
-    # telemetry volume, so files pile into system.distribution_queue (multi-GiB backlogs)
-    # and dashboards only see rows hours late once the queue drains.
+    # into the local ReplicatedMergeTree tables of the other shards. OneUptime inserts into
+    # the Distributed tables once ClickHouse has a second shard, and straight into the local
+    # ones while it has one. Without batching, the sender ships one spooled file per insert
+    # and cannot keep up with high telemetry volume, so files pile into
+    # system.distribution_queue (multi-GiB backlogs) and dashboards only see rows hours
+    # late once the queue drains.
     #   - distributed_background_insert_batch: coalesce many spooled files into a single
     #     insert into the local table (far higher throughput; fewer, larger parts).
     #   - distributed_background_insert_split_batch_on_failure: if a coalesced batch fails,
@@ -4324,11 +4324,12 @@ app:
   networkDevicePollFetchLimit:
   # Fan-in telemetry writer (per pod). Batches all telemetry ClickHouse inserts
   # into a handful of large INSERTs so pods can scale horizontally without
-  # exploding ClickHouse insert concurrency. Defaults match the code
-  # (Common/Server/Utils/Telemetry/TelemetryFanInWriter.ts).
+  # exploding ClickHouse insert concurrency. Defaults match the server's own.
   # Most rows one ClickHouse insert of a table carries.
   telemetryFanInMaxBatchRows: 100000
   # Longest a buffered row waits (in ms) before its table is flushed anyway.
+  # Rows go sooner as a rule, as soon as ClickHouse has answered the inserts
+  # before them, so a longer wait does not make the inserts larger.
   telemetryFanInMaxWaitMs: 5000
   # Max simultaneous ClickHouse INSERTs per pod. Fleet-wide insert concurrency
   # is replicas x this value — keep that product under ~60% of ClickHouse
@@ -4482,11 +4483,13 @@ worker:
   aiInvestigationConcurrency: 10
   # Fan-in telemetry writer (per pod). Batches all telemetry ClickHouse inserts
   # into a handful of large INSERTs so worker replicas can scale horizontally
-  # without exploding ClickHouse insert concurrency. Defaults match the code
-  # (Common/Server/Utils/Telemetry/TelemetryFanInWriter.ts).
+  # without exploding ClickHouse insert concurrency. Defaults match the
+  # server's own.
   # Most rows one ClickHouse insert of a table carries.
   telemetryFanInMaxBatchRows: 100000
   # Longest a buffered row waits (in ms) before its table is flushed anyway.
+  # Rows go sooner as a rule, as soon as ClickHouse has answered the inserts
+  # before them, so a longer wait does not make the inserts larger.
   telemetryFanInMaxWaitMs: 5000
   # Max simultaneous ClickHouse INSERTs per pod. Fleet-wide insert concurrency
   # is replicas x this value — keep that product under ~60% of ClickHouse
@@ -4688,8 +4691,8 @@ criticalWorker:
 # inserting directly. ClickHouse telemetry-insert load is then
 #   replicaCount x telemetryFanInMaxConcurrentInserts
 # — a constant — regardless of worker fleet size. Overload is shed with 429,
-# and the pod that sent the rows keeps them on its disk and sends them again
-# with the same dedup token, so bursts never land on ClickHouse.
+# and the pod that sent the rows keeps them on its disk and sends them again,
+# so bursts never land on ClickHouse.
 # Size it against ClickHouse capacity, not demand: keep the product above
 # under ~60% of ClickHouse max_concurrent_queries (docs/production-checklist.md).
 # Runs the same image as `app`; no ingress, no queue consumption.
@@ -4721,8 +4724,8 @@ telemetryWriter:
   # resources together with this.
   maxInflightRequests: 100
   # Fan-in telemetry writer (per pod) — same knobs as worker/app, but here they
-  # define CLUSTER-WIDE ClickHouse insert behavior. Defaults match the code
-  # (Common/Server/Utils/Telemetry/TelemetryFanInWriter.ts).
+  # define CLUSTER-WIDE ClickHouse insert behavior. Defaults match the server's
+  # own.
   telemetryFanInMaxBatchRows: 100000
   telemetryFanInMaxWaitMs: 5000
   # Max simultaneous ClickHouse INSERTs per pod. Total telemetry insert

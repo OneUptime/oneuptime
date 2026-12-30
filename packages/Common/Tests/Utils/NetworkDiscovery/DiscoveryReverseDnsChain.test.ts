@@ -25,6 +25,7 @@ import DatabaseBaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/
 import { JSONObject } from "../../../Types/JSON";
 import NetworkDeviceMonitoringMethod from "../../../Types/NetworkDevice/NetworkDeviceMonitoringMethod";
 import ObjectID from "../../../Types/ObjectID";
+import { createTranslator, DEFAULT_LANGUAGE } from "../../../Types/Translator";
 import { describe, expect, it } from "@jest/globals";
 
 /*
@@ -1879,6 +1880,7 @@ describe("Naming status codes, probe payload to the Review row's explanation", (
           host: host,
           scan: REPORTERS_SCAN,
           isGlobalProbe: false,
+          translator: createTranslator(undefined, DEFAULT_LANGUAGE),
         });
       },
     );

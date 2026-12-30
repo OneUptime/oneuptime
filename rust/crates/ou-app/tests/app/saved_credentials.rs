@@ -263,7 +263,8 @@ fn with(mut change: Value, more: &Value) -> Value {
 /// A stored credential as it was typed in.
 fn typed_in(stored: &Value) -> TestResult<Value> {
     Ok(match stored {
-        Value::String(text) => json!(ou_crypto::decrypt(text, ENCRYPTION_SECRET)?),
+        Value::String(text) => json!(ou_crypto::decrypt_strict(text, ENCRYPTION_SECRET)
+            .ok_or("not encrypted with this secret")?),
         Value::Object(entries) => {
             let mut typed = Map::new();
             for (name, value) in entries {

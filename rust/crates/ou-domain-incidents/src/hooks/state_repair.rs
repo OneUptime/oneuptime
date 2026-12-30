@@ -12,18 +12,28 @@
 //! And an incident, an alert or an episode may not say who acknowledged it (#21627), as none did
 //! before the release that keeps it on the record. The job runs as a server starts, so they all
 //! have it soon after the upgrade.
+//!
+//! A run goes round all records once, a page at a time, from where the last one stopped: where there
+//! are more than it has time for, the next one reads the rest first (#22200).
 
 use super::records::{put_acknowledgements_right, put_ends_right, TimelineSpec, TIMELINES};
 use super::state_on_update::StateWrittenByUpdate;
 use super::{millis_text, table};
 use chrono::{DateTime, Utc};
+use ou_cache::CacheBackend;
 use ou_db_pg::{CreateBy, DbError, InteractionProps, PgRow, PgService};
+use ou_runtime::job_failures::one_failed;
 use ou_workers::cron::HandlerError;
 use ou_workers::execution::JobDeadline;
 use ou_workers::executors::support::failed;
+use ou_workers::rotation::{read_cursor, RotationRun};
 use serde_json::{json, Value};
 use sqlx::{postgres, AssertSqlSafe, FromRow, PgPool, Row};
+use std::collections::BTreeMap;
 use uuid::Uuid;
+
+/// The job that puts the states of all kinds of records right.
+pub(crate) const PUT_STATES_RIGHT_JOB: &str = "Incident:KeepCurrentStateConsistent";
 
 /// While a record or its timeline was written this many minutes ago or less, the other may still
 /// be on its way.
@@ -70,6 +80,44 @@ struct Repairs {
 }
 
 impl Repairs {
+    /// Puts the records of a page right, each with its project, as far as there is time.
+    async fn of_page(
+        &mut self,
+        service: &PgService,
+        pool: &PgPool,
+        (timeline, state): (TimelineSpec, StateWrittenByUpdate),
+        page: &[(Uuid, Uuid)],
+        deadline: &JobDeadline,
+    ) -> Result<(), HandlerError> {
+        let record_table = timeline.parent_table;
+        let records: Vec<Uuid> = page.iter().map(|(record, _)| *record).collect();
+        for apart in apart_among(pool, record_table, state, &records).await? {
+            if deadline.has_passed() {
+                break;
+            }
+            let record_id = apart.record_id;
+            let came = put_one_right(service, state, apart).await;
+            self.count(record_table, record_id, "its state", came);
+        }
+        for record_id in with_wrong_ends_among(pool, timeline, &records).await? {
+            if deadline.has_passed() {
+                break;
+            }
+            let came = put_ends_right(service, timeline, record_id).await;
+            self.count(record_table, record_id, "when a state ended", came);
+        }
+        let written = put_acknowledgements_right(pool, timeline, page).await;
+        let written = written.map_err(failed)?;
+        if written > 0 {
+            tracing::info!(
+                table = record_table,
+                records = written,
+                "wrote on records who acknowledged them, as their timelines say"
+            );
+        }
+        Ok(())
+    }
+
     /// Counts and logs what came of a record whose timeline says something else in what `wrong`
     /// names.
     fn count(&mut self, table: &str, record_id: Uuid, wrong: &str, came: Result<(), DbError>) {
@@ -99,46 +147,55 @@ impl Repairs {
 
 /// Puts each of these records in the state its timeline says, or writes the line that is missing,
 /// and has each line of its timeline end where the next one starts, with all that follows on it.
-/// Answers how many it put right. One that fails is logged, the rest go on, and the run fails.
-/// Beside that, each record says from then on who acknowledged it.
+/// Answers how many it put right. One that fails, or a page of them, is logged, the rest go on, and
+/// the run fails. Beside that, each record says from then on who acknowledged it.
+///
+/// It begins behind the last page that the run before began, and comes to the records up to there
+/// at the end.
 pub(crate) async fn put_states_right(
     service: &PgService,
     pool: &PgPool,
+    cache: &dyn CacheBackend,
     deadline: &JobDeadline,
 ) -> Result<u64, HandlerError> {
     let mut repairs = Repairs::default();
-    for (timeline, state) in TIMELINES {
-        let record_table = timeline.parent_table;
-        let mut after = None;
-        while !deadline.has_passed() {
-            let of_projects = next_records(pool, record_table, after).await?;
-            let Some((last, _)) = of_projects.last().copied() else {
+    let mut read: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut pages = RotationRun::new(cache, PUT_STATES_RIGHT_JOB);
+    let (first_kind, begun_after) = place_of_last_run(cache).await;
+    // The kind it begins with has two turns: the last is for the records up to where it began.
+    let turns = TIMELINES.iter().cycle().skip(first_kind);
+    'round: for (turn, &kind) in turns.take(TIMELINES.len() + 1).enumerate() {
+        let record_table = kind.0.parent_table;
+        let (is_first, is_last) = (turn == 0, turn == TIMELINES.len());
+        let mut after = if is_first { begun_after } else { Uuid::nil() };
+        let up_to = if is_last { begun_after } else { Uuid::max() };
+        loop {
+            let page = next_records(pool, record_table, after, up_to).await?;
+            let Some((last, _)) = page.last().copied() else {
                 break;
             };
-            after = Some(last);
-            let records: Vec<Uuid> = of_projects.iter().map(|(record, _)| *record).collect();
-            for apart in apart_among(pool, record_table, state, &records).await? {
-                let record_id = apart.record_id;
-                let came = put_one_right(service, state, apart).await;
-                repairs.count(record_table, record_id, "its state", came);
+            if !pages.begin(&place(record_table, last), deadline).await {
+                break 'round;
             }
-            for record_id in with_wrong_ends_among(pool, timeline, &records).await? {
-                if deadline.has_passed() {
-                    break;
-                }
-                let came = put_ends_right(service, timeline, record_id).await;
-                repairs.count(record_table, record_id, "when a state ended", came);
-            }
-            let written = put_acknowledgements_right(pool, timeline, &of_projects).await;
-            let written = written.map_err(failed)?;
-            if written > 0 {
-                tracing::info!(
+            *read.entry(record_table).or_default() += page.len();
+            let done = repairs.of_page(service, pool, kind, &page, deadline).await;
+            if let Err(error) = done {
+                tracing::error!(
                     table = record_table,
-                    records = written,
-                    "wrote on records who acknowledged them, as their timelines say"
+                    %after,
+                    %error,
+                    "a page of records could not be put right"
                 );
+                one_failed("pages of records", &error);
             }
+            after = last;
         }
+    }
+    if pages.stopped_at_deadline {
+        tracing::warn!(
+            ?read,
+            "{PUT_STATES_RIGHT_JOB}: stopped before it had read all records; its next run goes on from there"
+        );
     }
     let Repairs { put_right, left } = repairs;
     if left > 0 {
@@ -149,19 +206,38 @@ pub(crate) async fn put_states_right(
     Ok(put_right)
 }
 
-/// The next records of a table, each with its project.
+/// Where a run is, as it is kept for the next one: behind the record `after` of a table.
+fn place(record_table: &str, after: Uuid) -> String {
+    format!("{record_table}/{after}")
+}
+
+/// Where the last run was: the kind of its records, as [`TIMELINES`] counts them, and behind which
+/// of them. Before the first of all, when nothing is kept.
+async fn place_of_last_run(cache: &dyn CacheBackend) -> (usize, Uuid) {
+    let kept = read_cursor(cache, PUT_STATES_RIGHT_JOB).await;
+    let read_place = |kept: String| {
+        let (record_table, after) = kept.split_once('/')?;
+        let is_of_it = |(timeline, _): &(TimelineSpec, _)| timeline.parent_table == record_table;
+        Some((TIMELINES.iter().position(is_of_it)?, after.parse().ok()?))
+    };
+    kept.and_then(read_place).unwrap_or_default()
+}
+
+/// The next records of a table behind `after`, up to `up_to`, each with its project.
 async fn next_records(
     pool: &PgPool,
     record_table: &str,
-    after: Option<Uuid>,
+    after: Uuid,
+    up_to: Uuid,
 ) -> Result<Vec<(Uuid, Uuid)>, HandlerError> {
     sqlx::query_as(AssertSqlSafe(format!(
         r#"SELECT "_id", "projectId" FROM "{record_table}"
-           WHERE "deletedAt" IS NULL AND ($1::uuid IS NULL OR "_id" > $1)
+           WHERE "deletedAt" IS NULL AND "_id" > $1 AND "_id" <= $2
            ORDER BY "_id"
-           LIMIT $2"#
+           LIMIT $3"#
     )))
     .bind(after)
+    .bind(up_to)
     .bind(RECORDS_AT_ONCE)
     .fetch_all(pool)
     .await

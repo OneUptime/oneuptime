@@ -11,6 +11,7 @@ import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement } from "react";
 import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 
 export interface ComponentProps {
   tactics: Array<TacticCoverageView>;
@@ -59,7 +60,10 @@ const AttackCoverageMatrix: FunctionComponent<ComponentProps> = (
                   {translator.formatNumber(view.coveredCount)}/
                   {translator.formatNumber(view.techniqueCount)}
                   <InlineSeparator />
-                  {translator.formatNumber(percent)}%
+                  {formatReaderFigure(percent, {
+                    decimals: 0,
+                    isPercent: true,
+                  })}
                 </span>
                 <span className="mt-1 block h-1 overflow-hidden rounded-full bg-gray-700">
                   <span

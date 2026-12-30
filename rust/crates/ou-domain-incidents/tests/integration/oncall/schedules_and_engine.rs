@@ -522,6 +522,7 @@ async fn a_level_pages_its_people_its_teams_and_who_is_next_in_rotation() -> Tes
                 on_call_duty_policy_schedule_id: None,
                 starts_at: t0() - Duration::hours(1),
                 ends_at: t0() + Duration::hours(1),
+                cover_is_no_member: false,
             },
         })
         .await?;
@@ -628,6 +629,7 @@ async fn a_page_waits_for_a_schedule_s_hours_and_not_for_its_person() -> TestRes
                 on_call_duty_policy_schedule_id: None,
                 starts_at: t0() - Duration::hours(2),
                 ends_at: t0() + Duration::hours(46),
+                cover_is_no_member: false,
             },
         })
         .await?;
@@ -707,6 +709,7 @@ async fn a_cover_on_one_schedule_is_paged_there_and_nowhere_else() -> TestResult
                 on_call_duty_policy_schedule_id: Some(second.to_string()),
                 starts_at: t0() - Duration::hours(1),
                 ends_at: t0() + Duration::hours(2),
+                cover_is_no_member: false,
             },
         })
         .await?;
@@ -779,6 +782,7 @@ async fn somebody_away_from_one_schedule_is_passed_over_there_alone() -> TestRes
                 on_call_duty_policy_schedule_id: Some(second.to_string()),
                 starts_at: t0() - Duration::hours(1),
                 ends_at: t0() + Duration::days(20),
+                cover_is_no_member: false,
             },
         })
         .await?;

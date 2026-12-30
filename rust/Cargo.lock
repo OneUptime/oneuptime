@@ -4292,6 +4292,7 @@ dependencies = [
  "tokio-rustls",
  "url",
  "uuid",
+ "winsafe",
 ]
 
 [[package]]
@@ -4541,6 +4542,7 @@ dependencies = [
  "futures",
  "hex",
  "log",
+ "memchr",
  "native-tls",
  "ou-cache",
  "ou-config",
@@ -5011,6 +5013,7 @@ dependencies = [
  "hex",
  "hmac 0.12.1",
  "http-body-util",
+ "memchr",
  "ou-admin",
  "ou-billing",
  "ou-blob",
@@ -5035,6 +5038,7 @@ dependencies = [
  "ou-telemetry",
  "ou-testkit",
  "ou-tz",
+ "ou-wire",
  "ou-workers",
  "parking_lot 0.12.5",
  "percent-encoding",
@@ -6188,6 +6192,7 @@ name = "ou-wire"
 version = "19.0.0"
 dependencies = [
  "base64 0.22.1",
+ "memchr",
  "serde",
  "serde_json",
  "thiserror",

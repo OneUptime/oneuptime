@@ -834,11 +834,8 @@ impl ChannelDispatcher {
                 None
             }
             Err(error) => {
-                let why = format!("Could not read the custom channel's settings: {error}");
-                return ChannelDeliveryOutcome::unsent(
-                    "Error",
-                    NotSent::for_now(clip_text(&why, MAX_STATUS_MSG_LEN)),
-                );
+                let not_sent = NotSent::without("the custom channel's settings", &error);
+                return ChannelDeliveryOutcome::unsent("Error", not_sent);
             }
         };
 

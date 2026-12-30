@@ -2,7 +2,7 @@
 
 Este guia leva você de uma conta nova a uma configuração funcionando em cerca de quinze minutos: um monitor que verifica seu site a cada cinco minutos, uma política de plantão que aciona você quando o site cai e uma página de status que informa seus clientes. Ele segue a lista **Boas-vindas ao OneUptime 👋** na página inicial do seu projeto, e as configurações guiadas que as etapas dela abrem.
 
-Vindo de outra ferramenta? Primeiro [importe sua configuração](/docs/introduction/getting-started#vindo-de-outra-ferramenta): seus monitores, agendamentos de plantão e páginas de status vêm junto.
+Vindo de outra ferramenta? Primeiro [importe sua configuração](/docs/introduction/getting-started#vindo-de-outra-ferramenta): seus monitores, escalas de plantão e páginas de status vêm junto.
 
 ```mermaid title="O que você configura neste guia"
 flowchart TB
@@ -100,7 +100,7 @@ Em **Enviar uma chamada de teste**, clique em **Testar esta política**, escolha
 
 Duas regras de plantão disparam a política: uma a cada novo incidente e outra a cada novo alerta. Para ver a primeira, abra **Incidentes** no menu **Produtos**, expanda **Regras** no menu lateral e escolha **Regras de plantão**: ela corresponde a **Todos os incidentes**. Para disparar a política só em alguns incidentes, como os críticos, edite a regra ali, ou clique em **Criar: Regra de plantão de incidentes** para adicionar uma sua.
 
-Para montar uma política campo a campo, abra **Plantão** no menu **Produtos** e clique em **Criar política de plantão**. Para mais níveis, rodízios e quanto tempo cada nível espera, veja [Regras de escalonamento](/docs/on-call/escalation-rules) e [Agendamentos de plantão](/docs/on-call/schedules).
+Para montar uma política campo a campo, abra **Plantão** no menu **Produtos** e clique em **Criar política de plantão**. Para mais níveis, rodízios e quanto tempo cada nível espera, veja [Regras de escalonamento](/docs/on-call/escalation-rules) e [Escalas de plantão](/docs/on-call/schedules).
 
 Para cada tela da configuração, e o que fazer quando um acionamento não chega, siga [Ser acionado por telefone, SMS ou push](/docs/guides/paging).
 
@@ -174,7 +174,7 @@ Abra o monitor e confira o que as sondas receberam. Veja a seção de solução 
 :::cards
 - [Conceitos básicos](/docs/introduction/core-concepts): As ideias por trás do que você acabou de configurar.
 - [Glossário](/docs/introduction/glossary): Cada palavra que você encontrou pelo caminho, em uma ou duas frases.
-- [Agendamentos de plantão](/docs/on-call/schedules): Dividir o plantão com sua equipe.
+- [Escalas de plantão](/docs/on-call/schedules): Dividir o plantão com sua equipe.
 - [Marca e domínios da página de status](/docs/status-pages/branding-and-domains): Deixar a página de status com a sua cara.
 - [OpenTelemetry](/docs/telemetry/open-telemetry): Enviar logs, métricas e traces dos seus aplicativos.
 :::

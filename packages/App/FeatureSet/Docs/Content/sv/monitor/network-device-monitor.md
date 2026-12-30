@@ -729,7 +729,7 @@ Windows- och Samba-värdar saknar ofta SNMP-agent, så utan detta listas de med 
 :::
 
 :::details När en värd saknar namn
-En värd som listas med sin adress i **Granska resultat** visar **No name found** och ett (i) bredvid. Håll muspekaren över (i), eller ge den fokus, för att se vad varje sätt att namnge den gav:
+En värd som listas med sin adress i **Granska resultat** visar **Inget namn hittades** och ett (i) bredvid. Håll muspekaren över (i), eller ge den fokus, för att se vad varje sätt att namnge den gav:
 
 - SNMP: skanningen kontrollerade inte SNMP, värden svarade inte, eller den svarade utan systemnamn eller med ett som inte kan vara ett namn, som `localhost` eller en IP-adress.
 - NetBIOS: alternativet är avslaget för skanningen, skanningen kördes på en global sond, adressen tillfrågades inte (en publik adress, eller värd- eller tidsgränsen nåddes), eller värden svarade inte på UDP 137.

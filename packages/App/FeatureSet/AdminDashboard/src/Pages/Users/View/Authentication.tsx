@@ -42,6 +42,7 @@ import React, {
 } from "react";
 import { useTranslation } from "react-i18next";
 import SideMenuComponent from "./SideMenu";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 /*
  * The values BasicForm hands back on submit. `password` is typed loosely on
@@ -487,7 +488,9 @@ const UserAuthentication: FunctionComponent = (): ReactElement => {
                     {t("pages.userAuthentication.twoFactorMethodCountLabel")}
                   </p>
                   <p className="text-sm text-gray-900">
-                    {status.verifiedTwoFactorAuthMethodCount}
+                    {formatReaderNumber(
+                      status.verifiedTwoFactorAuthMethodCount,
+                    )}
                   </p>
                 </div>
                 <div>
@@ -502,7 +505,7 @@ const UserAuthentication: FunctionComponent = (): ReactElement => {
                    * and a reset would sign them out everywhere for nothing.
                    */}
                   <p className="text-sm text-gray-900">
-                    {status.unusedTwoFactorBackupCodeCount}
+                    {formatReaderNumber(status.unusedTwoFactorBackupCodeCount)}
                   </p>
                 </div>
                 <div>

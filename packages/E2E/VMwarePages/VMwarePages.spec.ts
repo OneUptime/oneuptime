@@ -2040,7 +2040,7 @@ test.describe("the vCenter's side menu", () => {
       await open(page);
 
       const current: Locator = page
-        .locator("aside[role='navigation']")
+        .locator("[data-testid='side-menu']")
         .locator("a[aria-current]");
       await expect(current).toHaveCount(1);
       await expect(current).toHaveAttribute("aria-current", "true");

@@ -366,9 +366,7 @@ async fn make_call(State(server): Server, posted: Posted<Call>) -> Answer {
 /// Why a message waits for the older server's next try: something of this server's own could not
 /// be read.
 fn not_now(error: sqlx::Error) -> DomainError {
-    DomainError::ServiceUnavailable(format!(
-        "OneUptime could not read what it needs to send this message: {error}"
-    ))
+    DomainError::ServiceUnavailable(NotSent::without("what it is about", &error).why)
 }
 
 impl LiveNotificationDispatcher {

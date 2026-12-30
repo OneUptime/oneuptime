@@ -642,6 +642,18 @@ fn object(value: Value) -> Map<String, Value> {
     }
 }
 
+/// The tables that a page and its messages are written in, each after those it points to.
+const PAGES: [&str; 8] = [
+    "OnCallDutyPolicyExecutionLog",
+    "OnCallDutyPolicyExecutionLogTimeline",
+    "UserOnCallLog",
+    "UserOnCallLogTimeline",
+    "EmailLog",
+    "SmsLog",
+    "ou_page_summaries",
+    "ou_held_notifications",
+];
+
 pub(crate) async fn run_sql(pool: &PgPool, sql: String) -> TestResult {
     sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
         .execute(pool)
@@ -1086,6 +1098,7 @@ impl OnCallWorld {
             on_call_duty_policy_schedule_id: None,
             starts_at: Utc::now() - Duration::hours(1),
             ends_at: until,
+            cover_is_no_member: false,
         })
         .await
     }
@@ -1105,6 +1118,7 @@ impl OnCallWorld {
             on_call_duty_policy_schedule_id: Some(schedule.to_string()),
             starts_at: Utc::now() - Duration::hours(1),
             ends_at: until,
+            cover_is_no_member: false,
         })
         .await
     }
@@ -1823,6 +1837,31 @@ impl OnCallWorld {
             }
             tokio::time::sleep(StdDuration::from_millis(25)).await;
         }
+    }
+
+    /// Keeps the pages as they are now, for [`Self::pages_again`].
+    pub(crate) async fn keep_pages(&self) -> TestResult {
+        let keep = PAGES
+            .map(|table| format!(r#"CREATE TABLE "{table} before" AS TABLE "{table}";"#))
+            .concat();
+        run_sql(&self.pool, keep).await
+    }
+
+    /// The pages are again as they were when they were kept, and nothing is cached: a test that
+    /// tries many times what comes after a page opens its record only once.
+    pub(crate) async fn pages_again(&self) -> TestResult {
+        let forget = PAGES
+            .map(|table| format!(r#"DELETE FROM "{table}";"#))
+            .concat();
+        let back = PAGES
+            .map(|table| format!(r#"INSERT INTO "{table}" TABLE "{table} before";"#))
+            .concat();
+        run_sql(&self.pool, forget + &back).await?;
+        // A page whose try failed waits for the next one, as the cache has it.
+        for key in self.cache.keys_starting_with("").await? {
+            self.cache.delete(&key).await?;
+        }
+        Ok(())
     }
 
     /// Waits for what the server does behind a request to be over: nothing more is sent.

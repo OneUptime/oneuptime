@@ -3930,6 +3930,7 @@ async fn schedule_skip_override_stand_in_records_covering_for_user_and_feed_text
                 on_call_duty_policy_schedule_id: None,
                 starts_at: now - Duration::hours(1),
                 ends_at: now + Duration::hours(4),
+                cover_is_no_member: false,
             },
         })
         .await?;

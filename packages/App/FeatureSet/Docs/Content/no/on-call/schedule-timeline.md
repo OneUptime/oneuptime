@@ -33,7 +33,7 @@ Et team eier en vaktplan når det står på vaktplanens side **Eiere**. Vaktplan
 | En blek stolpe | En vakt i fortiden. |
 | En stolpe merket **⇄** | En overstyring: noen dekker en vakt. Den smale banen under den nevner personen hvis vakt dekkes, gjennomstreket. |
 | En tynn stolpe med navnet på en policy | Flere vaktpolicyer bruker denne vaktplanen, og den policyen har en egen overstyring: Den varsler denne personen, mens de andre varsler den som har vakt på raden. |
-| En skravert gul blokk | Et hull i dekningen: ingen har vakt. Et varsel som eskalerer til den vaktplanen, varsler da ingen. En vaktplan som bare dekker lagenes aktive timer, har hull bare innenfor de timene. |
+| En skravert gul blokk | Et hull i dekningen: ingen har vakt. Et varsel som eskalerer til den vaktplanen, varsler da ingen. En vaktplan som bare dekker lagenes aktive timer, har hull bare innenfor de timene. Klikk på den og velg **Rediger vaktplanlag** for å fylle hullet: en overstyring endrer bare hvem som har en vakt, og et hull har ingen. |
 | Den røde streken | Nå. |
 | Linjen under navnet på en vaktplan | Hvem som har vakt nå, eller **Ingen på vakt nå**. En vaktplan utenfor [vakttidene](/docs/on-call/schedules#vakttider) sine viser **Utenfor vakttid**. |
 

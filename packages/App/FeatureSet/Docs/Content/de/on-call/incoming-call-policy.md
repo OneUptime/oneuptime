@@ -255,7 +255,7 @@ Die Nachrichten einer Richtlinie sind ihre Felder `greetingMessage`, `noAnswerMe
 
 | Einstellung | API-Feld | Was es enthält |
 | --- | --- | --- |
-| Wer angerufen wird | `onCallDutyPolicyScheduleId` oder `userId` | Eines davon, nie beide: der Plan, bei dessen Person in Bereitschaft es klingelt, oder die Person. |
+| Wer angerufen wird | `onCallDutyPolicyScheduleId` oder `userId` | Eines davon, nie beide: der Bereitschaftsplan, bei dessen Person in Bereitschaft es klingelt, oder die Person. |
 | Klingeldauer (in Sekunden) | `escalateAfterSeconds` | Wie lange das Telefon klingelt, bevor der Anruf weitergeht (Standard: 20; von 5 bis 600). |
 | Name und Beschreibung | `name`, `description` | Optional. Eine Regel ohne Namen erscheint als Level 1, Level 2 und so weiter, nach ihrem Platz in der Liste. |
 | Reihenfolge | `order` | Wo die Regel in der Liste steht: Regeln werden von oben nach unten angerufen. Eine neue Regel ohne Angabe kommt ans Ende. |

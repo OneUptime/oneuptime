@@ -8,8 +8,8 @@ use crate::escalation::{
 };
 use crate::live_notifications::Held;
 use crate::paging_feed::run_text::PAGE_NAMES_NO_RECORD_MESSAGE;
-use crate::policy_runs::page_endings::deleted_reason;
-use crate::policy_runs::retries::FailedTries;
+use crate::policy_runs::page_endings::{acknowledged_reason, deleted_reason, resolved_reason};
+use crate::policy_runs::retries::{FailedTries, DATABASE_FAILED};
 use crate::state::RunningClock;
 use ou_model_hooks::feed::member_name;
 use ou_runtime::job_failures::one_failed;
@@ -60,9 +60,9 @@ pub(super) fn why_over(
     match lifecycle {
         RecordLifecycleState::Deleted => Some(deleted_reason(noun)),
         _ if is_answered => Some(answered_reason(ctx.page_again_number).to_string()),
-        RecordLifecycleState::Resolved => Some(format!("{noun} is resolved")),
+        RecordLifecycleState::Resolved => Some(resolved_reason(noun)),
         RecordLifecycleState::Acknowledged if !goes_on_until_answered => {
-            Some(format!("{noun} is acknowledged"))
+            Some(acknowledged_reason(noun))
         }
         RecordLifecycleState::Acknowledged | RecordLifecycleState::Open => None,
     }
@@ -624,7 +624,7 @@ async fn note_failed_try(
     tracing::error!(log_id = %ctx.log_id, %error, "Could not send what is due of an on-call page; it is tried again");
     one_failed("on-call pages", &error);
     report.failed = report.failed.saturating_add(1);
-    let failed = FailedTries::with_one_more(earlier, ctx.now, &error.to_string());
+    let failed = FailedTries::with_one_more(earlier, ctx.now, DATABASE_FAILED);
     let key = failure_key(ctx.log_id);
     if failed.is_out_of_tries() {
         let ending = failed.ending_of_page(ctx.record_ref().map(|(kind, _)| kind.noun()));

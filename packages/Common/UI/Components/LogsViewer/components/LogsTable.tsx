@@ -768,7 +768,7 @@ export const LogsTableRow: MemoExoticComponent<
                   </div>
                   {((traceId && !showTraceColumn) ||
                     (spanId && !showSpanColumn)) && (
-                    <div className="flex flex-wrap gap-3 text-[11px] tracking-wide text-gray-400">
+                    <div className="flex flex-wrap gap-3 text-xs text-gray-500">
                       {traceId && !showTraceColumn && (
                         <span>
                           <TranslatedSentence

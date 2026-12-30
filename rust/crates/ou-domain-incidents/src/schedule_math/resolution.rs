@@ -278,6 +278,47 @@ impl UserOverrideUtil {
         applicable
     }
 
+    /// Whether `ov` is an override of `person` that counts in `context` at `now`: from its start
+    /// until its end.
+    pub(crate) fn is_in_force(
+        ov: &UserOverrideRecord,
+        context: OverrideContext<'_>,
+        person: &str,
+        now: DateTime<Utc>,
+    ) -> bool {
+        ov.override_user_id.eq_ignore_ascii_case(person)
+            && ov.starts_at <= now
+            && now < ov.ends_at
+            && ov.applies_in(context)
+    }
+
+    /// The override of `person` in force at `now` that decides for a page in `context`
+    /// (`getAwayOverrides`): the narrowest, and of two as narrow the one that began first. Where
+    /// that one's cover is no member of the project, the first that names somebody who is, when
+    /// one does: nobody is left to a cover whom nothing pages (#22214).
+    pub(crate) fn in_force<'a>(
+        overrides: &'a [UserOverrideRecord],
+        context: OverrideContext<'_>,
+        person: &str,
+        now: DateTime<Utc>,
+    ) -> Option<&'a UserOverrideRecord> {
+        let theirs = || {
+            overrides
+                .iter()
+                .filter(|ov| Self::is_in_force(ov, context, person, now))
+        };
+        let rank = |ov: &&UserOverrideRecord| (ov.precedence(), ov.starts_at);
+        let first = theirs().min_by_key(rank)?;
+        if !first.cover_is_no_member {
+            return Some(first);
+        }
+        let can_be_paged = |ov: &&UserOverrideRecord| !ov.is_skip() && !ov.cover_is_no_member;
+        theirs()
+            .filter(can_be_paged)
+            .min_by_key(rank)
+            .or(Some(first))
+    }
+
     /// The stretches each skip in `applicable` has a person's turn handed on, in the order
     /// Node weighs them: a skip less the stretches an override of higher precedence for the
     /// same person names a cover for (`buildAwayIndex`).
@@ -450,6 +491,9 @@ impl UserOverrideUtil {
     /// (`splitEventByOverride`). The first cover to claim a stretch of a person's turn keeps
     /// it, and a stretch an override already changed - a turn handed on by a skip, or taken
     /// by an earlier cover - is left whole (overrides are not transitive).
+    ///
+    /// A cover who is no member of the project takes no turn: nothing pages them, so its person
+    /// keeps it, and is paged (#22214).
     pub fn apply_overrides_to_events(
         events: Vec<ScheduleEvent>,
         overrides: &[UserOverrideRecord],
@@ -457,12 +501,15 @@ impl UserOverrideUtil {
     ) -> Vec<ScheduleEvent> {
         let applicable = Self::applicable_overrides(overrides, context);
         // A skip names nobody to hand a turn to (`isSkip`): it was applied before the merge.
-        let covers = applicable.iter().filter_map(|ov| {
-            ov.route_alerts_to_user_id
-                .as_deref()
-                .filter(|cover_user| !cover_user.is_empty())
-                .map(|cover_user| (ov, cover_user))
-        });
+        let covers = applicable
+            .iter()
+            .filter(|ov| !ov.cover_is_no_member)
+            .filter_map(|ov| {
+                ov.route_alerts_to_user_id
+                    .as_deref()
+                    .filter(|cover_user| !cover_user.is_empty())
+                    .map(|cover_user| (ov, cover_user))
+            });
         let mut working = events;
         for (ov, cover_user) in covers {
             working = working
@@ -1126,6 +1173,12 @@ pub(super) fn timeline_shift_group_key(event: &ScheduleEvent) -> String {
     format!("{user}|{override_part}|{layer}|{period_part}")
 }
 
+/// Whether the turn that [`timeline_shift_group_key`] names is its person's own in the rotation:
+/// no override put them there.
+pub(crate) fn is_own_turn(turn_key: &str) -> bool {
+    turn_key.split('|').nth(1).is_some_and(str::is_empty)
+}
+
 /// Normalizes 1-second engine seams on a list of [`TimelineShift`]s (`ShiftSeamUtil.normalizeSeams`):
 /// 1. Shifts are sorted by `(start, end)`.
 /// 2. Starts on second `:01` snap down to `:00`; ends on second `:59` snap up to the next minute.
@@ -1323,4 +1376,239 @@ pub fn off_hours_until(
         return None;
     }
     off_hours_among(&on_call_hours_around(layers, at), at)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ANA: &str = "ana";
+    const BEN: &str = "ben";
+    const CAROL: &str = "carol";
+    const IVY: &str = "ivy";
+    const PAYMENTS: &str = "payments";
+    const ROTA: &str = "rota";
+
+    fn now() -> DateTime<Utc> {
+        DateTime::from_timestamp(1_800_000_000, 0).unwrap_or_default()
+    }
+
+    /// Ana is away from an hour ago for three hours, for every policy, and `cover` covers.
+    fn away(cover: Option<&str>) -> UserOverrideRecord {
+        UserOverrideRecord {
+            override_user_id: ANA.to_string(),
+            route_alerts_to_user_id: cover.map(str::to_string),
+            on_call_duty_policy_id: None,
+            on_call_duty_policy_schedule_id: None,
+            starts_at: now() - Duration::hours(1),
+            ends_at: now() + Duration::hours(2),
+            cover_is_no_member: false,
+        }
+    }
+
+    /// The same for one policy.
+    fn of(policy: &str, ov: UserOverrideRecord) -> UserOverrideRecord {
+        UserOverrideRecord {
+            on_call_duty_policy_id: Some(policy.to_string()),
+            ..ov
+        }
+    }
+
+    /// The same for one schedule.
+    fn on(schedule: &str, ov: UserOverrideRecord) -> UserOverrideRecord {
+        UserOverrideRecord {
+            on_call_duty_policy_schedule_id: Some(schedule.to_string()),
+            ..ov
+        }
+    }
+
+    /// The same, begun `minutes` ago.
+    fn since(minutes: i64, ov: UserOverrideRecord) -> UserOverrideRecord {
+        UserOverrideRecord {
+            starts_at: now() - Duration::minutes(minutes),
+            ..ov
+        }
+    }
+
+    /// Ivy, who has only been invited, is to cover for Ana.
+    fn ivy_covers() -> UserOverrideRecord {
+        UserOverrideRecord {
+            cover_is_no_member: true,
+            ..away(Some(IVY))
+        }
+    }
+
+    /// Who covers for Ana at `at` where `context` is asked about: "nobody" while they are skipped.
+    fn covered_by(
+        overrides: &[UserOverrideRecord],
+        context: OverrideContext<'_>,
+        at: DateTime<Utc>,
+    ) -> Option<String> {
+        let decides = UserOverrideUtil::in_force(overrides, context, "ANA", at)?;
+        let cover = decides.route_alerts_to_user_id.clone();
+        Some(cover.unwrap_or_else(|| "nobody".to_string()))
+    }
+
+    #[test]
+    fn the_override_that_decides_is_the_narrowest_then_the_first_to_begin_then_the_first_given() {
+        let of_policy = OverrideContext::of_policy(Some(PAYMENTS));
+        let decides = |overrides: &[UserOverrideRecord], context: OverrideContext<'_>| {
+            covered_by(overrides, context, now())
+        };
+        // One of another policy, on a schedule where none is asked about, or of somebody else.
+        let of_bens = UserOverrideRecord {
+            override_user_id: BEN.to_string(),
+            ..away(Some(CAROL))
+        };
+        let others = [
+            of("search", away(Some(CAROL))),
+            on(ROTA, away(Some(CAROL))),
+            of_bens,
+        ];
+        assert_eq!(decides(&others, of_policy), None);
+        // A cover before a skip as narrow, and the policy's own before one for every policy.
+        let own = [
+            of(PAYMENTS, away(None)),
+            since(90, away(Some(BEN))),
+            of(PAYMENTS, away(Some(CAROL))),
+        ];
+        assert_eq!(decides(&own, of_policy).as_deref(), Some(CAROL));
+        assert_eq!(
+            decides(&own, OverrideContext::of_policy(None)).as_deref(),
+            Some(BEN)
+        );
+        // The schedule's own before the policy's.
+        let schedules = [of(PAYMENTS, away(Some(CAROL))), on(ROTA, away(None))];
+        let in_rota = OverrideContext::in_schedule(ROTA).for_policy(Some(PAYMENTS));
+        assert_eq!(decides(&schedules, in_rota).as_deref(), Some("nobody"));
+        // Of two as narrow the one that began first, and of two that began together the first.
+        let together = [
+            since(5, away(Some(BEN))),
+            since(10, away(Some(CAROL))),
+            since(10, away(Some("dan"))),
+        ];
+        assert_eq!(decides(&together, of_policy).as_deref(), Some(CAROL));
+    }
+
+    /// Paging and who is told of it read one rule: from the start on, and not at the end.
+    #[test]
+    fn an_override_decides_from_its_start_until_its_end() {
+        let context = OverrideContext::of_policy(None);
+        let covers = away(Some(BEN));
+        let (starts_at, ends_at) = (covers.starts_at, covers.ends_at);
+        let overrides = [covers];
+        let moment = Duration::microseconds(1);
+        for (at, is_covered) in [
+            (starts_at - moment, false),
+            (starts_at, true),
+            (ends_at - moment, true),
+            (ends_at, false),
+        ] {
+            assert_eq!(
+                covered_by(&overrides, context, at).is_some(),
+                is_covered,
+                "{at}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_cover_who_is_no_member_gives_way_to_one_who_is() {
+        let context = OverrideContext::of_policy(Some(PAYMENTS));
+        let covers = |overrides: &[UserOverrideRecord]| covered_by(overrides, context, now());
+        // Nobody else to cover: it is still what decides, and says whom the page was to go to.
+        let alone = [of(PAYMENTS, ivy_covers())];
+        assert_eq!(covers(&alone).as_deref(), Some(IVY));
+        let or_nobody = [of(PAYMENTS, ivy_covers()), away(None)];
+        assert_eq!(covers(&or_nobody).as_deref(), Some(IVY));
+        // A wider one names somebody who can be paged.
+        let or_carol = [of(PAYMENTS, ivy_covers()), away(Some(CAROL))];
+        assert_eq!(covers(&or_carol).as_deref(), Some(CAROL));
+        // Nobody else in force at the moment.
+        let later = UserOverrideRecord {
+            starts_at: now() + Duration::minutes(1),
+            ..away(Some(CAROL))
+        };
+        assert_eq!(
+            covers(&[of(PAYMENTS, ivy_covers()), later]).as_deref(),
+            Some(IVY)
+        );
+    }
+
+    /// Ana is on call for a day from six hours ago, then Ben, then Ana.
+    fn rota() -> LayerInput {
+        LayerInput {
+            layer_id: "layer".to_string(),
+            priority: 1,
+            config: LayerConfig {
+                start_date_time_of_layer: now() - Duration::hours(6),
+                hand_off_time: now() + Duration::hours(18),
+                rotation: RotationInterval::new(RotationUnit::Day, 1),
+                restriction_times: RestrictionTimes::default(),
+                timezone: Some("UTC".to_string()),
+            },
+            users: vec![ANA.to_string(), BEN.to_string()],
+            holidays: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn whoever_is_away_keeps_the_turn_of_a_cover_who_is_no_member() {
+        let shifts = |overrides: &[UserOverrideRecord]| {
+            let day = (now() - Duration::hours(6), now() + Duration::hours(18));
+            let context = OverrideContext::in_schedule(ROTA);
+            let caps = SimulationCaps::default();
+            let resolved =
+                ScheduleResolution::resolve(&[rota()], overrides, context, day.0, day.1, caps);
+            let of_event = |event: ScheduleEvent| {
+                let hours = |at: DateTime<Utc>| (at - now()).num_hours();
+                (event.user_id, hours(event.starts_at), hours(event.ends_at))
+            };
+            resolved
+                .events
+                .into_iter()
+                .map(of_event)
+                .collect::<Vec<_>>()
+        };
+        let all_day = vec![(ANA.to_string(), -6, 18)];
+        assert_eq!(shifts(&[ivy_covers()]), all_day);
+        // Nor does the turn go to the next person, whom only a wider override says so of.
+        assert_eq!(shifts(&[on(ROTA, ivy_covers()), away(None)]), all_day);
+        // Somebody who can be paged takes it.
+        let covered = vec![
+            (ANA.to_string(), -6, -1),
+            (CAROL.to_string(), -1, 2),
+            (ANA.to_string(), 2, 18),
+        ];
+        assert_eq!(
+            shifts(&[on(ROTA, ivy_covers()), away(Some(CAROL))]),
+            covered
+        );
+    }
+
+    /// The turn a roster keeps says whether an override put its person there.
+    #[test]
+    fn a_turn_is_somebodys_own_unless_an_override_gave_it_to_them() {
+        let on_call = |overrides: &[UserOverrideRecord]| {
+            let context = OverrideContext::in_schedule(ROTA);
+            let roster =
+                ScheduleResolution::roster_snapshot(&[rota()], overrides, context, false, now());
+            let is_own = roster.roster_turn_key.as_deref().is_some_and(is_own_turn);
+            (roster.current_user_id.unwrap_or_default(), is_own)
+        };
+        for (overrides, person, is_own) in [
+            (vec![], ANA, true),
+            (vec![ivy_covers()], ANA, true),
+            (vec![away(Some(CAROL))], CAROL, false),
+            (
+                vec![on(ROTA, ivy_covers()), away(Some(CAROL))],
+                CAROL,
+                false,
+            ),
+            (vec![away(None)], BEN, false),
+        ] {
+            assert_eq!(on_call(&overrides), (person.to_string(), is_own));
+        }
+        assert!(!is_own_turn(""));
+    }
 }

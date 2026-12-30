@@ -15,6 +15,7 @@ import React, {
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { writeReaderMoment } from "Common/UI/Utils/ReaderMoments";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 
 interface ComponentProps {
   scan: NetworkDeviceDiscoveryScan;
@@ -142,7 +143,7 @@ const DiscoveryScanProgress: FunctionComponent<ComponentProps> = (
         </span>
         {isRunning && percentage !== undefined && (
           <span className="text-xs font-medium tabular-nums text-blue-700">
-            {percentage}%
+            {formatReaderFigure(percentage, { decimals: 0, isPercent: true })}
           </span>
         )}
       </div>

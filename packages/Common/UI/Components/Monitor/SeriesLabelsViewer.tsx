@@ -76,7 +76,7 @@ const SeriesLabelsViewer: FunctionComponent<ComponentProps> = (
                 <div className="font-medium text-gray-900">
                   <IsolatedText text={item.name} />
                 </div>
-                <div className="font-mono text-xs text-gray-400">
+                <div className="font-mono text-xs text-gray-500">
                   <IsolatedText text={item.key} />
                 </div>
               </div>

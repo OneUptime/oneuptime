@@ -155,9 +155,8 @@ import ServerSendingTopAlert, {
 } from "../../../UI/Components/ServerSending/ServerSendingTopAlert";
 import API from "../../../UI/Utils/API/API";
 import ServerSendingStatusLoader from "../../../UI/Utils/ServerSending";
-import ServerSetupChecklistLoader, {
-  SERVER_SETUP_CHECKLIST_ROUTE,
-} from "../../../UI/Utils/ServerSetupChecklist";
+import ServerSetupChecklistLoader from "../../../UI/Utils/ServerSetupChecklist";
+import { SERVER_SETUP_CHECKLIST_ROUTE } from "../../../UI/Utils/ServerSetupChecklistRequest";
 import { SERVER_EMAIL_ENVIRONMENT_ROUTE } from "../../../Types/Email/ServerEmailEnvironment";
 import {
   SERVER_EMAIL_ENVIRONMENT_CARD_TEST_ID,

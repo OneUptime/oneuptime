@@ -1136,34 +1136,36 @@ test.describe("the card's header", () => {
 });
 
 test.describe("loading and failing", () => {
-  test("while the record loads, the card shows its rows - and keeps its height when they land", async ({
-    page,
-  }: {
-    page: Page;
-  }) => {
-    await page.setViewportSize({ width: 1280, height: 900 });
-    await page.goto(`${PROFILE}?delay=1500`);
+  for (const width of [1280, 390]) {
+    test(`while the record loads, the card shows its rows - and keeps its height when they land, at ${width}px`, async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      await page.setViewportSize({ width: width, height: 900 });
+      await page.goto(`${PROFILE}?delay=1500`);
 
-    const card: Locator = cardTitled(page, "Basic Info");
-    const skeleton: Locator = card.getByTestId("detail-skeleton");
+      const card: Locator = cardTitled(page, "Basic Info");
+      const skeleton: Locator = card.getByTestId("detail-skeleton");
 
-    await expect(skeleton).toBeVisible();
-    await expect(skeleton).toHaveAttribute("role", "status");
-    await expect(skeleton).toHaveAttribute("aria-label", "Loading");
-    // A cell for each of its fields: Name, Email, Phone Number, Timezone, Time Format and Language.
-    await expect(skeleton.getByTestId("detail-skeleton-cell")).toHaveCount(6);
-    await expect(card.getByTestId("bar-loader")).toHaveCount(0);
+      await expect(skeleton).toBeVisible();
+      await expect(skeleton).toHaveAttribute("role", "status");
+      await expect(skeleton).toHaveAttribute("aria-label", "Loading");
+      // A cell for each of its fields: Name, Email, Phone Number, Timezone, Time Format and Language.
+      await expect(skeleton.getByTestId("detail-skeleton-cell")).toHaveCount(6);
+      await expect(card.getByTestId("bar-loader")).toHaveCount(0);
 
-    const loadingHeight: number = (await box(card)).height;
-    await screenshot(page, "profile-loading");
+      const loadingHeight: number = (await box(card)).height;
+      await screenshot(page, `profile-loading-${width}`);
 
-    await expect(skeleton).toHaveCount(0, { timeout: 10000 });
-    await expect(card.getByText("Test User")).toBeVisible();
+      await expect(skeleton).toHaveCount(0, { timeout: 10000 });
+      await expect(card.getByText("Test User")).toBeVisible();
 
-    const loadedHeight: number = (await box(card)).height;
-    // It used to open about 100px tall and jump to the fields' height.
-    expect(Math.abs(loadedHeight - loadingHeight)).toBeLessThanOrEqual(8);
-  });
+      const loadedHeight: number = (await box(card)).height;
+      // It used to open about 100px tall and jump to the fields' height.
+      expect(Math.abs(loadedHeight - loadingHeight)).toBeLessThanOrEqual(8);
+    });
+  }
 
   test("a read that fails says why, and Refresh? reads the record again", async ({
     page,

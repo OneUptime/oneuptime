@@ -1,3 +1,4 @@
+// UX rule: Docs/ux/README.md#errors
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -17,6 +18,7 @@ import {
   createTranslator,
   Translator,
 } from "../../../UI/Utils/TranslateTemplate";
+import { getEnglishLeft } from "../../Helpers/EnglishLeft";
 
 /*
  * THE LINES OF THE ON-CALL LOGS, AS THE RUST SERVER WRITES THEM, READ BY THE
@@ -24,11 +26,11 @@ import {
  *
  * rust/crates/ou-domain-incidents/tests/fixtures/on_call_log_lines.json has
  * every line the server writes into the status message of an on-call run, of
- * a step of it and of a person's page: "runs" and "steps" about a record,
- * "testRuns" and "testSteps" of a test page, and "own", what only this server
- * tells. ou-domain-incidents' own test holds the file to the lines it writes.
- * The Dashboard reads each of the others back and says it in the reader's
- * language.
+ * a step of it and of a person's page: "runs" and "steps" about a record, and
+ * "testRuns" and "testSteps" of a test page. What it writes of a page's
+ * "notifications" is asked about in RustMessageLines.test.ts.
+ * ou-domain-incidents' own test holds the file to the lines it writes. The
+ * Dashboard reads each of them back and says it in the reader's language.
  */
 
 type Lines = {
@@ -36,7 +38,6 @@ type Lines = {
   testRuns: Array<string>;
   steps: Array<string>;
   testSteps: Array<string>;
-  own: Array<string>;
 };
 
 const LINES: Lines = JSON.parse(
@@ -81,31 +82,61 @@ function stepWords(
   });
 }
 
+// Names people gave, which every reader gets as they are.
+const QUOTED: Array<string> = [
+  "Ada Lovelace (ada@example.com)",
+  "Page the shop",
+];
+
+// Said in German, and whole: none of the line's English is left in it.
+function expectWhole(line: string, words: string | null): void {
+  expect(words).toEqual(expect.any(String));
+  expect(words).not.toBe(line);
+  expect(getEnglishLeft({ line, words: words || "", quoted: QUOTED })).toEqual(
+    [],
+  );
+}
+
 describe("a line of an on-call log is said in the reader's language", () => {
   test.each(LINES.runs)("a run: %s", (line: string) => {
-    expect(runWords(line, REAL_PAGE)).toEqual(expect.any(String));
-    expect(runWords(line, REAL_PAGE)).not.toBe(line);
+    expectWhole(line, runWords(line, REAL_PAGE));
   });
 
   test.each(LINES.testRuns)("a test page's run: %s", (line: string) => {
-    expect(runWords(line, TEST_PAGE)).toEqual(expect.any(String));
-    expect(runWords(line, TEST_PAGE)).not.toBe(line);
+    expectWhole(line, runWords(line, TEST_PAGE));
   });
 
   test.each(LINES.steps)("a step, or a person's page: %s", (line: string) => {
-    expect(stepWords(line, REAL_PAGE)).toEqual(expect.any(String));
-    expect(stepWords(line, REAL_PAGE)).not.toBe(line);
+    expectWhole(line, stepWords(line, REAL_PAGE));
   });
 
   test.each(LINES.testSteps)("a person's test page: %s", (line: string) => {
-    expect(stepWords(line, TEST_PAGE)).toEqual(expect.any(String));
-    expect(stepWords(line, TEST_PAGE)).not.toBe(line);
+    expectWhole(line, stepWords(line, TEST_PAGE));
+  });
+});
+
+describe("a run, or a person's page, whose last try failed", () => {
+  const OUT_OF_TRIES: string =
+    "OneUptime tried 10 times in 36 minutes to move this run on, and every try failed, so it stopped paging. The last try failed with: ";
+
+  test("on the database says so in the reader's words", () => {
+    expect(
+      runWords(
+        `${OUT_OF_TRIES}the database could not be read or written.`,
+        REAL_PAGE,
+      ),
+    ).toContain(
+      "OneUptime konnte seine Datenbank nicht lesen oder beschreiben.",
+    );
   });
 
-  // A line that gets words of its own belongs in one of the other lists.
-  test.each(LINES.own)("drawn as written: %s", (line: string) => {
-    expect(runWords(line, REAL_PAGE)).toBeNull();
-    expect(stepWords(line, REAL_PAGE)).toBeNull();
+  test("on anything else quotes what the server wrote", () => {
+    expect(
+      runWords(
+        `${OUT_OF_TRIES}This policy has no rule of that name.`,
+        REAL_PAGE,
+      ),
+    ).toMatch(/mit: This policy has no rule of that name\.$/);
   });
 });
 

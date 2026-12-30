@@ -17,11 +17,10 @@ use crate::resource_ai::{
     ResourceAiConfig, ResourceCommandJob, MAX_POSTURE_STRING_LENGTH,
 };
 use crate::spawn_sandbox::{SandboxCapture, DEFAULT_SPAWN_PATH};
-use crate::test_support::{code_in_readme, is_quoted_from, write_script};
+use crate::test_support::{code_in_readme, environment_given, is_quoted_from, write_script};
 use ou_config::EnvSource;
 use ou_resource_policy::{AiResourceType, ResourceCommandTier};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
 use std::error::Error;
 use std::path::Path;
 use std::time::Duration;
@@ -486,15 +485,10 @@ async fn ceph_is_told_how_to_connect_before_the_commands_own_words() -> TestResu
         ]
     );
     // Nothing of the agent's own environment, and a home that is gone with the command.
-    let seen = fs::read_to_string(cluster.dir.path().join("env"))?;
-    let mut seen: BTreeMap<&str, &str> = seen
-        .lines()
-        .filter_map(|line| line.split_once('='))
-        .collect();
-    seen.remove("PWD");
-    assert_eq!(seen.keys().copied().collect::<Vec<_>>(), ["HOME", "PATH"]);
+    let seen = environment_given(&fs::read_to_string(cluster.dir.path().join("env"))?);
+    assert_eq!(seen.keys().collect::<Vec<_>>(), ["HOME", "PATH"]);
     assert_eq!(seen["PATH"], DEFAULT_SPAWN_PATH);
-    assert!(!Path::new(seen["HOME"]).exists());
+    assert!(!Path::new(&seen["HOME"]).exists());
     Ok(())
 }
 

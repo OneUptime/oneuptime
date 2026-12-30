@@ -1,4 +1,5 @@
 import OpenStackResource from "Common/Models/DatabaseModels/OpenStackResource";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 import { JSONObject, JSONValue } from "Common/Types/JSON";
 import {
   OPENSTACK_ALLOCATION_WARNING_PERCENT,
@@ -545,7 +546,9 @@ export function formatOpenStackAllocationRatio(ratio: number | null): string {
   if (ratio === null) {
     return "";
   }
-  return `${Number.isInteger(ratio) ? ratio : ratio.toFixed(1)}:1`;
+  return `${formatReaderFigure(ratio, {
+    decimals: Number.isInteger(ratio) ? 0 : 1,
+  })}:${formatReaderFigure(1, { decimals: 0 })}`;
 }
 
 // A hypervisor's aggregates, as the exporter joins them: "gpu,ssd".

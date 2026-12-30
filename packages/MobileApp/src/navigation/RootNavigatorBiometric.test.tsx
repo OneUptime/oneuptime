@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import { AppState, Text, type AppStateStatus } from "react-native";
 import {
   act,
@@ -565,11 +565,12 @@ describe("What was done without a network goes out", () => {
   type RenderedApp = Awaited<ReturnType<typeof render>>;
 
   function AppWithBanner(): React.JSX.Element {
+    const [isOpen, setIsOpen] = useState<boolean>(false);
     return (
       <AuthProvider>
         <AuthProbe />
-        <OfflineBanner>
-          <RootNavigator />
+        <OfflineBanner isOpen={isOpen}>
+          <RootNavigator onOpenChange={setIsOpen} />
         </OfflineBanner>
       </AuthProvider>
     );
@@ -652,6 +653,59 @@ describe("What was done without a network goes out", () => {
     expect(post).not.toHaveBeenCalled();
     await theNetwork(app, "back");
     await untilAcknowledged();
+  });
+
+  test("while the app is locked too, and nothing is said of it on the lock screen", async () => {
+    const listeners: Array<(state: AppStateStatus) => void> = [];
+    const addListenerSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(AppState, "addEventListener")
+      .mockImplementation(
+        (_type: string, listener: (state: AppStateStatus) => void) => {
+          listeners.push(listener);
+          return { remove: jest.fn() } as never;
+        },
+      );
+    let arrives: () => void = (): void => {
+      return undefined;
+    };
+    post.mockReturnValueOnce(
+      new Promise<void>((resolve: () => void): void => {
+        arrives = resolve;
+      }) as never,
+    );
+
+    try {
+      const app: RenderedApp = await render(<AppWithBanner />);
+      await passTheLock();
+      await theNetwork(app, "gone");
+      await act(async (): Promise<void> => {
+        await executeOrQueueMutation(acknowledge, jest.fn() as never);
+      });
+      expect(screen.getByText(/1 queued/)).toBeTruthy();
+
+      for (const state of ["background", "active"] as const) {
+        await act(async (): Promise<void> => {
+          listeners.forEach((listener: (now: AppStateStatus) => void): void => {
+            listener(state);
+          });
+        });
+      }
+      expect(screen.getByTestId("biometric-lock")).toBeTruthy();
+      expect(screen.getByText("No internet connection")).toBeTruthy();
+
+      await theNetwork(app, "back");
+      await untilAcknowledged();
+      expect(screen.queryByText(/Syncing/)).toBeNull();
+
+      await passTheLock();
+      expect(screen.getByText("Syncing 1 queued change…")).toBeTruthy();
+      await act(async (): Promise<void> => {
+        arrives();
+      });
+      expect(screen.queryByText(/Syncing/)).toBeNull();
+    } finally {
+      addListenerSpy.mockRestore();
+    }
   });
 });
 

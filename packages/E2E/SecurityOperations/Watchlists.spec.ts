@@ -222,7 +222,7 @@ async function tableOverflow(page: Page): Promise<number> {
 }
 
 function sideMenu(page: Page): Locator {
-  return page.locator('aside[role="navigation"]');
+  return page.locator('[data-testid="side-menu"]');
 }
 
 // The entries of the menu marked as the page you are on.

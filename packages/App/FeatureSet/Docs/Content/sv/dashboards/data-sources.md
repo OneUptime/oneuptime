@@ -141,6 +141,8 @@ Prometheus och Loki får instrumentpanelens tidsintervall med varje förfrågan,
 
 SQL-makron skrivs i UTC, så kör dina databassessioner i UTC, eller räkna om i frågan.
 
+PromQL kan också använda Grafanas `$__interval`, `$__rate_interval` och `$__range`. Från 19.1.0 ser `rate(http_requests_total[$__rate_interval])` på det här projektets mätvärden minst fyra gånger så långt tillbaka som det är mellan mätvärdets punkter, så den hittar tillräckligt många i vilket tidsintervall som helst. På din egen Prometheus räknas det med 15 sekunder mellan dem, som i Grafana. En gång i timmen tar OneUptime reda på hur ofta ett mätvärde i det här projektet skickas. I ungefär en timme efter att du har ändrat det använder dess diagram det gamla fönstret, och de kan ha luckor om mätvärdet nu skickas mer sällan.
+
 ### Instrumentpanelsvariabler
 
 Skriv `{{name}}` var som helst i en fråga, så sätter widgeten in variabelns värde där innan den skickar frågan. En fråga mot projektets mätvärden eller mot en Prometheus fylls i som Grafanas Prometheus-datakälla fyller i den: i `job=~"{{job}}"` matchar flera värden i en flervalsvariabel vilket som helst av dem, vart och ett som det är skrivet, och en variabel utan något valt matchar alla värden. I varje annan fråga slås flera värden ihop med `|`, vilket är vad en matchning med reguljära uttryck i LogQL behöver, och en variabel utan något valt lämnar platshållaren som den är skriven, så att felet namnger den. [Instrumentpanelsvariabler & filter](/docs/dashboards/variables) visar hur du lägger till en.

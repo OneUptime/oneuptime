@@ -37,6 +37,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 export interface ComponentProps {
   projectId: ObjectID;
@@ -293,7 +294,7 @@ const SloStatusSummaryCards: FunctionComponent<ComponentProps> = (
                       count > 0 ? tile.attentionClassName : "text-gray-500"
                     }`}
                   >
-                    {count}
+                    {formatReaderNumber(count)}
                   </div>
                   <div className="mt-2 flex items-start gap-1.5 text-xs leading-5 text-gray-500">
                     <span

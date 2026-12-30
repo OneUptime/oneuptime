@@ -96,6 +96,7 @@ import {
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 /*
  * User Flows: how people actually move through the application, drawn from
@@ -425,13 +426,13 @@ const RumApplicationUserFlows: FunctionComponent<
     USER_FLOW_MIN_STEPS,
     USER_FLOW_MAX_STEPS,
   ).map((value: number): DropdownOption => {
-    return getTranslatedDropdownOption(value, String(value));
+    return getTranslatedDropdownOption(value, formatReaderNumber(value));
   });
   const pagesPerStepOptions: Array<DropdownOption> = range(
     USER_FLOW_MIN_PAGES_PER_STEP,
     USER_FLOW_MAX_PAGES_PER_STEP,
   ).map((value: number): DropdownOption => {
-    return getTranslatedDropdownOption(value, String(value));
+    return getTranslatedDropdownOption(value, formatReaderNumber(value));
   });
   const sessionFilterOptions: Array<DropdownOption> = [
     getTranslatedDropdownOption(

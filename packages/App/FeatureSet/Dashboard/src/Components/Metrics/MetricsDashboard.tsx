@@ -62,6 +62,10 @@ import {
   translationKey,
 } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import {
+  formatReaderFigure,
+  formatReaderNumber,
+} from "Common/Types/DateLanguage";
 
 /*
  * THE SERVICES REPORTING METRICS: A CARD EACH.
@@ -965,7 +969,8 @@ const MetricsDashboard: FunctionComponent = (): ReactElement => {
                     {translator.translateText(cat.name)}
                   </span>
                   <span className={`text-xs ${cat.color} opacity-70`}>
-                    {cat.count} · {pct}%
+                    {formatReaderNumber(cat.count)} ·{" "}
+                    {formatReaderFigure(pct, { decimals: 0, isPercent: true })}
                   </span>
                 </div>
               );
@@ -1063,7 +1068,7 @@ const MetricsDashboard: FunctionComponent = (): ReactElement => {
                   <div className="mb-1.5 flex items-end justify-between gap-2">
                     <span className="flex items-baseline gap-1.5">
                       <span className="text-2xl font-bold text-gray-900">
-                        {summary.metricCount}
+                        {formatReaderNumber(summary.metricCount)}
                       </span>{" "}
                       {/* The space reads "14 metrics", not "14metrics". */}
                       <span className="text-xs text-gray-500">

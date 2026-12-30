@@ -1,5 +1,5 @@
 import { WELCOME_GAP_COPY } from "./WelcomeChecklistCatalog";
-import { FindingSentence } from "../../SetupHealth/SetupHealthFindingParts";
+import FindingSentence from "../../SetupHealth/SetupHealthFindingSentence";
 import {
   SetupHealthFixLink,
   getSetupHealthFixLink,

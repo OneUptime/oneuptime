@@ -456,7 +456,7 @@ const LlmConnectPage: FunctionComponent<PageComponentProps> = (
       role: "tabpanel",
       "aria-labelledby": getLlmConnectWayTabId(key),
       hidden: way !== key,
-      className: "scroll-mt-4",
+      className: "scroll-mt-[calc(var(--app-header-height,0px)+1.5rem)]",
       "data-testid": getLlmConnectWayPanelId(key),
     };
   };

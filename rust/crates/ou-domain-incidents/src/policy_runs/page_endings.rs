@@ -109,6 +109,16 @@ pub(crate) fn deleted_reason(noun: &str) -> String {
     format!("{noun} is deleted")
 }
 
+/// Why a page is over whose record is resolved.
+pub(crate) fn resolved_reason(noun: &str) -> String {
+    format!("{noun} is resolved")
+}
+
+/// Why a page is over whose record somebody acknowledged.
+pub(crate) fn acknowledged_reason(noun: &str) -> String {
+    format!("{noun} is acknowledged")
+}
+
 /// "Incident acknowledged by Ana Lopez (ana@example.com)": what a page its person acknowledged
 /// says, with its run and the run's line that paged them (`getOnCallPageAcknowledgedByMessage`).
 /// The Dashboard reads it back too.

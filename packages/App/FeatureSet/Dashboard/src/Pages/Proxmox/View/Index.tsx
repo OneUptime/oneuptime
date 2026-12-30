@@ -104,6 +104,7 @@ import GoldenMetricTile, {
 import {
   fetchProxmoxInventoryRows,
   formatBytes,
+  formatPercent,
   routeParamFromExternalId,
   displayNameForResource,
   METRIC_STALE_MS,
@@ -285,15 +286,6 @@ interface ReplicationJob {
   durationSeconds: number | null;
   failedSyncs: number | null;
 }
-
-const formatPercent: (value: number | null) => string = (
-  value: number | null,
-): string => {
-  if (value === null || !isFinite(value)) {
-    return EMPTY_VALUE_MARK;
-  }
-  return `${value.toFixed(1)}%`;
-};
 
 const TILE_WINDOW_MINUTES: number = 5;
 
@@ -2614,7 +2606,7 @@ const ProxmoxClusterOverview: FunctionComponent<
                 {capacityPercent === null ? (
                   <EmptyValue isSmall={true} />
                 ) : (
-                  `${capacityPercent.toFixed(1)}%`
+                  formatPercent(capacityPercent)
                 )}
               </span>
             </div>

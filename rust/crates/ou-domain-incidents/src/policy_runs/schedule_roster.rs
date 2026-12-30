@@ -12,12 +12,13 @@ use crate::policy_runs::schedule_handoff::{
     ServerUrl,
 };
 use crate::policy_runs::shift_reminders::{propagate_shift_config_change, ShiftReminderDeps};
+use crate::policy_runs::without_cover::{self, WithoutCover};
 use crate::public_note_approvals::PublicNoteAsks;
 use crate::schedule_math::{
     is_turn_pausing, is_turn_resuming, off_hours_until, roster_turn_key, OverrideContext,
     ScheduleResolution, ScheduleRosterSnapshot, UserOverrideRecord,
 };
-use crate::state::{DomainError, OnCallStore};
+use crate::state::{DomainError, OnCallStore, StoredUserOverride};
 use chrono::{DateTime, Utc};
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_model_hooks::schedules_due::{leave_due, BY_ID, OF_PEOPLE};
@@ -49,7 +50,8 @@ pub enum RosterRefresh {
     Missing,
     /// The same people, the same times, the same turn: nobody to tell, nothing written.
     Unchanged,
-    /// Its people were told, and the new roster stored.
+    /// Its people were told of the new roster, or why whoever is on call was not covered, and that
+    /// was stored.
     Changed,
 }
 
@@ -61,7 +63,8 @@ pub enum RosterRefresh {
 ///   overrides, as its pages are ([`work_out`]);
 /// - the turn of active hours a roster is in is kept between the turn's windows, so a person is
 ///   told once for a turn, not at each of its windows;
-/// - the same rosters are nobody's news, and are not written again;
+/// - the same rosters are nobody's news, and are not written again, unless somebody was to cover
+///   for whoever is on call from now on, and cannot be paged ([`without_cover`]);
 /// - a changed one tells its people through their notification settings, once for each
 ///   policy that it is another one for ([`tell_schedule_handoff`]); only then is it stored, so
 ///   a failed send is sent again on the next run rather than never;
@@ -134,17 +137,15 @@ async fn work_out(
         .await
         .map_err(db_err)?;
     let layers = schedule_layer_inputs(oncall_store, &schedule).await?;
-    let overrides: Vec<UserOverrideRecord> = oncall_store
-        .list_overrides(&schedule.project_id)
-        .await?
-        .into_iter()
-        .map(|entry| entry.record)
-        .collect();
+    let stored: Vec<StoredUserOverride> = oncall_store.list_overrides(&schedule.project_id).await?;
+    let overrides: Vec<UserOverrideRecord> =
+        stored.iter().map(|entry| entry.record.clone()).collect();
+    let context = OverrideContext::in_schedule(&schedule.id);
     let snapshot = |policy: Option<&str>| {
         ScheduleResolution::roster_snapshot(
             &layers,
             &overrides,
-            OverrideContext::in_schedule(&schedule.id).for_policy(policy),
+            context.for_policy(policy),
             schedule.covers_only_active_hours,
             now,
         )
@@ -163,13 +164,21 @@ async fn work_out(
         let own = (has_own && only.is_none()).then(|| snapshot(Some(&id)));
         let previous = previous.of(policy.policy_id).clone();
         let (new, turn) = roster_after(&previous, own.as_ref().unwrap_or(&in_schedule));
+        let without_cover = WithoutCover::of(&stored, context.for_policy(Some(&id)), &new, now);
         handoffs.push(PolicyHandoff {
             policy,
             previous,
             new,
             turn,
+            without_cover,
         });
     }
+    let without_cover = handoffs
+        .iter_mut()
+        .filter_map(|handoff| handoff.without_cover.as_mut());
+    without_cover::read_told(pool, schedule_id, without_cover.collect())
+        .await
+        .map_err(db_err)?;
     let (of_schedule, _) = roster_after(previous.of_schedule(), &in_schedule);
     let of_policies = handoffs
         .iter()
@@ -233,10 +242,18 @@ async fn refresh_locked_schedule_roster(
     else {
         return Ok(RosterRefresh::Missing);
     };
-    if previous.is_same(&new) {
+    let untold: Vec<&String> = handoffs
+        .iter()
+        .filter_map(|handoff| handoff.without_cover.as_ref())
+        .flat_map(|without| &without.untold)
+        .collect();
+    if previous.is_same(&new) && untold.is_empty() {
         return Ok(RosterRefresh::Unchanged);
     }
     tell_schedule_handoff(deps, schedule_id, &handoffs, now).await?;
+    without_cover::note_told(deps.pool, schedule_id, &untold)
+        .await
+        .map_err(db_err)?;
     let on_call: Vec<(Uuid, Uuid)> = handoffs
         .iter()
         .filter_map(|handoff| Some((handoff.policy.policy_id, handoff.new.current_user_id?)))
@@ -394,10 +411,10 @@ async fn refresh_after_on_call_hours(
 
 /// Runs `OnCallDutySchedule:RefreshHandoffTime` (Node's job of that name): every schedule
 /// whose hand-off is due, whose next shift is due with nobody on call, for itself or for one of its
-/// policies, that has no roster yet, or whose on-call hours begin or end with nobody on call, read
-/// in bounded batches by id so a large install neither reads them all at once nor misses those past
-/// a limit, each refreshed once a run ([`refresh_one_schedule_roster`]). Returns how many it looked
-/// at.
+/// policies, that has no roster yet, whose on-call hours begin or end with nobody on call, or where
+/// somebody was to cover for whoever is on call and cannot be paged, read in bounded batches by id
+/// so a large install neither reads them all at once nor misses those past a limit, each refreshed
+/// once a run ([`refresh_one_schedule_roster`]). Returns how many it looked at.
 pub async fn run_refresh_handoff_time(
     deps: &HandoffDeps<'_>,
     now: DateTime<Utc>,
@@ -411,6 +428,7 @@ pub async fn run_refresh_handoff_time(
         DUE_FOR_A_POLICY,
         NO_ROSTER,
         NOBODY_IN_ON_CALL_HOURS,
+        without_cover::UNTOLD,
     ] {
         if has_passed() {
             break;
@@ -547,15 +565,7 @@ impl ScheduleChangeTeller {
         user_ids: &[Uuid],
         now: DateTime<Utc>,
     ) {
-        let handoff = HandoffDeps {
-            pool: &self.pool,
-            oncall_store,
-            notifications: &self.notifications,
-            public_base_url: server.as_str(),
-            locks: &self.locks,
-            channels: &self.channels,
-            user_groups: self.user_groups.as_ref(),
-        };
+        let handoff = self.handoff_deps(oncall_store, server);
         tell_layer_change(&handoff, Some(project_id), schedule_id, user_ids, now).await;
     }
 
@@ -584,26 +594,13 @@ impl ScheduleChangeTeller {
         schedule_ids: &[Uuid],
         now: DateTime<Utc>,
     ) {
-        let handoff = HandoffDeps {
-            pool: &self.pool,
-            oncall_store,
-            notifications: &self.notifications,
-            public_base_url: server.as_str(),
-            locks: &self.locks,
-            channels: &self.channels,
-            user_groups: self.user_groups.as_ref(),
-        };
+        let handoff = self.handoff_deps(oncall_store, server);
         for schedule_id in schedule_ids {
             refresh_changed_schedule(&handoff, *schedule_id, now).await;
         }
     }
 
-    /// Tells a write of user overrides once it is saved (Node's
-    /// `refreshRostersForOverrideUser` and `propagateShiftChangeForOverrides`): the roster of
-    /// every schedule somebody overridden is in is worked out again and its people told, then
-    /// those schedules' shift version moves on and the reminders look again at their people and
-    /// at everyone the overrides name. Never fails: what goes wrong is logged, and a roster is
-    /// worked out by the next run of [`run_refresh_handoff_time`].
+    /// Tells a write of user overrides once it is saved ([`tell_overrides`]).
     pub async fn tell_overrides(
         &self,
         oncall_store: &dyn OnCallStore,
@@ -612,48 +609,80 @@ impl ScheduleChangeTeller {
         people: &OverriddenPeople,
         now: DateTime<Utc>,
     ) {
-        let schedules: Vec<Uuid> = match sqlx::query_scalar(
-            r#"SELECT DISTINCT "onCallDutyPolicyScheduleId" FROM "OnCallDutyPolicyScheduleLayerUser"
-               WHERE "projectId" = $1 AND "userId" = ANY($2) AND "deletedAt" IS NULL
-                 AND "onCallDutyPolicyScheduleId" IS NOT NULL"#,
-        )
-        .bind(project_id)
-        .bind(&people.overridden)
-        .fetch_all(&self.pool)
-        .await
-        {
-            Ok(schedules) => schedules,
-            Err(err) => {
-                tracing::error!(%project_id, error = %err, "Could not read the schedules a user override changes; the next run of the job that hands schedules over works them out");
-                leave_due(
-                    &self.pool,
-                    Some(project_id),
-                    OF_PEOPLE,
-                    &people.overridden,
-                    now,
-                )
-                .await;
-                Vec::new()
-            }
-        };
-        self.refresh_rosters(oncall_store, server, &schedules, now)
-            .await;
-        let reminders = ShiftReminderDeps {
+        let handoff = self.handoff_deps(oncall_store, server);
+        tell_overrides(&handoff, project_id, people, now).await;
+    }
+
+    fn handoff_deps<'a>(
+        &'a self,
+        oncall_store: &'a dyn OnCallStore,
+        server: &'a ServerUrl,
+    ) -> HandoffDeps<'a> {
+        HandoffDeps {
             pool: &self.pool,
             oncall_store,
             notifications: &self.notifications,
             public_base_url: server.as_str(),
-            cache: None,
-        };
-        let everyone: Vec<Uuid> = people
-            .overridden
-            .iter()
-            .chain(&people.covers)
-            .copied()
-            .collect();
-        propagate_shift_config_change(&reminders, &schedules, Some(project_id), &everyone, now)
-            .await;
+            locks: &self.locks,
+            channels: &self.channels,
+            user_groups: self.user_groups.as_ref(),
+        }
     }
+}
+
+/// Tells of overrides that were written, or whose cover can be paged from now on (Node's
+/// `refreshRostersForOverrideUser` and `propagateShiftChangeForOverrides`): the roster of every
+/// schedule somebody overridden is in is worked out again and its people told, then those
+/// schedules' shift version moves on and the reminders look again at their people and at everyone
+/// the overrides name. Never fails: what goes wrong is logged, and a roster is worked out by the
+/// next run of [`run_refresh_handoff_time`].
+pub(super) async fn tell_overrides(
+    deps: &HandoffDeps<'_>,
+    project_id: Uuid,
+    people: &OverriddenPeople,
+    now: DateTime<Utc>,
+) {
+    let schedules: Vec<Uuid> = match sqlx::query_scalar(
+        r#"SELECT DISTINCT "onCallDutyPolicyScheduleId" FROM "OnCallDutyPolicyScheduleLayerUser"
+           WHERE "projectId" = $1 AND "userId" = ANY($2) AND "deletedAt" IS NULL
+             AND "onCallDutyPolicyScheduleId" IS NOT NULL"#,
+    )
+    .bind(project_id)
+    .bind(&people.overridden)
+    .fetch_all(deps.pool)
+    .await
+    {
+        Ok(schedules) => schedules,
+        Err(err) => {
+            tracing::error!(%project_id, error = %err, "Could not read the schedules a user override changes; the next run of the job that hands schedules over works them out");
+            leave_due(
+                deps.pool,
+                Some(project_id),
+                OF_PEOPLE,
+                &people.overridden,
+                now,
+            )
+            .await;
+            Vec::new()
+        }
+    };
+    for schedule_id in &schedules {
+        refresh_changed_schedule(deps, *schedule_id, now).await;
+    }
+    let reminders = ShiftReminderDeps {
+        pool: deps.pool,
+        oncall_store: deps.oncall_store,
+        notifications: deps.notifications,
+        public_base_url: deps.public_base_url,
+        cache: None,
+    };
+    let everyone: Vec<Uuid> = people
+        .overridden
+        .iter()
+        .chain(&people.covers)
+        .copied()
+        .collect();
+    propagate_shift_config_change(&reminders, &schedules, Some(project_id), &everyone, now).await;
 }
 
 /// The people a write of user overrides names, as they were before it and as they are after.

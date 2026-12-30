@@ -89,7 +89,7 @@ async function open(page: Page, address: string): Promise<void> {
 }
 
 function desktopMenu(page: Page): Locator {
-  return page.locator("aside[role='navigation']");
+  return page.locator("[data-testid='side-menu']");
 }
 
 interface BrokenWord {

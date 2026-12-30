@@ -14,14 +14,15 @@
 //! - When an analytics sink (PostHog on OneUptime Cloud) is configured, emits
 //!   `activation/<milestone>` with a deterministic RFC 9562 UUIDv8 deduplication key.
 
-use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use memchr::memmem::Finder;
+use ou_wire::{ndjson_rows, text_of_row};
 use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::Value;
@@ -445,8 +446,9 @@ impl ProjectMilestones {
         let Some(milestone) = ActivationMilestone::of_clickhouse_table(table) else {
             return;
         };
-        for (project_id, has_llm_calls) in projects_of(ndjson_bytes) {
-            if has_llm_calls && milestone == ActivationMilestone::FirstTracesReceived {
+        let are_spans = milestone == ActivationMilestone::FirstTracesReceived;
+        for (project_id, has_llm_calls) in projects_of(ndjson_bytes, are_spans) {
+            if has_llm_calls {
                 let of_llm_calls = ActivationMilestone::FirstLlmCallsReceived;
                 self.reach_in_background(&*project_id, of_llm_calls, None);
             }
@@ -656,30 +658,38 @@ pub fn normalized_clickhouse_table(table: &str) -> &str {
     unqualified.strip_suffix("Local").unwrap_or(unqualified)
 }
 
-/// The projects of `rows`, lines of JSON, and whether one of a project's is a call of an LLM. Every
-/// row of telemetry is read for this, so what else is in it, which is much more, is passed over.
-fn projects_of(rows: &[u8]) -> HashMap<String, bool> {
-    #[derive(Deserialize)]
-    struct Row<'a> {
-        #[serde(borrow, rename = "projectId")]
-        project_id: Cow<'a, str>,
-        /// `true` or 1.
-        #[serde(default, rename = "isLlmSpan")]
-        is_llm_call: Value,
-    }
+/// The projects of `rows`, lines of JSON, and whether one of a project's is a call of an LLM, as
+/// spans can be.
+fn projects_of(rows: &[u8], are_spans: bool) -> HashMap<String, bool> {
     let mut projects: HashMap<String, bool> = HashMap::new();
-    for line in rows.split(|byte| *byte == b'\n') {
-        let Ok(row) = serde_json::from_slice::<Row<'_>>(line) else {
+    for row in ndjson_rows(rows) {
+        let Some(project_id) = text_of_row(row, "projectId") else {
             continue;
         };
-        let is_llm_call = row.is_llm_call == true || row.is_llm_call == 1;
-        if let Some(has_llm_calls) = projects.get_mut(&*row.project_id) {
-            *has_llm_calls |= is_llm_call;
-        } else if !row.project_id.is_empty() {
-            projects.insert(row.project_id.into_owned(), is_llm_call);
+        if let Some(has_llm_calls) = projects.get_mut(&*project_id) {
+            *has_llm_calls = *has_llm_calls || (are_spans && is_llm_call(row));
+        } else if !project_id.is_empty() {
+            projects.insert(project_id.into_owned(), are_spans && is_llm_call(row));
         }
     }
     projects
+}
+
+/// Whether the span in `row` is a call of an LLM: its `isLlmSpan` is `true` or 1. Nearly every one
+/// says `false`, behind all else it holds, and only the others are read whole.
+fn is_llm_call(row: &[u8]) -> bool {
+    #[derive(Deserialize)]
+    struct Span {
+        #[serde(default, rename = "isLlmSpan")]
+        is_llm_call: Value,
+    }
+    static FIELD: LazyLock<Finder<'static>> = LazyLock::new(|| Finder::new(br#""isLlmSpan""#));
+    let says_false = |at: usize| row[at + FIELD.needle().len()..].starts_with(b":false");
+    if FIELD.find_iter(row).all(says_false) {
+        return false;
+    }
+    serde_json::from_slice::<Span>(row)
+        .is_ok_and(|span| span.is_llm_call == true || span.is_llm_call == 1)
 }
 
 fn is_foreign_key_violation(err: &sqlx::Error) -> bool {
@@ -777,20 +787,24 @@ mod tests {
             {"projectId":null}
             {"isLlmSpan":true}
             {"projectId":"farm","isLlmSpan":{"is":true}}
+            {"projectId":"mill","events":[{"isLlmSpan":false}],"isLlmSpan": true}
+            {"projectId":"dairy","body":nobody reads this}
             {"projectId":"broken","name":"#;
-        let mut projects: Vec<_> = projects_of(rows.as_bytes()).into_iter().collect();
+        let mut projects: Vec<_> = projects_of(rows.as_bytes(), true).into_iter().collect();
         projects.sort();
         let expected = [
             ("bakery", true),
             ("bank", true),
+            ("dairy", false),
             ("farm", false),
+            ("mill", true),
             ("shop", false),
         ];
         assert_eq!(
             projects,
             expected.map(|(id, called)| (id.to_string(), called))
         );
-        assert!(projects_of(b"").is_empty());
+        assert!(projects_of(b"", true).is_empty());
     }
 
     #[test]

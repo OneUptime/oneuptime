@@ -35,11 +35,11 @@ OneUptime 是一個開源的可觀測性平台。它檢查你的網站、API 和
 :::details 可以匯入的 11 個工具
 | 移轉來源 | OneUptime 讀取的內容 |
 | --- | --- |
-| [Opsgenie](/docs/moving-to-oneuptime/opsgenie) | 使用者、團隊、排程、上報和服務 |
-| [PagerDuty](/docs/moving-to-oneuptime/pagerduty) | 使用者、團隊、排程、上報原則和服務 |
-| [incident.io](/docs/moving-to-oneuptime/incident-io) | 使用者、團隊、排程、上報路徑、服務和事件設定 |
+| [Opsgenie](/docs/moving-to-oneuptime/opsgenie) | 使用者、團隊、排班、上報和服務 |
+| [PagerDuty](/docs/moving-to-oneuptime/pagerduty) | 使用者、團隊、排班、上報原則和服務 |
+| [incident.io](/docs/moving-to-oneuptime/incident-io) | 使用者、團隊、排班、上報路徑、服務和事件設定 |
 | [Splunk On-Call](/docs/moving-to-oneuptime/splunk-on-call) | 使用者、團隊、輪值和上報原則 |
-| [Grafana OnCall](/docs/moving-to-oneuptime/grafana-oncall) | 使用者、團隊、排程和上報鏈 |
+| [Grafana OnCall](/docs/moving-to-oneuptime/grafana-oncall) | 使用者、團隊、排班和上報鏈 |
 | [UptimeRobot](/docs/moving-to-oneuptime/uptimerobot) | 監測器和公開狀態頁面 |
 | [Atlassian Statuspage](/docs/moving-to-oneuptime/atlassian-statuspage) | 頁面、其元件和群組，以及電子郵件訂閱者 |
 | [Better Stack](/docs/moving-to-oneuptime/better-stack) | 監測器、心跳、狀態頁面和電子郵件訂閱者 |

@@ -67,6 +67,7 @@ import { buildUserFlowScopeRoute } from "../UserFlow/UserFlowScopeRoute";
 import TableEmptyValue, {
   getValueOrQuietDash,
 } from "Common/UI/Components/Table/TableEmptyValue";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 /*
  * The Users page's table: the same window of sessions the flat list shows, rolled
@@ -408,7 +409,7 @@ function getUserRollupCells(
         className="text-sm font-semibold tabular-nums text-gray-900"
         data-testid="session-user-count"
       >
-        {row.sessionCount}
+        {formatReaderNumber(row.sessionCount)}
       </div>
       {/*
        * The short columns' second lines break evenly where they must ("first

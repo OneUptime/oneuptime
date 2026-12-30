@@ -28,6 +28,13 @@ export interface UserOverrideRecord {
    * the rotation takes each turn. See isSkip.
    */
   routeAlertsToUserId?: string | null | undefined;
+  /*
+   * Whoever covers is not a member of the project: only invited to it, or
+   * gone from it. Nothing pages them, so the person away keeps their turns,
+   * unless another override names a cover who is a member. The server's rule
+   * (#22214); left out where membership is not known.
+   */
+  isCoverNotAMember?: boolean | undefined;
   startsAt: Date;
   endsAt: Date;
   // The one on-call policy it is for: every page from that policy.
@@ -266,7 +273,8 @@ export default class UserOverrideUtil {
      * Overrides that name who covers, only: a skip names nobody, and is
      * applied to each layer's own events before the layers are merged
      * (applySkipsToLayerEvents, run by ScheduleResolution), because the next
-     * person in the rotation is a question about one layer.
+     * person in the rotation is a question about one layer. A cover who is
+     * not a member of the project takes no turn: nothing pages them.
      *
      * The narrowest scope goes first, so that when several target the same
      * user/window, the narrowest substitution wins: splitEventByOverride
@@ -276,7 +284,7 @@ export default class UserOverrideUtil {
     const applicable: Array<UserOverrideRecord> =
       UserOverrideUtil.getApplicableOverrides(data.overrides, data).filter(
         (o: UserOverrideRecord) => {
-          return !UserOverrideUtil.isSkip(o);
+          return !UserOverrideUtil.isSkip(o) && !o.isCoverNotAMember;
         },
       );
 

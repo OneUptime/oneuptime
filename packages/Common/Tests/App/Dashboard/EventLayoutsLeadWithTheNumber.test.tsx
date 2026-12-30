@@ -278,6 +278,13 @@ function textOf(element: Element): string {
   return (element.textContent || "").replace(WHITE_SPACE_RUN, " ").trim();
 }
 
+// The browser's tab: what is open, then what holds it, the nearest first.
+function tabOf(layoutCase: LayoutCase, open: Array<string>): string {
+  return [...open, ...layoutCase.trail.slice(1).reverse(), "OneUptime"].join(
+    " | ",
+  );
+}
+
 function trailText(): Array<string> {
   const nav: HTMLElement = screen.getByRole("navigation", {
     name: "Breadcrumb",
@@ -328,9 +335,7 @@ describe.each(
 
     expect(textOf(screen.getByRole("heading", { level: 1 }))).toBe(named);
     expect(trailText()).toEqual([...layoutCase.trail, named]);
-    expect(document.title).toBe(
-      `OneUptime | ${layoutCase.trail.join(" - ")} - ${named}`,
-    );
+    expect(document.title).toBe(tabOf(layoutCase, [named]));
   });
 
   test(`a page under it (${layoutCase.subPageTitle}) is too`, async () => {
@@ -345,7 +350,7 @@ describe.each(
       layoutCase.subPageTitle,
     ]);
     expect(document.title).toBe(
-      `OneUptime | ${layoutCase.trail.join(" - ")} - ${named} - ${layoutCase.subPageTitle}`,
+      tabOf(layoutCase, [named, layoutCase.subPageTitle]),
     );
   });
 });
