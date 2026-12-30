@@ -82,21 +82,21 @@ Ook wel: **Bereikbaarheidsdienst**, **On-Call Duty Policy**, **Piket**, `OnCallD
 
 ### Escalatieregel
 
-Eén niveau van een bereikbaarheidsbeleid: wie wordt opgeroepen, en hoe lang er wordt gewacht tot iemand bevestigt voordat het volgende niveau wordt opgeroepen. Een niveau kan mensen, teams of een bereikbaarheidsschema oproepen.
+Eén niveau van een bereikbaarheidsbeleid: wie wordt opgeroepen, en hoe lang er wordt gewacht tot iemand bevestigt voordat het volgende niveau wordt opgeroepen. Een niveau kan mensen, teams of een bereikbaarheidsrooster oproepen.
 
 Zie [Escalatieregels](/docs/on-call/escalation-rules).
 
-### Bereikbaarheidsschema
+### Bereikbaarheidsrooster
 
-Wie er op elk moment dienst heeft: mensen wisselen elkaar af, en ieder draagt over aan de volgende. Een escalatieregel die een schema oproept, roept degene op die daarin dienst heeft.
+Wie er op elk moment dienst heeft: mensen wisselen elkaar af, en ieder draagt over aan de volgende. Een escalatieregel die een rooster oproept, roept degene op die daarin dienst heeft.
 
-Ook wel: **Rotation**, **Schema van bereikbaarheidsbeleid**. Zie [Bereikbaarheidsschema's](/docs/on-call/schedules).
+Ook wel: **Rotation**, **Rooster van bereikbaarheidsbeleid**. Zie [Bereikbaarheidsroosters](/docs/on-call/schedules).
 
 ### Laag
 
-Eén rotatie binnen een bereikbaarheidsschema: wie elkaar afwisselen, hoe vaak de dienst wordt overgedragen en welke uren de laag dekt. De hoogste laag waarin iemand dienst heeft, roept op, dus de hoofdrotatie komt bovenaan en de reservedekking eronder.
+Eén rotatie binnen een bereikbaarheidsrooster: wie elkaar afwisselen, hoe vaak de dienst wordt overgedragen en welke uren de laag dekt. De hoogste laag waarin iemand dienst heeft, roept op, dus de hoofdrotatie komt bovenaan en de reservedekking eronder.
 
-Zie [Bereikbaarheidsschema's](/docs/on-call/schedules#lagen).
+Zie [Bereikbaarheidsroosters](/docs/on-call/schedules#lagen).
 
 ### Meldingsmethode
 

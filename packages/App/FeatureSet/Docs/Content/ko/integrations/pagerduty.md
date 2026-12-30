@@ -10,7 +10,7 @@ OneUptime 인시던트를 [PagerDuty](https://www.pagerduty.com)로 보냅니다
 :::
 
 > [!TIP]
-> OneUptime도 온콜 정책, 일정, 에스컬레이션 규칙으로 사람을 호출합니다. 팀을 PagerDuty에서 옮기려면 [PagerDuty에서 이전](/docs/moving-to-oneuptime/pagerduty)을 참고하세요. 가져오기로 사용자, 일정, 에스컬레이션 정책을 옮길 수 있습니다.
+> OneUptime도 온콜 정책, 스케줄, 에스컬레이션 규칙으로 사람을 호출합니다. 팀을 PagerDuty에서 옮기려면 [PagerDuty에서 이전](/docs/moving-to-oneuptime/pagerduty)을 참고하세요. 가져오기로 사용자, 스케줄, 에스컬레이션 정책을 옮길 수 있습니다.
 
 ## 작동 방식
 
@@ -156,7 +156,7 @@ flowchart TB
 ## 다음 단계
 
 :::cards
-- [PagerDuty에서 이전](/docs/moving-to-oneuptime/pagerduty): 팀, 일정, 에스컬레이션 정책을 옮깁니다.
+- [PagerDuty에서 이전](/docs/moving-to-oneuptime/pagerduty): 팀, 스케줄, 에스컬레이션 정책을 옮깁니다.
 - [에스컬레이션 규칙](/docs/on-call/escalation-rules): OneUptime 자체에서 사람을 호출합니다.
 - [Opsgenie](/docs/integrations/opsgenie): Opsgenie용 같은 두 워크플로.
 - [통합 개요](/docs/integrations/index): 모든 통합의 바탕이 되는 패턴.

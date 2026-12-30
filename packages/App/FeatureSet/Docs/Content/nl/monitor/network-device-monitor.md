@@ -850,7 +850,7 @@ Zolang er nog geen beleid is, biedt de pagina **Create the recommended policy** 
 
 ### Eén apparaat tegelijk
 
-Open de pagina van het apparaat en klik op **Monitor maken** op de kaart **Monitors alerting on this device**. Het monitorformulier opent met het type Netwerkapparaat en het apparaat gekozen, en het [aanbevolen waarschuwingspakket](#aanbevolen-waarschuwingspakket) ingevuld: bekijk het, stel ernstniveaus en dienstroosterbeleid in, en sla op.
+Open de pagina van het apparaat en klik op **Monitor maken** op de kaart **Monitors alerting on this device**. Het monitorformulier opent met het type Netwerkapparaat en het apparaat gekozen, en het [aanbevolen waarschuwingspakket](#aanbevolen-waarschuwingspakket) ingevuld: bekijk het, stel ernstniveaus en bereikbaarheidsbeleid in, en sla op.
 
 De meeste switches, routers, firewalls en printers bieden op hun eigen adres ook een webinterface. **Webinterface monitoren**, op dezelfde kaart, opent daarvoor een **Website**-monitor: `https://` op het adres van het apparaat, met **Zelfondertekende certificaten toestaan** aan, omdat de webinterface van een apparaat er bijna altijd een heeft, gecontroleerd vanaf de eigen sonde van het apparaat en genoemd naar het apparaat. Pas de URL aan als de interface antwoordt via `http`, op een andere poort of onder een pad, en sla daarna op. De kaart toont de monitor zolang zijn naam de naam van het apparaat bevat en zijn URL op het adres van het apparaat ligt; de status van het apparaat verandert er niet door.
 
@@ -974,7 +974,7 @@ Elk criterium van het pakket controleert iets eigens, dus elk opent zijn eigen w
 
 De drie transceivercriteria geven één waarschuwing per poort (`*`), en zijn om dezelfde reden waarschuwingen en geen incidenten: een donkere optic haalt zijn interface al onderuit, en Interface down roept daarvoor iemand op, terwijl deze zeggen waarom, of waarschuwen voordat het gebeurt. 2 dB is ongeveer een derde van het licht kwijt: ruim voorbij de paar tienden van een dB waarmee een gezonde verbinding van dag tot dag schommelt, en vroeg genoeg om een connector schoon te maken voordat de verbinding haar marge verliest. Geen van de drie kan afgaan op een apparaat dat geen optics meldt.
 
-Kies na het toevoegen van het pakket zoals gewoonlijk ernstniveaus en dienstroosterbeleid voor elk criterium; de drempels zijn te bewerken zoals bij elk criterium dat je zelf bouwt.
+Kies na het toevoegen van het pakket zoals gewoonlijk ernstniveaus en bereikbaarheidsbeleid voor elk criterium; de drempels zijn te bewerken zoals bij elk criterium dat je zelf bouwt.
 
 ## SNMP-traps
 

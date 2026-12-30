@@ -23,7 +23,7 @@
 | `references records that are not in this project` | 使用你自己项目中记录的 ID：参阅[来自其他项目的 ID](#来自其他项目的-id) |
 | 数据源返回的 `Not Found` 或 `Ambiguous Match` | 修正查找的参数：参阅[找不到或找到多个结果的查找](#找不到或找到多个结果的查找) |
 | `and the project requires unique names` | 改用同类其他记录都没有的名称，先重命名另一条记录，或导入占用该名称的记录：参阅[其他记录已在使用的名称](#其他记录已在使用的名称) |
-| `There is already a team called`（标签、值班策略、值班计划） | 改用同类其他记录都没有的名称，或先重命名另一个：参阅[其他记录已在使用的名称](#其他记录已在使用的名称) |
+| `There is already a team called`（标签、值班策略、值班排班） | 改用同类其他记录都没有的名称，或先重命名另一个：参阅[其他记录已在使用的名称](#其他记录已在使用的名称) |
 | `with the same name already exists` | 改用同类其他记录都没有的名称，或导入占用该名称的记录：参阅[其他记录已在使用的名称](#其他记录已在使用的名称) |
 | 域名或主机名的 `already exists` | 改用其他记录都没有的值，或导入占用该值的记录：参阅[其他记录已在使用的域名和标识符](#其他记录已在使用的域名和标识符) |
 | `Cannot import non-existent remote object` | 检查 ID 和密钥的权限：参阅[导入资源](/docs/terraform/importing-resources#故障排除) |
@@ -82,7 +82,7 @@ flowchart TB
 
 把这类设置改回默认值（也就是关闭该功能）在任何套餐上都可以，所以关闭付费功能的配置在试用期结束或套餐降级后也能应用。
 
-你的套餐所售卖、且项目在降级后仍保留的资源也是如此，包括 SSO 提供程序、SCIM 连接、API 密钥、值班计划，以及 Slack 和 Microsoft Teams 的规则和摘要：在低于套餐时（只要项目仍在 Growth 上，因为提供程序自己的 API 密钥需要它），项目已有的这些资源仍然可以读取（所以 `terraform plan` 和 `import` 可以工作）、可以删除（所以把它们从配置中移除，或运行 `terraform destroy`，都可以应用），并且在有 `is_enabled` 属性时可以关闭。创建、更改或重新开启它们仍然会返回 402。
+你的套餐所售卖、且项目在降级后仍保留的资源也是如此，包括 SSO 提供程序、SCIM 连接、API 密钥、值班排班，以及 Slack 和 Microsoft Teams 的规则和摘要：在低于套餐时（只要项目仍在 Growth 上，因为提供程序自己的 API 密钥需要它），项目已有的这些资源仍然可以读取（所以 `terraform plan` 和 `import` 可以工作）、可以删除（所以把它们从配置中移除，或运行 `terraform destroy`，都可以应用），并且在有 `is_enabled` 属性时可以关闭。创建、更改或重新开启它们仍然会返回 402。
 
 你的套餐所售卖的其他资源，例如模板、自定义字段和监视器组，读取时仍需要该套餐，所以刷新它们的计划会返回 402；不过它们仍然可以删除，例如使用 `terraform destroy -refresh=false`。
 
@@ -110,7 +110,7 @@ This network device references records that are not in this project: Network Sit
 
 ### 其他记录已在使用的名称
 
-团队、标签、值班策略和值班计划在项目中各自拥有独一无二的名称，不区分大小写和空格，许多其他类型也是如此，例如事件严重程度、监视器状态和状态页。创建或重命名时使用同类其他记录已有的名称，会得到 `400`，例如 `There is already an on-call policy called Primary in this project. Pick another name.` 或 `Incident Severity with the same name already exists.` 此前就同名的记录会保留名称，仪表板中团队、标签、值班策略和值班计划的列表会标记它们。
+团队、标签、值班策略和值班排班在项目中各自拥有独一无二的名称，不区分大小写和空格，许多其他类型也是如此，例如事件严重程度、监视器状态和状态页。创建或重命名时使用同类其他记录已有的名称，会得到 `400`，例如 `There is already an on-call policy called Primary in this project. Pick another name.` 或 `Incident Severity with the same name already exists.` 此前就同名的记录会保留名称，仪表板中团队、标签、值班策略和值班排班的列表会标记它们。
 
 要求名称唯一的项目（新项目默认如此，见**项目设置 → 基础 → 项目 → 名称唯一**）会对监视器、模板、API 密钥以及你命名的大多数其他类型执行同样的规则：`Another monitor in this project is already called API Health Check, and the project requires unique names. Pick another name.` 在项目提出这一要求之前就已同名的记录会保留名称，直到被重命名：那张卡片会列出它们，它们自己的列表也会标记它们。
 

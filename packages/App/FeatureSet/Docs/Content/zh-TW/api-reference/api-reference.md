@@ -155,7 +155,7 @@ curl -X POST 'https://oneuptime.com/api/monitor/count-by-group' \
 
 ### 你的方案不包含的功能
 
-在 OneUptime Cloud 上，有些資源隨方案提供：單一登入提供者和 SCIM 連線在 **Scale** 中；API 金鑰、待命排程，以及 Slack 和 Microsoft Teams 的通知規則和摘要等在 **Growth** 中。建立、變更或啟用這類資源需要相應的方案。低於該方案時，請求會被拒絕並傳回 `402 Payment Required`，訊息會指明方案。
+在 OneUptime Cloud 上，有些資源隨方案提供：單一登入提供者和 SCIM 連線在 **Scale** 中；API 金鑰、待命排班，以及 Slack 和 Microsoft Teams 的通知規則和摘要等在 **Growth** 中。建立、變更或啟用這類資源需要相應的方案。低於該方案時，請求會被拒絕並傳回 `402 Payment Required`，訊息會指明方案。
 
 資源的某些設定也以同樣的方式隨方案提供。例如：私人的狀態頁面、隱藏其某個清單的狀態頁面，或帶有自訂 HTML、CSS 或 JavaScript、電子郵件報告、簡訊、Slack、Microsoft Teams 或 Webhook 訂閱者、IP 允許清單的狀態頁面；公開分享的儀表板或其 IP 允許清單；表單的 IP 允許清單；專案的稽核日誌。每項設定的指南以及儀表板中該設定旁的說明都會指明它所需的方案。這樣的設定每次寫入時都需要其方案——無論是帶著它建立資源，還是之後變更它——因此低於方案時啟用某項設定的建立也會以 `402` 被拒絕。維持預設值或恢復為預設值的設定在任何方案上都可用：不觸碰這些設定的建立可以通過，不設定它們的 Terraform 設定也可以。
 
@@ -163,7 +163,7 @@ curl -X POST 'https://oneuptime.com/api/monitor/count-by-group' \
 
 - 你可以刪除這些記錄；
 - 對於帶有 `isEnabled` 欄位的資源，你可以只傳送 `"isEnabled": false` 來關閉它；
-- 你可以列出並讀取方案降級後專案需要找到的內容——以便關閉它們，或查看哪些已停止運作：單一登入提供者、SCIM 連線、API 金鑰及其權限、待命排程，以及 Slack 和 Microsoft Teams 的通知規則和摘要。
+- 你可以列出並讀取方案降級後專案需要找到的內容——以便關閉它們，或查看哪些已停止運作：單一登入提供者、SCIM 連線、API 金鑰及其權限、待命排班，以及 Slack 和 Microsoft Teams 的通知規則和摘要。
 
 和在方案內時完全一樣，仍由一般權限決定誰可以做什麼。讀取方案提供的其他資源，例如範本、自訂欄位、監測器群組、待命日誌和表單提交，仍然需要方案：讀取它們就是在使用該功能。低於 **Growth** 時，API 金鑰的權限不會被逐一刪除，因為刪除一項封鎖權限會讓金鑰獲得更多存取權；請改為刪除金鑰。
 
@@ -266,7 +266,7 @@ Conflicting Monitor references were provided. monitorId and monitor are names fo
 
 #### 其他記錄已在使用的名稱
 
-團隊、標籤、待命策略和待命排程在專案中各自擁有獨一無二的名稱，不分大小寫和空格：`Primary`、` primary` 和 `PRIMARY` 是同一個名稱。以同類其他記錄已有的名稱建立記錄，或透過更新重新命名為這樣的名稱，都會被拒絕，並傳回一個說明此情況的 `400`：
+團隊、標籤、待命策略和待命排班在專案中各自擁有獨一無二的名稱，不分大小寫和空格：`Primary`、` primary` 和 `PRIMARY` 是同一個名稱。以同類其他記錄已有的名稱建立記錄，或透過更新重新命名為這樣的名稱，都會被拒絕，並傳回一個說明此情況的 `400`：
 
 ```text
 There is already an on-call policy called Primary in this project. Pick another name.
@@ -285,7 +285,7 @@ Incident Severity with the same name already exists.
 
 每個這類拒絕還包含 `takenById`，即占用該名稱的記錄的 ID，前提是你的金鑰可以讀取該記錄，這樣程式就可以直接開啟該記錄，或將其匯入 Terraform，而不必去尋找它。對於你的金鑰無法讀取的記錄，拒絕只會說明該名稱已被占用。
 
-以任意大小寫再次傳送記錄自身名稱的更新不算重新命名，因此先前同名的記錄仍然可以修改，也可以重新命名以區分開來，但絕不能改成其他記錄的名稱。對於團隊、標籤、待命策略和待命排程，`GET /api/shared-names/team`（或 `label`、`on-call-policy`、`on-call-schedule`）會回答哪些記錄同名：`{"groups": [["<id>", "<id>"]]}`，每個群組是名稱讀起來相同的記錄中你的金鑰可以讀取的那些記錄的 ID。已封存的標籤和待命策略不計在內。
+以任意大小寫再次傳送記錄自身名稱的更新不算重新命名，因此先前同名的記錄仍然可以修改，也可以重新命名以區分開來，但絕不能改成其他記錄的名稱。對於團隊、標籤、待命策略和待命排班，`GET /api/shared-names/team`（或 `label`、`on-call-policy`、`on-call-schedule`）會回答哪些記錄同名：`{"groups": [["<id>", "<id>"]]}`，每個群組是名稱讀起來相同的記錄中你的金鑰可以讀取的那些記錄的 ID。已封存的標籤和待命策略不計在內。
 
 要求名稱唯一的專案（新專案預設如此）會以相同的代碼對你命名的大多數其他類型執行同樣的規則，包括監測器、監測器群組、探測器、範本、API 金鑰和管道。專案的 `requireUniqueNames` 說明是否如此，專案擁有者或專案管理員可以在儀表板的專案設定中變更它：
 
@@ -322,7 +322,7 @@ isVisibleOnStatusPage must be true or false.
 
 ### 以 JSON 撰寫的值
 
-有些欄位保存具有自身結構的 JSON 值，例如待命排程中層的 `rotation` 和 `restrictionTimes`；API 參考在其資料類型中列出了每種結構。OneUptime 只讀取該結構中的鍵，因此一個值如果漏掉了說明其含義的鍵、以別的拼法寫了該鍵，或給了 OneUptime 不認識的值，就會被拒絕並回傳指明該鍵的 `400`，而不是被儲存為一個毫無作用的值：
+有些欄位保存具有自身結構的 JSON 值，例如待命排班中層的 `rotation` 和 `restrictionTimes`；API 參考在其資料類型中列出了每種結構。OneUptime 只讀取該結構中的鍵，因此一個值如果漏掉了說明其含義的鍵、以別的拼法寫了該鍵，或給了 OneUptime 不認識的值，就會被拒絕並回傳指明該鍵的 `400`，而不是被儲存為一個毫無作用的值：
 
 ```text
 restrictionTimes.value.restrictionType is missing. Set it to None (on call around the clock), Daily or Weekly.
@@ -330,7 +330,7 @@ restrictionTimes.value.restrictionType is missing. Set it to None (on call aroun
 
 改名的鍵仍會依舊名讀取：層的限制類型寫在 `restrictionType` 下，或寫在其舊拼法 `restictionType` 下，回應中兩者都有。舊拼法在回應中已淘汰：回應會一直帶有它，直到 2027 年 6 月 1 日當天或之後發布的第一個主要版本。寫入時一律會讀取它。
 
-值也必須與其所述相符。層的每週時段在其指定的星期幾待命，因此依排程的時區，其 `startTime` 和 `endTime` 必須分別落在 `startDay` 和 `endDay` 上。日期落在其他日子的時段會被拒絕，回傳的 `400` 會指明該時段，並提供可改為傳送的、落在指定那天的時間：
+值也必須與其所述相符。層的每週時段在其指定的星期幾待命，因此依排班的時區，其 `startTime` 和 `endTime` 必須分別落在 `startDay` 和 `endDay` 上。日期落在其他日子的時段會被拒絕，回傳的 `400` 會指明該時段，並提供可改為傳送的、落在指定那天的時間：
 
 ```text
 restrictionTimes.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the schedule's time zone, but its startDay is Monday. A window is on call on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.

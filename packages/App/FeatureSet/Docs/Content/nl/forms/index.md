@@ -23,7 +23,7 @@ flowchart TB
     target -->|Incident| incident["Incident,<br/>verborgen op<br/>statuspagina's"]
     target -->|Waarschuwing| alert["Waarschuwing,<br/>na te kijken door<br/>haar eigenaren"]
     target -->|Gepland onderhoud| event["Onderhoudsgebeurtenis,<br/>verborgen tenzij<br/>ingesteld"]
-    incident --> response["Dienstbeleid en<br/>regels worden uitgevoerd"]
+    incident --> response["Bereikbaarheidsbeleid en<br/>regels worden uitgevoerd"]
     alert --> response
     incident --> note["Privénotitie:<br/>wie het verzond,<br/>overige antwoorden"]
     alert --> note
@@ -52,8 +52,8 @@ Wanneer u een formulier maakt, kiest u wat **Elke inzending maakt aan**. U kunt 
 
 | Elke inzending maakt aan | Gebruiken voor | Wat er gebeurt |
 | --- | --- | --- |
-| **Incident** | Probleemmeldingen | Er wordt meteen een incident gemeld, zodat uw dienstbeleid en regels worden uitgevoerd en de mensen met dienst worden ingelicht. Het blijft van statuspagina's af tot iemand die het afhandelt het publiceert. |
-| **Waarschuwing** | Signalen en zaken om na te kijken | Er wordt een waarschuwing aangemaakt, zodat haar eigenaren worden ingelicht en haar dienstbeleid en regels worden uitgevoerd, zonder dat er een incident wordt gemeld. Een waarschuwing die in een latere status begint, zoals **Bevestigd**, roept niemand op. |
+| **Incident** | Probleemmeldingen | Er wordt meteen een incident gemeld, zodat uw bereikbaarheidsbeleid en regels worden uitgevoerd en de mensen met dienst worden ingelicht. Het blijft van statuspagina's af tot iemand die het afhandelt het publiceert. |
+| **Waarschuwing** | Signalen en zaken om na te kijken | Er wordt een waarschuwing aangemaakt, zodat haar eigenaren worden ingelicht en haar bereikbaarheidsbeleid en regels worden uitgevoerd, zonder dat er een incident wordt gemeld. Een waarschuwing die in een latere status begint, zoals **Bevestigd**, roept niemand op. |
 | **Gepland onderhoud** | Wijzigings- en onderhoudsverzoeken | Er wordt een onderhoudsgebeurtenis gepland voor het tijdvak dat de inzender vraagt. Tenzij het formulier anders zegt, blijft ze van de statuspagina's af en licht ze geen abonnees in. |
 
 Een formulier instellen vraagt daarnaast de machtiging om aan te maken wat elke inzending aanmaakt: zie [Machtigingen](#machtigingen).

@@ -42,6 +42,13 @@
  * and both Chinese a private note, and Simplified Chinese declaring an
  * incident.
  *
+ * Eleven more languages named the on-call schedule two ways, six of them in
+ * hundreds of texts: with a name of its own, and with the word of a report's
+ * or a backup's schedule. German said Bereitschaftsplan, Zeitplan and
+ * Dienstplan, Portuguese escala and agendamento, Dutch rooster and schema,
+ * Korean 스케줄 and 일정, Chinese 排班 and 计划 (排程). Traditional Chinese also
+ * said on call two ways, 待命 and 值班, and Dutch an on-call policy four.
+ *
  * Each language now says one word. A word like 알림 or "overvågning" also
  * has a meaning of its own (a notification, the act of monitoring), so a
  * check reads the texts whose English names the thing, and only those: a
@@ -201,6 +208,89 @@ const DISCARD_RULES: ReadonlyArray<SentenceRule> = Object.keys(
     english: /\bdiscard/i,
     except: /cancel|ignor/i,
     ...DISCARD_WORDS[language]!,
+  };
+});
+
+/*
+ * AN ON-CALL SCHEDULE, BY ITS OWN NAME.
+ *
+ * Who is on call when is not when a report runs. English says "schedule" for
+ * both, and so do some languages; the others have a word for each, and their
+ * on-call pages said now one, now the other. Each says its word for the
+ * on-call one: German Bereitschaftsplan, which says what it is about, where
+ * Dienstplan is a shift roster and Zeitplan any schedule.
+ *
+ * A text names an on-call schedule where it speaks of being on call, a
+ * rotation, a shift, a layer, a roster, an override, a handoff or an
+ * escalation too. One that says "schedule" alone is held by the page that
+ * draws it (OneMeaningPerKey).
+ */
+const ON_CALL_SCHEDULE: RegExp =
+  /^(?=.*(?<![{/.])\bschedules?\b(?!\}\}))(?=.*(?:\bon[- ]call\b|escalat|\brotation|\bshifts?\b|\blayers?\b|\broster|\boverrid|hand-?offs?))/is;
+
+/*
+ * Another schedule beside such a word: what runs on one, a calendar app's
+ * own, a layer's rotation schedule (its form's section), and the verb.
+ */
+const ANOTHER_SCHEDULE: RegExp =
+  /\b(?:runs?|checks it|pinged) on (?:a|its) schedule\b|\b(?:own|with its|rotation) schedules?\b|\bschedules? (?:maintenance|on-call shifts)\b/i;
+
+const ON_CALL_SCHEDULE_WORDS: Readonly<
+  Record<string, { word: RegExp; dropped: RegExp; besides?: RegExp }>
+> = {
+  da: { word: /vagtplan/i, dropped: /tidsplan|vagtordningsplan/i },
+  de: { word: /bereitschaftspl[aä]n/i, dropped: /(?:zeit|dienst)pl[aä]n/i },
+  // Not el horario de guardia, the hours of a schedule, nor el horario laboral.
+  es: {
+    word: /programaci[oó]n/i,
+    dropped:
+      /calendarios? de guardias?|\b(?:el|un|del|este) horario(?!s? (?:de|del|laboral|\())/i,
+  },
+  // برنامه is also an app.
+  fa: {
+    word: /زمان‌بندی/,
+    dropped: /برنامه(?!‌ریز|(?:‌ها)?(?:ی|‌ی)? RUM)/,
+    besides: /\bapps?\b/i,
+  },
+  fr: { word: /planning/i, dropped: /planification/i },
+  // Not turni di reperibilità, on-call shifts.
+  it: {
+    word: /pianificazion/i,
+    dropped: /calendari[oi] (?:di |dei )?(?:turni|reperibilit)/i,
+  },
+  // 일정 is a calendar's event, as in a calendar feed.
+  ko: { word: /스케줄/, dropped: /일정(?!한)/, besides: /\bevents?\b/i },
+  nl: { word: /rooster/i, dropped: /schema/i },
+  no: { word: /vaktplan/i, dropped: /tidsplan|vakttjenesteplan/i },
+  pt: { word: /\bescalas?\b/i, dropped: /agendamento|cronograma/i },
+  ru: { word: /расписани/i, dropped: /график/i },
+  // 计划 and 計畫 are also a plan: Terraform's, and one for incidents.
+  "zh-CN": {
+    word: /排班/,
+    dropped: /计划(?!内|维护)|排班表|值班表|排程/,
+    besides: /\bplan\b/i,
+  },
+  "zh-TW": {
+    word: /排班/,
+    dropped: /排程(?!維護)|排班表|值班表|計畫/,
+    besides: /\bplan\b/i,
+  },
+};
+
+const ON_CALL_SCHEDULE_RULES: ReadonlyArray<SentenceRule> = Object.keys(
+  ON_CALL_SCHEDULE_WORDS,
+).map((language: string): SentenceRule => {
+  const { word, dropped, besides } = ON_CALL_SCHEDULE_WORDS[language]!;
+
+  return {
+    language,
+    thing: "On-Call Schedules",
+    english: ON_CALL_SCHEDULE,
+    except: besides
+      ? new RegExp(`${ANOTHER_SCHEDULE.source}|${besides.source}`, "i")
+      : ANOTHER_SCHEDULE,
+    word,
+    dropped,
   };
 });
 
@@ -851,29 +941,7 @@ export const ONE_WORD_RULES: ReadonlyArray<SentenceRule> = [
     word: /приватн\p{L}* заметк/iu,
     dropped: /(?<!\p{L})(?:личн|закрыт|частн)\p{L}* замет/iu,
   },
-  /*
-   * An on-call schedule is a vagtplan and a vaktplan, as the page's title
-   * and its Create button say; the sentences said vagttidsplan,
-   * vagtordningstidsplan and vakttidsplan, or tidsplan alone, the word of a
-   * report's, a backup's and a workflow's schedule, which keep it, as does
-   * the Schedules section of the menu (#22195).
-   */
-  {
-    language: "da",
-    thing: "On-Call Schedules",
-    english: /\bon-call schedules?\b/i,
-    word: /vagtplan/i,
-    dropped: /tidsplan/i,
-    docsExcept: /\*\*Schedules\*\*/,
-  },
-  {
-    language: "no",
-    thing: "On-Call Schedules",
-    english: /\bon-call schedules?\b/i,
-    word: /vaktplan/i,
-    dropped: /tidsplan/i,
-    docsExcept: /\*\*Schedules\*\*/,
-  },
+  ...ON_CALL_SCHEDULE_RULES,
   /*
    * Hindi says every schedule शेड्यूल, as its docs' sentences and its other
    * schedules do; the on-call pages were named अनुसूची, a list. अनुसूचित
@@ -885,6 +953,30 @@ export const ONE_WORD_RULES: ReadonlyArray<SentenceRule> = [
     english: /\bschedules?\b/i,
     word: /शेड्यूल/,
     dropped: /अनुसूच(?:ी|ि(?!त))/,
+  },
+  /*
+   * Traditional Chinese says on call 待命, as the menu, the On-Call pages and
+   * 990 strings do; 65 strings and 116 docs lines said 值班, on duty, which
+   * is Simplified Chinese's word for it.
+   */
+  {
+    language: "zh-TW",
+    thing: "On-Call",
+    english: /\bon[- ]call\b/i,
+    word: /待命/,
+    dropped: /值班/,
+  },
+  /*
+   * A Dutch on-call policy is bereikbaarheidsbeleid, as its page's title and
+   * 370 strings say; the others said bereikbaarheidsdienstbeleid,
+   * oproepdienstbeleid, piketbeleid and dienstbeleid.
+   */
+  {
+    language: "nl",
+    thing: "On-Call Policies",
+    english: /\bon-call polic(?:y|ies)\b/i,
+    word: /bereikbaarheidsbeleid/i,
+    dropped: /dienst(?:rooster)?beleid|piketbeleid/i,
   },
 ];
 

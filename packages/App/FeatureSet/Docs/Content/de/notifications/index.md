@@ -20,7 +20,7 @@ flowchart TB
     settings --> methods
 ```
 
-- Eine Bereitschaftsrichtlinie alarmiert Sie, wenn eine ihrer Eskalationsregeln Sie nennt, ein Team, in dem Sie sind, oder einen Plan, in dem Sie gerade Bereitschaft haben. „Wie ich erreichbar bin“ entscheidet dann, welche Ihrer Methoden OneUptime versucht, und nach welcher Zeit.
+- Eine Bereitschaftsrichtlinie alarmiert Sie, wenn eine ihrer Eskalationsregeln Sie nennt, ein Team, in dem Sie sind, oder einen Bereitschaftsplan, in dem Sie gerade Bereitschaft haben. „Wie ich erreichbar bin“ entscheidet dann, welche Ihrer Methoden OneUptime versucht, und nach welcher Zeit.
 - Wenn mit einem Datensatz, der Ihnen gehört, oder mit Ihren Schichten etwas passiert, entscheiden Ihre Benachrichtigungseinstellungen, über welche Kanäle die Neuigkeit geht.
 - In beiden Fällen nutzt OneUptime nur Methoden, die Sie verifiziert haben, und zwar in dem Projekt, aus dem der Alarm oder die Neuigkeit kommt.
 

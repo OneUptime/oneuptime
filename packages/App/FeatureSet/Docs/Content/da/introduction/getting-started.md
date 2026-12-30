@@ -35,11 +35,11 @@ Sender du allerede telemetri med Prometheus, en Loki-klient, en Splunk-forwarder
 :::details De elleve værktøjer, importen læser fra
 | Du kommer fra | Hvad OneUptime læser |
 | --- | --- |
-| [Opsgenie](/docs/moving-to-oneuptime/opsgenie) | Brugere, teams, planer, eskaleringer og tjenester |
-| [PagerDuty](/docs/moving-to-oneuptime/pagerduty) | Brugere, teams, planer, eskaleringspolitikker og tjenester |
-| [incident.io](/docs/moving-to-oneuptime/incident-io) | Brugere, teams, planer, eskaleringsstier, tjenester og hændelsesindstillinger |
+| [Opsgenie](/docs/moving-to-oneuptime/opsgenie) | Brugere, teams, vagtplaner, eskaleringer og tjenester |
+| [PagerDuty](/docs/moving-to-oneuptime/pagerduty) | Brugere, teams, vagtplaner, eskaleringspolitikker og tjenester |
+| [incident.io](/docs/moving-to-oneuptime/incident-io) | Brugere, teams, vagtplaner, eskaleringsstier, tjenester og hændelsesindstillinger |
 | [Splunk On-Call](/docs/moving-to-oneuptime/splunk-on-call) | Brugere, teams, rotationer og eskaleringspolitikker |
-| [Grafana OnCall](/docs/moving-to-oneuptime/grafana-oncall) | Brugere, teams, planer og eskaleringskæder |
+| [Grafana OnCall](/docs/moving-to-oneuptime/grafana-oncall) | Brugere, teams, vagtplaner og eskaleringskæder |
 | [UptimeRobot](/docs/moving-to-oneuptime/uptimerobot) | Monitorer og offentlige statussider |
 | [Atlassian Statuspage](/docs/moving-to-oneuptime/atlassian-statuspage) | Sider, deres komponenter og grupper samt e-mailabonnenter |
 | [Better Stack](/docs/moving-to-oneuptime/better-stack) | Monitorer, heartbeats, statussider og e-mailabonnenter |

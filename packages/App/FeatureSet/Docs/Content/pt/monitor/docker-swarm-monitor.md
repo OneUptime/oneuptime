@@ -226,5 +226,5 @@ Os dois leem as séries que o leitor de inventário do agente envia a partir da 
 - [Agente Docker Swarm](/docs/telemetry/docker-swarm): Instalar e atualizar o agente que este monitor lê.
 - [Monitor de Docker](/docs/monitor/docker-monitor): Monitorar os contêineres de um único host Docker.
 - [Visão geral dos incidentes](/docs/incidents/index): O que acontece depois que um critério declara um incidente.
-- [Agendamentos de plantão](/docs/on-call/schedules): Decidir quem é acionado quando uma tarefa falha.
+- [Escalas de plantão](/docs/on-call/schedules): Decidir quem é acionado quando uma tarefa falha.
 :::

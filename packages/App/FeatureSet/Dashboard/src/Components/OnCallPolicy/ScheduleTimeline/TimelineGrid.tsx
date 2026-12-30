@@ -298,7 +298,7 @@ const TimelineGrid: FunctionComponent<ComponentProps> = (
             style={{ width: LABEL_COLUMN_WIDTH }}
           >
             <span className={ON_CALL_COLUMN_HEADING_CLASS_NAME}>
-              {translator.translateText("Schedule")}
+              {translator.translateText("Schedule (on-call schedule)")}
             </span>
           </div>
           <div

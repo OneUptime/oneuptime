@@ -20,6 +20,8 @@ import {
   ENDPOINT_NODE_STROKE,
   LINK_STATE_COLORS,
   NODE_STATUS_COLORS,
+  TOPOLOGY_LEGEND,
+  TopologyLegendEntry,
 } from "../../FeatureSet/Dashboard/src/Components/Topology/NetworkTopologyMeta";
 import {
   TopologyNodeFootprint,
@@ -978,6 +980,29 @@ describe("buildTopologyViewModel — edge paint", () => {
     expect(view.state).toBe("unknown");
     expect(view.color).toBe(LINK_STATE_COLORS.unknown);
     expect(view.strokeDashArray).toBe(FDB_EDGE_DASH);
+  });
+
+  test("a learned link whose port is up looks as the legend says it does", () => {
+    // The map reads the port a link was learned on, which is up unless the switch says otherwise.
+    const upFdb: NetworkTopologyEdge = {
+      fromNodeId: "switch-a",
+      toNodeId: "endpoint:pos-1",
+      protocols: ["fdb"],
+      fromInterface: { isOperationallyUp: true },
+    };
+    const view: TopologyEdgeView = edgeByKey(
+      buildTopologyViewModel(makeInput({ edges: [upFdb] })),
+      "endpoint:pos-1::switch-a",
+    )!;
+    const inLegend: TopologyLegendEntry = TOPOLOGY_LEGEND.find(
+      (entry: TopologyLegendEntry): boolean => {
+        return entry.label === "Learned from FDB";
+      },
+    )!;
+
+    expect(view.strokeDashArray).toBe(FDB_EDGE_DASH);
+    expect(inLegend.swatch).toBe("dashed-line");
+    expect(inLegend.color).toBe(view.color);
   });
 
   test("a down FDB attachment keeps the warning dash over the learned dash", () => {

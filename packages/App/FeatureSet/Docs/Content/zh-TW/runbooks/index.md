@@ -1,6 +1,6 @@
 # Runbook 概觀
 
-Runbook 是可重複使用的應變程序：一份由手動步驟和自動步驟組成的有序清單，您可以在事件、警示或維護事件上執行它。它把「現在該怎麼辦？」的討論變成一份檢查清單，任何值班人員都能在凌晨 3 點照著執行，指令碼、API 呼叫和核准都已事先寫好。Runbook 是為處理事件的值班工程師，以及將這類應變自動化的平台團隊而設計。如需在 Runbook、工作流程、劇本和 AI 規則之間做選擇，請參閱 [該用哪一個？](/docs/introduction/which-one#工作流程運行手冊劇本還是-ai-規則)。
+Runbook 是可重複使用的應變程序：一份由手動步驟和自動步驟組成的有序清單，您可以在事件、警示或維護事件上執行它。它把「現在該怎麼辦？」的討論變成一份檢查清單，任何待命人員都能在凌晨 3 點照著執行，指令碼、API 呼叫和核准都已事先寫好。Runbook 是為處理事件的待命工程師，以及將這類應變自動化的平台團隊而設計。如需在 Runbook、工作流程、劇本和 AI 規則之間做選擇，請參閱 [該用哪一個？](/docs/introduction/which-one#工作流程運行手冊劇本還是-ai-規則)。
 
 :::cards
 - [撰寫 Runbook](/docs/runbooks/authoring): 建立 Runbook 並撰寫其步驟。
@@ -142,7 +142,7 @@ Runbooks:    [DB primary failover]
 某個監測器開啟了事件 `INC-4821 · db-primary connection timeout`。規則相符，執行開始：
 
 - 步驟 1（JavaScript）在您為它選擇的 Runner 上執行。傳回值（例如 `{ lagMs: 412 }`）會被記錄。 未選擇 Runner 的步驟會在專案預設 Runner 上執行；如果沒有設定，則在全域 Runner 上執行。
-- 步驟 2（Manual）暫停執行，執行顯示 **等待您處理** 。值班人員查看儀表板並點選 **標記完成** 。
+- 步驟 2（Manual）暫停執行，執行顯示 **等待您處理** 。待命人員查看儀表板並點選 **標記完成** 。
 - 步驟 3（HTTP request）執行，`POST` 的回應會被記錄。
 - 步驟 4（Manual）再次暫停執行，直到有人完成它。
 - 步驟 5（HTTP request）執行，執行變為 **已完成** 。
@@ -154,7 +154,7 @@ Runbooks:    [DB primary failover]
 
 ## 常見用途
 
-- **資料庫容錯移轉**：用 JavaScript 記錄狀態，請值班 DBA 確認副本健康（Manual），呼叫協調器（HTTP request），確認 DNS（Manual），發送解除通知（HTTP request）。
+- **資料庫容錯移轉**：用 JavaScript 記錄狀態，請待命 DBA 確認副本健康（Manual），呼叫協調器（HTTP request），確認 DNS（Manual），發送解除通知（HTTP request）。
 - **清除快取**：一次 HTTP 請求，接著一個 Manual 步驟「確認快取命中率正在恢復」。
 - **影響客戶的事件**：Manual「在狀態頁面發布更新」，用 HTTP 請求通知支援團隊，用 JavaScript 取得受影響帳戶的清單。
 - **排定維護前的預先檢查**：為指標建立快照，與相關人員確認變更時段（Manual），在負載平衡器上開啟維護模式（HTTP request）。
@@ -164,7 +164,7 @@ Runbooks:    [DB primary failover]
 ## Runbook 與 OneUptime 其他功能的關係
 
 - **監測器** 開啟事件和警示， **Runbook 規則** 把它們變成 Runbook 執行：偵測、觸發、應變、記錄。
-- **[值班原則](/docs/on-call/schedules)** 決定要呼叫誰。Runbook 決定這個人醒來後要做什麼。
+- **[待命策略](/docs/on-call/schedules)** 決定要呼叫誰。Runbook 決定這個人醒來後要做什麼。
 - Slack 和 Microsoft Teams 等 **[工作區連線](/docs/workspace-connections/slack)** 是發布更新的 HTTP 請求步驟的自然目標。
 - **[狀態頁面](/docs/status-pages/index)** 常以面向客戶的 Runbook 中的一個 Manual 步驟來更新。
 - **[OneUptime AI](/docs/ai/ai-sre#將奏效的修正儲存為運行手冊)** 會根據自己奏效的修正撰寫 Runbook：在已驗證的修正上點選 **儲存為運行手冊**，會儲存已執行的步驟，並在您審核之前保持關閉。

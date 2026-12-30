@@ -10,7 +10,7 @@ Envía los incidentes de OneUptime a [PagerDuty](https://www.pagerduty.com). Un 
 :::
 
 > [!TIP]
-> OneUptime también avisa a las personas, con políticas de guardia, calendarios y reglas de escalado. Para que tu equipo deje PagerDuty, consulta [Migrar desde PagerDuty](/docs/moving-to-oneuptime/pagerduty): una importación trae tus usuarios, tus calendarios y tus políticas de escalado.
+> OneUptime también avisa a las personas, con políticas de guardia, programaciones y reglas de escalado. Para que tu equipo deje PagerDuty, consulta [Migrar desde PagerDuty](/docs/moving-to-oneuptime/pagerduty): una importación trae tus usuarios, tus programaciones y tus políticas de escalado.
 
 ## Cómo funciona
 
@@ -156,7 +156,7 @@ Una referencia que no se resuelve se envía tal como está escrita, llaves inclu
 ## Próximos pasos
 
 :::cards
-- [Migrar desde PagerDuty](/docs/moving-to-oneuptime/pagerduty): Trae a tu equipo, tus calendarios y tus políticas de escalado.
+- [Migrar desde PagerDuty](/docs/moving-to-oneuptime/pagerduty): Trae a tu equipo, tus programaciones y tus políticas de escalado.
 - [Reglas de escalado](/docs/on-call/escalation-rules): Avisa a las personas desde el propio OneUptime.
 - [Opsgenie](/docs/integrations/opsgenie): Los mismos dos flujos de trabajo para Opsgenie.
 - [Descripción general de integraciones](/docs/integrations/index): Los patrones detrás de cada integración.

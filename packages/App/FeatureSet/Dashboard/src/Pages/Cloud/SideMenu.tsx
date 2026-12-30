@@ -178,7 +178,7 @@ const CloudSideMenu: FunctionComponent = (): ReactElement => {
          */
         {
           link: {
-            title: "Schedules",
+            title: "Schedules (off-hours schedules)",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.CLOUD_SCHEDULES] as Route,
             ),

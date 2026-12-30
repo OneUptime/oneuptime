@@ -132,7 +132,7 @@ terraform import oneuptime_team_member.alice 6b1d1c2e-4f3a-4b5c-8d6e-7f8091a2b3c
 
 Die Adresse bleibt so, wie Sie sie geschrieben haben, schreiben Sie sie also wie in Ihrer Konfiguration. Auch die eigene ID der Mitgliedschaft importiert sie, und dann wird die Adresse aus OneUptime gelesen, in Kleinbuchstaben.
 
-Eigentümer und Bereitschaftszeilen werden genauso importiert, über das, wozu sie gehören. Den Eigentümer eines Monitors importieren Sie über die ID des Monitors und die Adresse der Person. Eine Zeile, die ein Team oder einen Plan nennt, etwa ein Eigentümerteam oder das Team, das eine Eskalationsregel alarmiert, importieren Sie über beide IDs:
+Eigentümer und Bereitschaftszeilen werden genauso importiert, über das, wozu sie gehören. Den Eigentümer eines Monitors importieren Sie über die ID des Monitors und die Adresse der Person. Eine Zeile, die ein Team oder einen Bereitschaftsplan nennt, etwa ein Eigentümerteam oder das Team, das eine Eskalationsregel alarmiert, importieren Sie über beide IDs:
 
 ```bash
 terraform import oneuptime_monitor_user_owner.api 68a1b2c3-d4e5-4f6a-8b9c-0d1e2f3a4b01/bob@example.com

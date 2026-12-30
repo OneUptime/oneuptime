@@ -132,7 +132,7 @@ Dit zet voor jou in het huidige project deze informatieve e-mails uit:
 - Berichten dat je als eigenaar van een resource bent toegevoegd.
 - Nieuwe monitors en statuspagina's.
 - Incidenten of waarschuwingen die aan bestaande episodes zijn toegevoegd.
-- Toegevoegd worden aan of verwijderd worden uit een dienstbeleid.
+- Toegevoegd worden aan of verwijderd worden uit een bereikbaarheidsbeleid.
 
 Je huidige keuzes voor het aanmaken van incidenten en waarschuwingen, statuswijzigingen, herinneringen, incidenttoewijzingen, monitorgezondheid en diensten blijven behouden, en geen e-mail die je had uitgezet, wordt aangezet. Oproepen, andere bezorgkanalen, account-e-mail, facturatie-e-mail en e-mail aan abonnees van statuspagina's blijven ongemoeid.
 

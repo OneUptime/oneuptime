@@ -1,10 +1,10 @@
 # 位於 VPN 或防火牆之後
 
-自行託管的 OneUptime 可以完全不暴露在公用網際網路上：它透過對外連線傳送每一則警示。不過，仍有幾樣東西需要從外部傳回來：值班人員在訊息中點選 **Acknowledge**，Twilio 回報通話中按下的按鍵，Slack 回報按鈕點擊。本頁逐一列出這些情況，以及每種情況下由誰、透過哪條路徑連線到你的伺服器，讓你只發布用到的部分，或者什麼都不發布。
+自行託管的 OneUptime 可以完全不暴露在公用網際網路上：它透過對外連線傳送每一則警示。不過，仍有幾樣東西需要從外部傳回來：待命人員在訊息中點選 **Acknowledge**，Twilio 回報通話中按下的按鍵，Slack 回報按鈕點擊。本頁逐一列出這些情況，以及每種情況下由誰、透過哪條路徑連線到你的伺服器，讓你只發布用到的部分，或者什麼都不發布。
 
 :::cards
-- [誰會連線到你的伺服器](#誰會連線到你的伺服器): 值班人員的手機，以及傳送回呼的供應商。
-- [全部保持私有](#全部保持私有): 讓值班人員的手機連上你的 VPN。
+- [誰會連線到你的伺服器](#誰會連線到你的伺服器): 待命人員的手機，以及傳送回呼的供應商。
+- [全部保持私有](#全部保持私有): 讓待命人員的手機連上你的 VPN。
 - [只發布確認頁面](#只發布確認頁面): 為確認連結開一個窄小的入口。
 - [供應商回呼](#供應商回呼): Telegram、Twilio、WhatsApp、Slack 和 Microsoft Teams。
 :::
@@ -15,9 +15,9 @@
 
 | 發生什麼事 | 誰連線到你的伺服器 | 能否用來源位址允許清單涵蓋？ |
 | --- | --- | --- |
-| 值班人員在電子郵件、簡訊、WhatsApp 或 Telegram 訊息中點選 **Acknowledge** | 值班人員的手機或電腦 | 否：它從值班人員所在的任何地方連線 |
-| 值班人員在 OneUptime On-Call 應用程式中確認 | 值班人員的手機 | 否：原因同上 |
-| 值班人員在值班呼叫電話中按 1 | Twilio | 僅在使用 Twilio 的 Static Proxy for Webhooks 時可以 |
+| 待命人員在電子郵件、簡訊、WhatsApp 或 Telegram 訊息中點選 **Acknowledge** | 待命人員的手機或電腦 | 否：它從待命人員所在的任何地方連線 |
+| 待命人員在 OneUptime On-Call 應用程式中確認 | 待命人員的手機 | 否：原因同上 |
+| 待命人員在待命呼叫電話中按 1 | Twilio | 僅在使用 Twilio 的 Static Proxy for Webhooks 時可以 |
 | 有人連結自己的 Telegram 帳戶 | Telegram | 可以；也可以輪詢 Telegram，什麼都不放行 |
 | 有人點擊 Slack 或 Microsoft Teams 訊息上的按鈕 | Slack 或 Microsoft | 否：兩者都不公布固定位址 |
 | WhatsApp 回報訊息已送達或已讀 | Meta | 否：Meta 不公布固定位址 |
@@ -27,7 +27,7 @@
 
 ## 全部保持私有
 
-讓值班人員的手機連上你的 VPN：設為一律連線，或在存取你的 OneUptime 主機名稱時視需要連線，這樣就沒有人需要在凌晨 3 點確認呼叫之前先手動連線。在什麼都不發布的情況下：
+讓待命人員的手機連上你的 VPN：設為一律連線，或在存取你的 OneUptime 主機名稱時視需要連線，這樣就沒有人需要在凌晨 3 點確認呼叫之前先手動連線。在什麼都不發布的情況下：
 
 - 電子郵件、簡訊、WhatsApp 和 Telegram 訊息中的確認連結都能開啟，因為手機可以連到你的伺服器。
 - OneUptime On-Call 應用程式可以正常使用：把它指向你伺服器的位址即可。推播通知不需要輸入存取，因為伺服器會透過推播中繼傳送它們。
@@ -39,7 +39,7 @@
 
 ## 只發布確認頁面
 
-如果值班人員的手機無法使用你的 VPN，就只發布確認連結開啟的頁面，其他一概不發布。在 OneUptime 前面放一個反向代理，或一個對外通道（例如 Cloudflare Tunnel，它不需要任何輸入防火牆規則），並且只放行下列路徑：
+如果待命人員的手機無法使用你的 VPN，就只發布確認連結開啟的頁面，其他一概不發布。在 OneUptime 前面放一個反向代理，或一個對外通道（例如 Cloudflare Tunnel，它不需要任何輸入防火牆規則），並且只放行下列路徑：
 
 | 方法 | 路徑 | 提供的內容 |
 | --- | --- | --- |
@@ -61,7 +61,7 @@
 每個連結都帶有一個隨機 ID，短連結的長度為八個字母。限制每個位址可以發出的請求數，讓任何人都無法快速嘗試 ID。
 :::
 
-值班人員確認後，頁面會在儀表板中開啟該警示，而儀表板只能在你的網路內載入。此時確認已經儲存好了。
+待命人員確認後，頁面會在儀表板中開啟該警示，而儀表板只能在你的網路內載入。此時確認已經儲存好了。
 
 ## 供應商回呼
 
@@ -74,7 +74,7 @@
 
 ### Twilio
 
-值班人員按 1 確認電話呼叫時，Twilio 會把按鍵 POST 到 `POST /api/user-notification-log-timeline/call/gather-input/*`。Twilio 傳送 webhook 的位址會變動，除非你的 Twilio 版本包含 [Static Proxy for Webhooks](https://www.twilio.com/docs/iam/twilio-editions/twilio-static-proxy)。簡訊傳送狀態更新、通話結果和來電請參閱 [Twilio 整合](/docs/self-hosted/twilio-integration)。
+待命人員按 1 確認電話呼叫時，Twilio 會把按鍵 POST 到 `POST /api/user-notification-log-timeline/call/gather-input/*`。Twilio 傳送 webhook 的位址會變動，除非你的 Twilio 版本包含 [Static Proxy for Webhooks](https://www.twilio.com/docs/iam/twilio-editions/twilio-static-proxy)。簡訊傳送狀態更新、通話結果和來電請參閱 [Twilio 整合](/docs/self-hosted/twilio-integration)。
 
 ### WhatsApp
 
