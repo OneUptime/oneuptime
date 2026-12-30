@@ -94,10 +94,9 @@ class ConversationPdfBuilder {
     });
 
     this.pdf.paragraph(
-      `Exported from OneUptime on ${inEnglishDates((): string => {
-        // The export is English throughout.
-        return OneUptimeDate.getDateAsLocalFormattedString(options.exportedAt);
-      })}`,
+      `Exported from OneUptime on ${OneUptimeDate.getDateAsLocalFormattedString(
+        options.exportedAt,
+      )}`,
       { size: 8, color: PDF_COLORS.faint },
     );
 
@@ -449,7 +448,14 @@ export default async function buildConversationPdf(
     autoTableModule.default as AutoTableFunction,
   );
 
-  builder.build(options);
+  /*
+   * In English throughout: the fonts draw Latin-1 alone, and a chart's
+   * ticks, a message's time and a token count were a row of question marks
+   * in the PDF of a Persian reader.
+   */
+  inEnglishDates((): void => {
+    builder.build(options);
+  });
 
   return doc.output("blob");
 }
