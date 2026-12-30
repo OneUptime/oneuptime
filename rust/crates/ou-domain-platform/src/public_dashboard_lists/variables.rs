@@ -536,11 +536,7 @@ pub(super) fn label_filter(
         .collect();
     let variable = match matching.as_slice() {
         [only] if only.is_project_label() => *only,
-        _ => {
-            return Err(bad(
-                "This widget's variable was removed.",
-            ))
-        }
+        _ => return Err(bad("This widget's variable was removed.")),
     };
     let allowed: HashSet<String> = label_variable_options(variable)?.into_iter().collect();
     let selected: Vec<String> = match variable.resolve_value() {
