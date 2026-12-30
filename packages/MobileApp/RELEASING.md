@@ -380,11 +380,12 @@ app's own native module that plays critical pages as an alarm. Up to 1.8.0 a
 phone on Mute or Vibrate silenced them, whatever Do Not Disturb access the app
 had (#21022). Now they ring there, except on a Samsung phone, which plays no
 notification sound at all on either; the app's Settings say so while a phone is
-on one of them. The module draws the pushes that arrive while the app is not
-open, in place of Firebase's library, and moves critical pages from the
-channels `oncall_critical…` to `oncall_alarm…`, with what a person had changed
-on the old ones. No server has to be updated, before the release or after it,
-and the module needs no new permission and no declaration in Play Console.
+on one of them. The module draws every push, in place of Firebase's library and
+of Expo, which lost a page that arrived while the app was opening (#22156). It
+moves critical pages from the channels `oncall_critical…` to `oncall_alarm…`,
+with what a person had changed on the old ones. No server has to be updated,
+before the release or after it, and the module needs no new permission and no
+declaration in Play Console.
 **Ring Until Answered** in Settings, which keeps a page ringing until somebody
 answers it (#21023), needs neither: Android itself repeats the sound of a
 notification marked insistent, and no foreground service runs.

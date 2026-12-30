@@ -435,10 +435,11 @@ export function usePushNotifications(navigationRef: unknown): void {
       return undefined;
     }
     /*
-     * A push that arrives with the app open is shown by the handler in
-     * setup.ts. What it is about - a new incident paging this phone, an
-     * incident resolved - is refreshed here, so the badge and the lists count
-     * it now rather than at their next timer (notifications/pushRefresh).
+     * A push that arrives with the app open: what it is about - a new
+     * incident paging this phone, an incident resolved - is refreshed here,
+     * so the badge and the lists count it now rather than at their next timer
+     * (notifications/pushRefresh). It is shown without this
+     * (notifications/setup.ts).
      */
     receivedListenerRef.current = Notifications.addNotificationReceivedListener(
       (notification: Notifications.Notification): void => {
