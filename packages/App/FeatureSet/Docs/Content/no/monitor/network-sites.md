@@ -39,13 +39,13 @@ Hver lokasjons status kommer fra hver enhet og monitor i undertreet, vurdert ett
 
 ## Hierarkiet
 
-Lokasjoner danner et tre. Hver lokasjon har en **Lokasjonstype** og eventuelt en overordnet lokasjon. Lokasjonstypene er prosjektets egen liste, under **Nettverk → Innstillinger → Lokasjonstyper**, og et nytt prosjekt starter med Account Type, Region, Franchisee, Market og Unit, i den rekkefølgen ovenfra, pluss Data Center og Other. Typene danner sitt eget hierarki (**Parent Site Type**), som avgjør hvilke lokasjoner som kan være forelder til en lokasjon. En type som er merket **Is Unit Level**, er det nederste nivået i miljøet ditt, den enkelte butikken eller filialen: lokasjonene dens inneholder enheter og monitorer, ikke andre lokasjoner.
+Lokasjoner danner et tre. Hver lokasjon har en **Lokasjonstype** og eventuelt en overordnet lokasjon. Lokasjonstypene er prosjektets egen liste, under **Nettverk → Innstillinger → Lokasjonstyper**, og et nytt prosjekt starter med Account Type, Region, Franchisee, Market og Unit, i den rekkefølgen ovenfra, pluss Data Center og Other. Typene danner sitt eget hierarki (**Overordnet lokasjonstype**), som avgjør hvilke lokasjoner som kan være forelder til en lokasjon. En type som er merket **Er enhetsnivå**, er det nederste nivået i miljøet ditt, den enkelte butikken eller filialen: lokasjonene dens inneholder enheter og monitorer, ikke andre lokasjoner.
 
-En lokasjons type, navn, beskrivelse, forelder og plassering redigeres ett sted: kortet **Site Settings** på lokasjonens side **Innstillinger**. Lokasjonens oversikt viser dem med en lenke **Rediger i Innstillinger**, og listen **Lokasjoner** legger til lokasjoner, men redigerer dem ikke.
+En lokasjons type, navn, beskrivelse, forelder og plassering redigeres ett sted: kortet **Lokasjonsinnstillinger** på lokasjonens side **Innstillinger**. Lokasjonens oversikt viser dem med en lenke **Rediger i Innstillinger**, og listen **Lokasjoner** legger til lokasjoner, men redigerer dem ikke.
 
 Lokasjoner som ikke inneholder noe, går i ett steg: **Slett tomme lokasjoner** i menyen øverst i listen **Lokasjoner** viser hver lokasjon uten enheter og monitorer (også arkiverte), uten lokasjoner under seg og uten endepunkt, lenke, regel eller vedlikeholdshendelse som bruker den. Den nevner de ti første og sletter, når du bekrefter, nøyaktig de viste lokasjonene: En lokasjon som får en enhet eller en monitor i mellomtiden, beholdes. Den er for alle som kan slette lokasjoner.
 
-Kortet **Hierarchy** øverst på siden **Lokasjoner** tegner treet. Det forblir lukket til du trykker på **Vis hierarki**, og forblir vist neste gang hvis du lar det være vist. Det viser først lokasjonene på øverste nivå, femti om gangen, og de underordnede lokasjonene til en lokasjon når du åpner den. **Søk i lokasjoner etter navn** finner en lokasjon hvor som helst i treet og åpner lokasjonene over den, og **Skjul lokasjoner uten enheter og monitorer** utelater hver lokasjon som ikke har noen av delene i seg eller under seg.
+Kortet **Hierarki** øverst på siden **Lokasjoner** tegner treet. Det forblir lukket til du trykker på **Vis hierarki**, og forblir vist neste gang hvis du lar det være vist. Det viser først lokasjonene på øverste nivå, femti om gangen, og de underordnede lokasjonene til en lokasjon når du åpner den. **Søk i lokasjoner etter navn** finner en lokasjon hvor som helst i treet og åpner lokasjonene over den, og **Skjul lokasjoner uten enheter og monitorer** utelater hver lokasjon som ikke har noen av delene i seg eller under seg.
 
 En enhet eller en monitor er på én lokasjon om gangen. En lokasjons undertre er lokasjonen selv pluss hver lokasjon under den, og undertreets enheter og monitorer er det helsen oppsummeres fra, så en region uten noe eget har likevel en status, fordi enhetene under den har det.
 
@@ -59,13 +59,13 @@ En enhet eller en monitor er på én lokasjon om gangen. En lokasjons undertre e
 Gå til **Nettverk → Lokasjoner** og klikk på **Legg til Lokasjon**.
 
 ### Si hva lokasjonen er
-I trinnet **Site Details** velger du **Lokasjonstype** (hva slags sted det er: en region, en butikk, et datasenter) og skriver et **Navn**. Feltet **Lokasjonskode**, beskrivelsen, adressen og breddegraden og lengdegraden som fester lokasjonen på kartet, er foldet sammen under **Flere felt**: fyll dem ut nå eller senere. En lokasjonskode er en kort kode, for eksempel et butikk- eller avdelingsnummer (`1216`); [navneregler](/docs/monitor/network-device-monitor#gi-enheter-navn-etter-navnekonvensjonen-din) setter den inn i enhetsnavn med `{site.code}`.
+I trinnet **Lokasjonsdetaljer** velger du **Lokasjonstype** (hva slags sted det er: en region, en butikk, et datasenter) og skriver et **Navn**. Feltet **Lokasjonskode**, beskrivelsen, adressen og breddegraden og lengdegraden som fester lokasjonen på kartet, er foldet sammen under **Flere felt**: fyll dem ut nå eller senere. En lokasjonskode er en kort kode, for eksempel et butikk- eller avdelingsnummer (`1216`); [navneregler](/docs/monitor/network-device-monitor#gi-enheter-navn-etter-navnekonvensjonen-din) setter den inn i enhetsnavn med `{site.code}`.
 
 ### Plasser den i treet
-I trinnet **Hierarchy** velger du **Parent Site** hvis lokasjonen ligger under en annen. La det stå tomt for å holde lokasjonen på øverste nivå.
+I trinnet **Hierarki** velger du **Overordnet lokasjon** hvis lokasjonen ligger under en annen. La det stå tomt for å holde lokasjonen på øverste nivå.
 
 ### Sett standardverdiene dens
-I trinnet **Monitoring Defaults** velger du [standardsonden og standard påloggingsprofil](#standardverdier-for-overvåking) for enheter som legges til på lokasjonen, og klikker på **Legg til Lokasjon**.
+I trinnet **Standarder for overvåking** velger du [standardsonden og standard påloggingsprofil](#standardverdier-for-overvåking) for enheter som legges til på lokasjonen, og klikker på **Legg til Lokasjon**.
 :::
 
 På en lokasjons egen side **Underordnede lokasjoner** spør **Legg til Underordnet lokasjon** bare om typen og navnet, på én side med plasseringen foldet sammen, og plasserer den nye lokasjonen under den.
@@ -136,12 +136,12 @@ Et prosjekt som ennå ikke har lokasjoner, har likevel et kart: Map viser i sted
 
 ## Standardverdier for overvåking
 
-En lokasjon er også der du én gang sier hvordan enhetene i den overvåkes. **Rediger innstillinger** på kortet **Site Settings** har et trinn **Monitoring Defaults** med to felt:
+En lokasjon er også der du én gang sier hvordan enhetene i den overvåkes. **Rediger innstillinger** på kortet **Lokasjonsinnstillinger** har et trinn **Standarder for overvåking** med to felt:
 
 | Innstilling | Virkning |
 | --- | --- |
-| **Default Probe** | Sonden som pinger enhetene på denne lokasjonen, og walker dem via SNMP når de har påloggingsinformasjon. En enhet som opprettes på lokasjonen uten egen sonde, tar den, og det gjør også en enhet som flyttes dit uten noen. |
-| **Default SNMP Credential Profile** | [Påloggingsprofilen](/docs/monitor/network-device-monitor#snmp-påloggingsinformasjon-og-påloggingsprofiler) som enhetene på denne lokasjonen walkes med når verken enheten eller dens egen profil har påloggingsinformasjon. |
+| **Standardsonde** | Sonden som pinger enhetene på denne lokasjonen, og walker dem via SNMP når de har påloggingsinformasjon. En enhet som opprettes på lokasjonen uten egen sonde, tar den, og det gjør også en enhet som flyttes dit uten noen. |
+| **Standard SNMP-påloggingsprofil** | [Påloggingsprofilen](/docs/monitor/network-device-monitor#snmp-påloggingsinformasjon-og-påloggingsprofiler) som enhetene på denne lokasjonen walkes med når verken enheten eller dens egen profil har påloggingsinformasjon. |
 
 Sett begge på en lokasjon, så kan en ny enhet der legges til med bare adressen: den pinges fra første polling og walkes fra første polling.
 
@@ -157,7 +157,7 @@ De når også ulikt langt ned i treet:
 
 ## Slik regnes forelderens helse ut
 
-Hver lokasjon velger én av to oppsummeringspolicyer, på kortet **Health Rollup** på siden **Innstillinger** (**Rollup Policy**).
+Hver lokasjon velger én av to oppsummeringspolicyer, på kortet **Samlet helse** på siden **Innstillinger** (**Policy for samlet status**).
 
 ### Dårligste status (standard)
 
@@ -177,7 +177,7 @@ Lokasjonens status avgjøres av andelen av undertreets rapporterende enheter og 
 | Over 0 %, under terskelen | Degraded: prosjektets status som verken er i drift eller offline, eller Offline når prosjektet ikke har noen slik |
 | Ved eller over terskelen | Offline |
 
-Terskelen settes per lokasjon, som **Offline Threshold (%)**, og er 50 som standard.
+Terskelen settes per lokasjon, som **Offline-terskel (%)**, og er 50 som standard.
 
 Ingenting nede er Operational uansett hvor lavt terskelen settes: en terskel på 0 betyr "hva som helst nede gjør dette offline", ikke "en frisk region er offline".
 
@@ -263,7 +263,7 @@ Oppetiden rettes med hendelsens oppgitte start- og sluttidspunkt, ikke med når 
 
 ## Varsling på en lokasjon
 
-Kortet **Alerting** på en lokasjons side **Innstillinger** har **Alert When Unhealthy**: et varsel åpnes når lokasjonens oppsummering går over til en status som ikke er i drift, og løser seg selv når lokasjonen kommer seg. **Varselsalvor** setter alvorlighetsgraden; står den tom, er det prosjektets mest alvorlige. Lokasjonens eiere, på siden **Eiere**, eier varselet.
+Kortet **Varsler** på en lokasjons side **Innstillinger** har **Varsle når den ikke er feilfri**: et varsel åpnes når lokasjonens oppsummering går over til en status som ikke er i drift, og løser seg selv når lokasjonen kommer seg. **Varselsalvor** setter alvorlighetsgraden; står den tom, er det prosjektets mest alvorlige. Lokasjonens eiere, på siden **Eiere**, eier varselet.
 
 Den varsler bare om endringen: å slå den på for en lokasjon som allerede er usunn, gjør klar for neste endring i stedet for å varsle om fortiden. Degraded er ikke i drift, så en lokasjon med prosentpolicyen varsler så snart én av de rapporterende enhetene eller monitorene er nede, slik en lokasjon med policyen for dårligste status gjør; varselet forblir åpent, uten et nytt, mens lokasjonen veksler mellom Degraded og Offline, og tittelen navngir statusen lokasjonen nådde først.
 
@@ -272,7 +272,7 @@ Når ingenting på en lokasjon rapporterer en status lenger, fordi pollingen av 
 ## Feilsøking
 
 :::details En region er alltid rød
-Lokasjonen har policyen for dårligste status, så én offline enhet eller monitor et sted under den gjør den offline. Bytt regionen til **Prosentandel nede** på kortet **Health Rollup**, med en terskel som svarer til hvor mye av regionen som må være nede før du kaller den nede.
+Lokasjonen har policyen for dårligste status, så én offline enhet eller monitor et sted under den gjør den offline. Bytt regionen til **Prosentandel nede** på kortet **Samlet helse**, med en terskel som svarer til hvor mye av regionen som må være nede før du kaller den nede.
 :::
 
 :::details En lokasjon viser — i stedet for en oppetid
@@ -292,7 +292,7 @@ Ingenting på lokasjonen rapporterer en status: enhetene har pollingen slått av
 :::
 
 :::details En lokasjons varsel ble ikke utløst
-**Alert When Unhealthy** utløses ved en overgang fra en status i drift til en hvilken som helst annen, så en lokasjon som allerede var usunn da du slo den på, varsler ved neste endring, etter at den har kommet seg. Sjekk også at det som er på den, stemmer: arkiverte enheter og monitorer, enheter som venter på første polling, enheter som ingen poller, og monitorer med overvåkingen slått av gjør det aldri, og ingenting på en lokasjon under vedlikehold stemmer i oppsummeringene over den.
+**Varsle når den ikke er feilfri** utløses ved en overgang fra en status i drift til en hvilken som helst annen, så en lokasjon som allerede var usunn da du slo den på, varsler ved neste endring, etter at den har kommet seg. Sjekk også at det som er på den, stemmer: arkiverte enheter og monitorer, enheter som venter på første polling, enheter som ingen poller, og monitorer med overvåkingen slått av gjør det aldri, og ingenting på en lokasjon under vedlikehold stemmer i oppsummeringene over den.
 :::
 
 ## Neste steg
