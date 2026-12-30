@@ -512,12 +512,11 @@ export async function fetchVMwareVirtualMachinesThatMayNeedAttention(options: {
   }
 
   const conditions: Array<Record<string, unknown>> = [
-    ...getVMwareAttentionConditions(
-      options.rules,
-      options.vmwareVCenterId,
-    ).map((condition: Record<string, unknown>): Record<string, unknown> => {
-      return { isPoweredOn: true, ...condition };
-    }),
+    ...getVMwareAttentionConditions(options.rules, options.vmwareVCenterId).map(
+      (condition: Record<string, unknown>): Record<string, unknown> => {
+        return { isPoweredOn: true, ...condition };
+      },
+    ),
     { criticalProblemCount: new GreaterThan<number>(0) },
   ];
 

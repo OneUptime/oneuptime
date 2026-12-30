@@ -71,6 +71,16 @@ const REWORDED_FIELD_DESCRIPTIONS: [(&str, &str); 34] = [
     ("StatusPage", "ipWhitelist"),
 ];
 
+/// What a relation sorts by since Node's server.
+const SORTED_BY_SINCE: [(&str, &str, &[&str]); 1] = [
+    // Whoever reads an incident may read its episode's number, as they could an alert episode's.
+    (
+        "Incident",
+        "incidentEpisode",
+        &["episodeNumber", "episodeNumberWithPrefix"],
+    ),
+];
+
 /// Tools Node listed that nobody may use, so that each could only refuse.
 const TOOLS_NOBODY_MAY_USE: [&str; 13] = [
     "create_security_detection",
@@ -433,11 +443,24 @@ async fn every_resource_is_described_as_node_described_it() -> TestResult {
         )
         .await?;
         let wanted = as_offered_here(described_here(wanted.clone(), table), table, described);
-        let empty = Map::new();
         let fields = |of: &Value| of["fields"].as_object().cloned().unwrap_or_default();
         let (mut here, mut there) = (fields(&answer), fields(&wanted));
         for name in new_fields(&node, table) {
             here.remove(name);
+        }
+        for (_, relation, since) in SORTED_BY_SINCE.iter().filter(|(t, _, _)| *t == table) {
+            let sort_by = here
+                .get_mut(*relation)
+                .and_then(|field| field.get_mut("sortBy"))
+                .and_then(Value::as_array_mut)
+                .ok_or(*relation)?;
+            let all = sort_by.len();
+            sort_by.retain(|name| !since.iter().any(|since| name == since));
+            assert_eq!(
+                sort_by.len() + since.len(),
+                all,
+                "SORTED_BY_SINCE stale entry: {table}.{relation}"
+            );
         }
         for (_, field) in REWORDED_FIELD_DESCRIPTIONS
             .iter()
@@ -471,7 +494,17 @@ async fn every_resource_is_described_as_node_described_it() -> TestResult {
                 ));
             }
         }
-        let parts = answer.as_object().unwrap_or(&empty);
+        let mut parts = answer.as_object().cloned().unwrap_or_default();
+        // A type of field that only new ones have is as new as they are.
+        if let Some(types) = parts
+            .get_mut("operatorsByType")
+            .and_then(Value::as_object_mut)
+        {
+            types.retain(|name, _| {
+                wanted["operatorsByType"].get(name).is_some()
+                    || here.values().any(|field| field["type"] == *name)
+            });
+        }
         for (part, told) in parts.iter().filter(|(part, _)| *part != "fields") {
             if *told != wanted[part] {
                 differences.push(format!(
