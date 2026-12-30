@@ -15,6 +15,7 @@ import DashboardResourceListBase, {
   ResourceListViewMode,
 } from "./DashboardResourceListBase";
 import { HoneycombTile } from "./DashboardResourceHoneycomb";
+import DashboardSeverityPill from "./DashboardSeverityPill";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import DashboardResourceList from "../Utils/DashboardResourceList";
 import Incident from "Common/Models/DatabaseModels/Incident";
@@ -44,7 +45,6 @@ import AppLink from "../../AppLink/AppLink";
 import Route from "Common/Types/API/Route";
 import ObjectID from "Common/Types/ObjectID";
 import Color from "Common/Types/Color";
-import { getSeverityPillProps } from "../Utils/SeverityPillStyle";
 import DashboardWidgetIds from "Common/Utils/Dashboard/DashboardWidgetIds";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
@@ -390,7 +390,7 @@ const DashboardIncidentListComponentElement: FunctionComponent<
             </span>
           </td>
           <td className="px-3 py-2">
-            <span {...getSeverityPillProps(severityColor)}>{severityName}</span>
+            <DashboardSeverityPill name={severityName} color={severityColor} />
           </td>
           <td
             className="px-3 py-2 text-xs text-gray-500 tabular-nums whitespace-nowrap"

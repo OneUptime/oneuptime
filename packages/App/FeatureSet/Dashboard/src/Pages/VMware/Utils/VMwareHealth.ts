@@ -527,7 +527,7 @@ const REASON_CLUSTERS_CRITICAL_PROBLEM: CountedReason = {
  * takes no word of ours - or how many alarms, where only that is known.
  */
 const REASON_ALARM: string = translationKey("Alarm: {{name}}");
-const REASON_CONFIGURATION_ISSUE: string = "{{message}}";
+const REASON_CONFIGURATION_ISSUE: string = "{{issue}}";
 const REASON_CRITICAL_ALARMS: CountedReason = {
   one: translationKey("{{count}} critical alarm"),
   other: translationKey("{{count}} critical alarms"),
@@ -985,7 +985,7 @@ function shortenProblemName(name: string): string {
 function toProblemReason(problem: VMwareProblem): ResourceAttentionText {
   const name: string = shortenProblemName(problem.name);
   return problem.type === VMwareProblemType.ConfigurationIssue
-    ? { text: REASON_CONFIGURATION_ISSUE, values: { message: name } }
+    ? { text: REASON_CONFIGURATION_ISSUE, values: { issue: name } }
     : { text: REASON_ALARM, values: { name: name } };
 }
 

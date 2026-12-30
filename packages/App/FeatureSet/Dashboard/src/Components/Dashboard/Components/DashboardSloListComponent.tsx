@@ -1,4 +1,3 @@
-import { getStatusTextProps } from "Common/UI/Utils/StatusColorStyle";
 import ServiceHoursNote from "Common/UI/Components/ServiceHours/ServiceHoursNote";
 import { getValueOrQuietDash } from "Common/UI/Components/Table/TableEmptyValue";
 import React, {
@@ -439,11 +438,7 @@ const DashboardSloListComponentElement: FunctionComponent<ComponentProps> = (
                 className="inline-block w-2 h-2 rounded-full flex-shrink-0"
                 style={{ backgroundColor: statusColor }}
               ></span>
-              {/*
-               * The status's colour, and on the dark theme the nearest
-               * lighter shade of it that reads on the dark card.
-               */}
-              <span {...getStatusTextProps(statusColor)}>
+              <span className="text-gray-600">
                 {translator.translateText(display.statusText)}
               </span>
             </span>

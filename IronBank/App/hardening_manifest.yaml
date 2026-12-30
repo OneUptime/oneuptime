@@ -13,8 +13,8 @@ tags:
   - "18.3.0"
   - "latest"
 
-# The Iron Bank image the Dockerfile builds on: Debian 12 slim, matching the
-# glibc ABI of rust/Dockerfile.app. renovate.json moves BASE_TAG on Repo1.
+# The Iron Bank image the Dockerfile builds on: Debian 12 slim, whose glibc
+# rust/Dockerfile.app compiles for. renovate.json moves BASE_TAG on Repo1.
 args:
   BASE_IMAGE: "opensource/debian/debian"
   BASE_TAG: "12-slim"

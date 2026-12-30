@@ -18,9 +18,7 @@ import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
-import PostmortemActionItemPriority, {
-  ALL_POSTMORTEM_ACTION_ITEM_PRIORITIES,
-} from "../../Types/Incident/PostmortemActionItemPriority";
+import PostmortemActionItemPriority from "../../Types/Incident/PostmortemActionItemPriority";
 import PostmortemActionItemStatus from "../../Types/Incident/PostmortemActionItemStatus";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
@@ -255,7 +253,7 @@ export default class IncidentPostmortemActionItem extends BaseModel {
   @TableColumn({
     required: false,
     type: TableColumnType.ShortText,
-    allowedValues: [...ALL_POSTMORTEM_ACTION_ITEM_PRIORITIES],
+    allowedValues: Object.values(PostmortemActionItemPriority),
     canReadOnRelationQuery: true,
     title: "Priority",
     description:

@@ -28,13 +28,14 @@ import path from "path";
  * goes on paging, level by level, until somebody it paged answers - and the
  * form said only that it would "start the on-call process".
  *
- * Now each of the four feeds' Actions menu locks Execute On-Call Policy on a
- * resolved record, with the reason, and its form says, on an acknowledged
- * one, that each policy picked still pages its people until one of them
- * answers. The form picks one policy or several (ExecuteOnCallPoliciesModal,
+ * Now each of the four feeds locks Execute On-Call Policy on a resolved
+ * record, with the reason, and its form says, on an acknowledged one, that
+ * each policy picked still pages its people until one of them answers. The form picks one policy or several (ExecuteOnCallPoliciesModal,
  * #13651).
  *
- * The four REAL feeds are rendered with their REAL Actions menu; only the
+ * The four REAL feeds are rendered with their REAL Actions menu, and the
+ * episodes' with the button they have instead: with notes written above the
+ * feed (#21625), nothing else is left for a menu there. Only the
  * network (ModelAPI), the markdown-rendering FeedItem, the runbook picker
  * and the form's dialog itself are stubbed - as a dialog that shows the
  * title and description it is handed, which the real one translates and
@@ -147,7 +148,10 @@ interface FeedCase {
   name: string;
   recordType: OnCallPageRecordType;
   render: (standing: EventStanding | undefined) => React.ReactElement;
-  // The menu's other action that any reader is offered, when it has one.
+  /*
+   * The menu's other action that any reader is offered. A feed without one has
+   * no menu: Execute On-Call Policy is a button of its own there.
+   */
   otherAction?: string | undefined;
 }
 
@@ -202,13 +206,20 @@ async function flush(): Promise<void> {
   });
 }
 
-// The feed, rendered, with its Actions menu open: its Execute On-Call Policy.
+/*
+ * The feed, rendered: its Execute On-Call Policy, in the Actions menu, which is
+ * opened, or as the button an episode's feed has in its place.
+ */
 async function executeItem(
   feed: FeedCase,
   standing: EventStanding | undefined,
 ): Promise<HTMLElement> {
   render(feed.render(standing));
   await flush();
+
+  if (!feed.otherAction) {
+    return screen.getByRole("button", { name: ACTION });
+  }
 
   const trigger: HTMLElement = screen
     .getByText("Actions")
@@ -217,6 +228,40 @@ async function executeItem(
   fireEvent.click(trigger);
 
   return await screen.findByRole("menuitem", { name: ACTION });
+}
+
+/*
+ * Why it is locked, as a reader is told, or null when it can be pressed. Either
+ * way it is still reachable, so that the reason can be read: the menu's item
+ * itself, and around a locked button what stands in for it.
+ */
+async function lockOf(item: HTMLElement): Promise<string | null> {
+  if (item.getAttribute("aria-disabled") !== "true") {
+    expect(item).not.toHaveAttribute("aria-describedby");
+
+    return null;
+  }
+
+  if (item.getAttribute("role") === "menuitem") {
+    expect(item).not.toBeDisabled();
+
+    return (
+      document.getElementById(item.getAttribute("aria-describedby") || "")
+        ?.textContent ?? ""
+    );
+  }
+
+  const around: HTMLElement = screen.getByTestId(
+    "feed-action-button-disabled-wrapper",
+  );
+
+  expect(around).toContainElement(item);
+  act(() => {
+    around.focus();
+  });
+  expect(around).toHaveFocus();
+
+  return (await screen.findByRole("tooltip")).textContent;
 }
 
 // Presses it: the form's description when one opens, null when none does.
@@ -253,18 +298,14 @@ describe.each(FEEDS)("Execute On-Call Policy on $name", (feed: FeedCase) => {
   test("resolved: locked, saying why, and pressing it opens no form", async () => {
     const item: HTMLElement = await executeItem(feed, EventStanding.Resolved);
 
-    expect(item).toHaveAttribute("aria-disabled", "true");
-    // Still reachable, so the reason can be read: locked with why.
-    expect(item).not.toBeDisabled();
-    expect(item).toHaveAccessibleDescription(words.resolved);
-
+    expect(await lockOf(item)).toBe(words.resolved);
     expect(await press(item)).toBeNull();
   });
 
   test("open: offered, and its form says each policy picked pages until one of its people answers", async () => {
     const item: HTMLElement = await executeItem(feed, EventStanding.Open);
 
-    expect(item).not.toHaveAttribute("aria-disabled", "true");
+    expect(await lockOf(item)).toBeNull();
     expect(await press(item)).toBe(words.open);
   });
 
@@ -274,7 +315,7 @@ describe.each(FEEDS)("Execute On-Call Policy on $name", (feed: FeedCase) => {
       EventStanding.Acknowledged,
     );
 
-    expect(item).not.toHaveAttribute("aria-disabled", "true");
+    expect(await lockOf(item)).toBeNull();
     expect(await press(item)).toBe(words.acknowledged);
   });
 
@@ -310,8 +351,7 @@ describe.each(FEEDS)("Execute On-Call Policy on $name", (feed: FeedCase) => {
   test("where it stands not known yet: offered as it always was, the server keeping the last word", async () => {
     const item: HTMLElement = await executeItem(feed, undefined);
 
-    expect(item).not.toHaveAttribute("aria-disabled", "true");
-    expect(item).not.toHaveAttribute("aria-describedby");
+    expect(await lockOf(item)).toBeNull();
     expect(await press(item)).toBe(words.open);
   });
 
@@ -319,10 +359,12 @@ describe.each(FEEDS)("Execute On-Call Policy on $name", (feed: FeedCase) => {
     await executeItem(feed, EventStanding.Resolved);
 
     const others: Array<HTMLElement> = screen
-      .getAllByRole("menuitem")
+      .queryAllByRole("menuitem")
       .filter((item: HTMLElement): boolean => {
         return item.textContent !== ACTION;
       });
+
+    expect(others.length > 0).toBe(Boolean(feed.otherAction));
 
     for (const other of others) {
       const reasonId: string | null = other.getAttribute("aria-describedby");
