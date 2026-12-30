@@ -57,6 +57,60 @@ jest.mock("unified", () => {
   };
 });
 
+/*
+ * jsPDF and its tables are packages of the Dashboard, which are not installed
+ * where Common's tests run on GitHub. This is a page of A4 that takes whatever
+ * is drawn on it: what the PDF says is read before it is drawn.
+ */
+jest.mock(
+  "jspdf",
+  () => {
+    const page: Record<string, unknown> = {
+      internal: {
+        pageSize: {
+          getWidth: (): number => {
+            return 595;
+          },
+          getHeight: (): number => {
+            return 842;
+          },
+        },
+      },
+      getCurrentPageInfo: (): { pageNumber: number } => {
+        return { pageNumber: 1 };
+      },
+      getNumberOfPages: (): number => {
+        return 1;
+      },
+      getTextWidth: (text: string): number => {
+        return text.length * 5;
+      },
+      splitTextToSize: (text: string): Array<string> => {
+        return [text];
+      },
+    };
+
+    return {
+      __esModule: true,
+      jsPDF: function (): Record<string, unknown> {
+        return new Proxy(page, {
+          get: (known: Record<string, unknown>, name: string): unknown => {
+            return known[name] || ((): void => {});
+          },
+        });
+      },
+    };
+  },
+  { virtual: true },
+);
+jest.mock(
+  "jspdf-autotable",
+  () => {
+    return { __esModule: true, default: (): void => {} };
+  },
+  { virtual: true },
+);
+
 const QUESTION: AIConversationMessage = {
   id: new ObjectID("11111111-1111-4111-8111-111111111111"),
   role: AIChatMessageRole.User,
