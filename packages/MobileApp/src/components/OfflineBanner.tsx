@@ -48,8 +48,11 @@ function queuedChanges(count: number): string {
  * switcher and the back button for as long as it was there (#22236).
  */
 export default function OfflineBanner({
+  isOpen,
   children,
 }: {
+  /** Somebody is signed in and has the app unlocked. Until then nothing is said of what waits. */
+  isOpen: boolean;
   children: React.ReactNode;
 }): React.JSX.Element {
   const { theme } = useTheme();
@@ -69,7 +72,8 @@ export default function OfflineBanner({
   const reachesServer: boolean =
     isConnected && (!isWithoutInternet || serverAnswers === true);
 
-  const isWaitingToRetry: boolean = isConnected && queue.waitingToRetry;
+  const speaksOfQueue: boolean = isConnected && isOpen;
+  const isWaitingToRetry: boolean = speaksOfQueue && queue.waitingToRetry;
   const isOffline: boolean =
     !isConnected || (isWithoutInternet && serverAnswers === false);
 
@@ -108,7 +112,7 @@ export default function OfflineBanner({
 
   let line: BannerLine | null = null;
 
-  if (isConnected && queue.lastRejection) {
+  if (speaksOfQueue && queue.lastRejection) {
     line = {
       message: `${queue.lastRejection.label}: ${queue.lastRejection.message}`,
       icon: "alert-circle-outline",
@@ -134,7 +138,7 @@ export default function OfflineBanner({
         run: queue.retryFlush,
       },
     };
-  } else if (isConnected && queue.isFlushing) {
+  } else if (speaksOfQueue && queue.isFlushing) {
     line = {
       message: `Syncing ${queuedChanges(queue.queuedCount || 1)}…`,
       icon: "cloud-upload-outline",
@@ -144,7 +148,7 @@ export default function OfflineBanner({
   } else if (isOffline) {
     line = {
       message:
-        queue.queuedCount > 0
+        isOpen && queue.queuedCount > 0
           ? `No internet connection · ${queue.queuedCount} queued — will sync when online`
           : "No internet connection",
       icon: "cloud-offline-outline",

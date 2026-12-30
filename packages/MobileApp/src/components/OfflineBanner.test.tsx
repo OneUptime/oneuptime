@@ -124,7 +124,7 @@ function appSees(): unknown {
 function BannerWithApp(): React.JSX.Element {
   return (
     <SafeAreaInsetsContext.Provider value={INSETS}>
-      <OfflineBanner>
+      <OfflineBanner isOpen>
         <App />
       </OfflineBanner>
     </SafeAreaInsetsContext.Provider>
@@ -236,7 +236,7 @@ describe("The banner has a line of its own", () => {
 
   test("without a safe-area provider the app is still drawn", async () => {
     await render(
-      <OfflineBanner>
+      <OfflineBanner isOpen>
         <App />
       </OfflineBanner>,
     );
