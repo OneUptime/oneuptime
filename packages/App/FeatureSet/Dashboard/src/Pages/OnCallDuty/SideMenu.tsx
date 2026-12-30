@@ -267,6 +267,15 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
           ],
           icon: IconProp.Team,
         },
+        {
+          link: {
+            title: "SMS & Call Limits",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.ON_CALL_DUTY_SETTINGS_MESSAGE_LIMITS] as Route,
+            ),
+          },
+          icon: IconProp.Gauge,
+        },
       ],
     },
   ];
