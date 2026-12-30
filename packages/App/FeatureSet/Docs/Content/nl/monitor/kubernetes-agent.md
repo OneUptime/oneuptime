@@ -35,7 +35,7 @@ flowchart LR
 | Node-collector | DaemonSet | Podlogs uit `/var/log/pods`, kubelet-metrieken en, als je ze aanzet, cAdvisor-metrieken en de besturingssysteemmetrieken van de node. | Ja |
 | eBPF-instrumentatie (OBI) | DaemonSet | HTTP-, gRPC-, SQL- en Redis-traces en verzoekmetrieken van elke pod, en de servicemap. | Nee |
 | Kubernetes AI-agent | Deployment | Laat OneUptime AI alleen-lezen `kubectl` uitvoeren terwijl het een incident of waarschuwing op dit cluster onderzoekt. | Nee |
-| Kostenengine en poller | Deployments | Wat elke namespace en workload kost: OpenCost, de kleine Prometheus die het nodig heeft, en de kostenagent die verstuurt wat ze berekenen. | Ja, behalve met de presets `gke-autopilot` en `eks-fargate` |
+| Kostenengine en poller | Deployments | Wat elke namespace en workload kost: OpenCost, de kleine Prometheus die het nodig heeft, en de kostenagent die verstuurt wat ze berekenen. | Nee (ingeschakeld draait het, behalve met de presets `gke-autopilot` en `eks-fargate`) |
 | Log-tailer | Deployment | Podlogs via de Kubernetes-API, waar de node-collector ze niet kan lezen. | Met de presets `gke-autopilot`, `eks-fargate` en `openshift-restricted` |
 | eBPF-profiler | DaemonSet | Doorlopende CPU-flamegraphs van elk proces. | Nee |
 | kube-state-metrics | Deployment | Podfasen, wachtredenen van containers en resourcequota. | Nee |

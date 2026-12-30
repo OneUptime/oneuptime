@@ -59,7 +59,7 @@ Apri **Impostazioni del progetto → Avanzato → Chiavi API** e fai clic su **C
 
 ### Darle solo ciò che le serve
 
-Un'esportazione in sola lettura ha bisogno di una sola autorizzazione, **Read Inventory Item**: l'inventario condivide le autorizzazioni della telemetria invece di averne di proprie. Nella pagina della chiave, fai clic su **Aggiungi autorizzazione** e sceglila. Per riscrivere valori, aggiungi anche **Edit Inventory Item**.
+Un'esportazione in sola lettura ha bisogno di una sola autorizzazione, **Read Inventory Item**. Nella pagina della chiave, fai clic su **Aggiungi autorizzazione** e sceglila. Per riscrivere valori, aggiungi anche **Edit Inventory Item**.
 
 ### Copiare la chiave
 

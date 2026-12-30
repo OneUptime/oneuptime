@@ -7,7 +7,7 @@ Datasäkerhet känner till 143 sorters känsliga data: kortnummer, bankkonton, n
 - [Fält och kolumner](#fält-och-kolumner): Hur en hel kolumn eller ett helt attribut bedöms.
 - [Namn och gatuadresser i fritext](#namn-och-gatuadresser-i-fritext): Den lilla modellen inne i skannern, och hur väl den träffar.
 - [Varje datatyp](#inbyggda-datatyper): Alla 143, efter kategori.
-- [Dina egna datatyper](#dina-egna-datatyper): Anställnings-ID:n, försäkringsnummer och rutan Testa.
+- [Dina egna datatyper](#dina-egna-datatyper): Anställnings-ID:n, försäkringsnummer, Beskriv och rutan Testa.
 - [Datatyper som OneUptime AI hittar](#datatyper-som-oneuptime-ai-hittar): Dina egna datatyper, hittade i de fält som ingen detektor kunde placera.
 - [OneUptime AI:s bedömningar](#oneuptime-ais-bedömningar): En bedömning av varje fynd som väntar på dig, med ditt teams beslut som prejudikat.
 :::

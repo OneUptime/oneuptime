@@ -35,7 +35,7 @@ flowchart LR
 | Collecteur de nœud | DaemonSet | Les journaux de pods depuis `/var/log/pods`, les métriques kubelet et, si vous les activez, les métriques cAdvisor et les métriques système du nœud. | Oui |
 | Instrumentation eBPF (OBI) | DaemonSet | Les traces HTTP, gRPC, SQL et Redis et les métriques de requêtes de chaque pod, et la carte des services. | Non |
 | Agent IA Kubernetes | Deployment | Permet à OneUptime AI d'exécuter `kubectl` en lecture seule pendant qu'il enquête sur un incident ou une alerte de ce cluster. | Non |
-| Moteur de coûts et collecteur de coûts | Deployments | Ce que coûte chaque namespace et chaque workload : OpenCost, le petit Prometheus dont il a besoin, et l'agent de coûts qui envoie ce qu'ils calculent. | Oui, sauf avec les presets `gke-autopilot` et `eks-fargate` |
+| Moteur de coûts et collecteur de coûts | Deployments | Ce que coûte chaque namespace et chaque workload : OpenCost, le petit Prometheus dont il a besoin, et l'agent de coûts qui envoie ce qu'ils calculent. | Non (une fois activé, s'exécute sauf avec les presets `gke-autopilot` et `eks-fargate`) |
 | Lecteur de journaux | Deployment | Les journaux de pods via l'API Kubernetes, là où le collecteur de nœud ne peut pas les lire. | Avec les presets `gke-autopilot`, `eks-fargate` et `openshift-restricted` |
 | Profileur eBPF | DaemonSet | Des flame graphs CPU continus de chaque processus. | Non |
 | kube-state-metrics | Deployment | Les phases des pods, les raisons d'attente des conteneurs et les quotas de ressources. | Non |

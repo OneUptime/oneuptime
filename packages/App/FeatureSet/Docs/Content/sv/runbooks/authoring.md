@@ -74,7 +74,7 @@ Använd det för det som bara en människa kan kontrollera eller göra: "Bekräf
 
 ### JavaScript
 
-Ett stycke JavaScript som körs i JavaScript-sandlådan på en [runbook-agent](/docs/runbooks/agents), inte på OneUptime Worker: på en av dina egna, eller på en [global Runner](/docs/runbooks/agents#globala-runners) när steget inte väljer någon.
+Ett stycke JavaScript som körs i JavaScript-sandlådan på en [Runner](/docs/runbooks/agents), inte på OneUptime Worker: på en av dina egna, eller på en [global Runner](/docs/runbooks/agents#globala-runners) när steget inte väljer någon.
 
 | Fält | Vad det gör | Standard |
 | --- | --- | --- |
@@ -135,7 +135,7 @@ config = {
 
 ### Bash
 
-Ett bash-skript som körs med `bash -c <script>` på en [runbook-agent](/docs/runbooks/agents) i din egen infrastruktur. Bash körs aldrig på OneUptime Worker.
+Ett bash-skript som körs med `bash -c <script>` på en [Runner](/docs/runbooks/agents) i din egen infrastruktur. Bash körs aldrig på OneUptime Worker.
 
 | Fält | Vad det gör | Standard |
 | --- | --- | --- |
@@ -159,7 +159,7 @@ fi
 
 Ett steg körs som imagens användare `node` (UID 1000), vars hemmapp är `/home/node`: montera nycklarna och den kubeconfig som dina steg använder på `/home/node/.ssh` och `/home/node/.kube`, läsbara för den användaren. Imagen har Debians grundläggande kommandon samt `bash`, `bzip2`, `curl`, `git`, `kubectl`, `node`, `npm`, `npx`, `openssl`, `pgrep`, `pkill`, `ps`, `scp`, `sftp`, `ssh`, `ssh-keygen`, `ssh-keyscan`, `top`, `unzip`, `wget` och `xz`.
 
-Om den valda Runnern är offline när körningen når det här steget väntar steget upp till **claim timeout** (2 minuter som standard) och misslyckas sedan på grund av tidsgräns. Lägg till en agent under **Runbooks → Runners** innan du räknar med ett Bash-steg.
+Om den valda Runnern är offline när körningen når det här steget väntar steget upp till **claim timeout** (2 minuter som standard) och misslyckas sedan på grund av tidsgräns. Lägg till en Runner under **Runbooks → Runners** innan du räknar med ett Bash-steg.
 
 > [!TIP]
 > Håll lösenord och tokens utanför skriptet. Spara dem som hemliga [runbook-variabler](/docs/runbooks/variables) och skriv `{{global.variables.NAME}}` där värdet ska stå: Runnern får skriptet med värdet ifyllt, och stegets utdata visar `[REDACTED]` i dess ställe.
@@ -276,6 +276,6 @@ Den som hanterar incidenten ser steg 1 köras, bockar av steg 2, ser steg 3 kör
 :::cards
 - [Köra ett runbook](/docs/runbooks/running): Starta en körning och slutför, godkänn eller hoppa över dess steg.
 - [Runbook-regler](/docs/runbooks/rules): Starta det här runbooket automatiskt vid matchande incidenter.
-- [Runbook-agenter](/docs/runbooks/agents): Installera den Runner som dina skriptsteg behöver.
+- [Runners](/docs/runbooks/agents): Installera den Runner som dina skriptsteg behöver.
 - [Runbook-variabler](/docs/runbooks/variables): Håll värdar, nycklar, lösenord och kubeconfigs utanför dina steg.
 :::

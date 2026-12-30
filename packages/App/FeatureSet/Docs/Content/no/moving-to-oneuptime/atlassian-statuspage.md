@@ -69,7 +69,7 @@ Komponenter overføres som i drift. Forhåndsvisningen nevner hver komponent som
 
 ## Grenser
 
-Én import oppretter høyst 2 000 poster: høyst 1 000 monitorer og 50 statussider. Abonnenter teller ikke med i det: Én import overfører høyst 5 000 abonnenter. Alt over en grense vises som ikke overført. Kjør importen på nytt for å overføre resten.
+Én import oppretter høyst 2 000 poster: høyst 1 000 monitorer og 50 statussider. Abonnenter teller ikke med i det: Én import overfører høyst 5 000 abonnenter og hopper over dem tidligere importer allerede har overført, uten å vise dem på nytt. Alt over en grense vises som ikke overført. Kjør importen på nytt for å overføre resten.
 
 I OneUptime Cloud vises statussider og abonnenter som abonnementet ditt ikke har plass til, som ikke overført, med det de trenger.
 

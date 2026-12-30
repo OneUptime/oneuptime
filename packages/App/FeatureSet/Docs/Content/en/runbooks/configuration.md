@@ -40,7 +40,7 @@ flowchart TB
 
 ## How Runner steps are dispatched
 
-JavaScript, Bash, SSH and kubectl steps **never execute on the OneUptime Worker**. They are dispatched as jobs to a specific [Runbook Agent](/docs/runbooks/agents): a small process you install on a host inside your own infrastructure. A step that picks none goes to the project's [default Runner](/docs/runbooks/agents#the-projects-default-runner), if it has one; a JavaScript step otherwise goes to the [global Runners](/docs/runbooks/agents#global-runners) OneUptime runs for every project.
+JavaScript, Bash, SSH and kubectl steps **never execute on the OneUptime Worker**. They are dispatched as jobs to a specific [Runner](/docs/runbooks/agents): a small process you install on a host inside your own infrastructure. A step that picks none goes to the project's [default Runner](/docs/runbooks/agents#the-projects-default-runner), if it has one; a JavaScript step otherwise goes to the [global Runners](/docs/runbooks/agents#global-runners) OneUptime runs for every project.
 
 The dispatch model:
 
@@ -125,7 +125,7 @@ A queued execution's job can be lost before a Worker takes it, as when the job f
 ## Next steps
 
 :::cards
-- [Runbook Agents](/docs/runbooks/agents): Install, operate and troubleshoot Runners.
+- [Runners](/docs/runbooks/agents): Install, operate and troubleshoot Runners.
 - [Runbook Variables](/docs/runbooks/variables): The values and secrets steps use, and the Runners that receive them.
 - [Users, Teams & Permissions](/docs/permissions/index): How roles, labels and teams decide who runs what.
 :::

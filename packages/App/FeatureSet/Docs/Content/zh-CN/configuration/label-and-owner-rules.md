@@ -61,7 +61,7 @@ flowchart TB
 
 ### 无论规则如何创建
 
-通过 API、Terraform、工作流或 [标签规则导入](/docs/configuration/label-rule-import-export) 创建的规则也是如此：OneUptime 会拒绝不添加任何内容的新规则，并返回一条说明需要填写哪些字段的消息。无论使用哪种语言，这些消息都以英文显示。
+通过 API、Terraform、工作流或 [标签规则导入](/docs/configuration/label-rule-import-export) 创建的规则也是如此：OneUptime 会拒绝不添加任何内容的新规则，并返回一条说明需要填写哪些字段的消息。
 
 | 规则 | 消息 |
 | --- | --- |

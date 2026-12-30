@@ -143,8 +143,8 @@ Meddelandet lyder till exempel "This Bash step has no Runner. Bash steps run on 
 Meddelandet börjar med "This step names variables it cannot use, so it was not run:" och säger för varje variabel vad som är fel och var det åtgärdas: det finns ingen variabel med det namnet, hemligheten har inget värde, eller stegets Runner får inte använda den. Skapa variabeln eller rätta dess namn i steget, eller låt Runnern använda hemligheten, och kör sedan runbooken igen. Se [Runbook-variabler](/docs/runbooks/variables).
 :::
 
-:::details Ett steg misslyckades för att ingen runbook-agent tog det
-Meddelandet lyder "No runbook agent picked up this step before the wait window expired." Stegets Runner tog inte jobbet inom sin claim timeout. Kontrollera under **Runbooks → Runners** att Runnern är **Ansluten** och att **Kör Runbooks** är påslaget. Se [Runbook-agenter](/docs/runbooks/agents#felsökning). Ett steg på en global Runner säger i stället "No global Runner picked up this step before the wait window expired.": kör runbooket igen, höj stegets claim timeout eller välj en av dina egna Runners.
+:::details Ett steg misslyckades för att ingen Runner tog det
+Meddelandet lyder "No Runner picked up this step before the wait window expired." Stegets Runner tog inte jobbet inom sin claim timeout. Kontrollera under **Runbooks → Runners** att Runnern är **Ansluten** och att **Kör Runbooks** är påslaget. Se [Runners](/docs/runbooks/agents#felsökning). Ett steg på en global Runner säger i stället "No global Runner picked up this step before the wait window expired.": kör runbooket igen, höj stegets claim timeout eller välj en av dina egna Runners.
 :::
 
 :::details Körningen har väntat i timmar
@@ -160,5 +160,5 @@ Den OneUptime Worker som körde steget startade om eller slutade svara, och kör
 :::cards
 - [Skriva ett runbook](/docs/runbooks/authoring): Lägg till Manual-steg och godkännanden där en person ska besluta.
 - [Runbook-regler](/docs/runbooks/rules): Starta körningar automatiskt vid nya incidenter.
-- [Runbook-agenter](/docs/runbooks/agents): Håll de Runners som dina steg behöver online.
+- [Runners](/docs/runbooks/agents): Håll de Runners som dina steg behöver online.
 :::

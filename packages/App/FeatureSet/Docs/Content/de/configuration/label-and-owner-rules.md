@@ -61,7 +61,7 @@ Eine neue Regel muss etwas hinzufügen: mindestens eine Beschriftung (oder einen
 
 ### Wie auch immer die Regel angelegt wird
 
-Dasselbe gilt für eine Regel, die über die API, Terraform, einen Workflow oder einen [Import von Beschriftungsregeln](/docs/configuration/label-rule-import-export) angelegt wird: OneUptime lehnt eine neue Regel ab, die nichts hinzufügt, mit einer Meldung, die die auszufüllenden Felder nennt. Die Meldungen sind in jeder Sprache englisch.
+Dasselbe gilt für eine Regel, die über die API, Terraform, einen Workflow oder einen [Import von Beschriftungsregeln](/docs/configuration/label-rule-import-export) angelegt wird: OneUptime lehnt eine neue Regel ab, die nichts hinzufügt, mit einer Meldung, die die auszufüllenden Felder nennt.
 
 | Regel | Meldung |
 | --- | --- |

@@ -78,7 +78,7 @@ Cada monitor é verificado pelas sondas do seu projeto, como um que você mesmo 
 
 ## Limites
 
-Uma importação cria no máximo 2.000 registros: no máximo 1.000 monitores e 50 páginas de status. Os assinantes não contam para esse total: uma importação traz no máximo 5.000 assinantes. O que passar de um limite aparece como não trazido. Execute a importação de novo para trazer o restante.
+Uma importação cria no máximo 2.000 registros: no máximo 1.000 monitores e 50 páginas de status. Os assinantes não contam para esse total: uma importação traz no máximo 5.000 assinantes e pula os que importações anteriores já trouxeram, sem listá-los de novo. O que passar de um limite aparece como não trazido. Execute a importação de novo para trazer o restante.
 
 No OneUptime Cloud, monitores que fazem verificações precisam de uma forma de pagamento, e o que não cabe no seu plano aparece como não trazido, com o que precisa.
 

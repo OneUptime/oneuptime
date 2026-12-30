@@ -7,7 +7,7 @@ Gegevensbeveiliging kent 143 soorten gevoelige gegevens: kaartnummers, bankreken
 - [Velden en kolommen](#velden-en-kolommen): Hoe een hele kolom of een heel attribuut wordt beoordeeld.
 - [Namen en straatadressen in vrije tekst](#namen-en-straatadressen-in-vrije-tekst): Het kleine model in de scanner en zijn scores.
 - [Elk gegevenstype](#ingebouwde-gegevenstypen): Alle 143, per categorie.
-- [Je eigen gegevenstypen](#je-eigen-gegevenstypen): Personeelsnummers, polisnummers en het vak Testen.
+- [Je eigen gegevenstypen](#je-eigen-gegevenstypen): Personeelsnummers, polisnummers, Beschrijven en het vak Testen.
 - [Gegevenstypen die OneUptime AI vindt](#gegevenstypen-die-oneuptime-ai-vindt): Uw eigen gegevenstypen, gevonden in de velden die geen detector kon plaatsen.
 - [De oordelen van OneUptime AI](#de-oordelen-van-oneuptime-ai): Een oordeel over elke bevinding die op je wacht, met de beslissingen van je team als precedent.
 :::

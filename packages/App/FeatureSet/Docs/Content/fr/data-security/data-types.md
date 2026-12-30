@@ -7,7 +7,7 @@ Sécurité des données connaît 143 sortes de données sensibles : numéros de 
 - [Champs et colonnes](#champs-et-colonnes): Comment une colonne ou un attribut est jugé dans son ensemble.
 - [Noms et adresses postales dans le texte libre](#noms-et-adresses-postales-dans-le-texte-libre): Le petit modèle intégré au scanner, et ses scores.
 - [Chaque type de données](#types-de-données-intégrés): Les 143, par catégorie.
-- [Vos propres types de données](#vos-propres-types-de-données): Identifiants d'employé, numéros de police, et la zone Tester.
+- [Vos propres types de données](#vos-propres-types-de-données): Identifiants d'employé, numéros de police, Décrire et la zone Tester.
 - [Les types de données que trouve OneUptime AI](#les-types-de-données-que-trouve-oneuptime-ai): Vos propres types de données, trouvés dans les champs qu'aucun détecteur n'a pu identifier.
 - [Les verdicts d'OneUptime AI](#les-verdicts-doneuptime-ai): Un verdict sur chaque détection qui vous attend, avec les décisions de votre équipe comme précédents.
 :::

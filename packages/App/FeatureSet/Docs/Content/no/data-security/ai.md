@@ -79,7 +79,7 @@ Et datalagers navn, sky-ID-en, taggene, bevisene en sky svarte med og nøkkelen 
 
 ### Hva som lagres
 
-Raden for hvert kall i **Prosjektinnstillinger → KI → AI-logger** sier hvilken funksjon som kalte hvilken modell, med tokenene og kostnaden. Den beholder aldri hva som ble sendt eller svart: alle med rollen Prosjektmedlem eller Leser leser AI-loggene, og postene i Datasikkerhet er for eierne deres og sikkerhetsrollene. OneUptimes egen telemetri registrerer heller aldri hva Forklar med AI, feltforslagene eller vurderingene av funn sendte, selv der serverens operatør registrerer hva andre AI-kall sender. Selve analysen lagres på problemet, for alle som kan lese problemet, og en linje som bygger på noe en leser ikke kan lese, skjules for leseren.
+Raden for hvert kall i **Prosjektinnstillinger → KI → KI-aktivitet** sier hvilken funksjon som kalte hvilken modell, med tokenene og kostnaden. Den beholder aldri hva som ble sendt eller svart: alle med rollen Prosjektmedlem eller Leser leser den siden, og postene i Datasikkerhet er for eierne deres og sikkerhetsrollene. OneUptimes egen telemetri registrerer heller aldri hva analysen, feltforslagene eller vurderingene av funn sendte, selv der serverens operatør registrerer hva andre AI-kall sender. Selve analysen lagres på problemet, for alle som kan lese problemet, og en linje som bygger på noe en leser ikke kan lese, skjules for leseren.
 
 Når et kall mislykkes, beholder Forklar med AI og feltforslagene ikke et ord av leverandørens feil, som kan sitere det som ble sendt. Kodeagenten bak Fiks med AI og Rett årsaken, og chatten i Spør AI, beholder fortsatt leverandørfeilen fra et mislykket kall i raden sin. Det gjør også kodeagenten bak Fiks lekkasjer i koden.
 

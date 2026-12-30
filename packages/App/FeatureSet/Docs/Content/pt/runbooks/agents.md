@@ -1,6 +1,6 @@
 # Runners
 
-Um **Runner**, também chamado de agente de runbook, é um pequeno processo auto-hospedado que executa as etapas JavaScript, Bash, SSH e kubectl dos seus runbooks **dentro da sua própria infraestrutura**. O Worker do OneUptime nunca executa seus scripts: ele os coloca na fila, e o Runner escolhido por quem escreveu a etapa assume cada um, executa e devolve o resultado. Esta página é para quem instala e opera Runners. Uma etapa que não escolhe nenhum Runner roda no [Runner padrão do projeto](#o-runner-padrão-do-projeto), se você definiu um; caso contrário, uma etapa JavaScript roda em um [Runner global](#runners-globais), um dos que o OneUptime executa para todos os projetos.
+Um **Runner**, antes chamado de agente de runbook, é um pequeno processo auto-hospedado que executa as etapas JavaScript, Bash, SSH e kubectl dos seus runbooks **dentro da sua própria infraestrutura**. O Worker do OneUptime nunca executa seus scripts: ele os coloca na fila, e o Runner escolhido por quem escreveu a etapa assume cada um, executa e devolve o resultado. Esta página é para quem instala e opera Runners. Uma etapa que não escolhe nenhum Runner roda no [Runner padrão do projeto](#o-runner-padrão-do-projeto), se você definiu um; caso contrário, uma etapa JavaScript roda em um [Runner global](#runners-globais), um dos que o OneUptime executa para todos os projetos.
 
 :::cards
 - [Instalar um Runner](#instalar-um-runner): Do painel a um contêiner conectado, em cinco etapas.
@@ -108,9 +108,9 @@ A página **Runners globais** também diz a versão de cada um abaixo do status 
 
 ## Instalar um Runner
 
-### 1. Criar o registro do agente
+### 1. Criar o Runner
 
-Vá para **Runbooks → Runners** e crie um novo agente. Clique em **Criar: Runner** e preencha os campos dele, todos em uma só página:
+Vá para **Runbooks → Runners** e crie um novo Runner. Clique em **Criar: Runner** e preencha os campos dele, todos em uma só página:
 
 | Campo | Onde | Observações |
 | --- | --- | --- |
@@ -152,13 +152,13 @@ ONEUPTIME_URL=https://oneuptime.yourdomain.com \
   bash install.sh
 ```
 
-### 4. Verificar que o agente está conectado
+### 4. Verificar que o Runner está conectado
 
 Volte para **Runbooks → Runners**. Até um minuto depois de o contêiner iniciar, o **Status** do Runner deve mostrar **Conectado**, com um **Visto pela última vez** recente. Na página do Runner, o cartão **Status do Runner** mostra a **Versão do Runner** e o **Host**. Se ele continuar em **Nunca conectado** ou **Desconectado**, consulte [Solução de problemas](#solução-de-problemas).
 
-### 5. Manter o agente atualizado
+### 5. Manter o Runner atualizado
 
-Quando um agente roda uma versão mais antiga que o seu OneUptime, um sinal de alerta aparece ao lado da **Versão do Runner** na página dele. Selecione-o para ver como atualizar: baixe a nova imagem e remova o contêiner, depois execute de novo o comando de instalação da etapa 2. Um agente instalado pelo chart do agente Kubernetes é atualizado com o chart.
+Quando um Runner roda uma versão mais antiga que o seu OneUptime, um sinal de alerta aparece ao lado da **Versão do Runner** na página dele. Selecione-o para ver como atualizar: baixe a nova imagem e remova o contêiner, depois execute de novo o comando de instalação da etapa 2. Um Runner instalado pelo chart do agente Kubernetes é atualizado com o chart.
 
 ```bash
 docker pull oneuptime/runner:{{RUNNER_IMAGE_TAG}}
@@ -254,9 +254,9 @@ Uma execução de runbook roda em um único Worker do início ao fim, então um 
 
 A única coisa que isso não consegue dizer é até onde um script chegou antes de o Worker sumir. Uma etapa que estava no meio da execução é informada como falha, com uma nota de que pode ter rodado em parte: verifique o sistema de destino antes de executar o runbook de novo.
 
-### Nenhum agente online
+### Nenhum Runner online
 
-Se o Runner escolhido estiver offline quando a etapa rodar, o trabalho espera como `Pending` até o claim timeout acabar, e então a etapa falha com "No runbook agent picked up this step before the wait window expired." A página **Runners** é onde você confirma a cobertura antes de executar um runbook para valer. Uma etapa em um Runner global falha, em vez disso, com "No global Runner picked up this step before the wait window expired."
+Se o Runner escolhido estiver offline quando a etapa rodar, o trabalho espera como `Pending` até o claim timeout acabar, e então a etapa falha com "No Runner picked up this step before the wait window expired." A página **Runners** é onde você confirma a cobertura antes de executar um runbook para valer. Uma etapa em um Runner global falha, em vez disso, com "No global Runner picked up this step before the wait window expired."
 
 Para que você saiba disso antes de um runbook, os proprietários de um Runner, na página dele, são avisados uma vez quando ele fica offline, depois de 5 minutos sem heartbeat, e uma vez quando ele volta. Um Runner sem proprietários avisa os Proprietários do projeto. Cada pessoa escolhe como fica sabendo disso com **Status do Runner alterado**, em **Configurações do usuário → Configurações de notificação**: começa ativado por e-mail.
 
@@ -289,7 +289,7 @@ O Runner lê estas variáveis ao iniciar:
 | `ONEUPTIME_RUNNER_ENABLE_CODE_FIXES` | não | — | Defina como `false` para que este Runner pare de assumir correções de código por IA, mesmo para um repositório de código que o escolhe. O repositório então diz que este Runner não assume nenhuma. |
 | `ONEUPTIME_RUNNER_ENABLE_AI_COMMANDS` | não | — | Defina como `false` para que este Runner pare de executar comandos de remediação por IA, diga o que disser o painel. |
 
-## Trocar a chave de um agente
+## Trocar a chave de um Runner
 
 Se uma chave vazar, redefina-a. A chave antiga para de funcionar na hora.
 
@@ -313,9 +313,9 @@ Em **Runbooks → Runners**, o **Status** do Runner volta para **Conectado** em 
 
 ## Permissões
 
-O gerenciamento de agentes fica no grupo de permissões Runbooks existente:
+O gerenciamento de Runners fica no grupo de permissões Runbooks existente:
 
-- `CreateRunner`, `EditRunner`, `DeleteRunner`, `ReadRunner` — gerenciar os registros dos agentes.
+- `CreateRunner`, `EditRunner`, `DeleteRunner`, `ReadRunner` — gerenciar os Runners.
 - `RunbookAdmin`, `RunbookMember`, `RunbookViewer` (funções) — `RunbookAdmin` constrói runbooks, suas regras e os Runners em que eles rodam, e os executa. `RunbookMember` abre runbooks e suas execuções e os executa — inicia uma execução, conclui ou pula suas etapas e a cancela —, mas não cria, altera nem exclui nenhum runbook ou Runner. `RunbookViewer` lê runbooks e suas execuções e não executa nada. `RunbookAdmin` reúne todas as permissões granulares acima.
 - Runners globais não pertencem a nenhum projeto: só um administrador principal adiciona, altera ou remove um, no Painel de administração. Todos que podem ler os Runners de um projeto os veem, e desligar **Usar Runners globais** exige a permissão de editar o projeto.
 
@@ -323,7 +323,7 @@ Disparar um runbook (e com isso enviar suas etapas aos Runners) exige uma funç�
 
 A chave de um Runner só pode ser lida por Proprietários do projeto, Administradores do projeto e Administradores de runbooks.
 
-## API do agente
+## API do Runner
 
 Para os curiosos: o Runner usa estes endpoints, montados em `/runner-ingest`. O caminho anterior à fusão, `/runbook-agent-ingest`, ainda é servido para os agentes que ainda não foram reimplantados, então atualizar o servidor não os quebra. Eles são autenticados pelo ID e pela chave do Runner no corpo JSON (`agentId` e `agentKey`), ou nos headers `x-agent-id` e `x-agent-key`.
 
@@ -335,7 +335,7 @@ Para os curiosos: o Runner usa estes endpoints, montados em `/runner-ingest`. O 
 | `POST /job/:jobId/result` | Enviar o resultado final. É ignorado se o lease já tiver passado adiante. |
 | `POST /disconnect` | Desconectar-se em um desligamento limpo. |
 
-Você não deve precisar chamá-los manualmente: o contêiner do Runner faz isso. Eles estão documentados aqui para que você possa construir seu próprio agente se tiver uma restrição à qual o nosso não se adapta.
+Você não deve precisar chamá-los manualmente: o contêiner do Runner faz isso. Eles estão documentados aqui para que você possa construir seu próprio Runner se tiver uma restrição à qual o nosso não se adapta.
 
 ## Solução de problemas
 
@@ -347,11 +347,11 @@ Você não deve precisar chamá-los manualmente: o contêiner do Runner faz isso
 **Nunca conectado** significa que o Runner nunca se apresentou. **Desconectado** significa que ele se apresentou, mas não nos últimos 5 minutos.
 :::
 
-:::details As etapas falham com "No runbook agent picked up this step before the wait window expired."
+:::details As etapas falham com "No Runner picked up this step before the wait window expired."
 O Runner da etapa não assumiu o trabalho dentro do seu claim timeout. Verifique se o Runner está **Conectado**, se **Executa runbooks** está ligado para ele e se ele não está ocupado com uma etapa longa: ele executa um trabalho por vez, a menos que você aumente `ONEUPTIME_RUNNER_CONCURRENCY`. Um claim timeout menor que o intervalo de consulta falha da mesma forma.
 :::
 
-:::details As etapas falham com "The runbook agent stopped responding while this step was running."
+:::details As etapas falham com "The Runner stopped responding while this step was running."
 O Runner assumiu o trabalho e depois parou de renovar o lease: travou, reiniciou ou perdeu a rede. Verifique se ele está online e depois verifique o sistema de destino antes de executar o runbook de novo.
 :::
 
@@ -364,7 +364,7 @@ A etapa nomeia uma variável secreta que não permite o uso pelo seu Runner, ent
 :::
 
 :::details Uma etapa kubectl falha porque seu Runner é antigo demais
-A etapa falhou com "This kubectl step runs a script, and this Runner is too old to run one, so it was not run." Um Runner anterior aos scripts kubectl não consegue executar um. Uma etapa Kubernetes levada a um script kubectl na atualização ainda é executada nele como a ação com que foi escrita, até que seu script ou seu kubeconfig mude. Atualize o Runner, como mostra [Manter o agente atualizado](#5-manter-o-agente-atualizado), e execute o runbook de novo.
+A etapa falhou com "This kubectl step runs a script, and this Runner is too old to run one, so it was not run." Um Runner anterior aos scripts kubectl não consegue executar um. Uma etapa Kubernetes levada a um script kubectl na atualização ainda é executada nele como a ação com que foi escrita, até que seu script ou seu kubeconfig mude. Atualize o Runner, como mostra [Manter o Runner atualizado](#5-manter-o-runner-atualizado), e execute o runbook de novo.
 :::
 
 ## Próximos passos

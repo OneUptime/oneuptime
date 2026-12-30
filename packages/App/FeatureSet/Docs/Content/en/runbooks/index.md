@@ -8,7 +8,7 @@ A runbook is a reusable response procedure: an ordered list of manual and automa
 - [Running a Runbook](/docs/runbooks/running): Start a run, complete and approve its steps, cancel it.
 - [Runbook Triggers](/docs/runbooks/triggers): Run a runbook on a schedule, or from another tool through its webhook URL.
 - [Runbook Variables](/docs/runbooks/variables): The hosts, keys, passwords and kubeconfigs your steps use by name.
-- [Runbook Agents](/docs/runbooks/agents): Install the Runner that runs your scripts in your own infrastructure.
+- [Runners](/docs/runbooks/agents): Install the Runner that runs your scripts in your own infrastructure.
 :::
 
 ## How a runbook runs
@@ -49,7 +49,7 @@ The words used across OneUptime are in the [Glossary](/docs/introduction/glossar
 | **Runbook Rule** | A rule that auto-attaches one or more runbooks to incidents, alerts, or maintenance events that match its conditions: their monitors, severity, labels, monitor labels, title or description. |
 | **Execution** | One run of a runbook. Created when a rule fires, when someone clicks **Run Runbook** on an event, or when someone clicks **Run Now** on the runbook itself. It holds a snapshot of the steps and each step's status and output. |
 | **Snapshot** | The frozen copy of the runbook's steps that lives on each execution. You can edit the runbook later without rewriting the history of past runs. |
-| **Runner** | A small agent you run on a host in your own infrastructure. It runs the JavaScript, Bash, SSH and kubectl steps that name it. Also called a Runbook Agent. A global Runner, one OneUptime runs for every project, runs the JavaScript steps that name none, unless the project has a default Runner. |
+| **Runner** | A small agent you run on a host in your own infrastructure. It runs the JavaScript, Bash, SSH and kubectl steps that name it. Formerly called a Runbook Agent. A global Runner, one OneUptime runs for every project, runs the JavaScript steps that name none, unless the project has a default Runner. |
 | **Variable** | A value steps use by name, such as a host or a URL: `{{global.variables.NAME}}` for one of the project's, which every runbook can use, or `{{local.variables.NAME}}` for one of the runbook's own. |
 | **Secret** | A variable whose value is encrypted at rest, never shown again and hidden in what steps print, such as an SSH key, a password, a kubeconfig or an API token. Handed only to the Runners you let use it; global Runners get it only if you let them. |
 
@@ -173,7 +173,7 @@ The execution stays on the incident's **Runbooks** page. When you write the post
 
 :::cards
 - [Authoring a Runbook](/docs/runbooks/authoring): Create your first runbook and its steps.
-- [Runbook Agents](/docs/runbooks/agents): Install a Runner before you write a Bash, SSH or kubectl step.
+- [Runners](/docs/runbooks/agents): Install a Runner before you write a Bash, SSH or kubectl step.
 - [Runbook Rules](/docs/runbooks/rules): Start runbooks automatically when incidents are created.
 - [Runbook Configuration & Safety](/docs/runbooks/configuration): Limits, timeouts, permissions and hardening.
 :::

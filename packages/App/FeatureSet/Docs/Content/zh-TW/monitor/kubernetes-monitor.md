@@ -137,7 +137,7 @@ flowchart TB
 | 範本 | 類別 | 觸發時機 | 嚴重程度 |
 | --- | --- | --- | --- |
 | Cluster Stopped Reporting | 可用性 | 10 分鐘內沒有從叢集的代理程式收到任何資料 | 嚴重 |
-| CrashLoopBackOff Detection | 工作負載 | 某個容器在 15 分鐘內重新啟動，且其中不到一半的時間處於就緒狀態 | 嚴重 |
+| CrashLoopBackOff Detection | 工作負載 | 某個容器在 15 分鐘內重新啟動不止一次，且其中不到一半的時間處於就緒狀態 | 嚴重 |
 | Pod Stuck in Pending | 排程中 | 在 15 分鐘視窗的每個樣本中，都有某個 Pod 處於 Pending 階段 | 警告 |
 | Node Not Ready | 節點 | 某個節點回報 NotReady，或不再回報其狀態（Unknown） | 嚴重 |
 | Node Under Pressure | 節點 | 某個節點在 10 分鐘內一直回報 MemoryPressure、DiskPressure 或 PIDPressure | 警告 |
@@ -206,7 +206,7 @@ flowchart TB
 :::
 
 :::details CrashLoopBackOff Detection 沒有因一次重新啟動而觸發
-當容器在 15 分鐘內重新啟動、且它在其中不到一半的時間處於就緒狀態時，此範本觸發；因此重新啟動一次後立即恢復的容器不會告警。此範本讀取 `k8s.container.restarts.increase`，而舊版代理程式不會傳送它：請[升級代理程式](/docs/monitor/kubernetes-agent#升級)。在此之前用此範本建立的監控讀取的是 `k8s.container.restarts` 在同一分鐘的兩個樣本之間增加了多少，會漏掉跨兩分鐘的樣本之間的重新啟動：請刪除它並重新用範本建立。如果 `filters.metrics.include` 列出了代理程式要傳送的指標，請把 `k8s.container.restarts.increase` 加進去。限定到某個工作負載的監控還需要 `k8s.container.restarts.increase` 上的工作負載名稱，而舊版代理程式傳送它時不帶這些名稱：請[升級代理程式](/docs/monitor/kubernetes-agent#升級)。
+當容器在 15 分鐘內重新啟動不止一次、且它在其中不到一半的時間處於就緒狀態時，此範本觸發；因此偶發的單次重新啟動（或重新啟動後立即恢復的容器）不會告警。此範本讀取 `k8s.container.restarts.increase`，而舊版代理程式不會傳送它：請[升級代理程式](/docs/monitor/kubernetes-agent#升級)。在此之前用此範本建立的監控讀取的是 `k8s.container.restarts` 在同一分鐘的兩個樣本之間增加了多少，會漏掉跨兩分鐘的樣本之間的重新啟動：請刪除它並重新用範本建立。如果 `filters.metrics.include` 列出了代理程式要傳送的指標，請把 `k8s.container.restarts.increase` 加進去。限定到某個工作負載的監控還需要 `k8s.container.restarts.increase` 上的工作負載名稱，而舊版代理程式傳送它時不帶這些名稱：請[升級代理程式](/docs/monitor/kubernetes-agent#升級)。
 :::
 
 :::details Job Failures 沒有因一個失敗的 Job 而觸發

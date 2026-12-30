@@ -59,7 +59,7 @@ flowchart TB
 
 ### 只授予所需的權限
 
-唯讀匯出需要一項權限，即 **Read Inventory Item**：資產清單共用遙測權限，而沒有自己的權限。在金鑰的頁面上點選 **新增權限** 並選擇它。若要寫回值，還需新增 **Edit Inventory Item**。
+唯讀匯出需要一項權限，即 **Read Inventory Item**。在金鑰的頁面上點選 **新增權限** 並選擇它。若要寫回值，還需新增 **Edit Inventory Item**。
 
 ### 複製金鑰
 

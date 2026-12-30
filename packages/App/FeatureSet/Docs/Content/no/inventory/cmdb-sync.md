@@ -59,7 +59,7 @@ En synkronisering trenger en API-nøkkel som har lov til å lese inventaret. I O
 
 ### Gi den bare det den trenger
 
-En skrivebeskyttet eksport trenger én tillatelse, **Read Inventory Item**: inventaret deler telemetritillatelsene i stedet for å ha egne. Klikk på **Legg til tillatelse** på nøkkelens side, og velg den. For å skrive verdier tilbake legger du også til **Edit Inventory Item**.
+En skrivebeskyttet eksport trenger én tillatelse, **Read Inventory Item**. Klikk på **Legg til tillatelse** på nøkkelens side, og velg den. For å skrive verdier tilbake legger du også til **Edit Inventory Item**.
 
 ### Kopier nøkkelen
 

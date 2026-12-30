@@ -61,7 +61,7 @@ flowchart TB
 
 ### 無論規則如何建立
 
-透過 API、Terraform、工作流程或 [標籤規則匯入](/docs/configuration/label-rule-import-export) 建立的規則也是如此：OneUptime 會拒絕不新增任何內容的新規則，並傳回一則說明需要填寫哪些欄位的訊息。無論使用哪種語言，這些訊息都以英文顯示。
+透過 API、Terraform、工作流程或 [標籤規則匯入](/docs/configuration/label-rule-import-export) 建立的規則也是如此：OneUptime 會拒絕不新增任何內容的新規則，並傳回一則說明需要填寫哪些欄位的訊息。
 
 | 規則 | 訊息 |
 | --- | --- |

@@ -8,7 +8,7 @@ Runbook은 재사용할 수 있는 대응 절차입니다. 인시던트, 경고 
 - [Runbook 실행](/docs/runbooks/running): 실행을 시작하고, 단계를 완료하고 승인하고, 실행을 취소합니다.
 - [Runbook 트리거](/docs/runbooks/triggers): 일정에 따라, 또는 다른 도구에서 웹훅 URL로 Runbook을 실행합니다.
 - [Runbook 변수](/docs/runbooks/variables): 단계가 이름으로 사용하는 호스트, 키, 비밀번호, kubeconfig.
-- [Runbook 에이전트](/docs/runbooks/agents): 자체 인프라에서 스크립트를 실행하는 Runner를 설치합니다.
+- [Runner](/docs/runbooks/agents): 자체 인프라에서 스크립트를 실행하는 Runner를 설치합니다.
 :::
 
 ## Runbook이 실행되는 방식
@@ -49,7 +49,7 @@ OneUptime 전반에서 쓰는 단어는 [용어집](/docs/introduction/glossary)
 | **Runbook 규칙** | 조건(모니터, 심각도, 레이블, 모니터 레이블, 제목, 설명)을 만족하는 인시던트, 경고, 유지 관리 이벤트에 하나 이상의 Runbook을 자동으로 연결하는 규칙입니다. |
 | **실행** | Runbook의 한 번의 실행입니다. 규칙이 발동할 때, 누군가 이벤트에서 **런북 실행**을 클릭할 때, 또는 Runbook 자체에서 **지금 실행**을 클릭할 때 만들어집니다. 단계의 스냅샷과 각 단계의 상태 및 출력을 담습니다. |
 | **스냅샷** | 각 실행에 저장되는, Runbook 단계의 고정된 사본입니다. 나중에 Runbook을 편집해도 지난 실행의 기록은 바뀌지 않습니다. |
-| **Runner** | 자체 인프라의 호스트에서 실행하는 작은 에이전트입니다. 자신을 지정한 JavaScript, Bash, SSH, kubectl 단계를 실행합니다. Runbook 에이전트라고도 합니다. OneUptime이 모든 프로젝트를 위해 실행하는 글로벌 Runner는 프로젝트에 기본 Runner가 없는 한 Runner를 지정하지 않은 JavaScript 단계를 실행합니다. |
+| **Runner** | 자체 인프라의 호스트에서 실행하는 작은 에이전트입니다. 자신을 지정한 JavaScript, Bash, SSH, kubectl 단계를 실행합니다. 예전 이름은 Runbook 에이전트입니다. OneUptime이 모든 프로젝트를 위해 실행하는 글로벌 Runner는 프로젝트에 기본 Runner가 없는 한 Runner를 지정하지 않은 JavaScript 단계를 실행합니다. |
 | **변수** | 단계가 이름으로 사용하는 값입니다. 호스트나 URL 같은 값으로, 모든 Runbook이 사용할 수 있는 프로젝트의 변수는 `{{global.variables.NAME}}`, Runbook 자체 변수는 `{{local.variables.NAME}}`로 씁니다. |
 | **시크릿** | 값이 저장 시 암호화되고, 다시는 표시되지 않으며, 단계 출력에서 가려지는 변수입니다. SSH 키, 비밀번호, kubeconfig, API 토큰 등에 사용합니다. 사용을 허용한 Runner에만 전달되며, 글로벌 Runner에는 허용한 경우에만 전달됩니다. |
 
@@ -173,7 +173,7 @@ Runbooks:    [DB primary failover]
 
 :::cards
 - [Runbook 작성](/docs/runbooks/authoring): 첫 Runbook과 그 단계를 만듭니다.
-- [Runbook 에이전트](/docs/runbooks/agents): Bash, SSH, kubectl 단계를 작성하기 전에 Runner를 설치합니다.
+- [Runner](/docs/runbooks/agents): Bash, SSH, kubectl 단계를 작성하기 전에 Runner를 설치합니다.
 - [Runbook 규칙](/docs/runbooks/rules): 인시던트가 만들어질 때 Runbook을 자동으로 시작합니다.
 - [Runbook 설정과 안전성](/docs/runbooks/configuration): 한도, 타임아웃, 권한, 보안 강화.
 :::

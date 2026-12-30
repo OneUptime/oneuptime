@@ -61,7 +61,7 @@ Una regla nueva tiene que añadir algo: al menos una etiqueta (o un propietario)
 
 ### Se cree como se cree la regla
 
-Lo mismo vale para una regla creada mediante la API, Terraform, un workflow o una [importación de reglas de etiquetas](/docs/configuration/label-rule-import-export): OneUptime rechaza una regla nueva que no añade nada, con un mensaje que nombra los campos que hay que rellenar. Estos mensajes están en inglés en todos los idiomas.
+Lo mismo vale para una regla creada mediante la API, Terraform, un workflow o una [importación de reglas de etiquetas](/docs/configuration/label-rule-import-export): OneUptime rechaza una regla nueva que no añade nada, con un mensaje que nombra los campos que hay que rellenar.
 
 | Regla | Mensaje |
 | --- | --- |

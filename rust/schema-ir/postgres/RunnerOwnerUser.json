@@ -841,7 +841,7 @@
       "synchronize": true
     }
   ],
-  "tableDescription": "Add users as owners to your runbook agents.",
+  "tableDescription": "Add users as owners to your Runners.",
   "recordsInSentence": "runner user owners",
   "fieldOrder": [
     "_id",

@@ -116,6 +116,6 @@ Runbook-påloggingsinformasjon er siden fjernet, og et trinn som fortsatt nevnte
 
 :::cards
 - [Skriv en runbook](/docs/runbooks/authoring): Skriv SSH- og kubectl-trinnene som bruker en variabel.
-- [Runbook-agenter](/docs/runbooks/agents): Installer Runneren en hemmelighet gis til.
+- [Runnere](/docs/runbooks/agents): Installer Runneren en hemmelighet gis til.
 - [Runbook-konfigurasjon og sikkerhet](/docs/runbooks/configuration): Tillatelser og herding for hele runbook-stakken.
 :::
