@@ -70888,5 +70888,12 @@
   "This server cannot send email yet, so they get no email about it. They are still added: ask your server's admin to set up email.": "Deze server kan nog geen e-mail versturen, dus ze krijgen hierover geen e-mail. Ze worden toch toegevoegd: vraag uw serverbeheerder om e-mail in te stellen.",
   "{{count}} users could not be added.": "{{count}} gebruikers konden niet worden toegevoegd.",
   "{{count}} users could not be added._one": "{{count}} gebruiker kon niet worden toegevoegd.",
-  "{{email}} joined the project and is added here.": "{{email}} is lid geworden van het project en hier toegevoegd."
+  "{{email}} joined the project and is added here.": "{{email}} is lid geworden van het project en hier toegevoegd.",
+  "You do not have permission to add checks.": "U hebt geen toestemming om controles toe te voegen.",
+  "You do not have permission to connect databases.": "U hebt geen toestemming om databases te koppelen.",
+  "You do not have permission to dismiss findings.": "U hebt geen toestemming om bevindingen te verbergen.",
+  "You do not have permission to dismiss suggestions.": "U hebt geen toestemming om voorstellen te verbergen.",
+  "You do not have permission to restore findings.": "U hebt geen toestemming om bevindingen te herstellen.",
+  "You do not have permission to restore suggestions.": "U hebt geen toestemming om voorstellen te herstellen.",
+  "Your permissions do not reach this record.": "Uw rechten gelden niet voor dit record."
 }

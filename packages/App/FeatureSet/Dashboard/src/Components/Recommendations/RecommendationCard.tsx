@@ -8,8 +8,10 @@ import StatusBadge, {
 import Route from "Common/Types/API/Route";
 import UILink from "Common/UI/Components/Link/Link";
 import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
+import { PermissionGateResult } from "Common/UI/Utils/PermissionGate";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import DismissalButton from "./DismissalButton";
 import {
   RecommendationStatus,
   RecommendationViewModel,
@@ -22,6 +24,9 @@ export interface ComponentProps {
   // Where "View monitor" points when this recommendation is already created.
   monitorRoute?: Route | undefined;
   onSelectChange: (isSelected: boolean) => void;
+  // Whether the reader may dismiss it, or bring it back.
+  dismissGate: PermissionGateResult;
+  restoreGate: PermissionGateResult;
   onDismiss: () => void;
   onRestore: () => void;
 }
@@ -314,19 +319,21 @@ const RecommendationCard: FunctionComponent<ComponentProps> = (
          * close buttons.
          */}
         {isAvailable && !props.isDisabled ? (
-          <button
-            type="button"
-            aria-label={translator.translateTemplate("Dismiss {{name}}", {
+          <DismissalButton
+            gate={props.dismissGate}
+            ariaLabel={translator.translateTemplate("Dismiss {{name}}", {
               name: props.viewModel.recommendation.name,
             })}
             title={translator.translateText("Dismiss this recommendation")}
-            className="pointer-events-auto relative z-20 ml-2 flex-shrink-0 rounded p-1 text-gray-300 opacity-0 transition-opacity hover:bg-gray-100 hover:text-gray-600 focus:opacity-100 focus:outline-none focus:ring-2 focus:ring-indigo-500 group-hover:opacity-100"
+            layoutClassName="pointer-events-auto relative z-20 ml-2 flex-shrink-0 opacity-0 transition-opacity focus:opacity-100 group-hover:opacity-100"
+            className="rounded p-1 text-gray-300 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            hoverClassName="hover:bg-gray-100 hover:text-gray-600"
             onClick={() => {
               props.onDismiss();
             }}
           >
             <Icon icon={IconProp.Close} size={SizeProp.Smaller} />
-          </button>
+          </DismissalButton>
         ) : (
           <></>
         )}
@@ -347,15 +354,16 @@ const RecommendationCard: FunctionComponent<ComponentProps> = (
 
       {isDismissed && !props.isDisabled ? (
         <div className="relative z-10 mt-3 pl-8">
-          <button
-            type="button"
-            className="text-xs font-medium text-indigo-600 hover:text-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          <DismissalButton
+            gate={props.restoreGate}
+            className="text-xs font-medium text-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            hoverClassName="hover:text-indigo-500"
             onClick={() => {
               props.onRestore();
             }}
           >
             {translator.translateText("Restore")}
-          </button>
+          </DismissalButton>
         </div>
       ) : (
         <></>

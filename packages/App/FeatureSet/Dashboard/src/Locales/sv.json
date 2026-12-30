@@ -70888,5 +70888,12 @@
   "This server cannot send email yet, so they get no email about it. They are still added: ask your server's admin to set up email.": "Den här servern kan inte skicka e-post ännu, så de får inget e-postmeddelande om det. De läggs till ändå: be serveradministratören att ställa in e-post.",
   "{{count}} users could not be added.": "{{count}} användare kunde inte läggas till.",
   "{{count}} users could not be added._one": "{{count}} användare kunde inte läggas till.",
-  "{{email}} joined the project and is added here.": "{{email}} har gått med i projektet och är tillagd här."
+  "{{email}} joined the project and is added here.": "{{email}} har gått med i projektet och är tillagd här.",
+  "You do not have permission to add checks.": "Du har inte behörighet att lägga till kontroller.",
+  "You do not have permission to connect databases.": "Du har inte behörighet att ansluta databaser.",
+  "You do not have permission to dismiss findings.": "Du har inte behörighet att dölja fynd.",
+  "You do not have permission to dismiss suggestions.": "Du har inte behörighet att dölja förslag.",
+  "You do not have permission to restore findings.": "Du har inte behörighet att återställa fynd.",
+  "You do not have permission to restore suggestions.": "Du har inte behörighet att återställa förslag.",
+  "Your permissions do not reach this record.": "Dina behörigheter når inte den här posten."
 }

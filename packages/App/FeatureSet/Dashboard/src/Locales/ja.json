@@ -70888,5 +70888,12 @@
   "This server cannot send email yet, so they get no email about it. They are still added: ask your server's admin to set up email.": "このサーバーはまだメールを送信できないため、お知らせのメールは届きません。それでも追加されます。サーバー管理者にメールの設定を依頼してください。",
   "{{count}} users could not be added.": "{{count}} 人のユーザーを追加できませんでした。",
   "{{count}} users could not be added._one": "{{count}} 人のユーザーを追加できませんでした。",
-  "{{email}} joined the project and is added here.": "{{email}} はプロジェクトに参加し、ここに追加されました。"
+  "{{email}} joined the project and is added here.": "{{email}} はプロジェクトに参加し、ここに追加されました。",
+  "You do not have permission to add checks.": "チェックを追加する権限がありません。",
+  "You do not have permission to connect databases.": "データベースを接続する権限がありません。",
+  "You do not have permission to dismiss findings.": "指摘を非表示にする権限がありません。",
+  "You do not have permission to dismiss suggestions.": "提案を非表示にする権限がありません。",
+  "You do not have permission to restore findings.": "指摘を復元する権限がありません。",
+  "You do not have permission to restore suggestions.": "提案を復元する権限がありません。",
+  "Your permissions do not reach this record.": "あなたの権限はこのレコードには及びません。"
 }

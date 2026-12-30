@@ -70888,5 +70888,12 @@
   "This server cannot send email yet, so they get no email about it. They are still added: ask your server's admin to set up email.": "यह सर्वर अभी ईमेल नहीं भेज सकता, इसलिए उन्हें इसके बारे में ईमेल नहीं मिलेगा। उन्हें फिर भी जोड़ा जाता है: अपने सर्वर एडमिन से ईमेल सेट अप करने के लिए कहें।",
   "{{count}} users could not be added.": "{{count}} उपयोगकर्ता जोड़े नहीं जा सके।",
   "{{count}} users could not be added._one": "{{count}} उपयोगकर्ता जोड़ा नहीं जा सका।",
-  "{{email}} joined the project and is added here.": "{{email}} प्रोजेक्ट में शामिल हो गए और यहाँ जोड़े गए।"
+  "{{email}} joined the project and is added here.": "{{email}} प्रोजेक्ट में शामिल हो गए और यहाँ जोड़े गए।",
+  "You do not have permission to add checks.": "आपको जाँचें जोड़ने की अनुमति नहीं है।",
+  "You do not have permission to connect databases.": "आपको डेटाबेस कनेक्ट करने की अनुमति नहीं है।",
+  "You do not have permission to dismiss findings.": "आपको निष्कर्ष छिपाने की अनुमति नहीं है।",
+  "You do not have permission to dismiss suggestions.": "आपको सुझाव छिपाने की अनुमति नहीं है।",
+  "You do not have permission to restore findings.": "आपको निष्कर्ष पुनर्स्थापित करने की अनुमति नहीं है।",
+  "You do not have permission to restore suggestions.": "आपको सुझाव पुनर्स्थापित करने की अनुमति नहीं है।",
+  "Your permissions do not reach this record.": "आपकी अनुमतियां इस रिकॉर्ड तक नहीं पहुंचतीं।"
 }

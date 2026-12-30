@@ -3,7 +3,6 @@ import {
   ACCOUNT_RESOURCES_PAGE_SIZE,
   CloudAccountRecommendationCoverage,
   CloudAccountRecommendationResources,
-  DISMISSALS_RESOURCES_PER_READ,
   loadCloudAccountDismissals,
   loadCloudAccountRecommendationCoverage,
   loadCloudAccountRecommendationResources,
@@ -14,6 +13,7 @@ import CloudAccountRecommendationPlan, {
   CloudAccountRecommendationTarget,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Recommendations/CloudAccountRecommendationPlan";
 import MonitorRecommendationCoverageApi from "../../../../App/FeatureSet/Dashboard/src/Components/Recommendations/MonitorRecommendationCoverageApi";
+import RecommendationDismissalUtil from "../../../../App/FeatureSet/Dashboard/src/Components/Recommendations/RecommendationDismissalUtil";
 import { RecommendationStatus } from "../../../../App/FeatureSet/Dashboard/src/Components/Recommendations/RecommendationViewModel";
 import CloudConnection from "../../../Models/DatabaseModels/CloudConnection";
 import CloudResource from "../../../Models/DatabaseModels/CloudResource";
@@ -403,87 +403,67 @@ describe("what the team dismissed", () => {
     ).toBe(false);
   });
 
-  test(`read by the account's own resources, ${DISMISSALS_RESOURCES_PER_READ} at a time, never the project's whole list`, async () => {
-    const read: CloudAccountRecommendationResources = await readAccount();
-
-    await loadCloudAccountRecommendationCoverage(read.resources);
-
-    const calls: Array<CappedListCall> = server.callsFor(
-      RecommendationDismissal,
+  /*
+   * What is asked of the client all pages share, which asks it of the server
+   * a few hundred resources at a time (RecommendationDismissalUtil.test.ts).
+   */
+  async function askedOf(read: () => Promise<unknown>): Promise<{
+    resourceType: string;
+    resourceIds: Array<string>;
+  }> {
+    const ask: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      RecommendationDismissalUtil,
+      "getDismissalsOfResources",
     );
 
-    expect(calls).toHaveLength(Math.ceil(PAST_THE_CAP / 500));
+    await read();
 
-    const asked: Set<string> = new Set<string>();
+    expect(ask).toHaveBeenCalledTimes(1);
 
-    for (const call of calls) {
-      const ids: Includes = call.query["resourceId"] as Includes;
+    const asked: { resourceType: string; resourceIds: Array<ObjectID> } = ask
+      .mock.calls[0]![0] as {
+      resourceType: string;
+      resourceIds: Array<ObjectID>;
+    };
 
-      expect(ids).toBeInstanceOf(Includes);
-      expect(ids.values.length).toBeLessThanOrEqual(
-        DISMISSALS_RESOURCES_PER_READ,
-      );
-      expect(call.query["recommendationType"]).toBe("Monitor");
-      expect(call.query["resourceType"]).toBe(
-        MonitorRecommendationResourceType.CloudResource,
-      );
+    return {
+      resourceType: asked.resourceType,
+      resourceIds: asked.resourceIds.map((id: ObjectID): string => {
+        return id.toString();
+      }),
+    };
+  }
 
-      for (const id of ids.values) {
-        asked.add(id.toString());
-      }
-    }
+  test("read by the account's own resources, never the project's whole list", async () => {
+    const read: CloudAccountRecommendationResources = await readAccount();
+    const asked: { resourceType: string; resourceIds: Array<string> } =
+      await askedOf(async (): Promise<unknown> => {
+        return await loadCloudAccountRecommendationCoverage(read.resources);
+      });
 
-    // Every resource of the account, and nothing else.
-    expect(asked.size).toBe(PAST_THE_CAP);
-    expect(asked.has(resourceId(PAST_THE_CAP))).toBe(true);
-    expect(asked.has(resourceId(1, OTHER_ACCOUNT))).toBe(false);
-  });
-
-  test("a resource dismissed more often than one page holds still has every dismissal read", async () => {
-    // One resource, dismissed 10,050 times over (one row per recommendation id).
-    const busy: CappedListServer = new CappedListServer();
-    const many: Array<Record<string, unknown>> = [];
-
-    for (let n: number = 1; n <= PAST_THE_CAP; n++) {
-      many.push(
-        dismissal({
-          resourceId: resourceId(7),
-          recommendationId: `CloudResource:template-${n}`,
-        }),
-      );
-    }
-
-    busy.add(RecommendationDismissal, many);
-    jest.restoreAllMocks();
-    busy.install();
-
-    const read: Array<RecommendationDismissal> =
-      await loadCloudAccountDismissals([resourceId(7)]);
-
-    expect(read).toHaveLength(PAST_THE_CAP);
-    expect(busy.callsFor(RecommendationDismissal).length).toBe(2);
+    expect(asked.resourceType).toBe(
+      MonitorRecommendationResourceType.CloudResource,
+    );
+    // Every resource of the account, once, and nothing else.
+    expect(asked.resourceIds).toHaveLength(PAST_THE_CAP);
+    expect(new Set(asked.resourceIds).size).toBe(PAST_THE_CAP);
+    expect(asked.resourceIds).toContain(resourceId(PAST_THE_CAP));
+    expect(asked.resourceIds).not.toContain(resourceId(1, OTHER_ACCOUNT));
   });
 
   test("an id that is no id is never sent, and one given twice is asked once", async () => {
-    await loadCloudAccountDismissals([
-      resourceId(1),
-      resourceId(1).toUpperCase(),
-      "not-an-id",
-      "",
-    ]);
-
-    const calls: Array<CappedListCall> = server.callsFor(
-      RecommendationDismissal,
+    const asked: { resourceIds: Array<string> } = await askedOf(
+      async (): Promise<unknown> => {
+        return await loadCloudAccountDismissals([
+          resourceId(1),
+          resourceId(1).toUpperCase(),
+          "not-an-id",
+          "",
+        ]);
+      },
     );
 
-    expect(calls).toHaveLength(1);
-    expect(
-      (calls[0]!.query["resourceId"] as Includes).values.map(
-        (id: unknown): string => {
-          return String(id);
-        },
-      ),
-    ).toEqual([resourceId(1)]);
+    expect(asked.resourceIds).toEqual([resourceId(1)]);
   });
 
   test("no resources: nothing is read", async () => {

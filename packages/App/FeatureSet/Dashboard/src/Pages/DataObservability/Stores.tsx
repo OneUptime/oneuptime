@@ -1,5 +1,6 @@
 import PageComponentProps from "../PageComponentProps";
 import AppLink from "../../Components/AppLink/AppLink";
+import { getConnectDatabaseButtons } from "../../Components/DataObservability/ConnectDatabaseGate";
 import ConnectDatabaseModal from "../../Components/DataObservability/ConnectDatabaseModal";
 import DataObservabilityApi from "../../Components/DataObservability/DataObservabilityApi";
 import DataSourceSuggestionsCard from "../../Components/DataObservability/DataSourceSuggestionsCard";
@@ -130,7 +131,7 @@ const DataObservabilityStoresPage: FunctionComponent<
         title="Databases"
         description="The databases whose tables Data Observability watches. Databases connected for Data Security are watched too."
         buttons={[
-          {
+          ...getConnectDatabaseButtons({
             title: "Connect a Database",
             buttonStyle: ButtonStyleType.PRIMARY,
             icon: IconProp.Add,
@@ -138,7 +139,7 @@ const DataObservabilityStoresPage: FunctionComponent<
               setSuggestion(undefined);
               setIsConnecting(true);
             },
-          },
+          }),
           {
             title: "Refresh",
             buttonStyle: ButtonStyleType.OUTLINE,

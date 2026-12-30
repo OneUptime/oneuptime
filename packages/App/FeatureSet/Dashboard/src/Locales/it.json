@@ -70888,5 +70888,12 @@
   "This server cannot send email yet, so they get no email about it. They are still added: ask your server's admin to set up email.": "Questo server non può ancora inviare email, quindi la persona non riceverà alcuna email al riguardo. Viene comunque aggiunta: chiedi all'amministratore del server di configurare l'email.",
   "{{count}} users could not be added.": "Impossibile aggiungere {{count}} utenti.",
   "{{count}} users could not be added._one": "Impossibile aggiungere {{count}} utente.",
-  "{{email}} joined the project and is added here.": "{{email}} è entrato nel progetto: la persona è stata aggiunta qui."
+  "{{email}} joined the project and is added here.": "{{email}} è entrato nel progetto: la persona è stata aggiunta qui.",
+  "You do not have permission to add checks.": "Non hai l'autorizzazione per aggiungere controlli.",
+  "You do not have permission to connect databases.": "Non hai l'autorizzazione per collegare database.",
+  "You do not have permission to dismiss findings.": "Non hai l'autorizzazione per nascondere segnalazioni.",
+  "You do not have permission to dismiss suggestions.": "Non hai l'autorizzazione per nascondere suggerimenti.",
+  "You do not have permission to restore findings.": "Non hai l'autorizzazione per ripristinare segnalazioni.",
+  "You do not have permission to restore suggestions.": "Non hai l'autorizzazione per ripristinare suggerimenti.",
+  "Your permissions do not reach this record.": "Le tue autorizzazioni non arrivano a questo record."
 }

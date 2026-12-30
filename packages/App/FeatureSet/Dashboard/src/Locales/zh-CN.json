@@ -70888,5 +70888,12 @@
   "This server cannot send email yet, so they get no email about it. They are still added: ask your server's admin to set up email.": "此服务器尚不能发送电子邮件，因此对方不会收到相关邮件。对方仍会被添加：请联系服务器管理员设置电子邮件。",
   "{{count}} users could not be added.": "有 {{count}} 位用户未能添加。",
   "{{count}} users could not be added._one": "有 {{count}} 位用户未能添加。",
-  "{{email}} joined the project and is added here.": "{{email}} 已加入项目并添加到这里。"
+  "{{email}} joined the project and is added here.": "{{email}} 已加入项目并添加到这里。",
+  "You do not have permission to add checks.": "您没有添加检查的权限。",
+  "You do not have permission to connect databases.": "您没有连接数据库的权限。",
+  "You do not have permission to dismiss findings.": "您没有隐藏问题的权限。",
+  "You do not have permission to dismiss suggestions.": "您没有隐藏建议的权限。",
+  "You do not have permission to restore findings.": "您没有恢复问题的权限。",
+  "You do not have permission to restore suggestions.": "您没有恢复建议的权限。",
+  "Your permissions do not reach this record.": "您的权限不涵盖此记录。"
 }

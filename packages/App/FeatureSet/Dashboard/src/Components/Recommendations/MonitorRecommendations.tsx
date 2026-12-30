@@ -24,7 +24,7 @@ import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
 import Navigation from "Common/UI/Utils/Navigation";
 import { FormType } from "Common/UI/Components/Forms/ModelForm";
-import PermissionGate, {
+import {
   ModelAction,
   PermissionGateResult,
 } from "Common/UI/Utils/PermissionGate";
@@ -55,14 +55,21 @@ import {
 } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
 
 import RecommendationsList from "./RecommendationsList";
+import RecommendationsNoAccess, {
+  mayNotSeeMonitors,
+} from "./RecommendationsNoAccess";
 import RecommendationToolbar from "./RecommendationToolbar";
 import RecommendationFilterUtil, {
   RECOMMENDATION_SELECTION_QUERY_PARAM,
 } from "./RecommendationFilterUtil";
+import {
+  DismissalGates,
+  getDismissalGates,
+} from "./RecommendationDismissalGate";
 import RecommendationDismissalUtil from "./RecommendationDismissalUtil";
 import {
-  CREATE_MONITORS_LOCKED_SENTENCE,
-  loadMonitorRecommendationProjectSetup,
+  getCreateMonitorsGate,
+  loadRecommendationsPageSetup,
   MonitorRecommendationProjectDefaults,
   MonitorRecommendationProjectSetup,
 } from "./MonitorRecommendationProjectSetup";
@@ -331,6 +338,12 @@ const MonitorRecommendations: FunctionComponent<ComponentProps> = (
   type LoadFunction = () => Promise<void>;
 
   const load: LoadFunction = async (): Promise<void> => {
+    // Told so below, and nothing is asked that the server would refuse.
+    if (mayNotSeeMonitors()) {
+      setIsLoading(false);
+      return;
+    }
+
     setIsLoading(true);
     setError("");
 
@@ -341,7 +354,7 @@ const MonitorRecommendations: FunctionComponent<ComponentProps> = (
        * Recommendations reads them (MonitorRecommendationProjectSetup).
        */
       const setup: MonitorRecommendationProjectSetup =
-        await loadMonitorRecommendationProjectSetup(translator);
+        await loadRecommendationsPageSetup(translator);
 
       const defaults: ProjectDefaults = setup.defaults;
 
@@ -768,7 +781,9 @@ const MonitorRecommendations: FunctionComponent<ComponentProps> = (
     return <CardListSkeleton />;
   }
 
-  if (error) {
+  const isClosedToReader: boolean = mayNotSeeMonitors();
+
+  if (error && !isClosedToReader) {
     return <ErrorMessage message={error} />;
   }
 
@@ -788,6 +803,17 @@ const MonitorRecommendations: FunctionComponent<ComponentProps> = (
     definition.resourceLabel,
     { inSentence: true },
   );
+
+  const cardDescription: string =
+    props.cardDescription ||
+    translator.translateTemplate(
+      "Monitors OneUptime recommends for this {{resourceName}}, based on the telemetry the agent already sends. Pick the ones you want, choose who gets paged, and create them in one step.",
+      { resourceName: resourceName },
+    );
+
+  if (isClosedToReader) {
+    return <RecommendationsNoAccess description={cardDescription} />;
+  }
 
   if (!props.resourceIdentifier) {
     return (
@@ -866,15 +892,14 @@ const MonitorRecommendations: FunctionComponent<ComponentProps> = (
    * say, so the buttons stay as they are. Said of monitors, as the buttons
    * it locks make them, not "this Monitor".
    */
-  const monitorCreateGate: PermissionGateResult = PermissionGate.check(
-    new Monitor(),
-    ModelAction.Create,
-    { sentence: CREATE_MONITORS_LOCKED_SENTENCE },
-  );
-  const createLockReason: string | undefined =
-    !monitorCreateGate.isAllowed && monitorCreateGate.disabledReason
-      ? monitorCreateGate.disabledReason
-      : undefined;
+  const createGate: PermissionGateResult = getCreateMonitorsGate();
+  const createLockReason: string | undefined = createGate.disabledReason;
+
+  // A recommended monitor is dismissed, and brought back, by whoever may create it.
+  const dismissalGates: DismissalGates = getDismissalGates({
+    model: new Monitor(),
+    action: ModelAction.Create,
+  });
 
   const createButton: CardButtonSchema = {
     /*
@@ -911,13 +936,12 @@ const MonitorRecommendations: FunctionComponent<ComponentProps> = (
    * to read.
    */
   const gatedCreateButton: CardButtonSchema | null =
-    counts.total > 0
-      ? PermissionGate.gateCardButton(
-          createButton,
-          new Monitor(),
-          ModelAction.Create,
-          { sentence: CREATE_MONITORS_LOCKED_SENTENCE },
-        )
+    counts.total > 0 && (createGate.isAllowed || createLockReason)
+      ? {
+          ...createButton,
+          disabled: createButton.disabled || Boolean(createLockReason),
+          tooltip: createLockReason || createButton.tooltip,
+        }
       : null;
 
   type GetMonitorRouteFunction = (monitorId: ObjectID) => Route;
@@ -1010,13 +1034,7 @@ const MonitorRecommendations: FunctionComponent<ComponentProps> = (
       <MonitorPayAsYouGoCard />
       <Card
         title="Recommended Monitors"
-        description={
-          props.cardDescription ||
-          translator.translateTemplate(
-            "Monitors OneUptime recommends for this {{resourceName}}, based on the telemetry the agent already sends. Pick the ones you want, choose who gets paged, and create them in one step.",
-            { resourceName: resourceName },
-          )
-        }
+        description={cardDescription}
         buttons={gatedCreateButton ? [gatedCreateButton] : []}
       >
         <div className="space-y-6">
@@ -1149,6 +1167,8 @@ const MonitorRecommendations: FunctionComponent<ComponentProps> = (
               onSelectionChange={setSelectedRecommendationIds}
               getMonitorRoute={getMonitorRoute}
               isDisabled={isCreating}
+              dismissGate={dismissalGates.dismiss}
+              restoreGate={dismissalGates.restore}
               onDismiss={(viewModel: RecommendationViewModel) => {
                 setDismissalReason("");
                 setDismissTarget(viewModel);

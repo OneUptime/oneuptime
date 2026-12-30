@@ -70888,5 +70888,12 @@
   "This server cannot send email yet, so they get no email about it. They are still added: ask your server's admin to set up email.": "Этот сервер пока не может отправлять почту, поэтому письмо об этом не придёт. Человек всё равно будет добавлен: попросите администратора сервера настроить почту.",
   "{{count}} users could not be added.": "Не удалось добавить пользователей: {{count}}.",
   "{{count}} users could not be added._one": "Не удалось добавить {{count}} пользователя.",
-  "{{email}} joined the project and is added here.": "{{email}}: человек вошёл в проект и добавлен сюда."
+  "{{email}} joined the project and is added here.": "{{email}}: человек вошёл в проект и добавлен сюда.",
+  "You do not have permission to add checks.": "У вас нет прав на добавление проверок.",
+  "You do not have permission to connect databases.": "У вас нет прав на подключение баз данных.",
+  "You do not have permission to dismiss findings.": "У вас нет прав на скрытие замечаний.",
+  "You do not have permission to dismiss suggestions.": "У вас нет прав на скрытие предложений.",
+  "You do not have permission to restore findings.": "У вас нет прав на восстановление замечаний.",
+  "You do not have permission to restore suggestions.": "У вас нет прав на восстановление предложений.",
+  "Your permissions do not reach this record.": "Ваши права не распространяются на этот объект."
 }

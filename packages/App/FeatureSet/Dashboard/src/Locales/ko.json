@@ -70888,5 +70888,12 @@
   "This server cannot send email yet, so they get no email about it. They are still added: ask your server's admin to set up email.": "이 서버는 아직 이메일을 보낼 수 없어 이를 알리는 이메일이 전송되지 않습니다. 그래도 추가됩니다. 서버 관리자에게 이메일 설정을 요청하세요.",
   "{{count}} users could not be added.": "사용자 {{count}}명을 추가할 수 없습니다.",
   "{{count}} users could not be added._one": "사용자 {{count}}명을 추가할 수 없습니다.",
-  "{{email}} joined the project and is added here.": "{{email}}이(가) 프로젝트에 합류했으며 여기에 추가되었습니다."
+  "{{email}} joined the project and is added here.": "{{email}}이(가) 프로젝트에 합류했으며 여기에 추가되었습니다.",
+  "You do not have permission to add checks.": "검사를 추가할 권한이 없습니다.",
+  "You do not have permission to connect databases.": "데이터베이스를 연결할 권한이 없습니다.",
+  "You do not have permission to dismiss findings.": "발견 사항을 숨길 권한이 없습니다.",
+  "You do not have permission to dismiss suggestions.": "제안을 숨길 권한이 없습니다.",
+  "You do not have permission to restore findings.": "발견 사항을 복원할 권한이 없습니다.",
+  "You do not have permission to restore suggestions.": "제안을 복원할 권한이 없습니다.",
+  "Your permissions do not reach this record.": "권한이 이 레코드에는 미치지 않습니다."
 }

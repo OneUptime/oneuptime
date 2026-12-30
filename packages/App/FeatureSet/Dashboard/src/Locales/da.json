@@ -70888,5 +70888,12 @@
   "This server cannot send email yet, so they get no email about it. They are still added: ask your server's admin to set up email.": "Denne server kan endnu ikke sende e-mails, så de får ingen e-mail om det. De tilføjes alligevel: bed din serveradministrator om at sætte e-mail op.",
   "{{count}} users could not be added.": "{{count}} brugere kunne ikke tilføjes.",
   "{{count}} users could not be added._one": "{{count}} bruger kunne ikke tilføjes.",
-  "{{email}} joined the project and is added here.": "{{email}} er kommet med i projektet og tilføjet her."
+  "{{email}} joined the project and is added here.": "{{email}} er kommet med i projektet og tilføjet her.",
+  "You do not have permission to add checks.": "Du har ikke tilladelse til at tilføje kontroller.",
+  "You do not have permission to connect databases.": "Du har ikke tilladelse til at forbinde databaser.",
+  "You do not have permission to dismiss findings.": "Du har ikke tilladelse til at skjule fund.",
+  "You do not have permission to dismiss suggestions.": "Du har ikke tilladelse til at skjule forslag.",
+  "You do not have permission to restore findings.": "Du har ikke tilladelse til at gendanne fund.",
+  "You do not have permission to restore suggestions.": "Du har ikke tilladelse til at gendanne forslag.",
+  "Your permissions do not reach this record.": "Dine tilladelser rækker ikke til denne post."
 }
