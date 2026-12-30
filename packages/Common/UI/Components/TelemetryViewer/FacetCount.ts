@@ -51,8 +51,11 @@ export const formatFacetCount: (count: number) => string = (
     unit++;
   }
 
-  return `${formatReaderFigure(scaled, {
-    decimals: scaled < DECIMAL_BELOW ? 1 : 0,
+  const shown: number =
+    scaled < DECIMAL_BELOW ? Math.round(scaled * 10) / 10 : Math.round(scaled);
+
+  return `${formatReaderFigure(shown, {
+    decimals: 1,
     dropTrailingZeros: true,
   })}${SUFFIXES[unit]}`;
 };
