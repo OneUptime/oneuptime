@@ -3721,7 +3721,8 @@ jobs:
   # the gate fails. The gate fails only on fixable critical, high or known
   # exploited vulnerabilities in shipped product images that
   # Scripts/Security/image-vulnerability-exceptions.json does not accept
-  # (never on unfixable vulnerabilities); push-release-tags and
+  # (never on unfixable vulnerabilities, nor on those in Playwright's browsers
+  # until a newer Playwright brings newer ones); push-release-tags and
   # finalize-github-release wait for this job so a failure stops the release
   # before tags move, Helm charts publish, or the GitHub release goes out.
   scan-sbom-vulnerabilities:
