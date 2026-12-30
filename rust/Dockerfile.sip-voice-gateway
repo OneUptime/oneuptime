@@ -18,7 +18,7 @@ RUN apt-get update -qq \
     && rm -rf /var/lib/apt/lists/*
 COPY rust/ ./rust/
 WORKDIR /src/rust
-RUN cargo build --release --bin oneuptime-sip-voice-gateway
+RUN cargo build --release --locked --bin oneuptime-sip-voice-gateway
 
 # The pinned multi-arch Piper ONNX neural speech binary, fetched and verified at
 # build time, so the image is ready offline with no download and no curl.

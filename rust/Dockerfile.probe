@@ -29,7 +29,7 @@ WORKDIR /src/rust
 # With Kerberos, for SQL Server monitors set to Windows Integrated Authentication. It needs
 # libkrb5-dev and libclang-dev here, and libgssapi-krb5-2 in the image (the programs stage).
 RUN RUSTFLAGS="--cfg ou_mssql_integrated_auth" \
-    cargo build --release --bin oneuptime --bin oneuptime-healthcheck --bin oneuptime-network-rights
+    cargo build --release --locked --bin oneuptime --bin oneuptime-healthcheck --bin oneuptime-network-rights
 
 # Data Security's local names-and-addresses NER model (ou-data-classifier::ner_model):
 # fetched from the revision name_address_model.json pins and checked against each

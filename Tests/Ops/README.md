@@ -1846,7 +1846,8 @@ from syft, so `Scripts/Security/AddRustCrates.js` walks `rust/Cargo.lock` (and
 `ee/Rust/Cargo.lock` for `app-enterprise`) from each image's built workspace
 package(s) and appends every reachable external crate as a CycloneDX `pkg:cargo`
 component. The suite holds `AddRustCrates.js` to every product image whose
-Dockerfile runs `cargo build`, verifies `.github/actions/image-sbom/action.yml`
+Dockerfile runs `cargo build`, and each of those builds to the lockfile
+(`--locked`, #22179), verifies `.github/actions/image-sbom/action.yml`
 and `.github/workflows/release.yml` (`generate-sboms`) wire and check out the
 files it needs, and verifies `.github/workflows/dependency-audit.yml` and
 `.github/workflows/rust.yml` run `cargo deny --locked check advisories` for both

@@ -93,7 +93,7 @@ describe("the Build workflow runs these checks", () => {
     );
 
     expect(dockerfile).toContain(
-      "cargo build --release --bin oneuptime-sip-voice-gateway",
+      "cargo build --release --locked --bin oneuptime-sip-voice-gateway",
     );
     expect(dockerfile).toMatch(/^USER 1000:1000$/m);
     expect(dockerfile).toContain(
