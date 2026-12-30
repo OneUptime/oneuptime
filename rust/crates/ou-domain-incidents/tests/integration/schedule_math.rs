@@ -656,6 +656,7 @@ fn away(
         on_call_duty_policy_schedule_id: None,
         starts_at: jun1(from, 0, 0)?,
         ends_at: jun1(until, 0, 0)?,
+        cover_is_no_member: false,
     })
 }
 
@@ -829,6 +830,7 @@ fn a_cover_meets_a_turn_to_the_second_as_node_compares_them() -> TestResult {
         on_call_duty_policy_schedule_id: None,
         starts_at: from,
         ends_at: until,
+        cover_is_no_member: false,
     };
     // Starting 400 ms into the second the turn starts in: it takes the turn from its start.
     let late = day(&layers, &[cover(jun1(8, 0, 0)? + ms(400), jun1(10, 0, 0)?)])?;
@@ -2239,6 +2241,7 @@ fn the_roster_names_the_whole_of_a_cover() -> TestResult {
             on_call_duty_policy_schedule_id: None,
             starts_at: t(from)?,
             ends_at: t(until)?,
+            cover_is_no_member: false,
         }])
     };
     let start = "2026-01-05T09:00:00Z";
@@ -2613,6 +2616,7 @@ fn nobody_on_call_within_the_hours_is_a_gap_in_the_roster() -> TestResult {
             on_call_duty_policy_schedule_id: None,
             starts_at: t(from)?,
             ends_at: t(until)?,
+            cover_is_no_member: false,
         }])
     };
     // Whether A is on call, until when nobody is meant to be, and when A is on call next.
@@ -2841,6 +2845,7 @@ fn timeline_shifts_normalize_seams_merge_overnight_and_carry_override_window() -
         on_call_duty_policy_schedule_id: None,
         starts_at: utc(2026, 6, 1, 11, 0, 0)?,
         ends_at: utc(2026, 6, 1, 14, 0, 0)?,
+        cover_is_no_member: false,
     };
 
     let resolved = ScheduleResolution::resolve(

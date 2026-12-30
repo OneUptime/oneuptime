@@ -33,7 +33,7 @@ Uma equipe é proprietária de um agendamento quando aparece na página **Propri
 | Uma barra esmaecida | Um turno no passado. |
 | Uma barra marcada com **⇄** | Uma substituição: alguém está cobrindo um turno. A faixa fina abaixo dela mostra a pessoa cujo turno está sendo coberto, riscada. |
 | Uma barra fina com o nome de uma política | Várias políticas de plantão usam este agendamento, e essa política tem uma substituição própria: ela aciona esta pessoa, enquanto as outras acionam quem está de plantão na linha. |
-| Um bloco âmbar hachurado | Uma lacuna de cobertura: ninguém está de plantão. Um alerta que escala para esse agendamento não aciona ninguém. Um agendamento que cobre só o horário ativo das camadas tem lacunas só dentro desse horário. |
+| Um bloco âmbar hachurado | Uma lacuna de cobertura: ninguém está de plantão. Um alerta que escala para esse agendamento não aciona ninguém. Um agendamento que cobre só o horário ativo das camadas tem lacunas só dentro desse horário. Clique nele e escolha **Editar camadas da escala** para preencher a lacuna: uma substituição só muda quem tem um turno, e uma lacuna não tem nenhum. |
 | A linha vermelha | Agora. |
 | A linha abaixo do nome de um agendamento | Quem está de plantão agora, ou **Ninguém de plantão agora**. Um agendamento fora do [horário de plantão](/docs/on-call/schedules#horário-de-plantão) dele mostra **Fora do horário**. |
 

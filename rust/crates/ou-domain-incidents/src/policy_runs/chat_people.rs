@@ -72,8 +72,26 @@ impl PolicyChannels {
     /// Somebody a schedule's rotation reaches whom nothing pages: their name as `bold` text -
     /// none when there is none to say - and why.
     pub async fn not_paged(&self, project_id: Uuid, user_id: Uuid) -> NotPagedPerson {
+        let (name, because) = self.name_of_not_paged(project_id, user_id).await;
+        NotPagedPerson {
+            name: if name.is_empty() {
+                MarkdownText::default()
+            } else {
+                FeedMarkdown::template(&["**", "**"], &[MarkdownArg::Text(&name)])
+            },
+            because,
+        }
+    }
+
+    /// The name of somebody whom nothing pages - the one typed with their invitation while they are
+    /// only invited, and an empty one when there is none to say - and why.
+    pub(super) async fn name_of_not_paged(
+        &self,
+        project_id: Uuid,
+        user_id: Uuid,
+    ) -> (String, NotPagedBecause) {
         let (project, user) = (project_id.to_string(), user_id.to_string());
-        let (name, because) = match pending_invitee_name(&self.service, &user, &project).await {
+        match pending_invitee_name(&self.service, &user, &project).await {
             Ok(Some(invitee)) => (
                 display_name(invitee.as_deref()),
                 NotPagedBecause::NotJoinedYet,
@@ -89,14 +107,6 @@ impl PolicyChannels {
                 tracing::error!(%project_id, %user_id, %error, "Could not read who an on-call hand-off names that nothing pages; they are said to be no member, with no name");
                 (String::new(), NotPagedBecause::NotAMember)
             }
-        };
-        NotPagedPerson {
-            name: if name.is_empty() {
-                MarkdownText::default()
-            } else {
-                FeedMarkdown::template(&["**", "**"], &[MarkdownArg::Text(&name)])
-            },
-            because,
         }
     }
 }

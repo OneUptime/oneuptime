@@ -4241,6 +4241,7 @@ dependencies = [
  "futures",
  "hex",
  "log",
+ "memchr",
  "native-tls",
  "ou-cache",
  "ou-config",
@@ -4721,6 +4722,7 @@ dependencies = [
  "hex",
  "hmac 0.12.1",
  "http-body-util",
+ "memchr",
  "ou-admin",
  "ou-blob",
  "ou-cache",
@@ -4741,6 +4743,7 @@ dependencies = [
  "ou-sqlx",
  "ou-telemetry",
  "ou-tz",
+ "ou-wire",
  "parking_lot 0.12.5",
  "percent-encoding",
  "rand 0.8.8",
@@ -5683,6 +5686,7 @@ name = "ou-wire"
 version = "19.0.0"
 dependencies = [
  "base64 0.22.1",
+ "memchr",
  "serde",
  "serde_json",
  "thiserror",

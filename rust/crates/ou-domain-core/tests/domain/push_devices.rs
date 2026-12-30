@@ -693,6 +693,40 @@ async fn a_new_subscription_is_told_why_nothing_could_be_sent_to_it() -> TestRes
     Ok(())
 }
 
+/// The Dashboard says that a browser is registered when the server does. It was also said of one
+/// whose push service no page goes to.
+#[tokio::test]
+async fn a_browser_nothing_could_be_sent_to_is_not_registered() -> TestResult {
+    let fx = Fixture::new()?;
+    let keys = json!({ "p256dh": "a-public-key", "auth": "a-secret" });
+    let at = |endpoint: &str| json!({ "endpoint": endpoint, "keys": keys }).to_string();
+    let good = at("https://updates.push.services.mozilla.com/wpush/v2/olive");
+    let browser =
+        |token: &str| json!({ "projectId": PROJECT, "deviceToken": token, "deviceType": "web" });
+    for (token, refused) in [
+        ("abc", "The web push subscription is not JSON."),
+        (
+            &at("https://push.olive.example/a"),
+            "Web push subscription endpoint push.olive.example is not a recognised browser push service and will not be contacted.",
+        ),
+        (
+            &json!({ "endpoint": "https://web.push.apple.com/a" }).to_string(),
+            "The web push subscription is missing the keys notifications are encrypted with.",
+        ),
+    ] {
+        register(&fx, browser(token))
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, refused);
+    }
+    assert!(fx.store.list_push_devices_for_user(OWNER).await?.is_empty());
+
+    register(&fx, browser(&good)).await?.assert_ok();
+    let devices = fx.store.list_push_devices_for_user(OWNER).await?;
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].device_token, good);
+    Ok(())
+}
+
 #[tokio::test]
 async fn critical_alerts_are_set_on_the_phone_the_request_names() -> TestResult {
     let fx = Fixture::new()?;

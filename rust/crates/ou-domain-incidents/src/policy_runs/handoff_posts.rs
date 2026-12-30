@@ -6,7 +6,8 @@
 //! then Bob" where a rule posts both who is on call now and who is next, "now on call" or "next
 //! on call" where one posts only that, and the gap - nobody on call, or somebody nothing pages -
 //! where one posts Nobody on Call. Where a rule mentions who comes on call, the line mentions
-//! them.
+//! them. Whoever stays on call because nothing pages the person who was to cover for them is told
+//! of as one who comes on call is, and why.
 //!
 //! Best-effort: what goes wrong is logged, and the hand-off is told and stored all the same. The
 //! channels hear of it behind whoever tells them, so a chat that does not answer keeps no schedule
@@ -14,7 +15,7 @@
 
 use crate::node_dates::dates_in_timezones;
 use crate::policy_runs::chat_people::{with_moments_in, PolicyChannels};
-use crate::policy_runs::chat_text::{self, MomentText, NextPerson, NotPagedPerson};
+use crate::policy_runs::chat_text::{self, AbsentCover, MomentText, NextPerson, NotPagedPerson};
 use crate::schedule_math::ON_CALL_HOURS_SETTLE_SECONDS;
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::workspace_messaging::{
@@ -76,6 +77,8 @@ pub struct Handoff {
     pub off_hours_until: Option<DateTime<Utc>>,
     /// Who joined the project, when that is the change.
     pub just_joined: Option<JustJoined>,
+    /// Who was to cover for whoever is on call, when nothing pages that cover.
+    pub without_cover: Option<AbsentCover>,
 }
 
 /// When the on-call hours that end a schedule's off hours begin with nobody on call: the next shift
@@ -95,6 +98,7 @@ pub(super) fn gap_after_off_hours(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Change {
     NowOnCall,
+    StillOnCall,
     NextOnCall,
     NobodyOnCall,
     OffHours,
@@ -106,6 +110,7 @@ enum Change {
 enum Line {
     NowOnCall,
     NowOnCallThenNext,
+    StillOnCall,
     NextOnCall,
     NobodyOnCall,
     NobodyPaged,
@@ -173,6 +178,14 @@ impl Handoff {
                 Change::NobodyOnCall
             });
         }
+        // Their cover would have begun, and nothing pages that cover.
+        let is_uncovered = self
+            .without_cover
+            .as_ref()
+            .is_some_and(|cover| cover.is_news);
+        if is_uncovered && self.current_user_id.is_some() && self.is_current_member {
+            return Some(Change::StillOnCall);
+        }
         // The off hours go on, but now nobody is on call as they end.
         if self.current_user_id.is_none()
             && self.was_covered_after_off_hours
@@ -206,6 +219,14 @@ impl Handoff {
             }
             Change::NobodyPaged => vec![Post::new(Line::NobodyPaged, NobodyOnCall)],
             Change::NextOnCall => vec![Post::new(Line::NextOnCall, OnCallNext)],
+            Change::StillOnCall => {
+                let mut posts = vec![Post::new(Line::StillOnCall, OnCallNow)];
+                if self.next_to_name().is_some() && self.previous_next_user_id != self.next_user_id
+                {
+                    posts.push(Post::new(Line::NextOnCall, OnCallNext));
+                }
+                posts
+            }
             Change::NowOnCall if self.next_to_name().is_none() => {
                 vec![Post::new(Line::NowOnCall, OnCallNow)]
             }
@@ -236,8 +257,10 @@ impl Handoff {
 /// The people of a hand-off, as one place names them.
 #[derive(Debug, Clone, Default)]
 struct Named {
-    /// Whoever is on call, when they are paged.
+    /// Whoever is on call, when they are paged: a mention of them where the line mentions them.
     current: MarkdownText,
+    /// The same, by name.
+    current_by_name: MarkdownText,
     /// Whoever is next.
     next: NextPerson,
     /// Whoever is on call, when nothing pages them.
@@ -308,19 +331,36 @@ fn say(
                 moment,
             )
         }
-        Line::NowOnCall | Line::NowOnCallThenNext => {
-            let next = if line == Line::NowOnCallThenNext {
-                named.next.clone()
+        Line::NowOnCall | Line::NowOnCallThenNext | Line::StillOnCall => {
+            let says = if line == Line::StillOnCall {
+                chat_text::still_on_call(
+                    &named.current,
+                    &policy.with_schedule,
+                    handoff.handoff_at,
+                    moment,
+                )
             } else {
-                NextPerson::Nobody
+                let next = if line == Line::NowOnCallThenNext {
+                    named.next.clone()
+                } else {
+                    NextPerson::Nobody
+                };
+                chat_text::now_on_call(
+                    &named.current,
+                    &policy.with_schedule,
+                    handoff.handoff_at,
+                    &next,
+                    handoff.just_joined == Some(JustJoined::OnCall),
+                    moment,
+                )
             };
-            chat_text::now_on_call(
-                &named.current,
-                &policy.with_schedule,
-                handoff.handoff_at,
-                &next,
-                handoff.just_joined == Some(JustJoined::OnCall),
-                moment,
+            let Some(cover) = &handoff.without_cover else {
+                return says;
+            };
+            let why = chat_text::why_not_covered(&named.current_by_name, cover, moment);
+            FeedMarkdown::template(
+                &["", " ", ""],
+                &[MarkdownArg::Markdown(&says), MarkdownArg::Markdown(&why)],
             )
         }
     }
@@ -408,6 +448,7 @@ impl People {
     /// As `named` names each of them: whoever is on call, and whoever is next.
     fn named(&self, current: MarkdownText, next: MarkdownText) -> Named {
         Named {
+            current_by_name: current.clone(),
             current,
             next: match (&self.next_not_paged, self.next) {
                 (Some(not_paged), _) => NextPerson::NotPaged(not_paged.clone()),
@@ -465,6 +506,7 @@ async fn write_feed_entry(people: &People, change: Change, policy: &PolicyNamed)
         Change::OffHours => Line::OffHours,
         Change::NextOnCall => Line::NextOnCall,
         Change::NowOnCall => Line::NowOnCallThenNext,
+        Change::StillOnCall => Line::StillOnCall,
     };
     let bold =
         |name: &MarkdownText| FeedMarkdown::template(&["**", "**"], &[MarkdownArg::Markdown(name)]);
@@ -486,9 +528,10 @@ async fn write_feed_entry(people: &People, change: Change, policy: &PolicyNamed)
         || (matches!(change, Change::NextOnCall | Change::OffHours)
             && handoff.next_user_id.is_some()
             && !handoff.is_next_member);
+    let is_on_call = matches!(change, Change::NowOnCall | Change::StillOnCall);
     let color = if is_gap {
         RED_500
-    } else if is_gap_ahead {
+    } else if is_gap_ahead || (is_on_call && handoff.without_cover.is_some()) {
         YELLOW_500
     } else if change == Change::OffHours {
         GRAY_500
@@ -496,7 +539,7 @@ async fn write_feed_entry(people: &People, change: Change, policy: &PolicyNamed)
         GREEN_500
     };
     let about = match change {
-        Change::NowOnCall => handoff.current_user_id,
+        Change::NowOnCall | Change::StillOnCall => handoff.current_user_id,
         Change::NextOnCall => handoff.next_user_id,
         _ => None,
     };
@@ -592,7 +635,10 @@ async fn post_to_channels(
 
         // The line where a rule mentions who comes on call, then the line everywhere else.
         let mut mentioning = message.clone();
-        if matches!(post.line, Line::NowOnCall | Line::NowOnCallThenNext) {
+        if matches!(
+            post.line,
+            Line::NowOnCall | Line::NowOnCallThenNext | Line::StillOnCall
+        ) {
             for audience in &audiences {
                 let Some(mention) = &audience.mention else {
                     continue;
@@ -657,7 +703,105 @@ mod tests {
             is_next_member: true,
             off_hours_until: None,
             just_joined: None,
+            without_cover: None,
         }
+    }
+
+    /// The same, with somebody whom nothing pages to cover for whoever is on call. It `is_news`
+    /// unless somebody was told before.
+    fn without_cover(is_news: bool, handoff: Handoff) -> Handoff {
+        Handoff {
+            without_cover: Some(AbsentCover {
+                name: "Ivy".to_string(),
+                because: NotPagedBecause::NotJoinedYet,
+                until: now() + Duration::hours(2),
+                is_news,
+            }),
+            ..handoff
+        }
+    }
+
+    #[test]
+    fn whoever_stays_on_call_without_their_cover_is_told_of_once() {
+        use WorkspaceUpdateKind::{OnCallNext, OnCallNow};
+        // Bob is on call and Cy is next, as before.
+        let same = Handoff {
+            previous_user_id: id(2),
+            previous_next_user_id: id(3),
+            ..handoff()
+        };
+        let news = without_cover(true, same.clone());
+        assert_eq!(news.change(now()), Some(Change::StillOnCall));
+        assert_eq!(
+            news.posts(Change::StillOnCall),
+            [Post::new(Line::StillOnCall, OnCallNow)]
+        );
+        assert_eq!(without_cover(false, same.clone()).change(now()), None);
+        // Nothing pages Bob either: the gap was told as his shift began.
+        let nobody = Handoff {
+            is_current_member: false,
+            ..news.clone()
+        };
+        assert_eq!(nobody.change(now()), None);
+        // Somebody else is next from now on, too.
+        let another = Handoff {
+            next_user_id: id(4),
+            ..news
+        };
+        assert_eq!(
+            another.posts(Change::StillOnCall),
+            [
+                Post::new(Line::StillOnCall, OnCallNow),
+                Post::new(Line::NextOnCall, OnCallNext)
+            ]
+        );
+        // A shift that begins says so as well, whether it is news or not.
+        for is_news in [true, false] {
+            let begins = without_cover(is_news, handoff());
+            assert_eq!(begins.change(now()), Some(Change::NowOnCall));
+        }
+    }
+
+    /// Where a line mentions whoever is on call, it does so once.
+    #[test]
+    fn a_line_of_a_shift_says_who_was_to_cover_and_mentions_nobody_twice() {
+        let plain = |text: &str| FeedMarkdown::template(&["", ""], &[MarkdownArg::Text(text)]);
+        let policy = PolicyNamed {
+            with_schedule: plain("Payments"),
+            alone: plain("Payments"),
+        };
+        let named = Named {
+            current: plain("<@U1>"),
+            current_by_name: plain("Bob"),
+            next: NextPerson::Paged(plain("Cy")),
+            not_paged: NotPagedPerson::default(),
+        };
+        let clock = |at: DateTime<Utc>| plain(&at.format("%H:%M").to_string());
+        let says = |line: Line, handoff: &Handoff| {
+            say(line, handoff, &policy, &named, &clock).into_string()
+        };
+        let mentioned = named.current.as_str();
+        let why = " **Ivy** was to cover for Bob until 11:00, but hasn't joined the project yet.";
+        let absent = without_cover(true, handoff());
+        for (line, expected) in [
+            (
+                Line::StillOnCall,
+                " is still on call for Payments until 17:00.",
+            ),
+            (Line::NowOnCall, " is now on call for Payments until 17:00."),
+            (
+                Line::NowOnCallThenNext,
+                " is now on call for Payments until 17:00, then Cy.",
+            ),
+        ] {
+            assert_eq!(
+                says(line, &absent),
+                format!("📞 {mentioned}{expected}{why}")
+            );
+            assert_eq!(says(line, &handoff()), format!("📞 {mentioned}{expected}"));
+        }
+        // Who is next is another matter.
+        assert!(!says(Line::NextOnCall, &absent).contains("Ivy"));
     }
 
     #[test]
@@ -850,6 +994,7 @@ mod tests {
         };
         let named = Named {
             current: plain("Alice"),
+            current_by_name: plain("Alice"),
             next: NextPerson::Paged(plain("Bob")),
             not_paged: NotPagedPerson {
                 name: plain("Carol"),

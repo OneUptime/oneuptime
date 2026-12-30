@@ -73,6 +73,7 @@ jobs:
           - Mobile Recorder Native Consumer Build
           - Mobile Recorder Test
           - MobileApp Android Modules
+          - MobileApp iOS Modules
           - MobileApp Test
           - Nginx Test
           - OpenAPI Spec Generation

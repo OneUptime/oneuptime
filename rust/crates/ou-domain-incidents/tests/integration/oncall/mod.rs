@@ -719,6 +719,7 @@ impl World {
                     on_call_duty_policy_schedule_id: None,
                     starts_at,
                     ends_at,
+                    cover_is_no_member: false,
                 },
             })
             .await?;

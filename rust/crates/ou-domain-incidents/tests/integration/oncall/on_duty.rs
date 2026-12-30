@@ -104,6 +104,7 @@ async fn member_is_away(w: &World, by: Option<&str>, policy: Option<&str>) -> Te
                 on_call_duty_policy_schedule_id: None,
                 starts_at: t0() - Duration::hours(1),
                 ends_at: t0() + Duration::hours(1),
+                cover_is_no_member: false,
             },
         })
         .await?;

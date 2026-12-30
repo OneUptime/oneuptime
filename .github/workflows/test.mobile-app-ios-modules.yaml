@@ -1,0 +1,76 @@
+name: MobileApp iOS Modules
+
+# The app's own native iOS modules (packages/MobileApp/modules) are Swift, which
+# only Xcode compiles, and a change to one of them starts no other iOS build:
+# the next one would be the release's. One of them shows on-call pages. So the
+# app is built with them for a simulator and paged there, with and without that
+# module. A change to the app's packages is built by
+# test.mobile-recorder-native.yaml, which builds the same app.
+on:
+  pull_request:
+    paths:
+      - "packages/MobileApp/modules/*/ios/**"
+      - "packages/MobileApp/modules/*/simulator/**"
+      - "packages/MobileApp/modules/*/expo-module.config.json"
+      - ".github/workflows/test.mobile-app-ios-modules.yaml"
+  push:
+    branches:
+      - main
+    paths:
+      - "packages/MobileApp/modules/*/ios/**"
+      - "packages/MobileApp/modules/*/simulator/**"
+      - "packages/MobileApp/modules/*/expo-module.config.json"
+      - ".github/workflows/test.mobile-app-ios-modules.yaml"
+  workflow_dispatch:
+
+# Read-only: this job checks out the code, compiles and tries it, nothing more.
+permissions:
+  contents: read
+
+# A pull request's newer commit supersedes its run in flight. A run on main
+# finishes.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  simulator:
+    name: Compile, and page the app on a simulator
+    runs-on: macos-latest
+    timeout-minutes: 75
+    env:
+      SIMULATOR: packages/MobileApp/modules/foreground-notifications/simulator
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: packages/MobileApp/package-lock.json
+
+      - name: Install MobileApp dependencies
+        uses: ./.github/actions/npm-install
+        with:
+          working-directory: packages/MobileApp
+
+      - name: Compile the app with its modules
+        run: $SIMULATOR/build.sh "$RUNNER_TEMP/app"
+
+      - name: No page is lost while the app opens or is busy
+        run: node $SIMULATOR/check.js "$RUNNER_TEMP/app"
+
+      # What the module is for, and whether Expo needs it still. Expo links a
+      # module by its config file.
+      - name: Without the module, pages are lost
+        run: |
+          rm $SIMULATOR/../expo-module.config.json
+          $SIMULATOR/build.sh "$RUNNER_TEMP/app"
+          node $SIMULATOR/check.js "$RUNNER_TEMP/app" --without-module
+
+      - name: What the simulator says about the app's notifications
+        if: failure()
+        run: >-
+          xcrun simctl spawn booted log show --last 10m --style compact
+          --predicate 'process == "OneUptimeOnCall" OR subsystem BEGINSWITH "com.apple.UserNotifications"'
+          | tail -n 500

@@ -833,6 +833,7 @@ pub fn clickhouse_client_with_env(
 ) -> Result<ClickHouseClient, AppError> {
     let mut config = ClickHouseConfig::new(settings.url.clone());
     config.database = settings.database.clone();
+    config.cluster = Some(settings.cluster.clone());
     config.username = settings.username.clone();
     config.password = settings.password.clone();
     config.request_timeout = CLICKHOUSE_REQUEST_TIMEOUT;

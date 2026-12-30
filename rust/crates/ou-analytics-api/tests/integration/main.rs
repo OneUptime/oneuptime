@@ -43,6 +43,7 @@ mod promql_points;
 mod promql_why_empty;
 mod query_limit;
 mod query_texts;
+mod rate_interval;
 mod read_limits;
 mod read_scopes;
 mod refused_reads;

@@ -193,6 +193,16 @@ impl Project {
             !self.answers(query, is_instant, more).await?,
             "{query} answers something"
         );
+        self.told(query, is_instant, more).await
+    }
+
+    /// What is told of `query`, whatever it answers.
+    async fn told(
+        &self,
+        query: &str,
+        is_instant: bool,
+        more: &[(&str, &str)],
+    ) -> Result<Value, Box<dyn std::error::Error>> {
         let mut body = json!({
             "query": query, "startTime": self.start(), "endTime": self.end, "stepInSeconds": 15,
         });
@@ -414,6 +424,35 @@ async fn an_empty_answer_is_told_the_reason_for() -> TestResult {
         project.reasons(evictions, true, &[]).await?,
         json!([no_data(evictions)])
     );
+    Ok(())
+}
+
+/// Grafana's macros are filled in as they were when the query was run: `$__rate_interval` is long
+/// enough for what is sent each minute, so its range is no reason (#22196).
+#[tokio::test]
+async fn a_range_of_a_macro_is_as_long_as_it_was_when_the_query_was_run() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let tables = ["MetricItemV3", "MutableMetricItem"];
+    let (_ch, clickhouse) = ou_testkit::or_skip!(fresh_clickhouse_tables(&tables).await?);
+    let project = Project::of(clickhouse, pool).await?;
+    let nothing_matched = json!({ "kind": "NothingMatched" });
+    for (range, is_instant, reason) in [
+        ("$__rate_interval", false, &nothing_matched),
+        ("$__rate_interval", true, &nothing_matched),
+        ("$__interval", false, &short_range("15s")),
+    ] {
+        let query = format!("rate(http_requests_total[{range}]) > 1e9");
+        let expected = json!([reason]);
+        let mut told = Value::Null;
+        // The first may not wait until a busy ClickHouse says how often the metric is sent.
+        for _ in 0..30 {
+            told = project.told(&query, is_instant, &[]).await?;
+            if told == expected {
+                break;
+            }
+        }
+        assert_eq!(told, expected, "{query}, {is_instant}");
+    }
     Ok(())
 }
 

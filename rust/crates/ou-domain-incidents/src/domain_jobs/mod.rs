@@ -24,7 +24,7 @@
 //! ([`sla_breach_notice`]), and the next reminders of a project's open records are worked out again
 //! after a change of its reminder rules ([`crate::next_reminders`]).
 
-use crate::hooks::put_states_right;
+use crate::hooks::{put_states_right, PUT_STATES_RIGHT_JOB};
 use crate::maintenance_schedule::MaintenanceTemplateSchedule;
 use crate::monitor_pause::{
     give_back_monitors_nothing_pauses, hold_monitors_of_events_in_progress,
@@ -86,8 +86,6 @@ pub const OVERRIDDEN_JOBS: [&str; 11] = [
 
 /// Pauses those of a maintenance event in progress, too.
 const GIVE_BACK_MONITORS_JOB: &str = "Monitor:GiveBackMonitorsNothingPauses";
-/// Of alerts, episodes and maintenance events, too.
-const PUT_STATES_RIGHT_JOB: &str = "Incident:KeepCurrentStateConsistent";
 
 /// The jobs of this crate that Node's catalog does not have.
 static JOBS_NODE_DID_NOT_HAVE: [JobSpec; 4] = [
@@ -104,6 +102,7 @@ static JOBS_NODE_DID_NOT_HAVE: [JobSpec; 4] = [
         allow_overlap: false,
         is_enterprise: false,
     },
+    // Of alerts, episodes and maintenance events, too.
     JobSpec {
         name: PUT_STATES_RIGHT_JOB,
         domain: JobDomain::Incident,
@@ -208,7 +207,8 @@ impl DomainJobExecutor for IncidentsDomainJobsExecutor {
                 given_back.map_err(failed)? + held.map_err(failed)?
             }
             PUT_STATES_RIGHT_JOB => {
-                put_states_right(&self.deps.service, &self.deps.pool, &ctx.deadline).await?
+                let ExecutorDeps { service, pool, .. } = &self.deps;
+                put_states_right(service, pool, self.deps.cache.as_ref(), &ctx.deadline).await?
             }
             TELL_OWNERS_OF_BREACH_JOB => {
                 sla_breach_notice::tell_owners(&self.deps, &ctx.payload).await?
