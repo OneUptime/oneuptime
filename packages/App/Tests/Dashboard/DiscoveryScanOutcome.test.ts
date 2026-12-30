@@ -1003,7 +1003,7 @@ describe("summarizeDiscoveryScan — a scan that is still sweeping", () => {
   // The headline stays the headline; the progress line sits beneath it.
   test("still reports what has answered so far", () => {
     expect(summarizeDiscoveryScan(runningScan()).respondedHostSummary).toBe(
-      "4 of 1024 hosts",
+      "4 of 1,024 hosts",
     );
   });
 

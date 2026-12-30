@@ -108,9 +108,10 @@ export const SiteHeroTileTitle: FunctionComponent<SiteHeroTileTitleProps> = (
 ): ReactElement => {
   const translator: Translator = useTranslator();
 
+  // A word longer than its tile ("Untergeordnete") is hyphenated in the page's language.
   return (
     <div
-      className="text-sm font-medium text-gray-500"
+      className="hyphens-auto break-words text-sm font-medium text-gray-500"
       data-testid="site-hero-tile-title"
     >
       <WordsWithInfoTooltip
