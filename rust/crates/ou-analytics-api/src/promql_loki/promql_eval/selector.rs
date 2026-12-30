@@ -97,6 +97,21 @@ fn requests_by_pattern<'a>(
     requests
 }
 
+/// The series that `name`, written out, may mean, whether the catalogue `stored` lists a metric of
+/// that name or not, and whether it does.
+pub(in crate::promql_loki) fn requests_by_name(
+    name: &str,
+    stored: &[StoredMetric],
+) -> (Vec<MetricRequest>, bool) {
+    let mut requests = resolve_metric_name(name, stored);
+    let is_listed = stored.iter().any(|metric| is_name_of(name, metric));
+    if !is_listed {
+        let guessed = new_requests(&requests, dotted_requests(name));
+        requests.extend(guessed);
+    }
+    (requests, is_listed)
+}
+
 /// The requests of `more` that are not in `requests` already.
 fn new_requests(requests: &[MetricRequest], more: Vec<MetricRequest>) -> Vec<MetricRequest> {
     more.into_iter()
@@ -126,12 +141,7 @@ impl MetricSource<'_> {
             return self.read(&test, &[], window, reading).await;
         }
 
-        let mut requests = resolve_metric_name(name, stored.iter());
-        let is_listed = stored.iter().any(|metric| is_name_of(name, metric));
-        if !is_listed {
-            let guessed = new_requests(&requests, dotted_requests(name));
-            requests.extend(guessed);
-        }
+        let (requests, is_listed) = requests_by_name(name, &stored);
         let selected = self.read(&test, &requests, window, reading).await?;
         if is_listed || !selected.series.is_empty() {
             return Ok(selected);

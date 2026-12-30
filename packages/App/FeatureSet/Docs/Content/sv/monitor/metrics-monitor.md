@@ -247,7 +247,7 @@ I **Mätvärde att bevaka** klickar du på **PromQL**. **Frågebyggare** tar dig
 
 ### Skriv uttrycket
 
-Skriv det, till exempel `sum by (job) (rate(http_requests_total{status=~"5.."}[5m]))`, eller börja från **Lägg till ett mätvärdesnamn**. Diagrammet under ritar varje serie över tidsfönstret och säger vad som är fel med ett uttryck som inte körs.
+Skriv det, till exempel `sum by (job) (rate(http_requests_total{status=~"5.."}[5m]))`, eller börja från **Lägg till ett mätvärdesnamn**. Diagrammet under ritar varje serie över tidsfönstret och säger vad som är fel med ett uttryck som inte körs, och [varför ett uttryck inte hittar något](/docs/telemetry/promql#när-en-fråga-inte-hittar-något).
 
 ### Bestäm regeln
 

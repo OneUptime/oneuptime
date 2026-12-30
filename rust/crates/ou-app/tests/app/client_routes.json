@@ -6395,6 +6395,13 @@
     },
     {
       "method": "POST",
+      "path": "/api/telemetry/metrics/explain-empty-query",
+      "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Utils/EmptyPromQLQuery.ts"
+      ]
+    },
+    {
+      "method": "POST",
       "path": "/api/telemetry/metrics/facets",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/Metrics/MetricsViewer.tsx"

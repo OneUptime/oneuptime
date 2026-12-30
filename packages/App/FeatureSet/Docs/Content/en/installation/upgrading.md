@@ -767,6 +767,14 @@ server, or run the Kubernetes or infrastructure agent.
   than an hour later than they did. A monitor that has to be checked at exact
   times keeps them with a cron expression that names them: see [When probes
   check](/docs/monitor/criteria-and-statuses#when-probes-check).
+- **From 19.1.0, PromQL on a dashboard finds your project's metrics by the names
+  the Metrics page gives them.** A widget did not know a metric's unit: it found
+  the metric under a name with any unit, and a pattern of names, such as
+  `{__name__=~"system_memory_.+"}`, matched the names without one. Both go by
+  the metric's own unit now, as in `system_memory_usage_bytes`, and the name
+  without its unit still finds it. A widget whose query names another unit has
+  no data after the upgrade, and says so: see [When a query finds
+  nothing](/docs/telemetry/promql#when-a-query-finds-nothing).
 :::
 
 ## Upgrading from OneUptime 17 → 18

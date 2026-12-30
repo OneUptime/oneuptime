@@ -40,6 +40,7 @@ mod promql_check;
 mod promql_loki;
 mod promql_metrics;
 mod promql_points;
+mod promql_why_empty;
 mod query_limit;
 mod query_texts;
 mod read_limits;

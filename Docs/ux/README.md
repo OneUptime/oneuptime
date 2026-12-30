@@ -851,6 +851,18 @@ work out, starts from a default for everything else, and folds what most people 
   column headers draws a no-data row in the same gray (`DASHBOARD_WIDGET_EMPTY_ROW_CLASS_NAME`).
   Enforced by
   [WidgetEmptyLineGuard](../../packages/Common/Tests/App/Dashboard/WidgetEmptyLineGuard.test.ts).
+- **A PromQL query over the project's metrics that finds nothing says why.** A metric's name typed
+  wrong, a label the metric does not have and a quiet hour all read "No data", and a monitor on a
+  name that does not exist looked like one with nothing to alert on (#22007). In a widget the reason
+  stands under the line that says there is no data: one, the most serious, in the same gray, as
+  nothing failed. A tile with no room for both says the reason alone, in all of its room, so that it
+  is not cut in a language longer than English. Where the query is written - a widget's settings, the
+  Metrics page, a monitor's form - every reason stands under it (`EmptyPromQLReasons`), and a metric
+  it suggests is a button that puts the name into the query. The server is asked only about a query
+  that came back empty, and never by a public dashboard: which metrics and labels a project has is
+  for its people. Enforced by
+  [WhyAWidgetIsEmpty](../../packages/Common/Tests/App/Dashboard/WhyAWidgetIsEmpty.test.tsx) and
+  [EmptyPromQLReasons](../../packages/Common/Tests/App/Dashboard/EmptyPromQLReasons.test.tsx).
 - **A suggestion shows only when it applies,** decided by one helper per kind in
   `Common/Utils/Suggestions`, never in a page. Enforced by
   [SuggestionRulesGuard](../../packages/Common/Tests/App/Dashboard/SuggestionRulesGuard.test.ts).

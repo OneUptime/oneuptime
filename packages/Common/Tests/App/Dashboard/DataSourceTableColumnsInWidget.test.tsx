@@ -56,6 +56,7 @@ import {
   PublicDashboardContext,
   setPublicDashboardContext,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Utils/PublicDashboardContext";
+import EmptyPromQLQueryUtil from "../../../../App/FeatureSet/Dashboard/src/Utils/EmptyPromQLQuery";
 import InBetween from "../../../Types/BaseDatabase/InBetween";
 import DashboardComponentType from "../../../Types/Dashboard/DashboardComponentType";
 import DashboardDataSourceTableComponent from "../../../Types/Dashboard/DashboardComponents/DashboardDataSourceTableComponent";
@@ -226,6 +227,8 @@ beforeEach(() => {
   fetchPublicTableMock.mockImplementation(async () => {
     return PORTS;
   });
+  // What an empty table says of its query is held in WhyAWidgetIsEmpty.
+  jest.spyOn(EmptyPromQLQueryUtil, "getReasons").mockResolvedValue([]);
 });
 
 afterEach(() => {

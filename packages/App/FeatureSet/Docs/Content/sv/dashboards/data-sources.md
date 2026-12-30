@@ -181,6 +181,10 @@ Frågan börjar inte med `SELECT`, `WITH`, `SHOW`, `EXPLAIN`, `DESCRIBE` eller `
 Ett ord som skriver förekommer utanför en sträng, ofta som kolumnnamn, till exempel `delete` eller `set`. Citera det som databasen gör: `"delete"` i PostgreSQL, `[delete]` i SQL Server, och inom bakåtfnuttar i MySQL och ClickHouse.
 :::
 
+:::details En widget säger att den inte har några data
+Med **Det här projektets mätvärden (PromQL)** säger widgeten varför: ett mätvärde eller en etikett som inte finns, eller ingenting i tidsintervallet. I dess inställningar står orsaken under frågan, där du kan rätta den: se [När en fråga inte hittar något](/docs/telemetry/promql#när-en-fråga-inte-hittar-något). Gäller det ett externt system kör du frågan i det systemet.
+:::
+
 :::details Diagrammet förblir tomt, men tabellen visar rader
 Frågan returnerar rader, men inga tidsserier. Döp tidskolumnen till `time` och talet till `value` i SQL, lägg till en aggregering `date_histogram` i Elasticsearch, eller gör om en Loki-loggfråga till en mätvärdesfråga med `rate()` eller `count_over_time()`.
 :::

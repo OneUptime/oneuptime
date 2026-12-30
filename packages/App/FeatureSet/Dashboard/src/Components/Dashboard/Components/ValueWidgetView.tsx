@@ -65,6 +65,7 @@ import {
 } from "../Utils/DashboardDateTime";
 import {
   DASHBOARD_WIDGET_ERROR_LINE_TEST_ID,
+  DASHBOARD_WIDGET_NO_DATA_REASON_TEST_ID,
   DASHBOARD_WIDGET_SETUP_LINE_TEST_ID,
 } from "./DashboardWidgetSetupCopy";
 import { getErrorInSentenceText } from "Common/UI/Utils/ErrorInSentence";
@@ -624,6 +625,8 @@ export interface ValueWidgetViewProps {
   trend?: ValueWidgetTrend | null | undefined;
   /** Shown instead of a number when `value` is null. */
   noDataMessage: string;
+  // Why there is none, in the reader's words, where that is known (#22007).
+  noDataReason?: string | undefined;
 
   /*
    * False while the widget has no query yet — renders the setup prompt
@@ -1012,6 +1015,18 @@ const STATE_ICON_ROOM_IN_PX: number = 46;
 const STATE_TITLE_ROOM_IN_PX: number = 22;
 const STATE_MESSAGE_LINE_HEIGHT_IN_PX: number = 16;
 
+/*
+ * A state in full, where it is known why there is no number: the icon, two
+ * lines that say there is none with the gap under them, and three that say
+ * why, which is as long as either gets in most tiles.
+ */
+const STATE_MESSAGE_ROOM_IN_PX: number =
+  2 * STATE_MESSAGE_LINE_HEIGHT_IN_PX + 6;
+const STATE_WITH_REASON_ROOM_IN_PX: number =
+  STATE_ICON_ROOM_IN_PX +
+  STATE_MESSAGE_ROOM_IN_PX +
+  3 * STATE_MESSAGE_LINE_HEIGHT_IN_PX;
+
 // "No data" on a line of its own.
 const NARROWEST_STATE_MESSAGE_IN_PX: number = 56;
 
@@ -1021,7 +1036,13 @@ const STATE_MESSAGE_CLAMP_CLASS_NAMES: ReadonlyArray<string> = [
   "line-clamp-2",
   "line-clamp-3",
   "line-clamp-4",
+  "line-clamp-5",
+  "line-clamp-6",
 ];
+
+// A state's message is one short sentence; why there is no number may be two.
+const MOST_STATE_MESSAGE_LINES: number = 4;
+const MOST_STATE_REASON_LINES: number = STATE_MESSAGE_CLAMP_CLASS_NAMES.length;
 
 const ValueWidgetView: FunctionComponent<ValueWidgetViewProps> = (
   props: ValueWidgetViewProps,
@@ -1151,22 +1172,31 @@ const ValueWidgetView: FunctionComponent<ValueWidgetViewProps> = (
    * a German "Noch keine Metrik ausgewählt." was cut to "Noch keine
    * Metrik..." at two lines with room for a third below it.
    */
-  const getStateMessageClampClass: (hasTitle: boolean) => string = (
-    hasTitle: boolean,
-  ): string => {
-    const roomInPx: number =
-      contentBox.heightInPx -
-      (showStateIcon ? STATE_ICON_ROOM_IN_PX : 0) -
-      (hasTitle ? STATE_TITLE_ROOM_IN_PX : 0);
+  const getClampClass: (data: {
+    roomInPx: number;
+    mostLines: number;
+  }) => string = (data: { roomInPx: number; mostLines: number }): string => {
     const lines: number = Math.min(
       Math.max(
-        Math.floor(roomInPx / STATE_MESSAGE_LINE_HEIGHT_IN_PX),
+        Math.floor(data.roomInPx / STATE_MESSAGE_LINE_HEIGHT_IN_PX),
         contentBox.heightInPx >= 32 ? 2 : 1,
       ),
-      STATE_MESSAGE_CLAMP_CLASS_NAMES.length,
+      data.mostLines,
     );
 
     return STATE_MESSAGE_CLAMP_CLASS_NAMES[lines - 1] || "line-clamp-1";
+  };
+
+  const getStateMessageClampClass: (hasTitle: boolean) => string = (
+    hasTitle: boolean,
+  ): string => {
+    return getClampClass({
+      roomInPx:
+        contentBox.heightInPx -
+        (showStateIcon ? STATE_ICON_ROOM_IN_PX : 0) -
+        (hasTitle ? STATE_TITLE_ROOM_IN_PX : 0),
+      mostLines: MOST_STATE_MESSAGE_LINES,
+    });
   };
 
   /*
@@ -1380,12 +1410,25 @@ const ValueWidgetView: FunctionComponent<ValueWidgetViewProps> = (
    * query that is still empty.
    */
   if (aggregatedValue === null && !words) {
+    const reason: string = props.noDataReason || "";
+
     if (!isStateSaidInWords) {
       return getWordlessState({
         state: ValueWidgetState.NoData,
-        message: noDataMessage,
+        message: [noDataMessage, reason].filter(Boolean).join("\n"),
       });
     }
+
+    /*
+     * Why there is no number (issue #22007) stands under the line that says
+     * there is none. It is the part to act on, and says as much by itself: a
+     * tile with no room for the state in full gives it all of its room.
+     */
+    const hasTitle: boolean = Boolean(showStateTitle && props.title);
+    const roomUnderTitleInPx: number =
+      contentBox.heightInPx - (hasTitle ? STATE_TITLE_ROOM_IN_PX : 0);
+    const isReasonAlone: boolean =
+      Boolean(reason) && roomUnderTitleInPx < STATE_WITH_REASON_ROOM_IN_PX;
 
     /*
      * A zoom into a quiet stretch lands here with no sparkline left to
@@ -1402,14 +1445,14 @@ const ValueWidgetView: FunctionComponent<ValueWidgetViewProps> = (
         }`}
         onDoubleClick={props.onTimeRangeReset}
       >
-        {showStateIcon && (
+        {showStateIcon && !isReasonAlone && (
           <div className="w-10 h-10 rounded-full bg-gray-50 flex items-center justify-center shrink-0">
             <div className="h-5 w-5 text-gray-300">
               <Icon icon={IconProp.ChartBar} className="h-5 w-5" />
             </div>
           </div>
         )}
-        {showStateTitle && props.title ? (
+        {hasTitle && props.title ? (
           <DashboardWidgetLine
             as="p"
             text={props.title}
@@ -1419,14 +1462,38 @@ const ValueWidgetView: FunctionComponent<ValueWidgetViewProps> = (
         ) : (
           <></>
         )}
-        <p
-          className={`text-xs text-gray-500 text-center max-w-full ${getStateMessageClampClass(
-            Boolean(showStateTitle && props.title),
-          )} px-1`}
-          title={noDataMessage}
-        >
-          {noDataMessage}
-        </p>
+        {isReasonAlone ? (
+          <></>
+        ) : (
+          <p
+            className={`text-xs text-gray-500 text-center max-w-full ${
+              reason ? "line-clamp-2" : getStateMessageClampClass(hasTitle)
+            } px-1`}
+            title={noDataMessage}
+          >
+            {noDataMessage}
+          </p>
+        )}
+        {reason ? (
+          <p
+            className={`text-xs text-gray-500 text-center text-balance break-words max-w-full ${getClampClass(
+              {
+                roomInPx:
+                  roomUnderTitleInPx -
+                  (isReasonAlone
+                    ? 0
+                    : STATE_ICON_ROOM_IN_PX + STATE_MESSAGE_ROOM_IN_PX),
+                mostLines: MOST_STATE_REASON_LINES,
+              },
+            )} px-1`}
+            title={reason}
+            data-testid={DASHBOARD_WIDGET_NO_DATA_REASON_TEST_ID}
+          >
+            {reason}
+          </p>
+        ) : (
+          <></>
+        )}
       </div>
     );
   }

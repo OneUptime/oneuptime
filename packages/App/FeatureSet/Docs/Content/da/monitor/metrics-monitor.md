@@ -247,7 +247,7 @@ I **Metrik at holde øje med** klikker du på **PromQL**. **Forespørgselsbygger
 
 ### Skriv udtrykket
 
-Skriv det, for eksempel `sum by (job) (rate(http_requests_total{status=~"5.."}[5m]))`, eller start fra **Tilføj et metriknavn**. Diagrammet under det tegner hver serie over tidsvinduet og siger, hvad der er galt med et udtryk, der ikke kører.
+Skriv det, for eksempel `sum by (job) (rate(http_requests_total{status=~"5.."}[5m]))`, eller start fra **Tilføj et metriknavn**. Diagrammet under det tegner hver serie over tidsvinduet og siger, hvad der er galt med et udtryk, der ikke kører, og [hvorfor et udtryk ikke finder noget](/docs/telemetry/promql#når-en-forespørgsel-ikke-finder-noget).
 
 ### Fastlæg reglen
 
