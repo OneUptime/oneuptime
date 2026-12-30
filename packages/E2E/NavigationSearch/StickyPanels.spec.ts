@@ -32,6 +32,8 @@ const HEIGHT: number = 800;
 // A small laptop's window, under the browser's own bars.
 const SHORT_HEIGHT: number = 620;
 const PHONE_HEIGHT: number = 844;
+// A small phone's window, which an incident's card does not fit in.
+const SMALL_PHONE_HEIGHT: number = 480;
 // Well past the place where each panel here starts to stick.
 const FAR_DOWN: number = 1200;
 // What the side menu keeps from the bar, and a panel beside the page with it.
@@ -531,5 +533,47 @@ test.describe("an incident's slim bar of buttons", () => {
       await scrollTo(page, cardIsGoneAt - slim!.height - 4);
       await expect(slimBar(page), at).toHaveCount(0);
     }
+  });
+
+  /*
+   * A browser tells what comes into the window and what leaves it. On a phone
+   * the card's foot is still below the window as the page opens, and a jump
+   * takes it to above the window without ever having been in it.
+   */
+  test("comes on a phone too, after a jump to the end of the page", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, INCIDENT, {
+      pages: "records",
+      width: 390,
+      height: SMALL_PHONE_HEIGHT,
+    });
+
+    const [card]: Array<FrameBox> = await boxesInOneFrame([
+      page.getByTestId("event-header"),
+    ]);
+
+    expect(footOf(card!), "the card fits in the window").toBeGreaterThan(
+      SMALL_PHONE_HEIGHT,
+    );
+    await expect(slimBar(page)).toHaveCount(0);
+
+    await scrollTo(page, FAR_DOWN * 10);
+    await expect(slimBar(page)).toBeVisible();
+    await settle(page);
+
+    const [bar, slim]: Array<FrameBox> = await boxesInOneFrame([
+      topSection(page),
+      slimBar(page),
+    ]);
+
+    expect(Math.abs(slim!.y - footOf(bar!))).toBeLessThanOrEqual(1);
+    await expectNoSidewaysScroll(page, { tolerance: 1 });
+    await screenshot(page, "incident-390");
+
+    await scrollTo(page, 0);
+    await expect(slimBar(page)).toHaveCount(0);
   });
 });

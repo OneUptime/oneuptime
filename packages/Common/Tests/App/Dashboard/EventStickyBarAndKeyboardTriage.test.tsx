@@ -386,19 +386,24 @@ describe("EventStatusPanel sticky command bar on scroll (#11992)", () => {
     expect(observerRecord).not.toBeNull();
 
     /*
-     * What is watched stands above the card's foot by as much as the top of
-     * the window is covered, so it leaves the window as the foot goes behind
-     * the top bar, whatever height that has by then: nothing is read once
-     * and kept (#22181).
+     * What is watched is as tall as the card, and stands higher by as much as
+     * the top of the window is covered. So it leaves the window as the card's
+     * foot goes behind the top bar, whatever height that has by then: nothing
+     * is read once and kept (#22181). All of the card's height, since a jump
+     * to the end of a phone's page takes a mark at the foot alone from below
+     * the window to above it, which no browser tells: the bar never came.
      */
-    const foot: HTMLElement = screen.getByTestId(EVENT_HEADER_TEST_IDS.foot);
-    expect(observerRecord!.target).toBe(foot);
+    const mark: HTMLElement = screen.getByTestId(
+      EVENT_HEADER_TEST_IDS.scrollMark,
+    );
+    expect(observerRecord!.target).toBe(mark);
     expect(observerRecord!.options).toBeUndefined();
     expect(screen.getByTestId(EVENT_HEADER_TEST_IDS.header)).toContainElement(
-      foot,
+      mark,
     );
-    expect(foot).toHaveStyle({
-      top: `calc(100% - var(${PAGE_TOP_HEIGHT_VARIABLE}, 0px))`,
+    expect(mark).toHaveClass("absolute", "h-full");
+    expect(mark).toHaveStyle({
+      top: `calc(-1 * var(${PAGE_TOP_HEIGHT_VARIABLE}, 0px))`,
     });
 
     // Still below the window: stays hidden.

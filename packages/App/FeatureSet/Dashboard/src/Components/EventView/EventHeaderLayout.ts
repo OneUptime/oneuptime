@@ -69,7 +69,7 @@ export const EVENT_HEADER_TEST_IDS: {
   track: string;
   facts: string;
   notice: string;
-  foot: string;
+  scrollMark: string;
 } = {
   header: "event-header",
   top: "event-header-top",
@@ -83,7 +83,7 @@ export const EVENT_HEADER_TEST_IDS: {
   track: "event-state-track",
   facts: "event-status-facts",
   notice: "event-header-notice",
-  foot: "event-header-foot",
+  scrollMark: "event-header-scroll-mark",
 };
 
 /*

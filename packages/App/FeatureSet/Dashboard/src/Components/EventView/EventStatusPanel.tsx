@@ -229,7 +229,7 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
 ): ReactElement => {
   const { translateString } = useTranslateValue();
   const translator: Translator = useTranslator();
-  const panelFootRef: React.RefObject<HTMLSpanElement> =
+  const panelMarkRef: React.RefObject<HTMLSpanElement> =
     useRef<HTMLSpanElement>(null);
   const [isStickyBarVisible, setIsStickyBarVisible] = useState<boolean>(false);
 
@@ -237,18 +237,21 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
    * Once the responder has scrolled past this card into the timeline or the
    * telemetry below, a slim bar right under the top bar keeps the buttons of
    * the triage one click away. Past it means its foot has gone behind what
-   * covers the top of the window: the mark drawn at the card's foot stands
-   * that much higher (panelFootRef), so it leaves the window at that moment,
+   * covers the top of the window: the mark (panelMarkRef) is as tall as the
+   * card and stands that much higher, so it leaves the window at that moment,
    * and the browser says so. No height is read here - one read as the page
    * opened was wrong as soon as a banner came or went above the page - and
    * once the slim bar is there the mark counts it too, so the bar goes when
-   * the card would show under it again.
+   * the card would show under it again. A mark at the foot alone is not
+   * enough: the browser tells what comes and goes, and on a phone, where the
+   * foot is still below the window as the page opens, a jump to the end of
+   * the page takes it past the window untold.
    */
   useEffect(() => {
     if (
       props.isStickyCommandBarDisabled ||
       typeof IntersectionObserver === "undefined" ||
-      !panelFootRef.current
+      !panelMarkRef.current
     ) {
       setIsStickyBarVisible(false);
       return undefined;
@@ -270,7 +273,7 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
       },
     );
 
-    observer.observe(panelFootRef.current);
+    observer.observe(panelMarkRef.current);
 
     return () => {
       observer.disconnect();
@@ -751,6 +754,15 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
           besideWidthRem === null ? "never" : `${besideWidthRem}rem`
         }
       >
+        {/* As tall as the card, and as much higher as the window is covered. */}
+        <span
+          ref={panelMarkRef}
+          aria-hidden="true"
+          data-testid={EVENT_HEADER_TEST_IDS.scrollMark}
+          className="pointer-events-none absolute start-0 h-full w-px"
+          style={{ top: `calc(-1 * var(${PAGE_TOP_HEIGHT_VARIABLE}, 0px))` }}
+        />
+
         <div className={EVENT_HEADER_TOP_SECTION_CLASS_NAME}>
           <div className={topRow.row} data-testid={EVENT_HEADER_TEST_IDS.top}>
             <div
@@ -933,15 +945,6 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
             {props.headerNotice}
           </div>
         )}
-
-        {/* The card's foot, as far up as the top of the window is covered. */}
-        <span
-          ref={panelFootRef}
-          aria-hidden="true"
-          data-testid={EVENT_HEADER_TEST_IDS.foot}
-          className="pointer-events-none absolute start-0 h-px w-px"
-          style={{ top: `calc(100% - var(${PAGE_TOP_HEIGHT_VARIABLE}, 0px))` }}
-        />
       </section>
 
       <EventStickyCommandBar
