@@ -62,7 +62,7 @@ Estos destinos están cubiertos, porque el destino es una URL que escribió un m
 - Las notificaciones de webhook del proyecto (incidentes, alertas, monitores, guardia, mantenimiento programado, eventos de páginas de estado)
 - Los **webhooks de usuario** de guardia
 - Los suscriptores por webhook de páginas de estado que añade tu equipo, desde el panel, con una clave de API o mediante un workflow
-- Form **On Submit** webhooks
+- Los webhooks de la página **Al enviar** de un formulario
 
 **No** están cubiertos, ni lo estarán nunca: los **suscriptores por webhook que se registran en una página de estado**. Cualquier visitante de una página de estado pública puede registrar uno, así que relajar ese destino permitiría a cualquiera en internet hacer que tu servidor envíe POST a tu red privada. Sus webhooks solo llegan a direcciones públicas, incluso después de que alguien de tu equipo edite uno. Esto no es configurable.
 

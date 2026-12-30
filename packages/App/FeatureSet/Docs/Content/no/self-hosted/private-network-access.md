@@ -62,7 +62,7 @@ Disse målene er omfattet, fordi målet er en URL som et autentisert medlem av p
 - Prosjektets webhook-varsler (hendelser, varsler, monitorer, vakt, planlagt vedlikehold, hendelser på statussider)
 - **Bruker-webhooks** for vakt
 - Webhook-abonnenter på statussider som teamet ditt legger til, fra dashbordet, med en API-nøkkel eller av en arbeidsflyt
-- Form **On Submit** webhooks
+- Webhooks på siden **Ved innsending** i et skjema
 
 **Ikke** omfattet, og det blir de aldri: **webhook-abonnenter som melder seg på via en statusside**. Enhver besøkende på en offentlig statusside kan melde på en, så å løsne på det målet ville la hvem som helst på internett få serveren din til å POSTe inn i det private nettverket ditt. Webhookene deres når bare offentlige adresser, også etter at noen på teamet ditt har redigert en av dem. Dette kan ikke konfigureres.
 

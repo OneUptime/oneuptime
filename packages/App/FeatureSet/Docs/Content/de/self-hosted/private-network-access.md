@@ -62,7 +62,7 @@ Diese Ziele sind abgedeckt, weil das Ziel eine URL ist, die ein authentifizierte
 - Projekt-Webhook-Benachrichtigungen (Incidents, Warnungen, Monitore, Bereitschaft, geplante Wartung, Statusseiten-Ereignisse)
 - **Benutzer-Webhooks** der Bereitschaft
 - Webhook-Abonnenten von Statusseiten, die Ihr Team im Dashboard, mit einem API-Schlüssel oder per Workflow hinzufügt
-- Form **On Submit** webhooks
+- Webhooks der Seite **Beim Absenden** eines Formulars
 
 **Nicht** abgedeckt, und das wird auch so bleiben: **Webhook-Abonnenten, die sich auf einer Statusseite eintragen**. Jeder Besucher einer öffentlichen Statusseite kann einen eintragen; dieses Ziel zu lockern ließe also jeden im Internet Ihren Server in Ihr privates Netzwerk POSTen. Deren Webhooks erreichen nur öffentliche Adressen, auch nachdem jemand aus Ihrem Team einen davon bearbeitet hat. Das ist nicht konfigurierbar.
 

@@ -121,7 +121,7 @@ Ist seitdem eine weitere E-Mail eingetroffen, zeigt die Karte die Bestätigungs-
 
 **Die Bestätigung gehört zur Adresse.** Wenn Sie [die Adresse zurücksetzen oder anpassen](#die-e-mail-adresse-zurücksetzen-oder-anpassen), sieht der Dienst einen neuen Empfänger, und Sie müssen erneut bestätigen.
 
-### Azure Monitor action groups
+### Azure-Monitor-Aktionsgruppen
 
 Seit Juli 2026 führt Azure schrittweise die Anforderung ein, dass jeder neue Empfänger vom Typ **Email** in einer Aktionsgruppe mit einem Einmalcode bestätigt wird. Bis dahin sendet die Aktionsgruppe dieser Adresse keine Warnungen und keine Testbenachrichtigungen.
 
