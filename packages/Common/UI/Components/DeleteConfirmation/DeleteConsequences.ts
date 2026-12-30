@@ -567,9 +567,9 @@ export const getDeleteConsequenceSentences: (
 /*
  * Sentences run together the way the reader's script writes them, for this
  * module's dialogs and the modules that import them from here. They live in
- * UI/Utils/SentenceSeparator, which a module that needs nothing else of this
- * one imports instead: the table above comes along with any import of this
- * module.
+ * Utils/SentenceSeparator, which a module that needs nothing else of this
+ * one imports instead (on a page through UI/Utils/SentenceSeparator): the
+ * table above comes along with any import of this module.
  */
 export { getSentenceSeparator, joinSentences };
 
