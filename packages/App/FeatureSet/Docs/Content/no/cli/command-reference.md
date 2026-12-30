@@ -488,7 +488,7 @@ oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--s
 
 ### `oneuptime completion`
 
-Genererer et shell-fullføringsskript for `bash`, `zsh`, `fish` eller `powershell`. The script completes the commands, a resource's subcommands, each command's flags, the formats `-o` takes and the shells. After `--context`, `context use` and `context delete` it offers the contexts saved in `~/.oneuptime/config.json`, read as you complete with `jq`, or with `node` where there is no `jq`, so a context saved after you loaded the script is offered too.
+Genererer et shell-fullføringsskript for `bash`, `zsh`, `fish` eller `powershell`. Skriptet fullfører kommandoene, underkommandoene til en ressurs, flaggene til hver kommando, formatene `-o` tar, og shellene. Etter `--context`, `context use` og `context delete` tilbyr det kontekstene som er lagret i `~/.oneuptime/config.json`. Det leser dem når du fullfører, med `jq`, eller med `node` der det ikke finnes noen `jq`, så en kontekst du har lagret etter at du lastet inn skriptet, tilbys også.
 
 ```bash
 oneuptime completion <shell>
@@ -498,9 +498,9 @@ oneuptime completion <shell>
 | --- | --- | --- |
 | `<shell>` | Ja | Målshell: `bash`, `zsh`, `fish` eller `powershell` |
 
-Load the script in your shell's startup file:
+Last inn skriptet i oppstartsfilen til shellet ditt:
 
-| Shell | Line to add |
+| Shell | Linje som skal legges til |
 | --- | --- |
 | bash (`~/.bashrc`) | `eval "$(oneuptime completion bash)"` |
 | zsh (`~/.zshrc`) | `eval "$(oneuptime completion zsh)"` |

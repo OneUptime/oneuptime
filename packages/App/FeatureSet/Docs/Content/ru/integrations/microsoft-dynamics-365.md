@@ -152,7 +152,7 @@ flowchart TB
 Каждому шаблону нужно знать только, какая строка изменилась. Прежде чем что-либо делать, он заново читает эту строку из Dynamics 365, поэтому никогда не берёт заголовок, статус или связь обращения из запроса, и ему всё равно, кто из двух его отправил.
 
 :::tabs
-@tab Power Automate flow
+@tab Поток Power Automate
 В [Power Automate](https://make.powerautomate.com) создайте **Automated cloud flow** с триггером **When a row is added, modified or deleted** коннектора **Microsoft Dataverse**, настроенным как показано ниже, с **Scope** равным **Organization**. Добавьте встроенное действие **HTTP**: **Method** — `POST`, **URI** — URL рабочего процесса, заголовок `Content-Type: application/json` и тело ниже, с ID строки, выбранным из динамического содержимого триггера.
 
 | Шаблон | Change type | Table name | Select columns | Body |
@@ -162,7 +162,7 @@ flowchart TB
 | Добавить заметки обращения в инцидент / оповещение как приватные | Added | Notes | | `{"PrimaryEntityId": "<Note>"}` |
 
 Чтобы отправлять только некоторые обращения, используйте **Filter rows** триггера, например `prioritycode eq 1` для обращений с высоким приоритетом. Тело называет строку как `PrimaryEntityId`, как это делает вебхук Dataverse: шаблоны сами читают строку заново из Dynamics 365.
-@tab Dataverse webhook
+@tab Вебхук Dataverse
 Зарегистрируйте URL с помощью [Plug-in Registration Tool](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/register-web-hook): **Register New WebHook** с аутентификацией **HttpHeader** и собственным заголовком; секретом служит сам URL. Затем зарегистрируйте на нём шаг для каждого события ниже, с **Event Pipeline Stage of Execution** равным **PostOperation** и **Execution Mode** равным **Asynchronous**.
 
 | Шаблон | Message | Primary Entity | Filtering Attributes |
@@ -369,14 +369,14 @@ URL отправляется в точности так, как записан, 
 Включите его, а затем настройте вызов из Dynamics 365:
 
 :::tabs
-@tab Power Automate flow
+@tab Поток Power Automate
 1. В [Power Automate](https://make.powerautomate.com) создайте **Automated cloud flow** с триггером **When a row is added, modified or deleted** коннектора **Microsoft Dataverse**: **Change type** `Modified`, **Table name** `Cases`, **Scope** `Organization` и **Select columns** `statecode,statuscode`, чтобы он срабатывал только при изменении статуса.
 2. Добавьте **Get a row by ID** для `Cases` с ID строки из триггера: обновление несёт только изменившиеся столбцы.
 3. Добавьте встроенное действие **HTTP**: **Method** — `POST`, **URI** — URL рабочего процесса, заголовки `Content-Type: application/json` и `X-OneUptime-Secret: <your secret>` и тело, собранное из строки: `oneuptimeIncidentId` — это столбец связи без `oneuptime-incident-`, например `replace(<link column>, 'oneuptime-incident-', '')`, рядом с `ticketnumber` и `statecode`.
 4. Сохраните поток и включите его.
 
 Коннектор Microsoft Dataverse — премиальный: владельцу потока нужна лицензия, и поток останавливается, если её срок истекает. Доставка обычно занимает секунды.
-@tab Dataverse webhook
+@tab Вебхук Dataverse
 1. Зарегистрируйте URL рабочего процесса с помощью [Plug-in Registration Tool](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/register-web-hook): **Register New WebHook** с аутентификацией **HttpHeader** и заголовком `X-OneUptime-Secret`.
 2. Зарегистрируйте шаг для сообщения **Update** по `incident` с **Filtering Attributes**, ограниченными нужными столбцами, **PostOperation** и **Asynchronous**.
 3. В рабочем процессе читайте полезную нагрузку: это контекст выполнения подключаемого модуля, в котором `InputParameters` — список пар `{key, value}`, а изменённая строка находится в `Target`. Проще всего читать её блоком **Выполнить собственный JavaScript**.

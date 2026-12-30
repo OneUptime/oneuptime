@@ -488,7 +488,7 @@ oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--s
 
 ### `oneuptime completion`
 
-`bash`、`zsh`、`fish`、`powershell` 用のシェル補完スクリプトを生成します。 The script completes the commands, a resource's subcommands, each command's flags, the formats `-o` takes and the shells. After `--context`, `context use` and `context delete` it offers the contexts saved in `~/.oneuptime/config.json`, read as you complete with `jq`, or with `node` where there is no `jq`, so a context saved after you loaded the script is offered too.
+`bash`、`zsh`、`fish`、`powershell` 用のシェル補完スクリプトを生成します。スクリプトは、コマンド、リソースのサブコマンド、各コマンドのフラグ、`-o` が受け付ける形式、シェル名を補完します。`--context`、`context use`、`context delete` の後では、`~/.oneuptime/config.json` に保存されているコンテキストを候補として示します。このファイルは補完のたびに `jq` で（`jq` がない環境では `node` で）読み取られるため、スクリプトを読み込んだ後に保存したコンテキストも候補に出ます。
 
 ```bash
 oneuptime completion <shell>
@@ -498,9 +498,9 @@ oneuptime completion <shell>
 | --- | --- | --- |
 | `<shell>` | はい | 対象シェル: `bash`、`zsh`、`fish`、`powershell` |
 
-Load the script in your shell's startup file:
+シェルの起動ファイルでスクリプトを読み込みます:
 
-| Shell | Line to add |
+| Shell | 追加する行 |
 | --- | --- |
 | bash (`~/.bashrc`) | `eval "$(oneuptime completion bash)"` |
 | zsh (`~/.zshrc`) | `eval "$(oneuptime completion zsh)"` |

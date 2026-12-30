@@ -1,6 +1,6 @@
 # OneUptime の移行
 
-セルフホストの OneUptime を、ユーザー、モニター、インシデント、保存している認証情報、プローブとともに、新しい Docker Compose のサーバーへ、Docker Compose から Kubernetes へ、新しい Kubernetes クラスターへ、または同梱の PostgreSQL からクラウドプロバイダーが運用する PostgreSQL へ移行します。Each path on this page was run end to end on OneUptime 19.0.0, its scripts and its Helm chart.
+セルフホストの OneUptime を、ユーザー、モニター、インシデント、保存している認証情報、プローブとともに、新しい Docker Compose のサーバーへ、Docker Compose から Kubernetes へ、新しい Kubernetes クラスターへ、または同梱の PostgreSQL からクラウドプロバイダーが運用する PostgreSQL へ移行します。このページの移行経路は、スクリプトと Helm チャートも含めて、すべて OneUptime 19.0.0 で最初から最後まで実行しました。
 
 :::cards
 - [移行の前に](#移行の前に): どの移行でも守る順序と、その理由。

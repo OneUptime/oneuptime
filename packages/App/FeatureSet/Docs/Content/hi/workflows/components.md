@@ -280,11 +280,11 @@ flowchart TB
 | **JavaScript कोड** | आपका कोड। यह `return` से जो लौटाता है, वह ब्लॉक का **मान** बनता है। यह `await` इस्तेमाल कर सकता है।                               |
 | **आर्ग्युमेंट**       | कोड के लिए मानों वाला एक JSON ऑब्जेक्ट, जिसे कोड `args` के रूप में पढ़ता है। वेरिएबल और पिछले ब्लॉक के मान यहाँ रखें; कोड खुद उन्हें नहीं पढ़ सकता। |
 
-```json title="Arguments"
+```json title="आर्ग्युमेंट"
 { "title": "{{local.components.incident-on-create-1.returnValues.model.title}}" }
 ```
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript कोड"
 const words = args.title.split(" ");
 
 return {
@@ -308,7 +308,7 @@ JavaScript की कुछ पंक्तियाँ चलाएं, फि�
 | **JavaScript कोड** | आपका कोड। `return true` **हाँ** लेता है। साथ में मान भी आगे देने के लिए, `proceed: true`, मानों और एक `reason` वाला ऑब्जेक्ट लौटाएं। |
 | **आर्ग्युमेंट**       | कोड को देने वाले मानों का एक JSON ऑब्जेक्ट, जिसे कोड `args` के रूप में पढ़ता है, जैसे **कस्टम JavaScript चलाएँ** में। |
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript कोड"
 if (args.environment !== "production") {
   return { proceed: false, reason: "Not production, so nothing was sent." };
 }
@@ -471,7 +471,7 @@ Microsoft Entra ID में एक एप्लिकेशन रजिस्�
 
 इसके **सफलता** आउटपुट पर **कस्टम JavaScript चलाएँ** जोड़ें, इन **आर्ग्युमेंट** के साथ:
 
-```json title="Arguments"
+```json title="आर्ग्युमेंट"
 {
   "subject": "{{local.components.incident-on-create-1.returnValues.model.title}}",
   "description": "{{local.components.incident-on-create-1.returnValues.model.description}}",
@@ -481,7 +481,7 @@ Microsoft Entra ID में एक एप्लिकेशन रजिस्�
 
 कोड किसी छवि के हर पते को उसके अटैचमेंट की ओर मोड़ता है (`cid:` और उसका `contentId`), और छवि को उसी ID के साथ इनलाइन अटैच करता है:
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript कोड"
 const escapeHtml = (text) =>
   text
     .replace(/&/g, "&amp;")
@@ -584,7 +584,7 @@ Microsoft Graph `202 Accepted` लौटाता है, और ब्लॉक
 
 [ऊपर के उदाहरण](#उदाहरण-microsoft-graph-से-भेजे-गए-ईमेल-में-इनलाइन-छवियाँ) के Microsoft Graph ईमेल में फ़ाइलें जोड़ने के लिए, **Markdown से फ़ाइलें प्राप्त करें** के बाद **रिकॉर्ड से अनुलग्नक प्राप्त करें** जोड़ें, कोड के **आर्ग्युमेंट** में `"attachments": {{local.components.get-attachments-from-record-1.returnValues.files}}` जोड़ें, और हर फ़ाइल को `isInline: false` के साथ जोड़ें:
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript कोड"
 for (const file of args.attachments) {
   attachments.push({
     "@odata.type": "#microsoft.graph.fileAttachment",

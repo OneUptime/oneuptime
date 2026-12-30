@@ -50,7 +50,7 @@ En la consola de Esper, sube `oneuptime-android-agent.apk` a la **App Library** 
 
 En el blueprint, abre la **Managed Configuration** del agente y pega sus ajustes. Esper rellena los marcadores de posición en cada dispositivo, con Esper Agent 8.00.0764 o posterior:
 
-```json title="Managed configuration"
+```json title="Configuración gestionada"
 {
   "oneuptime_url": "https://oneuptime.com",
   "oneuptime_token": "YOUR_TELEMETRY_INGESTION_TOKEN",

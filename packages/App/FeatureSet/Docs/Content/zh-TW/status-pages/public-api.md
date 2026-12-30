@@ -33,16 +33,16 @@ flowchart TB
 
 格式正確但不屬於任何狀態頁的 ID，會走與私人頁面相同的路徑，得到 `401`。如果公開頁面回應 `401`，請檢查 ID。
 
-### Reading a private status page with an API key
+### 使用 API 金鑰讀取私人狀態頁面
 
-Server-side integrations and backend proxies can read a private status page by sending a project API key in the `ApiKey` header. The key must belong to the status page's project and have permission to read status pages (such as **Status Page Viewer**, **Viewer**, **Project Member**, **Project Admin**, **Project Owner**, or **Read Project Status Page**), including any label-scoped allow or block rules on the key. See [OneUptime API Reference](/docs/api-reference/api-reference).
+伺服器端整合和後端代理伺服器可以在 `ApiKey` 標頭中傳送專案 API 金鑰，以讀取私人狀態頁面。金鑰必須屬於該狀態頁面的專案，並具有讀取狀態頁面的權限（例如 **狀態頁面檢視者**、**檢視者**、**專案成員**、**專案管理員**、**專案擁有者** 或 **Read Project Status Page**），金鑰上任何限定於標籤的允許或封鎖規則也同樣適用。請參閱 [OneUptime API 參考](/docs/api-reference/api-reference)。
 
 ```bash
 curl -H "ApiKey: $ONEUPTIME_API_KEY" \
   https://oneuptime.com/status-page-api/summary/YOUR_STATUS_PAGE_ID
 ```
 
-Keep your API key on the server and never embed a project API key in client-side browser code. Private status page responses always carry `Cache-Control: no-store`.
+請將 API 金鑰保留在伺服器上，絕不要把專案 API 金鑰嵌入用戶端的瀏覽器程式碼。私人狀態頁面的回應一律帶有 `Cache-Control: no-store`。
 
 ## 開始之前
 
@@ -420,10 +420,10 @@ for incident in incidents:
 | ------ | ---- |
 | `400` | 要求了頁面不顯示的內容（例如已關閉的清單），運作率範圍超過 90 天或結束時間早於開始時間，或者 `ApiKey` 標頭無效、已過期或已停用。 |
 | `401` | 頁面是私人的，而要求沒有已登入的工作階段、該頁面的密碼或 `ApiKey` 標頭。格式正確但不屬於任何狀態頁的 ID 也會得到 `401`。 |
-| `402` | The `ApiKey` header belongs to a project whose plan does not include API keys. |
+| `402` | `ApiKey` 標頭屬於方案不包含 API 金鑰的專案。 |
 | `403` | 頁面的 IP 允許清單中沒有呼叫端的位址。 |
 | `404` | ID 格式不正確、沒有相符的已驗證自訂網域、頁面已封存，或 `ApiKey` 標頭屬於其他專案。事件都不在頁面上的片段也會得到 `404`。 |
-| `422` | The `ApiKey` header belongs to the page's project, but does not have permission to read this status page (or is excluded by label-scoped permissions or a block rule). |
+| `422` | `ApiKey` 標頭屬於該頁面的專案，但沒有讀取此狀態頁面的權限（或被限定於標籤的權限或封鎖規則排除）。 |
 
 ## 讀取狀態頁的其他方式
 

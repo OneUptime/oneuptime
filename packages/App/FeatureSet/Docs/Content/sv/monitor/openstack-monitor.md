@@ -16,15 +16,15 @@ Agenten är en OpenTelemetry Collector och en openstack-exporter som du kör på
 
 Varje serie stämplas med molnets namn, `openstack.cloud.name`, och varje datapunkt med `openstack.region.name` och `openstack_service`. Ett moln är en Keystone, och en OpenStack-monitor är knuten till ett moln. Varje minut kör den sin fråga över molnets mätvärden och jämför resultatet med sina kriterier.
 
-```mermaid title="From a cloud to an incident"
+```mermaid title="Från ett moln till en incident"
 flowchart TB
     apis["Keystone, Nova, Neutron, Cinder,<br/>Glance, Placement"] --> exporter["openstack-exporter"]
-    exporter -->|"one service at a time"| agent["OpenStack Agent"]
-    agent -->|"openstack_* metrics<br/>over OTLP"| oneuptime["OneUptime"]
-    oneuptime --> monitor["OpenStack monitor"]
-    monitor -->|"every minute"| criteria{"Criteria met?"}
-    criteria -->|"yes"| incident["Incident or alert"]
-    criteria -->|"no"| online["Monitor online"]
+    exporter -->|"en tjänst i taget"| agent["OpenStack-agent"]
+    agent -->|"mätvärden openstack_*<br/>via OTLP"| oneuptime["OneUptime"]
+    oneuptime --> monitor["OpenStack-monitor"]
+    monitor -->|"varje minut"| criteria{"Kriterier uppfyllda?"}
+    criteria -->|"ja"| incident["Incident eller larm"]
+    criteria -->|"nej"| online["Monitor online"]
 ```
 
 ## Innan du börjar

@@ -26,7 +26,7 @@ Docker Compose는 각 데이터 저장소를 프로젝트 이름을 딴 Docker �
 | `oneuptime_valkey` | 없음. 단, `COMPOSE_PROFILES`에 `ha`가 있어 Valkey가 실행되고 `VALKEY_APPEND_ONLY=yes`이면 OneUptime의 캐시를 담습니다. | 기껏해야 요청 제한 카운터 같은 카운터입니다. 실행을 기다리는 작업과 그 밖에 잃어서는 안 되는 모든 것은 PostgreSQL에 있습니다. | 복원할 것이 없습니다. OneUptime이 캐시를 다시 채웁니다. | 아니요. Valkey가 응답하지 않는 동안: **Valkey** (`valkey`). 볼륨에 쓸 수 없을 때: **Valkey 영속성** (`valkey-persistence-failed`). |
 | `oneuptime_clamav` | `COMPOSE_PROFILES=clamav`로 ClamAV를 실행할 때, ClamAV의 악성 코드 시그니처. | 시그니처를 새로 내려받아야 합니다. ClamAV가 응답할 때까지 업로드가 거부됩니다. | 복원할 것이 없습니다. ClamAV가 시작할 때 시그니처를 내려받습니다. | 아니요. |
 | `oneuptime_sip-voice-gateway-voices` | `COMPOSE_PROFILES=sip-voice-gateway`로 SIP Voice Gateway를 실행할 때, 이를 위해 넣어 둔 Piper 음성. | 그 음성들. 다시 넣을 때까지 게이트웨이는 이미지에 포함된 eSpeak-NG로 통화를 읽어 줍니다. | Piper `.onnx` 파일과 해당 `.onnx.json` 파일을 다시 넣습니다([에어갭 환경 SMS 및 통화](/docs/self-hosted/air-gapped-sms-and-calls) 참고). | 아니요. |
-| `oneuptime_telemetry-wal` | The logs, metrics and traces the app accepted and has not yet written to ClickHouse, each app container's in a folder of its own. It is empty but for the time ClickHouse is away or busy. | That telemetry, though its senders were told it was received. While ClickHouse answers, nothing: the app writes what it accepts to ClickHouse within seconds. | Nothing to restore: Docker makes the volume again at the next `npm start`. A container that starts writes to ClickHouse what the containers that stopped left in it. | No. While ClickHouse does not answer: **ClickHouse** (`clickhouse`). |
+| `oneuptime_telemetry-wal` | 앱이 받았지만 아직 ClickHouse에 쓰지 않은 로그, 메트릭, 트레이스로, 앱 컨테이너마다 자체 폴더에 있습니다. ClickHouse가 응답하지 않거나 바쁠 때가 아니면 비어 있습니다. | 그 텔레메트리. 보낸 쪽에는 이미 받았다고 응답했지만 사라집니다. ClickHouse가 응답하는 동안에는 잃는 것이 없습니다. 앱은 받은 것을 몇 초 안에 ClickHouse에 씁니다. | 복원할 것이 없습니다. Docker가 다음 `npm start` 때 볼륨을 다시 만듭니다. 시작하는 컨테이너는 멈춘 컨테이너가 볼륨에 남긴 것을 ClickHouse에 씁니다. | 아니요. ClickHouse가 응답하지 않는 동안: **ClickHouse** (`clickhouse`). |
 | `oneuptime_browser-runner-key` | `probe-1`과 `browser-runner`가 서로를 알아보는 키로, 시작할 때마다 새로 만들어집니다. | 없음. | 복원할 것이 없습니다. | 아니요. |
 
 Valkey가 없으면 `app`은 Valkey가 보관할 것을 자신의 메모리에 보관합니다. 멈출 때 이를 PostgreSQL에 기록하므로 OneUptime을 재시작하거나 업데이트해도 아무것도 잃지 않습니다. 강제로 종료되거나 서버가 고장 나도 호출하려던 사람은 모두 호출됩니다. 몇몇 집계의 마지막 몇 초만 사라지고, 그 순간 로그인하던 사람은 처음부터 다시 합니다. 나중에 OneUptime에 Valkey를 마련하거나 다시 끄면 집계도 함께 옮겨지고, 잃어서는 안 되는 것은 PostgreSQL에 남습니다.
@@ -51,7 +51,7 @@ Valkey가 없으면 `app`은 Valkey가 보관할 것을 자신의 메모리에 �
 
 키는 볼륨에 있지 않습니다. 값에 직접 설정하지 않았다면 차트가 `<release>-secrets` Secret에 보관합니다. `helm uninstall`은 그 Secret과 볼륨을 그대로 두지만, 네임스페이스를 삭제하면 둘 다 삭제됩니다. 키의 사본을 클러스터 밖에 보관하세요. [키 보관하기](/docs/installation/kubernetes#키-보관하기)를 참고하세요.
 
-The telemetry the app's and the ingest's pods accepted and have not yet written to ClickHouse is on no volume either: a Deployment's pods keep no disk. As a pod stops while ClickHouse is away, it hands those rows to another pod of its Deployment, which keeps them in its own log and writes them to ClickHouse once it can. A pod that stops with no other running, or that is stopped before it is done, loses them.
+앱과 ingest의 파드가 받았지만 아직 ClickHouse에 쓰지 않은 텔레메트리도 볼륨에 없습니다. Deployment의 파드는 디스크를 갖지 않기 때문입니다. ClickHouse가 응답하지 않는 동안 파드가 멈추면, 파드는 그 행을 같은 Deployment의 다른 파드에 넘깁니다. 넘겨받은 파드는 자신의 로그에 보관했다가 쓸 수 있게 되면 ClickHouse에 씁니다. 실행 중인 다른 파드가 없는 상태에서 멈추거나, 넘기기를 마치기 전에 중지된 파드는 그 행을 잃습니다.
 
 ## 백업으로 잃을 수 있는 양
 
@@ -163,13 +163,13 @@ echo 'DROP DATABASE "oneuptimedb_rehearsal"' | sh Scripts/Install/WithConfig.sh 
 - **백업 대상.** 엔터프라이즈 에디션에서는 버킷, 그 지역이나 엔드포인트, 그리고 버킷을 읽을 수 있는 키입니다. OneUptime은 이것들을 백업이 복원하는 데이터베이스에 저장하므로, 새 설치가 백업을 찾으려면 다른 곳에서 이 정보를 가져와야 합니다.
 - **라이선스.** 라이선스 키를 보관하세요. 복원된 데이터베이스는 라이선스를 되살리지만, 비어 있는 새 데이터베이스는 활성화하려면 키가 필요합니다. 오프라인 라이선스 토큰은 발급된 설치에서만 작동합니다. [라이선싱](/docs/self-hosted/enterprise#라이선싱)을 참고하세요.
 
-### Offline Enterprise license continuity during DR
+### 재해 복구 중 오프라인 엔터프라이즈 라이선스 유지
 
-An Enterprise installation's `instanceId` lives in PostgreSQL (`GlobalConfig`), and every signed offline license token is bound to that `instanceId`:
+엔터프라이즈 설치의 `instanceId`는 PostgreSQL(`GlobalConfig`)에 있으며, 서명된 오프라인 라이선스 토큰은 모두 그 `instanceId`에 묶여 있습니다:
 
-- Cold restore (PostgreSQL backup or snapshot): restoring PostgreSQL onto a replacement server or cluster restores the original `instanceId`. The production offline license token (whether restored in PostgreSQL or mounted via `enterpriseLicense.offlineToken.existingSecret` / `ENTERPRISE_LICENSE_TOKEN_FILE`) stays valid immediately after restore.
-- Warm standby (separate empty PostgreSQL database): a standby initialized from scratch generates a different `instanceId`. Give a warm standby its own offline token if it runs before failover, or point it at a replicated/restored copy of production PostgreSQL so it inherits production's `instanceId` on promotion.
-- See [Declarative GitOps offline licensing](/docs/self-hosted/enterprise#declarative-gitops-offline-licensing) for Kubernetes Secret rotation and non-production tokens.
+- 콜드 복원(PostgreSQL 백업 또는 스냅샷): 대체 서버나 클러스터에 PostgreSQL을 복원하면 원래 `instanceId`가 복원됩니다. 프로덕션의 오프라인 라이선스 토큰은 PostgreSQL에서 복원했든 `enterpriseLicense.offlineToken.existingSecret` / `ENTERPRISE_LICENSE_TOKEN_FILE`로 마운트했든 복원 직후부터 그대로 유효합니다.
+- 웜 스탠바이(별도의 빈 PostgreSQL 데이터베이스): 처음부터 초기화한 스탠바이는 다른 `instanceId`를 생성합니다. 웜 스탠바이가 장애 조치 전에 실행된다면 자체 오프라인 토큰을 주세요. 또는 프로덕션 PostgreSQL을 복제하거나 복원한 사본을 가리키게 해, 승격될 때 프로덕션의 `instanceId`를 이어받게 하세요.
+- Kubernetes Secret 교체와 비프로덕션 토큰에 관해서는 [선언적 GitOps 오프라인 라이선싱](/docs/self-hosted/enterprise#선언적-gitops-오프라인-라이선싱)을 참고하세요.
 
 ## VALKEY_APPEND_ONLY를 켜야 할 때
 

@@ -864,7 +864,7 @@ kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 El chart ejecuta `browser-runner` en el pod de cada sonda. Cuando el pod no tiene ese contenedor, `probes.<name>.browserRunner.enabled` es `false` en tus valores de Helm: ponlo en `true` y luego ejecuta `helm upgrade`. Una sonda que ejecutes tú necesita uno propio: consulta [Ejecutar monitores sintéticos](/docs/probe/custom-probe#ejecutar-monitores-sintéticos).
 :::
 
-A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.
+Una sonda anterior a la 18.8 ejecuta ella misma los navegadores. Actualízala, o dale Chromium y al menos 512 MiB de `/dev/shm`.
 
 ### Estado de réplicas de la sonda
 

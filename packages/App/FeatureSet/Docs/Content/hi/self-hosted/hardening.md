@@ -38,7 +38,7 @@ OpenShift पर `openshift` सेट करें, और GKE Autopilot पर
 - **अपने आप बाहर कोई कनेक्शन नहीं।** [एयर-गैप्ड इंस्टॉलेशन](/docs/installation/air-gapped#अपनी-रजिस्ट्री-से-इंस्टॉल-करें) की वैल्यू के साथ, OneUptime तब तक आपके नेटवर्क से बाहर कोई कनेक्शन नहीं बनाता जब तक कोई इंटीग्रेशन सेट अप नहीं करता। [आपके नेटवर्क से बाहर जाने वाले कनेक्शन](/docs/self-hosted/architecture#आपके-नेटवर्क-से-बाहर-जाने-वाले-कनेक्शन) उनमें से हर एक को सूचीबद्ध करता है।
 - **नेटवर्क नीतियाँ।** चार्ट कोई `NetworkPolicy` नहीं बनाता। अपनी ख़ुद की लिखें: अंदर आने वाला ट्रैफ़िक केवल इनग्रेस गेटवे तक जाने दें, सेवाओं को एक-दूसरे, डेटाबेस और आपके DNS तक पहुँचने दें, और बाकी हर egress रोकें। फिर अपने सेट अप किए हर इंटीग्रेशन के लिए egress की अनुमति दें, जैसे आपका मेल सर्वर।
 - **निजी पते।** तय करें कि मॉनिटर, वेबहुक और वर्कफ़्लो आपके नेटवर्क के अंदर किन चीज़ों तक पहुँच सकते हैं। [निजी नेटवर्क पहुँच](/docs/self-hosted/private-network-access) देखें।
-- Air-gapped malware scanning: when using bundled ClamAV (`clamav.enabled: true` or `COMPOSE_PROFILES=clamav`), set `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR`) to an internal CVD signature mirror (with `ssl.trustedCaBundle` or `TRUSTED_CA_CERTIFICATES_FILE` for internal-CA HTTPS mirrors), or set `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) with preloaded signatures in `clamav.existingSignaturesPvc` so ClamAV never connects to `database.clamav.net`.
+- एयर-गैप्ड मैलवेयर स्कैनिंग: साथ आने वाला ClamAV (`clamav.enabled: true` या `COMPOSE_PROFILES=clamav`) इस्तेमाल करते समय, `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR`) को किसी आंतरिक CVD सिग्नेचर मिरर पर सेट करें (आंतरिक CA वाले HTTPS मिरर के लिए `ssl.trustedCaBundle` या `TRUSTED_CA_CERTIFICATES_FILE` के साथ), या `clamav.existingSignaturesPvc` में पहले से लोड किए सिग्नेचर के साथ `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) सेट करें, ताकि ClamAV कभी `database.clamav.net` से कनेक्ट न हो।
 
 ## आते-जाते ट्रैफ़िक को एन्क्रिप्ट करें
 
@@ -185,7 +185,7 @@ sh Scripts/Install/WithConfig.sh docker compose logs app | grep ENCRYPTION_SECRE
 
 कुंजी की एक कॉपी अपने बैकअप के साथ रखें: `npm run backup` डेटाबेस सहेजता है, और रीस्टोर किए गए डेटाबेस को वही `ENCRYPTION_SECRET` चाहिए।
 
-To rotate a key kept in a file without putting the old key back in `config.env`, copy the old key into a second secret file, mount it for the app, and set `ENCRYPTION_SECRET_PREVIOUS_FILE` in `config.env` to its path while the rotation runs.
+किसी फ़ाइल में रखी कुंजी को, पुरानी कुंजी फिर से `config.env` में डाले बिना, रोटेट करने के लिए, पुरानी कुंजी को एक दूसरी सीक्रेट फ़ाइल में कॉपी करें, उसे ऐप के लिए माउंट करें, और रोटेशन चलने के दौरान `config.env` में `ENCRYPTION_SECRET_PREVIOUS_FILE` को उसके पाथ पर सेट रखें।
 
 `VAPID_PRIVATE_KEY`, `LETS_ENCRYPT_ACCOUNT_KEY`, `GLOBAL_TWILIO_AUTH_TOKEN` और `GLOBAL_EMAIL_` सीक्रेट भी इसी तरह ले जाए जाते हैं, इनग्रेस के बिना: उन्हें केवल ऐप पढ़ता है। `ONEUPTIME_SECRET`, `REGISTER_PROBE_KEY`, `CLICKHOUSE_PASSWORD` और `VALKEY_PASSWORD` को `config.env` में ही रखें: इनग्रेस, प्रोब, और Docker Compose द्वारा चलाए जाने वाले ClickHouse और Valkey भी उन्हें वहीं से पढ़ते हैं।
 
@@ -214,7 +214,7 @@ extraEnv:
 
 टॉप-लेवल `extraVolumes`, `extraVolumeMounts` और `extraEnv` हर उस सेवा तक पहुँचते हैं जो ये सीक्रेट पढ़ती है, इसलिए हर सेवा वही कुंजी पढ़ती है। चार्ट अब भी अपने Secret से `ENCRYPTION_SECRET` सेट करता है: फ़ाइल का मान लागू होता है, और हर पॉड का लॉग शुरू होते समय फ़ाइल का नाम बताता है।
 
-To rotate a key mounted from your secret store without copying the old key into a Kubernetes Secret, mount the old key as a second file (such as `/mnt/secrets/encryption-secret-previous`) and set `encryptionSecretRotation.previousSecret.file` to its path. The chart sets `ENCRYPTION_SECRET_PREVIOUS_FILE` on every pod and on the rotation Job.
+अपने सीक्रेट स्टोर से माउंट की गई कुंजी को, पुरानी कुंजी किसी Kubernetes Secret में कॉपी किए बिना, रोटेट करने के लिए, पुरानी कुंजी को एक दूसरी फ़ाइल (जैसे `/mnt/secrets/encryption-secret-previous`) के रूप में माउंट करें और `encryptionSecretRotation.previousSecret.file` को उसके पाथ पर सेट करें। चार्ट हर पॉड पर और रोटेशन Job पर `ENCRYPTION_SECRET_PREVIOUS_FILE` सेट करता है।
 
 `ONEUPTIME_SECRET_FILE` के साथ, `helm test`, doctor CronJob और CloudNativePG बैकअप रिपोर्ट क्लस्टर कुंजी उसी फ़ाइल से पढ़ते हैं, इसलिए चार्ट उसे रखने वाला वॉल्यूम उनके पॉड में भी माउंट करता है। दोनों CronJob अपने-अपने सर्विस अकाउंट से चलते हैं, `<release>-doctor` और `<release>-postgresql-cnpg-backup-report`: जो स्टोर सर्विस अकाउंट को नाम से अंदर आने देता है, उसे इन्हें भी आने देना होगा।
 
@@ -304,7 +304,7 @@ OneUptime की इमेज FIPS 140-सत्यापित बिल्ड 
 जब OneUptime का nginx इनग्रेस TLS समाप्त करता है (कस्टम डोमेन पर स्थिति पृष्ठों के लिए, या `PROVISION_SSL=true` / `SSL_CERTIFICATE_FILE` के साथ आपके इंस्टॉल के पते के लिए), तो यह डिफ़ॉल्ट रूप से `TLSv1.2 TLSv1.3` का उपयोग करता है और पारंपरिक ECDHE फ़ॉलबैक से पहले पोस्ट-क्वांटम हाइब्रिड ML-KEM कुंजी-विनिमय समूहों को प्राथमिकता देता है:
 
 - **डिफ़ॉल्ट हाइब्रिड समूह:** `X25519MLKEM768`, `SecP256r1MLKEM768`, और `SecP384r1MLKEM1024` (पारंपरिक X25519 / NIST P-256 / P-384 के साथ NIST FIPS 203 ML-KEM), और उन क्लाइंट्स के लिए `X25519`, `prime256v1`, `secp384r1`, तथा `secp521r1` पर स्वचालित फ़ॉलबैक जो हाइब्रिड समूहों की घोषणा नहीं करते।
-- **सख्त TLS 1.3 या कस्टम समूह:** TLS 1.2 को अस्वीकार करने के लिए `NGINX_SSL_PROTOCOLS="TLSv1.3"` (Helm में `nginx.sslProtocols: "TLSv1.3"`) सेट करें, या OpenSSL समूह सूची को कस्टमाइज़ करने के लिए `NGINX_SSL_ECDH_CURVE` (Helm में `nginx.sslEcdhCurve`) ओवरराइड करें। पुराने प्रोटोकॉल (`TLSv1`, `TLSv1.1`, `SSLv3`) कभी स्वीकार नहीं किए जाते। The ingress offers only the groups the OpenSSL its nginx links knows, in your order, and its log names any it left out, such as the ML-KEM groups before OpenSSL 3.5, or a typo: with none it knows, it offers `auto`, OpenSSL's own choice.
+- **सख्त TLS 1.3 या कस्टम समूह:** TLS 1.2 को अस्वीकार करने के लिए `NGINX_SSL_PROTOCOLS="TLSv1.3"` (Helm में `nginx.sslProtocols: "TLSv1.3"`) सेट करें, या OpenSSL समूह सूची को कस्टमाइज़ करने के लिए `NGINX_SSL_ECDH_CURVE` (Helm में `nginx.sslEcdhCurve`) ओवरराइड करें। पुराने प्रोटोकॉल (`TLSv1`, `TLSv1.1`, `SSLv3`) कभी स्वीकार नहीं किए जाते। इनग्रेस केवल वे समूह पेश करता है जिन्हें उसके nginx से जुड़ा OpenSSL जानता है, आपके क्रम में, और उसका लॉग हर उस समूह का नाम बताता है जिसे उसने छोड़ दिया, जैसे OpenSSL 3.5 से पहले ML-KEM समूह, या कोई ग़लत लिखा नाम: जब वह कोई भी समूह नहीं जानता, तो `auto` पेश करता है, यानी OpenSSL की अपनी पसंद।
 - **अवलोकनीयता और सत्यापन:** इनग्रेस एक्सेस लॉग की हर HTTPS पंक्ति `tls_proto`, `tls_cipher`, और `tls_group` (`$ssl_curve`) रिकॉर्ड करती है, जिससे आप ऑडिट कर सकते हैं कि कितना ट्रैफ़िक पारंपरिक ECDHE के बजाय हाइब्रिड ML-KEM तय करता है। आप OpenSSL 3.5+ के साथ लाइव एंडपॉइंट का परीक्षण भी कर सकते हैं:
 
 ```bash

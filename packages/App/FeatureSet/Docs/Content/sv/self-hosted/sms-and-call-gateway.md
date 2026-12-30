@@ -47,7 +47,7 @@ Varje SMS och samtal är en `POST`-begäran med en JSON-body och de här huvuden
 | `X-OneUptime-Signature` | `sha256=` följt av HMAC-SHA256 för bodyn i hex, med signeringshemligheten som nyckel |
 | `User-Agent` | `OneUptime-CallAndSmsGateway/1.0` |
 
-```json title="An on-call page by SMS"
+```json title="Ett jourlarm via SMS"
 {
   "version": 1,
   "event": "sms",
@@ -89,7 +89,7 @@ Ett samtal beskrivs i stället för att skrivas som ett manus: `message` är det
 
 Ett samtal till någon som använder OneUptime på ett annat språk bär sina ord två gånger: på engelska, i `message`, som varje samtal har, och på personens språk, i `inLanguage`. Din gateway väljer rösten, så OneUptime kan inte veta vilka språk den talar. När din gateway har en röst på `inLanguage.language`, låt den rösten säga `inLanguage.message`. När den inte har någon, säg `message` på engelska i stället. Ge aldrig ett språks ord till ett annat språks röst: de skulle inte förstås. En gateway som bara läser `message` fungerar som förut och talar engelska.
 
-```json title="A call to someone who reads German"
+```json title="Ett samtal till någon som läser tyska"
 {
   "event": "call",
   "message": "This is a call from OneUptime. Your verification code is 4  8  2  9  1  3. …",
@@ -126,7 +126,7 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 
 När personen svarar under ett samtal eller med ett svar skickar din gateway en `POST`-begäran till motsvarande länk i `actions`. Länkarna fungerar som en anpassad kanals länkar: de behöver ingen API-nyckel, var och en bär en token för just det larmet, giltig i 7 dagar, och åtgärden registreras som utförd av den person som larmades. Se [Agera på ett larm](/docs/self-hosted/custom-notification-channels#agera-på-ett-larm) för varje åtgärd och svaret.
 
-```bash title="Acknowledge a page"
+```bash title="Bekräfta ett larm"
 curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/acknowledge?token=…"
 ```
 

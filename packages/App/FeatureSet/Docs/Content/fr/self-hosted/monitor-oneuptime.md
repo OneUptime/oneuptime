@@ -12,17 +12,17 @@ OneUptime enregistre comment il se porte pendant qu'il tourne : les requêtes au
 
 ## Fonctionnement
 
-```mermaid title="Two ways out"
+```mermaid title="Deux voies de sortie"
 flowchart TB
-    oneuptime["OneUptime's services:<br/>app, worker, probes, runner"]
-    otlp["OTLP over HTTP:<br/>traces, metrics, logs"]
-    scrape["/metrics on a port<br/>of each service"]
-    backend["A OneUptime project,<br/>a collector, Datadog,<br/>Prometheus"]
-    prometheus["Prometheus,<br/>then Grafana"]
-    oneuptime -->|"sends"| otlp
+    oneuptime["Les services de OneUptime :<br/>app, worker, sondes, runner"]
+    otlp["OTLP sur HTTP :<br/>traces, métriques, journaux"]
+    scrape["/metrics sur un port<br/>de chaque service"]
+    backend["Un projet OneUptime,<br/>un collecteur, Datadog,<br/>Prometheus"]
+    prometheus["Prometheus,<br/>puis Grafana"]
+    oneuptime -->|"envoie"| otlp
     otlp --> backend
-    oneuptime -->|"serves"| scrape
-    prometheus -->|"scrapes"| scrape
+    oneuptime -->|"sert"| scrape
+    prometheus -->|"collecte"| scrape
 ```
 
 OneUptime envoie ses traces, ses métriques et ses journaux par OTLP au point de terminaison que vous définissez, et peut aussi servir les mêmes métriques au format de Prometheus, pour qu'un Prometheus les collecte. Utilisez l'un ou l'autre, ou les deux : ils lisent les mêmes métriques.
@@ -132,7 +132,7 @@ Prometheus lit les métriques de OneUptime de l'une de ces deux façons :
 - **Il les collecte.** Chaque service de OneUptime sert ses métriques au format de Prometheus sur `/metrics`, au port que nomme `OPENTELEMETRY_PROMETHEUS_PORT` (`metrics.prometheus` dans le chart Helm). Le chart peut ajouter un ServiceMonitor, les alertes ci-dessous et un tableau de bord Grafana. Cela ne demande aucun point de terminaison OTLP.
 - **OneUptime les envoie.** Démarrez Prometheus 3 avec `--web.enable-otlp-receiver`, puis définissez le point de terminaison de OneUptime sur `http://prometheus:9090/api/v1/otlp`, ses en-têtes sur `none`, et laissez la temporalité des métriques vide. Prometheus ajoute alors l'unité de chaque métrique à son nom, `http_server_request_duration_milliseconds_bucket` pour `http.server.request.duration`, et une jauge en `1` se termine par `_ratio`. Son étiquette `job` est le nom du service. Les alertes et le tableau de bord ci-dessous lisent les noms collectés : ajoutez l'unité à chaque nom pour les lire de cette façon.
 
-Les noms collectés sont les noms des métriques, avec `_` à la place de chaque `.`. Un compteur se termine par `_total`, un histogramme donne `_bucket`, `_sum` et `_count`, et l'unité ne figure pas dans le nom : `worker.job.count` devient `worker_job_count_total`, et `http.server.request.duration` devient `http_server_request_duration_bucket`. Les attributs de chaque métrique sont ses étiquettes, avec `_` à la place de `.` là aussi. `target_info` contient les attributs propres du service, comme `service_name`. Les compteurs et les histogrammes sont des totaux cumulés, quoi que dise la temporalité des métriques. Chaque métrique garde au plus 5 000 séries dans chaque service, comme le fait l'export OTLP. What comes after them is counted in one more, `otel_metric_overflow="true"` (`otel.metric.overflow` over OTLP), so the totals stay right. A service keeps them in memory until it restarts, with or without an exporter.
+Les noms collectés sont les noms des métriques, avec `_` à la place de chaque `.`. Un compteur se termine par `_total`, un histogramme donne `_bucket`, `_sum` et `_count`, et l'unité ne figure pas dans le nom : `worker.job.count` devient `worker_job_count_total`, et `http.server.request.duration` devient `http_server_request_duration_bucket`. Les attributs de chaque métrique sont ses étiquettes, avec `_` à la place de `.` là aussi. `target_info` contient les attributs propres du service, comme `service_name`. Les compteurs et les histogrammes sont des totaux cumulés, quoi que dise la temporalité des métriques. Chaque métrique garde au plus 5 000 séries dans chaque service, comme le fait l'export OTLP. Au-delà, tout est compté dans une série de plus, `otel_metric_overflow="true"` (`otel.metric.overflow` en OTLP), si bien que les totaux restent justes. Un service garde ces séries en mémoire jusqu'à son redémarrage, avec ou sans exportateur.
 
 Le port n'est jamais public. Le chart Helm le sert par un Service ClusterIP propre à chaque charge de travail, `<release>-<workload>-metrics`, qu'aucun ingress, aucune route Gateway ni aucun LoadBalancer n'expose. Docker Compose ne publie aucun port pour lui.
 
@@ -343,7 +343,7 @@ Cette version les enregistre toutes, sauf celles qu'écarte la note au-dessus d'
 
 ### Requêtes HTTP
 
-Chaque requête à laquelle répond un serveur OneUptime, et chaque requête qu'il fait à un autre serveur. `http.route` est le modèle de la route, comme `/api/monitor/:id`, ou `unmatched` pour une requête qu'aucune route n'a prise : jamais l'adresse elle-même. `http.request.method` is one of HTTP's methods, or `_OTHER`.
+Chaque requête à laquelle répond un serveur OneUptime, et chaque requête qu'il fait à un autre serveur. `http.route` est le modèle de la route, comme `/api/monitor/:id`, ou `unmatched` pour une requête qu'aucune route n'a prise : jamais l'adresse elle-même. `http.request.method` est l'une des méthodes de HTTP, ou `_OTHER`.
 
 | Métrique | Type | Unité | Attributs | Ce qu'elle mesure |
 | --- | --- | --- | --- | --- |

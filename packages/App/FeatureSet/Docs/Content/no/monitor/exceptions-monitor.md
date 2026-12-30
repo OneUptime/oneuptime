@@ -160,8 +160,8 @@ En unntaksmonitor som er opprettet via API-et eller Terraform, har bare kriterie
 
 | Kriterium | Filter | Virkning |
 | --- | --- | --- |
-| Check if … has exceptions | **Antall unntak** **Større enn** `0` | Setter monitoren som offline og erklærer en hendelse som løses automatisk |
-| Check if … has no exceptions | **Antall unntak** **Lik** `0` | Setter monitoren som tilkoblet |
+| Sjekk om … har unntak | **Antall unntak** **Større enn** `0` | Setter monitoren som offline og erklærer en hendelse som løses automatisk |
+| Sjekk om … ikke har noen unntak | **Antall unntak** **Lik** `0` | Setter monitoren som tilkoblet |
 
 ## Nye, tilbakevendte og stigende unntak
 

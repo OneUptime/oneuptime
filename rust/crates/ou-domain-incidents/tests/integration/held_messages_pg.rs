@@ -17,6 +17,7 @@ use axum::{Json, Router};
 use chrono::Utc;
 use futures::future::try_join_all;
 use ou_cache::testing::ValkeyAway;
+use ou_cache::CacheBackend;
 use ou_db_pg::InteractionProps;
 use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
 use ou_domain_incidents::on_their_way;
@@ -1343,39 +1344,133 @@ async fn a_test_page_is_neither_held_nor_counted() -> TestResult {
 /// How many worlds, each with a database of its own, share the answers of a test.
 const WORLDS: usize = 8;
 
+/// The tables that a page and its messages are written in, each after those it points to.
+const PAGES: [&str; 7] = [
+    "OnCallDutyPolicyExecutionLog",
+    "OnCallDutyPolicyExecutionLogTimeline",
+    "UserOnCallLog",
+    "UserOnCallLogTimeline",
+    "SmsLog",
+    "ou_page_summaries",
+    "ou_held_notifications",
+];
+
 /// Which of the job's runs loses an answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Loses {
-    /// The one that holds a message.
+    /// The one that holds the messages.
     TheOneThatHolds,
     /// The one that sends the summary.
     TheOneThatTells,
 }
 
-/// A world that asks its database through a relay. Bob is texted five minutes after each page, by
-/// a job that sends through Twilio's stand-in, and one SMS message is as many as Bob may get.
-async fn world_behind_a_relay() -> TestResult<Option<(OnCallWorld, Twilio, SilentRelay)>> {
-    let Some(db) = ou_db_pg::testing::fresh_database().await? else {
-        return Ok(None);
-    };
-    let mails = PgPoolOptions::new()
-        .max_connections(2)
-        .connect(db.url())
-        .await?;
-    let relay = SilentRelay::start(db.url()).await?;
-    let pool = PgPoolOptions::new()
-        .max_connections(10)
-        .connect(relay.url())
-        .await?;
-    let mut w = OnCallWorld::on(db, pool.clone(), pool, mails).await?;
-    let twilio = Twilio::default();
-    let live = LiveNotificationDispatcher::clone(&w.live);
-    w.live = Arc::new(live.with_twilio_base_url(twilio.listen().await?));
-    limit(&w).await?;
-    let one = r#"UPDATE "Project" SET "onCallSmsLimit" = 1"#;
-    run_sql(&w.pool, one.to_string()).await?;
-    reach(&w, BOB, LimitedChannel::Sms, BOBS_PHONE, 5).await?;
-    Ok(Some((w, twilio, relay)))
+/// Two incidents that text Bob, who just got as many messages as Bob may, in a world that asks its
+/// database through a relay. The run that is to lose an answer comes next.
+struct Storm {
+    w: OnCallWorld,
+    twilio: Twilio,
+    relay: SilentRelay,
+    incidents: Vec<Uuid>,
+}
+
+impl Storm {
+    async fn before(loses: Loses) -> TestResult<Option<Self>> {
+        let Some(db) = ou_db_pg::testing::fresh_database().await? else {
+            return Ok(None);
+        };
+        let mails = PgPoolOptions::new()
+            .max_connections(2)
+            .connect(db.url())
+            .await?;
+        let relay = SilentRelay::start(db.url()).await?;
+        let pool = PgPoolOptions::new()
+            .max_connections(10)
+            .connect(relay.url())
+            .await?;
+        let mut w = OnCallWorld::on(db, pool.clone(), pool, mails).await?;
+        let twilio = Twilio::default();
+        let live = LiveNotificationDispatcher::clone(&w.live);
+        w.live = Arc::new(live.with_twilio_base_url(twilio.listen().await?));
+        limit(&w).await?;
+        let sms = LimitedChannel::Sms.name();
+        let got_one = format!(
+            r#"UPDATE "Project" SET "onCallSmsLimit" = 1, "onCallLimitMinutes" = 30;
+               INSERT INTO "ou_page_summaries" ("id", "project_id", "user_id", "channel",
+                                                "takes_more", "due_at", "begun_at", "sent_at", "ended_at")
+               VALUES (gen_random_uuid(), '{PROJECT}', '{BOB}', '{sms}',
+                       false, now(), now(), now(), now());"#
+        );
+        run_sql(&w.pool, got_one).await?;
+        reach(&w, BOB, LimitedChannel::Sms, BOBS_PHONE, 5).await?;
+        let policy = w.policy("Payments", &[(&[BOB], 600)]).await?;
+        let incidents = storm(&w, policy, 2).await?;
+        if loses == Loses::TheOneThatTells {
+            w.person_page_job(6).await?;
+            assert_eq!(statuses(&w, &incidents).await?, ["Held", "Held"]);
+            pass(&w, 30).await?;
+        }
+        let keep = PAGES
+            .map(|table| format!(r#"CREATE TABLE "{table} before" AS TABLE "{table}";"#))
+            .concat();
+        run_sql(&w.pool, keep).await?;
+        Ok(Some(Self {
+            w,
+            twilio,
+            relay,
+            incidents,
+        }))
+    }
+
+    /// Everything is again as it was before the first run that lost an answer.
+    async fn again(&self) -> TestResult {
+        let forget = PAGES
+            .map(|table| format!(r#"DELETE FROM "{table}";"#))
+            .concat();
+        let back = PAGES
+            .map(|table| format!(r#"INSERT INTO "{table}" TABLE "{table} before";"#))
+            .concat();
+        run_sql(&self.w.pool, forget + &back).await?;
+        // A page whose try failed waits for the next one, as the cache has it.
+        for key in self.w.cache.keys_starting_with("").await? {
+            self.w.cache.delete(&key).await?;
+        }
+        self.twilio.asked.lock().clear();
+        Ok(())
+    }
+
+    /// Loses the answer to the `message`th message of the next run. Whether that run asked as
+    /// much, and what is wrong in the end.
+    async fn without_the_answer(&self, message: u64) -> TestResult<(bool, Option<String>)> {
+        let w = &self.w;
+        self.again().await?;
+        self.relay.lose_the_answer_after(message);
+        let ended = try_the_job(w, 6).await;
+        let was_lost = self.relay.stop_losing().await;
+        // The next runs, some minutes later, set right what the lost answer left.
+        try_the_job(w, 10).await;
+        pass(w, 30).await?;
+        try_the_job(w, 10).await;
+
+        let mut untold = Vec::new();
+        for incident in &self.incidents {
+            let messages = messages(w, Kind::Incident, *incident).await?;
+            let is_told = |(status, _): &(String, String)| {
+                matches!(status.as_str(), "Sent" | "Sent in Summary")
+            };
+            if !messages.iter().any(is_told) {
+                untold.push(messages);
+            }
+        }
+        let texts = self.twilio.sent_to(BOBS_PHONE);
+        // The summary, and once more when nobody knows whether it went out. Or one page itself,
+        // when nobody could tell how many messages Bob had got, and then the other one.
+        let is_as_it_should = untold.is_empty() && (1..=2).contains(&texts.len());
+        let left_over = left_over(w).await?;
+        let wrong = (!is_as_it_should || left_over != 0).then(|| {
+            format!("Without the answer to message {message} the job ended with {ended}. Not told: {untold:?}. Summaries left: {left_over}. Sent: {texts:?}")
+        });
+        Ok((was_lost, wrong))
+    }
 }
 
 /// Runs the job as if `minutes` had passed since the pages, whether it can or not.
@@ -1385,82 +1480,23 @@ async fn try_the_job(w: &OnCallWorld, minutes: i64) -> String {
     format!("{ended:?}")
 }
 
-/// Opens three incidents that text Bob, and loses the answer to the `message`th message of the
-/// run that `loses` one. Whether that run asked as much, and what is wrong in the end.
-async fn without_the_answer(
-    (w, twilio, relay): (&OnCallWorld, &Twilio, &SilentRelay),
-    policy: Uuid,
-    (loses, message): (Loses, u64),
-) -> TestResult<(bool, Option<String>)> {
-    twilio.asked.lock().clear();
-    let policies = [policy];
-    let opened = (0..3).map(|_| w.open(Kind::Incident, Severity::Low, &policies));
-    let incidents = try_join_all(opened).await?;
-    on_their_way::finish().await;
-    let lose_in = async |minutes: i64| {
-        relay.lose_the_answer_after(message);
-        let ended = try_the_job(w, minutes).await;
-        (relay.stop_losing().await, ended)
-    };
-    let (was_lost, ended) = match loses {
-        Loses::TheOneThatHolds => {
-            let lost = lose_in(6).await;
-            // The next run sets right what the lost answer left.
-            try_the_job(w, 10).await;
-            pass(w, 5).await?;
-            lost
-        }
-        Loses::TheOneThatTells => {
-            try_the_job(w, 6).await;
-            pass(w, 5).await?;
-            let lost = lose_in(10).await;
-            pass(w, 2).await?;
-            lost
-        }
-    };
-    try_the_job(w, 10).await;
-
-    let mut untold = Vec::new();
-    for incident in incidents {
-        let messages = messages(w, Kind::Incident, incident).await?;
-        let is_told =
-            |(status, _): &(String, String)| matches!(status.as_str(), "Sent" | "Sent in Summary");
-        if !messages.iter().any(is_told) {
-            untold.push(messages);
-        }
-    }
-    let texts = twilio.sent_to(BOBS_PHONE);
-    // One and the summary, and one of them again when nobody knows whether it went out.
-    let is_as_it_should = untold.is_empty() && (2..=3).contains(&texts.len());
-    let left_over = left_over(w).await?;
-    let wrong = (!is_as_it_should || left_over != 0).then(|| {
-        format!("Without the answer to message {message} the job ended with {ended}. Not told: {untold:?}. Summaries left: {left_over}. Sent: {texts:?}")
-    });
-    // The next incidents are not to find these.
-    let forget = r#"DELETE FROM "OnCallDutyPolicyExecutionLog"; DELETE FROM "ou_page_summaries""#;
-    run_sql(&w.pool, forget.to_string()).await?;
-    Ok((was_lost, wrong))
-}
-
 /// Loses the answer to every second message of a run, the `first` one first, until the run is
 /// over before it. Two tests share the messages: a test is stopped after five minutes.
 async fn nothing_is_forgotten(loses: Loses, first: u64) -> TestResult {
     let worlds = (first..).step_by(2).take(WORLDS).map(|first| async move {
         let mut tried = Vec::new();
-        let Some((w, twilio, relay)) = world_behind_a_relay().await? else {
+        let Some(storm) = Storm::before(loses).await? else {
             return Ok((tried, None));
         };
-        let policy = w.policy("Payments", &[(&[BOB], 600)]).await?;
         for message in (first..).step_by(2 * WORLDS) {
-            let (was_lost, wrong) =
-                without_the_answer((&w, &twilio, &relay), policy, (loses, message)).await?;
+            let (was_lost, wrong) = storm.without_the_answer(message).await?;
             tried.push((was_lost, wrong));
             if !was_lost {
                 break;
             }
         }
         // A world that is through waits for the others: its end deletes its database.
-        TestResult::Ok((tried, Some((w, relay))))
+        TestResult::Ok((tried, Some(storm)))
     });
     let worlds = try_join_all(worlds).await?;
     let tried: Vec<_> = worlds.iter().flat_map(|(tried, _)| tried).collect();

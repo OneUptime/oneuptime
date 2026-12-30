@@ -488,7 +488,7 @@ oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--s
 
 ### `oneuptime completion`
 
-生成适用于 `bash`、`zsh`、`fish` 或 `powershell` 的 Shell 补全脚本。 The script completes the commands, a resource's subcommands, each command's flags, the formats `-o` takes and the shells. After `--context`, `context use` and `context delete` it offers the contexts saved in `~/.oneuptime/config.json`, read as you complete with `jq`, or with `node` where there is no `jq`, so a context saved after you loaded the script is offered too.
+生成适用于 `bash`、`zsh`、`fish` 或 `powershell` 的 Shell 补全脚本。该脚本可补全命令、资源的子命令、每条命令的标志、`-o` 接受的格式以及 Shell 名称。在 `--context`、`context use` 和 `context delete` 之后，它会列出保存在 `~/.oneuptime/config.json` 中的上下文；这些上下文在你补全时用 `jq` 读取，没有 `jq` 时用 `node` 读取，因此加载脚本之后才保存的上下文也会列出。
 
 ```bash
 oneuptime completion <shell>
@@ -498,9 +498,9 @@ oneuptime completion <shell>
 | --- | --- | --- |
 | `<shell>` | 是 | 目标 Shell：`bash`、`zsh`、`fish` 或 `powershell` |
 
-Load the script in your shell's startup file:
+在你的 Shell 启动文件中加载该脚本：
 
-| Shell | Line to add |
+| Shell | 要添加的行 |
 | --- | --- |
 | bash (`~/.bashrc`) | `eval "$(oneuptime completion bash)"` |
 | zsh (`~/.zshrc`) | `eval "$(oneuptime completion zsh)"` |

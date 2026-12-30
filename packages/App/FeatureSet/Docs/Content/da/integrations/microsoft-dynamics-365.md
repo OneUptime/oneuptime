@@ -152,7 +152,7 @@ Skabelonerne Dynamics 365 → OneUptime, tre til hændelser og tre til advarsler
 Hver skabelon behøver kun at vide, hvilken række der ændrede sig. Den læser rækken igen fra Dynamics 365, før den gør noget, så den tager aldrig en sags titel, status eller forbindelse fra anmodningen, og det er ligegyldigt, hvilken af de to der sender den.
 
 :::tabs
-@tab Power Automate flow
+@tab Power Automate-flow
 Opret i [Power Automate](https://make.powerautomate.com) et **Automated cloud flow** med **Microsoft Dataverse**-triggeren **When a row is added, modified or deleted**, sat op som nedenfor, med **Scope** sat til **Organization**. Tilføj den indbyggede handling **HTTP**: **Method** `POST`, **URI** arbejdsgangens URL, en `Content-Type: application/json`-header og brødteksten nedenfor, med rækkens ID valgt fra triggerens dynamiske indhold.
 
 | Skabelon | Change type | Table name | Select columns | Body |
@@ -162,7 +162,7 @@ Opret i [Power Automate](https://make.powerautomate.com) et **Automated cloud fl
 | Tilføj sagsnoter til hændelsen / advarslen som private noter | Added | Notes | | `{"PrimaryEntityId": "<Note>"}` |
 
 For kun at sende nogle sager bruger du triggerens **Filter rows**, f.eks. `prioritycode eq 1` for sager med høj prioritet. Brødteksten nævner rækken som `PrimaryEntityId`, som et Dataverse-webhook gør: skabelonerne læser selve rækken tilbage fra Dynamics 365.
-@tab Dataverse webhook
+@tab Dataverse-webhook
 Registrer URL'en med [Plug-in Registration Tool](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/register-web-hook): **Register New WebHook**, med **HttpHeader**-godkendelse og en header, du selv vælger; selve URL'en er hemmeligheden. Registrer derefter et trin på den for hver begivenhed nedenfor, med **Event Pipeline Stage of Execution** sat til **PostOperation** og **Execution Mode** til **Asynchronous**.
 
 | Skabelon | Message | Primary Entity | Filtering Attributes |
@@ -369,14 +369,14 @@ Byg først den modtagende arbejdsgang:
 Slå det til, og få derefter Dynamics 365 til at kalde det:
 
 :::tabs
-@tab Power Automate flow
+@tab Power Automate-flow
 1. Opret i [Power Automate](https://make.powerautomate.com) et **Automated cloud flow** med **Microsoft Dataverse**-triggeren **When a row is added, modified or deleted**: **Change type** `Modified`, **Table name** `Cases`, **Scope** `Organization` og **Select columns** `statecode,statuscode`, så den kun udløses ved statusændringer.
 2. Tilføj **Get a row by ID** på `Cases`, med rækkens ID fra triggeren: en opdatering indeholder kun de kolonner, der ændrede sig.
 3. Tilføj den indbyggede handling **HTTP**: **Method** `POST`, **URI** arbejdsgangens URL, headerne `Content-Type: application/json` og `X-OneUptime-Secret: <your secret>` og en brødtekst bygget ud fra rækken: `oneuptimeIncidentId` er forbindelseskolonnen uden `oneuptime-incident-`, f.eks. `replace(<link column>, 'oneuptime-incident-', '')`, ved siden af `ticketnumber` og `statecode`.
 4. Gem flowet, og slå det til.
 
 Microsoft Dataverse-connectoren er premium: flowets ejer skal have licensen, og flowet stopper, hvis den udløber. Levering tager som regel få sekunder.
-@tab Dataverse webhook
+@tab Dataverse-webhook
 1. Registrer arbejdsgangens URL med [Plug-in Registration Tool](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/register-web-hook): **Register New WebHook**, med **HttpHeader**-godkendelse og headeren `X-OneUptime-Secret`.
 2. Registrer et trin for meddelelsen **Update** på `incident`, med **Filtering Attributes** begrænset til de kolonner, du har brug for, **PostOperation** og **Asynchronous**.
 3. Læs payloaden i arbejdsgangen: det er plug-in'ets kørselskontekst, hvor `InputParameters` er en liste af `{key, value}`-par, og den ændrede række ligger under `Target`. En **Kør egen JavaScript**-blok er den nemmeste måde at læse den på.

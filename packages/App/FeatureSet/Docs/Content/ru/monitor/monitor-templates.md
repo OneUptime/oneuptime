@@ -187,7 +187,7 @@ flowchart TB
 
 Каждый шаг шаблона принимает массив `doNotSyncFields` в своём объекте `MonitorStep.value`. Для монитора API защитите его адрес назначения и всю коллекцию заголовков так:
 
-```json title="monitorSteps (excerpt)"
+```json title="monitorSteps (фрагмент)"
 {
   "_type": "MonitorSteps",
   "value": {

@@ -268,18 +268,18 @@ ALTER SERVER ROLE ##MS_ServerStateReader## ADD MEMBER oneuptime_health;
 
 ## 收集的指标
 
-八个类别，共四十一个序列。Engines 列出的是真正能提供该序列的引擎；在其他任何引擎上，该序列都不存在。Group 是该序列所属的收集组，也就是你开关的单位，以及会一起降级的单位。
+八个类别，共四十一个序列。“引擎”列出的是真正能提供该序列的引擎；在其他任何引擎上，该序列都不存在。“组”是该序列所属的收集组，也就是你开关的单位，以及会一起降级的单位。
 
 ### 可用性
 
-| 指标 | 序列 | Group | Engines |
+| 指标 | 序列 | 组 | 引擎 |
 |---|---|---|---|
 | **运行时间** (s) | `oneuptime.monitor.database.uptime.seconds` | 连接 | PostgreSQL, MySQL, SQL Server |
 | **失败的指标组** | `oneuptime.monitor.database.metric.groups.failed` | 连接 | PostgreSQL, MySQL, SQL Server |
 
 ### 连接
 
-| 指标 | 序列 | Group | Engines |
+| 指标 | 序列 | 组 | 引擎 |
 |---|---|---|---|
 | **连接** | `oneuptime.monitor.database.connections.total` | 连接 | PostgreSQL, MySQL, SQL Server |
 | **活动连接** | `oneuptime.monitor.database.connections.active` | 连接 | PostgreSQL, MySQL, SQL Server |
@@ -290,7 +290,7 @@ ALTER SERVER ROLE ##MS_ServerStateReader## ADD MEMBER oneuptime_health;
 
 ### 吞吐量
 
-| 指标 | 序列 | Group | Engines |
+| 指标 | 序列 | 组 | 引擎 |
 |---|---|---|---|
 | **事务** | `oneuptime.monitor.database.transactions.total` | 吞吐量 | PostgreSQL, SQL Server |
 | **查询** | `oneuptime.monitor.database.queries.total` | 吞吐量 | MySQL, SQL Server |
@@ -302,7 +302,7 @@ ALTER SERVER ROLE ##MS_ServerStateReader## ADD MEMBER oneuptime_health;
 
 ### 锁与阻塞
 
-| 指标 | 序列 | Group | Engines |
+| 指标 | 序列 | 组 | 引擎 |
 |---|---|---|---|
 | **被阻塞的会话** | `oneuptime.monitor.database.sessions.blocked` | 锁与阻塞 | PostgreSQL, MySQL, SQL Server |
 | **锁等待** | `oneuptime.monitor.database.locks.waiting` | 锁与阻塞 | PostgreSQL, MySQL, SQL Server |
@@ -313,7 +313,7 @@ ALTER SERVER ROLE ##MS_ServerStateReader## ADD MEMBER oneuptime_health;
 
 ### 缓存与 I/O
 
-| 指标 | 序列 | Group | Engines |
+| 指标 | 序列 | 组 | 引擎 |
 |---|---|---|---|
 | **缓存命中率** (%) | `oneuptime.monitor.database.cache.hit.percent` | 吞吐量 | PostgreSQL, MySQL, SQL Server |
 | **磁盘读取** | `oneuptime.monitor.database.disk.reads.total` | 吞吐量 | PostgreSQL, MySQL, SQL Server |
@@ -327,7 +327,7 @@ ALTER SERVER ROLE ##MS_ServerStateReader## ADD MEMBER oneuptime_health;
 
 ### 存储
 
-| 指标 | 序列 | Group | Engines |
+| 指标 | 序列 | 组 | 引擎 |
 |---|---|---|---|
 | **数据库大小** (字节) | `oneuptime.monitor.database.size.bytes` | 存储 | PostgreSQL, MySQL, SQL Server |
 | **写入的临时字节** (字节) | `oneuptime.monitor.database.temp.bytes.total` | 存储 | PostgreSQL |
@@ -337,7 +337,7 @@ ALTER SERVER ROLE ##MS_ServerStateReader## ADD MEMBER oneuptime_health;
 
 ### 复制
 
-| 指标 | 序列 | Group | Engines |
+| 指标 | 序列 | 组 | 引擎 |
 |---|---|---|---|
 | **已连接的副本** | `oneuptime.monitor.database.replica.count` | 复制 | PostgreSQL, SQL Server |
 | **复制延迟** (s) | `oneuptime.monitor.database.replication.lag.seconds` | 复制 | PostgreSQL, MySQL |
@@ -351,7 +351,7 @@ ALTER SERVER ROLE ##MS_ServerStateReader## ADD MEMBER oneuptime_health;
 
 ### 维护
 
-| 指标 | 序列 | Group | Engines |
+| 指标 | 序列 | 组 | 引擎 |
 |---|---|---|---|
 | **已用事务 ID** (%) | `oneuptime.monitor.database.transaction.id.used.percent` | 维护 | PostgreSQL |
 | **死元组** | `oneuptime.monitor.database.dead.tuples` | 维护 | PostgreSQL |

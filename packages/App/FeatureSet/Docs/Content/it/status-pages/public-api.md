@@ -33,16 +33,16 @@ Una pagina privata risponde a un browser che vi ha effettuato l'accesso o che l'
 
 Un ID ben formato che non appartiene a nessuna pagina di stato segue lo stesso percorso di una pagina privata e riceve `401`. Se una pagina pubblica risponde `401`, controlla l'ID.
 
-### Reading a private status page with an API key
+### Leggere una pagina di stato privata con una chiave API
 
-Server-side integrations and backend proxies can read a private status page by sending a project API key in the `ApiKey` header. The key must belong to the status page's project and have permission to read status pages (such as **Status Page Viewer**, **Viewer**, **Project Member**, **Project Admin**, **Project Owner**, or **Read Project Status Page**), including any label-scoped allow or block rules on the key. See [OneUptime API Reference](/docs/api-reference/api-reference).
+Le integrazioni lato server e i proxy di backend possono leggere una pagina di stato privata inviando una chiave API di progetto nell'intestazione `ApiKey`. La chiave deve appartenere al progetto della pagina di stato e avere il permesso di leggere le pagine di stato (come **Visualizzatore delle pagine di stato**, **Visualizzatore**, **Membro del progetto**, **Amministratore del progetto**, **Proprietario del progetto** o **Read Project Status Page**), e valgono anche le eventuali regole della chiave che consentono o bloccano in base alle etichette. Vedi [Riferimento API OneUptime](/docs/api-reference/api-reference).
 
 ```bash
 curl -H "ApiKey: $ONEUPTIME_API_KEY" \
   https://oneuptime.com/status-page-api/summary/YOUR_STATUS_PAGE_ID
 ```
 
-Keep your API key on the server and never embed a project API key in client-side browser code. Private status page responses always carry `Cache-Control: no-store`.
+Tieni la tua chiave API sul server e non inserire mai una chiave API di progetto in codice che gira nel browser. Le risposte di una pagina di stato privata hanno sempre `Cache-Control: no-store`.
 
 ## Prima di iniziare
 
@@ -420,10 +420,10 @@ Un errore risponde con un codice di stato e un corpo JSON che ne spiega il motiv
 | ------ | ---- |
 | `400` | La richiesta chiede qualcosa che la pagina non mostra, come un elenco disattivato, l'intervallo della disponibilità supera i 90 giorni o finisce prima di iniziare, oppure l'intestazione `ApiKey` non è valida, è scaduta o è disattivata. |
 | `401` | La pagina è privata e la richiesta non ha una sessione con accesso, una password né un'intestazione `ApiKey` per essa. Anche un ID ben formato che non appartiene a nessuna pagina di stato riceve `401`. |
-| `402` | The `ApiKey` header belongs to a project whose plan does not include API keys. |
+| `402` | L'intestazione `ApiKey` appartiene a un progetto il cui piano non include le chiavi API. |
 | `403` | La lista di IP consentiti della pagina non include l'indirizzo del chiamante. |
 | `404` | L'ID non è ben formato, nessun dominio personalizzato verificato corrisponde, la pagina è archiviata oppure l'intestazione `ApiKey` appartiene a un altro progetto. Anche un episodio di cui nessun incidente è nella pagina riceve `404`. |
-| `422` | The `ApiKey` header belongs to the page's project, but does not have permission to read this status page (or is excluded by label-scoped permissions or a block rule). |
+| `422` | L'intestazione `ApiKey` appartiene al progetto della pagina, ma non ha il permesso di leggere questa pagina di stato (oppure è esclusa da permessi limitati a etichette o da una regola di blocco). |
 
 ## Altri modi per leggere una pagina di stato
 

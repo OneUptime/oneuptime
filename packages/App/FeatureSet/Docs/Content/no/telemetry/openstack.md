@@ -134,7 +134,7 @@ Hver OneUptime serverer agentens installasjonsskript og filer for sin egen utgav
 Velg nivået du har valgt. Hvert nivå lager en applikasjonslegitimasjon, som skriver ut en `id` og en `secret`: hemmeligheten vises bare én gang. Gi den en utløpsdato og bruk aldri `--unrestricted`, som ville latt den lage flere legitimasjoner.
 
 :::tabs
-@tab Level 1: Full view
+@tab Nivå 1: Full visning
 Som admin oppretter du et prosjekt og en konto for agenten:
 
 ```bash
@@ -198,7 +198,7 @@ På tjenestene en sky kanskje ikke kjører, avviker det hvert nivå fikk i ekte 
 Keystone trenger ingenting. Med reglene tilpasset, `service_type` satt og API-ene startet på nytt, ble hver lesing besvart med `200` og hver skriving med `401`, på hver utgave vi har registrert. Exporteren får det en admin får, bortsett fra Keystones brukere og grupper, med vilje. Det gjelder også tjenestene en sky kanskje ikke kjører: registrert på DevStack fikk nivå 1 de samme seriene som en admins legitimasjon fra hver tjeneste exporteren leser, og hver skriving ble besvart med `401`.
 
 Hvis du ikke vil gjøre den endringen, lag den samme legitimasjonen uten `--access-rules`: en vanlig admin-applikasjonslegitimasjon. Den fungerer, og den kan skrive, så diagnoseskriptet merker den som det.
-@tab Level 2: Infrastructure only
+@tab Nivå 2: Bare infrastruktur
 Som admin oppretter du rollen, et prosjekt som ikke inneholder noe og har null kvote, og en konto:
 
 ```bash
@@ -234,7 +234,7 @@ openstack application credential create oneuptime-agent --expiration 2027-11-01T
 ```
 
 Å legge rollen på et ekte prosjekt for å se volumene og ruterne dets lar også kontoen skrive der, i en sky der Cinder har `enforce_new_defaults` av. Diagnoseskriptet advarer når legitimasjonens prosjekt inneholder ting.
-@tab Level 3: Project view
+@tab Nivå 3: Prosjektvisning
 Gi en konto den vanlige `reader`-rollen på prosjektet, og deretter, innlogget som den kontoen på det prosjektet, oppretter du legitimasjonen:
 
 ```bash
@@ -308,7 +308,7 @@ sudo chown 65532:65532 clouds.yaml
 sudo chmod 600 clouds.yaml
 docker compose up -d
 ```
-@tab Without Docker
+@tab Uten Docker
 På Linux (x86_64 eller arm64) med systemd 235 eller nyere og glibc 2.34 eller nyere kjører installasjonsskriptet oppstrømsutgavene av de samme to programmene som systemd-tjenester. RHEL 8 og beslektede systemer har en eldre glibc, som exporterens utgave ikke kan kjøre på: skriptet sier fra om det og endrer ingenting, så bruk Docker der.
 
 ```bash

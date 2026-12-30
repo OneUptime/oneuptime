@@ -15,10 +15,10 @@
 
 ```mermaid
 flowchart TB
-    OU["OneUptime"] -->|"collect now,<br/>every 2 minutes"| P["Your probe"]
-    P -->|"HTTPS, read-only:<br/>Keystone, Nova, Placement,<br/>Neutron, Cinder, Glance"| OS["Your cloud"]
-    P -->|"metrics, as the<br/>OpenStack Agent<br/>sends them"| OU
-    OU --> V["OpenStack pages,<br/>monitors, alerts and AI"]
+    OU["OneUptime"] -->|"今すぐ収集、<br/>2 分ごと"| P["お使いのプローブ"]
+    P -->|"HTTPS、読み取り専用:<br/>Keystone, Nova, Placement,<br/>Neutron, Cinder, Glance"| OS["お使いのクラウド"]
+    P -->|"OpenStack エージェントが<br/>送るものと同じ<br/>メトリクス"| OU
+    OU --> V["OpenStack ページ、<br/>モニター、アラート、AI"]
 ```
 
 プローブは 2 分ごとに、選択した各リージョンの各サービスを読み取り、見つけた内容を OneUptime に送ります。データは OpenStack エージェントが送るものとまったく同じ形で届くため、すべての OpenStack ページ、[OpenStack モニター](/docs/monitor/openstack-monitor)、アラートテンプレートが同じように読み取れます。

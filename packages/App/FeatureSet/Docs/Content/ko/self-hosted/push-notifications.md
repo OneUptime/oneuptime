@@ -135,7 +135,7 @@ Expo, 푸시 릴레이 또는 브라우저의 푸시 서비스를 통해 네트�
 - 푸시 규칙을 통한 호출은 전송되지 않습니다. 해당 사용자의 온콜 로그에는 `Push notification not sent: Push notifications are turned off on this server.`라고 기록됩니다.
 - 온콜 준비 상태는 푸시 기기를 사용할 수 없는 것으로 계산하고, 대체 전송도 이를 건너뜁니다. 인증된 방법이 푸시 기기뿐인 사람은 연결 불가로 표시됩니다.
 
-휴대폰으로 계속 사람들에게 연락하려면 자체 앱이나 게이트웨이를 위한 [사용자 지정 채널](/docs/self-hosted/custom-notification-channels)을 추가하세요. 각 OneUptime 서버는 변경 후 10초 안에 스위치를 다시 읽습니다. 푸시를 다시 켜면 기기는 다음에 모바일 앱이 시작될 때, 또는 브라우저에서 다시 등록됩니다. Enterprise custom channels support both HTTP webhooks and native [MQTT brokers](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) for air-gapped mobile push delivery.
+휴대폰으로 계속 사람들에게 연락하려면 자체 앱이나 게이트웨이를 위한 [사용자 지정 채널](/docs/self-hosted/custom-notification-channels)을 추가하세요. 각 OneUptime 서버는 변경 후 10초 안에 스위치를 다시 읽습니다. 푸시를 다시 켜면 기기는 다음에 모바일 앱이 시작될 때, 또는 브라우저에서 다시 등록됩니다. Enterprise Edition의 사용자 지정 채널은 에어갭 환경에서 모바일 푸시를 전달할 수 있도록 HTTP 웹훅과 네이티브 [MQTT 브로커](/docs/self-hosted/custom-notification-channels#mqtt-브로커-전송)를 모두 지원합니다.
 
 ## 중요 온콜 경고(무음 모드 무시)
 
@@ -272,18 +272,18 @@ Expo는 모바일 앱이 기기에서 삭제되었거나 기기의 푸시 토큰
 
 서버 자체 푸시 알림이 더 이상 나가지 않으면 Admin Dashboard에 푸시가 실패한다고 표시됩니다. 푸시 릴레이, Expo Push 또는 Web Push가 거부했거나 연결할 수 없었던 경우입니다. Expo는 계속 푸시를 받아들이지만 배달 수신 확인에서 Apple이나 Google이 푸시 자격 증명을 거부했다고 알려 줄 때도 그렇게 표시됩니다. 언제부터인지, 어떤 응답이었는지 또는 무엇을 해야 하는지도 표시됩니다. 삭제된 앱으로 보낸 푸시처럼 기기 한 대만 거부한 푸시는 세지 않습니다. 푸시가 다시 나가면 정상 작동으로 표시됩니다. 단, 자격 증명이 거부된 뒤에는 그 종류의 휴대폰(iPhone 또는 Android)으로 보낸 푸시가 배달되었다고 수신 확인이 알려 줄 때, 즉 보낸 지 약 15분 뒤에야 정상 작동으로 표시됩니다. 확인하려면 테스트 푸시를 보내세요.
 
-## Air-Gapped Push with UnifiedPush
+## UnifiedPush를 사용한 에어갭 푸시
 
-Browser Web Push (VAPID) still delivers through browser vendor cloud push servers (`fcm.googleapis.com`, `push.services.mozilla.com`, `web.push.apple.com`, and `notify.windows.com`), so browser Web Push is not air-gapped.
+브라우저 Web Push(VAPID)는 여전히 브라우저 공급업체의 클라우드 푸시 서버(`fcm.googleapis.com`, `push.services.mozilla.com`, `web.push.apple.com`, `notify.windows.com`)를 거쳐 전달되므로, 브라우저 Web Push는 에어갭 방식이 아닙니다.
 
-For 100% air-gapped and de-Googled Android deployments without Google Play Services or outbound internet access, OneUptime supports UnifiedPush (`deviceType: "unifiedpush"`), backed by self-hosted distributors such as ntfy, NextPush, or an internal MQTT-to-UnifiedPush bridge:
+Google Play 서비스나 외부로 나가는 인터넷 연결이 없는, 100% 에어갭이면서 Google 서비스를 제거한 Android 배포를 위해 OneUptime은 UnifiedPush(`deviceType: "unifiedpush"`)를 지원합니다. ntfy, NextPush 같은 자체 호스팅 디스트리뷰터나 내부 MQTT-UnifiedPush 브리지를 통해 전달합니다:
 
-1. Deploy an internal UnifiedPush distributor (for example, self-hosted `ntfy`) inside your private network and install its distributor app on managed Android handsets.
-2. Enable private-network webhook egress (`webhooks.allowPrivateNetwork: true` in Helm or `ALLOW_PRIVATE_NETWORK_WEBHOOKS=true` in Docker Compose) and configure `ssl.trustedCaBundle` / `TRUSTED_CA_CERTIFICATES_FILE` if your distributor uses an internal PKI certificate authority.
-3. Build and distribute the de-Googled Android variant of `OneUptime On-Call` (`EXPO_ANDROID_DEGOOGLED=true`, see `packages/MobileApp/RELEASING.md`). When Google Play Services / FCM is unavailable (or UnifiedPush is preferred), the mobile app discovers the installed UnifiedPush distributor, registers its endpoint with OneUptime, and encrypts payloads end-to-end with RFC 8291 (`aes128gcm`) so the distributor cannot read alert text in transit.
-4. Incoming decrypted UnifiedPush pages trigger the same local Android critical notification channels and Acknowledge / Escalate actions as Expo Push. If a distributor returns HTTP `404` or `410`, OneUptime automatically marks the stale device as not receiving notifications while keeping its on-call rules intact.
+1. 사설 네트워크 안에 내부 UnifiedPush 디스트리뷰터(예: 자체 호스팅 `ntfy`)를 배포하고, 관리되는 Android 휴대폰에 그 디스트리뷰터 앱을 설치하세요.
+2. 웹훅이 사설 네트워크로 나갈 수 있게 켜고(Helm에서는 `webhooks.allowPrivateNetwork: true`, Docker Compose에서는 `ALLOW_PRIVATE_NETWORK_WEBHOOKS=true`), 디스트리뷰터가 내부 PKI 인증 기관을 사용하면 `ssl.trustedCaBundle` / `TRUSTED_CA_CERTIFICATES_FILE`을 구성하세요.
+3. Google 서비스를 제거한 `OneUptime On-Call`의 Android 변형을 빌드해 배포하세요(`EXPO_ANDROID_DEGOOGLED=true`, `packages/MobileApp/RELEASING.md` 참고). Google Play 서비스 / FCM을 사용할 수 없으면(또는 UnifiedPush를 우선하면) 모바일 앱은 설치된 UnifiedPush 디스트리뷰터를 찾아 그 엔드포인트를 OneUptime에 등록합니다. OneUptime이 RFC 8291(`aes128gcm`)로 페이로드를 종단 간 암호화하므로, 디스트리뷰터는 전송 중에 경고 내용을 읽을 수 없습니다.
+4. 도착해 복호화된 UnifiedPush 호출은 Expo Push와 같은 로컬 Android 중요 알림 채널과 Acknowledge / Escalate 작업을 사용합니다. 디스트리뷰터가 HTTP `404` 또는 `410`을 반환하면, OneUptime은 더 이상 쓰이지 않는 그 기기를 자동으로 알림을 받지 않는 기기로 표시하고, 기기의 온콜 규칙은 그대로 둡니다.
 
-For environments that prohibit cross-platform mobile runtimes altogether, pair Enterprise [Custom Notification Channels](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) over MQTT with the pure-Kotlin [Android MQTT On-Call Companion template](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion), or use an internal [SMS and Call Gateway](/docs/self-hosted/sms-and-call-gateway).
+크로스 플랫폼 모바일 런타임을 아예 금지하는 환경에서는 MQTT를 쓰는 Enterprise Edition의 [사용자 지정 알림 채널](/docs/self-hosted/custom-notification-channels#mqtt-브로커-전송)을 순수 Kotlin [Android MQTT On-Call Companion 템플릿](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion)과 함께 사용하거나, 내부 [SMS 및 통화 게이트웨이](/docs/self-hosted/sms-and-call-gateway)를 사용하세요.
 
 ## 다음 단계
 

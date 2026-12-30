@@ -187,7 +187,7 @@ flowchart TB
 
 テンプレートの各ステップは、`MonitorStep.value` オブジェクトの中で `doNotSyncFields` 配列を受け付けます。API モニターで宛先とヘッダーのコレクション全体を保護するには、次のようにします。
 
-```json title="monitorSteps (excerpt)"
+```json title="monitorSteps (抜粋)"
 {
   "_type": "MonitorSteps",
   "value": {

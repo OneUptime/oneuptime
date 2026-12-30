@@ -187,7 +187,7 @@ Bij sjablonen met meerdere stappen wordt wat elke monitor houdt, gekoppeld via d
 
 Elke sjabloonstap accepteert een array `doNotSyncFields` in zijn object `MonitorStep.value`. Voor een API-monitor beschermt u de bestemming en de hele verzameling headers met:
 
-```json title="monitorSteps (excerpt)"
+```json title="monitorSteps (fragment)"
 {
   "_type": "MonitorSteps",
   "value": {

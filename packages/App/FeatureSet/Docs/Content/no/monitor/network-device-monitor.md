@@ -636,8 +636,8 @@ Foldet sammen under **Flere felt** på første trinn, for skanningene som trenge
 | --- | --- | --- |
 | Navn | Hva skanningen er til, så du kan skille den fra andre skanninger. Listen viser skannemålet når dette står tomt. | Tomt |
 | Slå opp Windows-navn (NetBIOS) | Spør hver vert som mangler SNMP-systemnavn, om NetBIOS-navnet, Windows-datamaskinnavnet, over UDP 137. Det navnet vinner over vertens omvendte DNS-navn. Bare private adresser og egendefinerte sonder; se [Slik får oppdagede enheter navn](#slik-får-oppdagede-enheter-navn). | På |
-| Name devices by their short hostname | Gi importerte enheter navn etter første del av et fullt kvalifisert vertsnavn: `core-sw-01` i stedet for `core-sw-01.corp.example.com`. | Av |
-| Repeat this scan | Kjør skanningen igjen med et intervall, **Intervall for ny skanning (minutter)**, på minst 15 minutter, for å holde discovery i gang; se [automatiske importregler](#importer-automatisk-med-automatiske-importregler). Verter som en gjentatt skanning finner, venter på gjennomgangen din med mindre en automatisk importregel treffer dem. Slått av viser skanningen **Ved behov** og kjører igjen hver gang du klikker på **Kjør igjen**. | Av |
+| Gi enheter navn etter det korte vertsnavnet | Gi importerte enheter navn etter første del av et fullt kvalifisert vertsnavn: `core-sw-01` i stedet for `core-sw-01.corp.example.com`. | Av |
+| Gjenta denne skanningen | Kjør skanningen igjen med et intervall, **Intervall for ny skanning (minutter)**, på minst 15 minutter, for å holde discovery i gang; se [automatiske importregler](#importer-automatisk-med-automatiske-importregler). Verter som en gjentatt skanning finner, venter på gjennomgangen din med mindre en automatisk importregel treffer dem. Slått av viser skanningen **Ved behov** og kjører igjen hver gang du klikker på **Kjør igjen**. | Av |
 
 ### Notasjon for skannemål
 

@@ -61,7 +61,7 @@ Wählen Sie die **Sonden**, die Ihre Endpunkte erreichen, und ein **Überwachung
 
 Das Skript ist der Rumpf einer `async`-Funktion: Sie können auf oberster Ebene `await` verwenden, mit `return` ein Ergebnis zurückgeben und mit `throw` die Prüfung fehlschlagen lassen. Dieses Beispiel meldet sich an, ruft mit dem erhaltenen Token einen Endpunkt auf und schlägt fehl, wenn die Antwort nicht dem Erwarteten entspricht:
 
-```javascript title="Custom code monitor script"
+```javascript title="Skript der benutzerdefinierten Code-Überwachung"
 // 1. Log in. axios rejects a 4xx or 5xx response, which fails the check.
 const login = await axios.post("https://api.example.com/v1/login", {
   username: "monitoring@example.com",

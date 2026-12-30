@@ -13,7 +13,7 @@ Docker Compose로 완전한 무료 OneUptime 인스턴스를 Linux 서버 한 �
 
 Docker Compose는 OneUptime의 모든 부분을 서버의 컨테이너로 실행합니다. 모든 트래픽은 `ingress` 컨테이너로 들어오며, 이 컨테이너가 `app`으로 라우팅합니다. 앱은 데이터를 PostgreSQL과 ClickHouse에 보관합니다. 함께 제공되는 프로브가 모니터의 검사를 실행하고 ingress를 통해 결과를 보고합니다.
 
-```mermaid title="The Docker Compose deployment"
+```mermaid title="Docker Compose 배포"
 flowchart TB
     Users["사용자와 에이전트"]
     Proxy["직접 운영하는<br/>리버스<br/>프록시(선택)"]

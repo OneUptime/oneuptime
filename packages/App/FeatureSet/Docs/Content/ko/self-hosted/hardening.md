@@ -38,7 +38,7 @@ OpenShift에서는 `openshift`를, GKE Autopilot에서는 `gke-autopilot`을 설
 - **스스로 외부로 연결하지 않음.** [에어갭 설치](/docs/installation/air-gapped#자체-레지스트리에서-설치하기)의 값을 사용하면, 누군가 연동을 설정하기 전까지 OneUptime은 네트워크 밖으로 연결하지 않습니다. [네트워크 밖으로 나가는 연결](/docs/self-hosted/architecture#네트워크-밖으로-나가는-연결)에 각 연결이 나와 있습니다.
 - **네트워크 정책.** 차트는 `NetworkPolicy`를 만들지 않습니다. 직접 작성하세요. 인그레스 게이트웨이로 들어오는 트래픽만 허용하고, 서비스끼리, 그리고 데이터베이스와 DNS로 연결하는 것을 허용하고, 그 밖의 모든 이그레스는 거부하세요. 그런 다음 메일 서버처럼 설정하는 각 연동의 이그레스를 허용하세요.
 - **사설 주소.** 모니터, 웹훅, 워크플로가 네트워크 안에서 접근할 수 있는 대상을 정하세요. [프라이빗 네트워크 접근](/docs/self-hosted/private-network-access)을 참조하세요.
-- Air-gapped malware scanning: when using bundled ClamAV (`clamav.enabled: true` or `COMPOSE_PROFILES=clamav`), set `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR`) to an internal CVD signature mirror (with `ssl.trustedCaBundle` or `TRUSTED_CA_CERTIFICATES_FILE` for internal-CA HTTPS mirrors), or set `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) with preloaded signatures in `clamav.existingSignaturesPvc` so ClamAV never connects to `database.clamav.net`.
+- 에어갭 악성 코드 검사: 번들 ClamAV(`clamav.enabled: true` 또는 `COMPOSE_PROFILES=clamav`)를 사용할 때는 ClamAV가 `database.clamav.net`에 절대 연결하지 않도록 하세요. `clamav.privateMirror`(`CLAMAV_PRIVATE_MIRROR`)를 내부 CVD 시그니처 미러로 설정하거나(내부 CA를 쓰는 HTTPS 미러라면 `ssl.trustedCaBundle` 또는 `TRUSTED_CA_CERTIFICATES_FILE`도 설정), `clamav.existingSignaturesPvc`에 시그니처를 미리 넣어 두고 `clamav.disableFreshclam: true`(`CLAMAV_DISABLE_FRESHCLAM=true`)를 설정하면 됩니다.
 
 ## 전송 중인 트래픽 암호화하기
 
@@ -185,7 +185,7 @@ sh Scripts/Install/WithConfig.sh docker compose logs app | grep ENCRYPTION_SECRE
 
 키의 사본을 백업과 함께 보관하세요. `npm run backup`은 데이터베이스를 저장하며, 복원한 데이터베이스에는 같은 `ENCRYPTION_SECRET`이 필요합니다.
 
-To rotate a key kept in a file without putting the old key back in `config.env`, copy the old key into a second secret file, mount it for the app, and set `ENCRYPTION_SECRET_PREVIOUS_FILE` in `config.env` to its path while the rotation runs.
+파일에 보관하는 키를 교체할 때 이전 키를 `config.env`에 다시 넣지 않으려면, 이전 키를 두 번째 시크릿 파일로 복사하고, 그 파일을 앱에 마운트하고, 교체가 진행되는 동안 `config.env`에서 `ENCRYPTION_SECRET_PREVIOUS_FILE`을 그 경로로 설정하세요.
 
 `VAPID_PRIVATE_KEY`, `LETS_ENCRYPT_ACCOUNT_KEY`, `GLOBAL_TWILIO_AUTH_TOKEN`, `GLOBAL_EMAIL_` 시크릿도 인그레스 없이 같은 방식으로 옮깁니다. 앱만 이 값을 읽기 때문입니다. `ONEUPTIME_SECRET`, `REGISTER_PROBE_KEY`, `CLICKHOUSE_PASSWORD`, `VALKEY_PASSWORD`는 `config.env`에 두세요. 인그레스, 프로브, 그리고 Docker Compose가 실행하는 ClickHouse와 Valkey도 그곳에서 이 값을 읽습니다.
 
@@ -214,7 +214,7 @@ extraEnv:
 
 최상위 `extraVolumes`, `extraVolumeMounts`, `extraEnv`는 이 시크릿을 읽는 모든 서비스에 적용되므로, 모든 서비스가 같은 키를 읽습니다. 차트는 여전히 Secret에서 `ENCRYPTION_SECRET`을 설정하지만 파일이 우선하며, 각 파드는 시작할 때 로그에 그 파일을 기록합니다.
 
-To rotate a key mounted from your secret store without copying the old key into a Kubernetes Secret, mount the old key as a second file (such as `/mnt/secrets/encryption-secret-previous`) and set `encryptionSecretRotation.previousSecret.file` to its path. The chart sets `ENCRYPTION_SECRET_PREVIOUS_FILE` on every pod and on the rotation Job.
+시크릿 저장소에서 마운트한 키를 교체할 때 이전 키를 Kubernetes Secret에 복사하지 않으려면, 이전 키를 두 번째 파일(예: `/mnt/secrets/encryption-secret-previous`)로 마운트하고 `encryptionSecretRotation.previousSecret.file`을 그 경로로 설정하세요. 차트는 모든 파드와 교체 Job에 `ENCRYPTION_SECRET_PREVIOUS_FILE`을 설정합니다.
 
 `ONEUPTIME_SECRET_FILE`을 쓰면 `helm test`, doctor CronJob, CloudNativePG 백업 보고서도 같은 파일에서 클러스터 키를 읽으므로, 차트는 그 파일이 든 볼륨을 이들의 파드에도 마운트합니다. 두 CronJob은 각자의 서비스 계정 `<release>-doctor`와 `<release>-postgresql-cnpg-backup-report`로 실행됩니다. 서비스 계정을 이름으로 허용하는 저장소라면 이들도 허용해야 합니다.
 
@@ -304,7 +304,7 @@ FIPS 140 검증 암호화가 필요한 경우:
 OneUptime의 nginx 인그레스가 TLS를 종단할 때(사용자 지정 도메인 상태 페이지 또는 `PROVISION_SSL=true` / `SSL_CERTIFICATE_FILE`을 사용하는 설치 주소), 기본적으로 `TLSv1.2 TLSv1.3`을 사용하며 기존 ECDHE 폴백보다 양자 내성 하이브리드 ML-KEM 키 교환 그룹을 우선합니다.
 
 - **기본 하이브리드 그룹:** `X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`(기존 X25519 / NIST P-256 / P-384와 결합된 NIST FIPS 203 ML-KEM)이며, 하이브리드 그룹을 광고하지 않는 클라이언트에는 `X25519`, `prime256v1`, `secp384r1`, `secp521r1`로 자동 폴백됩니다.
-- **엄격한 TLS 1.3 또는 사용자 지정 그룹:** TLS 1.2를 비활성화하려면 `NGINX_SSL_PROTOCOLS="TLSv1.3"`(Helm에서는 `nginx.sslProtocols: "TLSv1.3"`)을 설정하고, OpenSSL 그룹 목록을 조정하려면 `NGINX_SSL_ECDH_CURVE`(Helm에서는 `nginx.sslEcdhCurve`)를 재정의하세요. 더 이상 사용되지 않는 프로토콜(`TLSv1`, `TLSv1.1`, `SSLv3`)은 허용되지 않습니다. The ingress offers only the groups the OpenSSL its nginx links knows, in your order, and its log names any it left out, such as the ML-KEM groups before OpenSSL 3.5, or a typo: with none it knows, it offers `auto`, OpenSSL's own choice.
+- **엄격한 TLS 1.3 또는 사용자 지정 그룹:** TLS 1.2를 비활성화하려면 `NGINX_SSL_PROTOCOLS="TLSv1.3"`(Helm에서는 `nginx.sslProtocols: "TLSv1.3"`)을 설정하고, OpenSSL 그룹 목록을 조정하려면 `NGINX_SSL_ECDH_CURVE`(Helm에서는 `nginx.sslEcdhCurve`)를 재정의하세요. 더 이상 사용되지 않는 프로토콜(`TLSv1`, `TLSv1.1`, `SSLv3`)은 허용되지 않습니다. 인그레스는 nginx가 링크한 OpenSSL이 아는 그룹만 지정한 순서대로 제공하며, OpenSSL 3.5 이전의 ML-KEM 그룹이나 오타처럼 제외한 그룹의 이름을 로그에 남깁니다. 아는 그룹이 하나도 없으면 OpenSSL이 직접 고르는 `auto`를 제공합니다.
 - **가시성 및 검증:** 인그레스 액세스 로그의 모든 HTTPS 항목에 `tls_proto`, `tls_cipher`, `tls_group`(`$ssl_curve`)이 기록되므로 기존 ECDHE 대비 하이브리드 ML-KEM 협상 비율을 감사할 수 있습니다. OpenSSL 3.5 이상으로 라이브 엔드포인트를 테스트할 수도 있습니다.
 
 ```bash

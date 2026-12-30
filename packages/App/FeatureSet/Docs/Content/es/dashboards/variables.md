@@ -105,7 +105,7 @@ El [widget SLO](/docs/dashboards/widgets#slo) puede seguir una variable Telemetr
 
 El enlace de la página lleva la elección de cada variable como `?var-<name>=<value>`, con varios valores separados por comas, así que un enlace que copias se abre con la misma selección, incluido un **Todos** explícito. Un enlace como este se abre en el servicio payments:
 
-```text title="A dashboard link with a variable"
+```text title="Un enlace de panel con una variable"
 https://oneuptime.com/dashboard/<project-id>/dashboards/<dashboard-id>?var-service=payments
 ```
 

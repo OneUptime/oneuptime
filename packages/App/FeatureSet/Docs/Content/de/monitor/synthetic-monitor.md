@@ -75,7 +75,7 @@ Wählen Sie die **Sonden** und ein **Überwachungsintervall** — synthetischen 
 
 Das Skript ist der Rumpf einer `async`-Funktion. `page` ist eine bereits geöffnete, Playwright-kompatible Seite; steuern Sie sie, geben Sie mit `return` ein Ergebnis zurück und lassen Sie den Lauf mit `throw` fehlschlagen (oder indem ein Playwright-Aufruf in ein Zeitlimit läuft). Dieses Beispiel meldet sich an und prüft, dass das Dashboard lädt:
 
-```javascript title="Synthetic monitor script"
+```javascript title="Skript der synthetischen Überwachung"
 await page.goto("https://app.example.com/login");
 screenshots["login-page"] = await page.screenshot();
 

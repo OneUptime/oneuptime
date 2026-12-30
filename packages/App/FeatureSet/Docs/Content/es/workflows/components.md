@@ -280,11 +280,11 @@ Ejecuta unas pocas líneas de JavaScript cuando los demás bloques no pueden hac
 | **Código JavaScript** | Tu código. Lo que devuelva con `return` se convierte en el **Valor** del bloque. Puede usar `await`.                                |
 | **Argumentos**       | Un objeto JSON de valores que pasar al código, que los lee como `args`. Pon aquí las variables y los valores de bloques anteriores; el propio código no puede leerlos. |
 
-```json title="Arguments"
+```json title="Argumentos"
 { "title": "{{local.components.incident-on-create-1.returnValues.model.title}}" }
 ```
 
-```javascript title="JavaScript Code"
+```javascript title="Código JavaScript"
 const words = args.title.split(" ");
 
 return {
@@ -308,7 +308,7 @@ Ejecuta unas líneas de JavaScript y toma **Sí** o **No** según lo que devuelv
 | **Código JavaScript** | Tu código. `return true` toma **Sí**. Para pasar también valores, devuelve un objeto con `proceed: true`, los valores y un `reason`. |
 | **Argumentos**       | Un objeto JSON de valores que pasar al código, que los lee como `args`, igual que en **Ejecutar JavaScript personalizado**. |
 
-```javascript title="JavaScript Code"
+```javascript title="Código JavaScript"
 if (args.environment !== "production") {
   return { proceed: false, reason: "Not production, so nothing was sent." };
 }
@@ -471,7 +471,7 @@ Añada **Obtener archivos del Markdown** después del disparador. Ponga **Tipo d
 
 Añada **Ejecutar JavaScript personalizado** a su salida **Éxito**, con estos **Argumentos**:
 
-```json title="Arguments"
+```json title="Argumentos"
 {
   "subject": "{{local.components.incident-on-create-1.returnValues.model.title}}",
   "description": "{{local.components.incident-on-create-1.returnValues.model.description}}",
@@ -481,7 +481,7 @@ Añada **Ejecutar JavaScript personalizado** a su salida **Éxito**, con estos *
 
 El código hace que cada dirección de una imagen apunte a su adjunto (`cid:` y su `contentId`) y adjunta la imagen incrustada con el mismo ID:
 
-```javascript title="JavaScript Code"
+```javascript title="Código JavaScript"
 const escapeHtml = (text) =>
   text
     .replace(/&/g, "&amp;")
@@ -584,7 +584,7 @@ No puede listar archivos ni leer uno por su ID: solo lee lo que contiene el regi
 
 Para adjuntar los archivos al correo enviado con Microsoft Graph del [ejemplo anterior](#ejemplo-imágenes-incrustadas-en-un-correo-enviado-con-microsoft-graph), añada **Obtener adjuntos del registro** después de **Obtener archivos del Markdown**, añada `"attachments": {{local.components.get-attachments-from-record-1.returnValues.files}}` a los **Argumentos** del código y agregue cada uno con `isInline: false`:
 
-```javascript title="JavaScript Code"
+```javascript title="Código JavaScript"
 for (const file of args.attachments) {
   attachments.push({
     "@odata.type": "#microsoft.graph.fileAttachment",

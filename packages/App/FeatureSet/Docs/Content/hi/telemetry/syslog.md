@@ -197,7 +197,7 @@ OneUptime हर लॉग एंट्री में अपने आप य�
 | `syslog.structured.raw` | RFC 5424 स्ट्रक्चर्ड डेटा, जैसा भेजा गया | `[env@32473 host="web-01"]` |
 | `syslog.structured.*` | स्ट्रक्चर्ड डेटा का हर पैरामीटर, फ़्लैट किया हुआ | `syslog.structured.env_32473.host` = `web-01` |
 | `syslog.raw` | मूल मैसेज, ट्रेस करने के लिए | पूरी लाइन |
-| `syslog.deviceTime` | The device's own time, when the log is not stored at it | — |
+| `syslog.deviceTime` | डिवाइस का अपना समय, जब लॉग उस समय पर नहीं रखा जाता | — |
 
 ये एट्रिब्यूट **उत्पाद → लॉग** एक्सप्लोरर में खोजे जा सकते हैं — जैसे `@syslog.severity.name:error` या `@syslog.hostname:web-01`। देखें [खोज सिंटैक्स](/docs/telemetry/search-syntax)।
 
@@ -216,7 +216,7 @@ OneUptime हर लॉग एंट्री में अपने आप य�
 
 बिना टाइमस्टैम्प वाला मैसेज उस समय के साथ रखा जाता है जब OneUptime ने उसे प्राप्त किया।
 
-An RFC 5424 time names its zone, and the log keeps it however late the message arrives. An RFC 3164 time, such as `Feb  5 17:32:18`, names neither a year nor a zone. OneUptime reads it as UTC, in the year that puts it nearest to when the message arrived. If the two are more than 5 minutes apart, as with a device that is set to its local time, the log is stored at the time the message arrived, and the device's time is kept in `syslog.deviceTime`. So let a relay that holds messages back send them as RFC 5424, as the rsyslog templates above do.
+RFC 5424 वाला समय अपना समय क्षेत्र बताता है, और मैसेज चाहे कितनी भी देर से पहुंचे, लॉग उसी समय को रखता है। RFC 3164 वाला समय, जैसे `Feb  5 17:32:18`, न साल बताता है और न समय क्षेत्र। OneUptime उसे UTC मानकर पढ़ता है, उस साल में जो उसे मैसेज के पहुंचने के समय के सबसे करीब रखता है। अगर दोनों में 5 मिनट से ज़्यादा का अंतर हो, जैसा उस डिवाइस में होता है जो अपने स्थानीय समय पर सेट है, तो लॉग उस समय पर रखा जाता है जब मैसेज पहुंचा, और डिवाइस का समय `syslog.deviceTime` में रखा जाता है। इसलिए जो रिले मैसेज को रोककर रखता है, उससे उन्हें RFC 5424 के रूप में भिजवाएं, जैसा ऊपर के rsyslog टेम्पलेट करते हैं।
 
 ### सेवा
 

@@ -186,8 +186,8 @@ Bekijk de telling **Verworpen** en het tijdstip van **Last Dropped** van elk dro
 Het patroon is leeg, dus de regel schoont niets op. Bewerk de regel en geef hem een patroon dat met minstens één teken overeenkomt.
 :::
 
-:::details A custom scrub rule says Hides whole values
-Its pattern is not a valid regular expression, or cannot run, such as one with a back-reference like `\1`. The rule then hides every value it reads whole, so that nothing it was made for is stored. Edit the rule and give it a pattern that can run, or delete it. Values it has already hidden can't be brought back.
+:::details Een aangepaste scrub-regel zegt Verbergt hele waarden
+Het patroon is geen geldige reguliere expressie, of het kan niet worden uitgevoerd, zoals een met een terugverwijzing als `\1`. De regel verbergt dan elke waarde die hij leest in zijn geheel, zodat er niets wordt opgeslagen van datgene waarvoor hij is gemaakt. Bewerk de regel en geef hem een patroon dat kan worden uitgevoerd, of verwijder hem. Waarden die hij al heeft verborgen, zijn niet terug te halen.
 :::
 
 :::details Oude records tonen nog de gegevens die een nieuwe regel opschoont

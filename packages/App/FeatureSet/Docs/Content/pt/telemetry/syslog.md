@@ -197,7 +197,7 @@ O OneUptime adiciona automaticamente os seguintes atributos a cada entrada de lo
 | `syslog.structured.raw` | Os dados estruturados do RFC 5424, como enviados | `[env@32473 host="web-01"]` |
 | `syslog.structured.*` | Cada parâmetro dos dados estruturados, achatado | `syslog.structured.env_32473.host` = `web-01` |
 | `syslog.raw` | A mensagem original, para rastreabilidade | a linha inteira |
-| `syslog.deviceTime` | The device's own time, when the log is not stored at it | — |
+| `syslog.deviceTime` | A hora do próprio dispositivo, quando o log não é guardado com ela | — |
 
 Esses atributos ficam pesquisáveis no explorador de **Produtos → Registros** — por exemplo `@syslog.severity.name:error` ou `@syslog.hostname:web-01`. Veja [Sintaxe de pesquisa](/docs/telemetry/search-syntax).
 
@@ -216,7 +216,7 @@ A mensagem em si fica no corpo do log. Uma mensagem no formato de um fabricante 
 
 Uma mensagem sem carimbo de data e hora é guardada com a hora em que o OneUptime a recebeu.
 
-An RFC 5424 time names its zone, and the log keeps it however late the message arrives. An RFC 3164 time, such as `Feb  5 17:32:18`, names neither a year nor a zone. OneUptime reads it as UTC, in the year that puts it nearest to when the message arrived. If the two are more than 5 minutes apart, as with a device that is set to its local time, the log is stored at the time the message arrived, and the device's time is kept in `syslog.deviceTime`. So let a relay that holds messages back send them as RFC 5424, as the rsyslog templates above do.
+Um carimbo de data e hora RFC 5424 indica o seu fuso horário, e o log mantém essa hora por mais que a mensagem demore a chegar. Um carimbo RFC 3164, como `Feb  5 17:32:18`, não indica nem o ano nem o fuso horário. O OneUptime o lê como UTC, no ano que o deixa mais próximo do momento em que a mensagem chegou. Se os dois estiverem a mais de 5 minutos um do outro, como em um dispositivo configurado com a hora local, o log é guardado com a hora em que a mensagem chegou, e a hora do dispositivo fica em `syslog.deviceTime`. Por isso, faça com que um relay que retém mensagens as envie como RFC 5424, como fazem os modelos do rsyslog acima.
 
 ### Serviço
 

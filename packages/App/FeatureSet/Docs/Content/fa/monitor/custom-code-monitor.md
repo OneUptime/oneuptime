@@ -61,7 +61,7 @@ sequenceDiagram
 
 اسکریپت بدنه یک تابع `async` است: می‌توانید در سطح بالا `await` کنید، با `return` نتیجه‌ای برگردانید، و با `throw` بررسی را شکست دهید. این نمونه وارد سیستم می‌شود، با توکنی که پس گرفته یک endpoint را فرا می‌خواند، و اگر پاسخ آن چیزی نباشد که انتظار دارد شکست می‌خورد:
 
-```javascript title="Custom code monitor script"
+```javascript title="اسکریپت مانیتور کد سفارشی"
 // 1. Log in. axios rejects a 4xx or 5xx response, which fails the check.
 const login = await axios.post("https://api.example.com/v1/login", {
   username: "monitoring@example.com",

@@ -123,7 +123,7 @@ OneUptime 以 OpenTelemetry 的方式存储指标。PromQL 按照 Prometheus 自
 
 其他任何 Prometheus 客户端的用法都相同。使用 curl：
 
-```bash title="Query OneUptime's Prometheus API"
+```bash title="查询 OneUptime 的 Prometheus API"
 curl -H "Authorization: Bearer $ONEUPTIME_API_KEY" \
   "https://oneuptime.com/api/prometheus/api/v1/query?query=up"
 ```

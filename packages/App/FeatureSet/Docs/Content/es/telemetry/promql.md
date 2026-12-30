@@ -123,7 +123,7 @@ Haz clic en **Save & test**. Grafana ejecuta una consulta y dice que la fuente d
 
 Cualquier otro cliente de Prometheus funciona igual. Con curl:
 
-```bash title="Query OneUptime's Prometheus API"
+```bash title="Consultar la API de Prometheus de OneUptime"
 curl -H "Authorization: Bearer $ONEUPTIME_API_KEY" \
   "https://oneuptime.com/api/prometheus/api/v1/query?query=up"
 ```

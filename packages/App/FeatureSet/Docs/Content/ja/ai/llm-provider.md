@@ -136,7 +136,7 @@ OneUptime AI の呼び出しの中には、短く範囲の限られたものが�
    - `gpt-5.1` - 推奨のデフォルト。ツール呼び出しと複雑な調査に強いモデルです
    - `gpt-5.1-mini` - より高速で低コストです
 
-```text title="Example configuration"
+```text title="設定例"
 Name: Production OpenAI
 LLM Provider: OpenAI
 API Key: sk-xxxxxxxxxxxxxxxxxxxx
@@ -155,7 +155,7 @@ OpenAI は以前に見たプロンプトを自動でキャッシュし、読み�
    - `claude-opus-5-5` - より高性能で、最も難しい調査に向いています
    - `claude-haiku-5-5` - 最も高速で低コストです
 
-```text title="Example configuration"
+```text title="設定例"
 Name: Production Anthropic
 LLM Provider: Anthropic
 API Key: sk-ant-xxxxxxxxxxxxxxxxxxxx
@@ -183,7 +183,7 @@ Ollama は、オープンソースのモデルを自分のマシンで動かし�
 5. ベース URL を入力します。OneUptime サーバーから見た Ollama サーバーのアドレスで、たとえば `http://ollama:11434` です(`/api/chat` は OneUptime が付け足します)。`localhost` は使えません。[セルフホストのモデルのベース URL を選ぶ](#セルフホストのモデルのベース-url-を選ぶ) を参照してください
 6. 取得したモデルの名前を入力します
 
-```text title="Ollama as a service named ollama on OneUptime's Docker Compose network"
+```text title="OneUptime の Docker Compose ネットワークで ollama という名前のサービスとして動く Ollama"
 Name: Self-Hosted Ollama
 LLM Provider: Ollama
 Base URL: http://ollama:11434
@@ -239,7 +239,7 @@ OpenAI の `/chat/completions` API を実装しているが OpenAI 自体では�
 4. **モデル名** を入力するか、空欄のままにします。空欄の場合、OneUptime がサーバーに提供しているモデルを問い合わせ、一覧の最初のモデルを使います(vLLM では提供しているモデルです)。入力する名前は、サーバーが提供しているモデルと一致している必要があります
 5. **API キー** は、サーバーが求める場合だけ入力します。キーのないサーバーでは空のままにします
 
-```text title="A keyless vLLM"
+```text title="キーのない vLLM"
 Name: Self-Hosted vLLM
 LLM Provider: OpenAI Compatible
 Base URL: http://vllm.internal:8000/v1
@@ -274,7 +274,7 @@ Helm チャートで OneUptime をセルフホストしている場合、OpenAI 
 3. モデル名を入力します: Hugging Face のモデル ID の全体です(`vllm.servedModelName` を設定した場合はその値)。空欄にすると vLLM が提供しているモデルを使います
 4. API キーは `vllm.apiKey` を設定した場合だけ入力します。キーのない vLLM では空のままにします
 
-```text title="The in-cluster vLLM"
+```text title="クラスター内の vLLM"
 Name: In-Cluster vLLM
 LLM Provider: OpenAI Compatible
 Base URL: http://oneuptime-vllm.default.svc.cluster.local:8000/v1

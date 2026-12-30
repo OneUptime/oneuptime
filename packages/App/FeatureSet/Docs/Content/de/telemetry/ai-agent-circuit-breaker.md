@@ -146,7 +146,7 @@ Schalten Sie **Aktiviert** oben im **Editor** ein.
 
 Die **Anfrage-Header** des API-Bausteins:
 
-```json title="Request Headers"
+```json title="Anfrage-Header"
 {
   "Authorization": "Bearer {{global.variables.AGENT_KILL_TOKEN}}",
   "Content-Type": "application/json"
@@ -155,7 +155,7 @@ Die **Anfrage-Header** des API-Bausteins:
 
 Sein **Anfragetext**:
 
-```json title="Request Body"
+```json title="Anfragetext"
 {
   "source": "oneuptime-circuit-breaker",
   "alertId": "{{local.components.alert-on-create-1.returnValues.model._id}}",

@@ -23,9 +23,11 @@ import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
  * end (Fixture/Pickers.js, `?section=pickers`): the escalation rule's Notify
  * field in its dialog, the same list opened from a small button, a record's
  * dropdown, a plain one and a list's filter. Measured here is what jsdom
- * cannot: that the list is as wide as its field, that no name is cut at any
- * width, up to the 100 characters a name can have, and that a heading stays
- * in sight without covering the row the keyboard is on.
+ * cannot: that no name is cut at any width, up to the 100 characters a name
+ * can have, that a heading stays in sight without covering the row the
+ * keyboard is on, and that the list is as wide as its field only when a name
+ * needs it. It stays open after a pick, and as wide as its field it lay over
+ * the button that saves the dialog.
  */
 
 const PORT: string = process.env["SHARED_UI_FIXTURE_PORT"] || "4329";
@@ -287,8 +289,80 @@ async function expectAsWideAsItsField(
   expect(popup.x + popup.width).toBeLessThanOrEqual(size.width - 8);
 }
 
+// A name goes on to a second line in a list this wide, and no further.
+const NARROW_LIST_PX: number = 320;
+
+test("names that fit on two lines leave the dialog's button free, so it can be pressed right after a pick", async ({
+  page,
+}: {
+  page: Page;
+}) => {
+  await openPage(page, LAPTOP, "&names=usual");
+  await openResponders(page);
+
+  await expectWholeNames(page, [PRIMARY, SECONDARY, OUT_OF_HOURS]);
+
+  const [field, popup] = (await boxesInOneFrame([
+    page.getByTestId("people-picker"),
+    list(page),
+  ])) as [FrameBox, FrameBox];
+  expect(Math.round(popup.width)).toBe(NARROW_LIST_PX);
+  expect(Math.abs(popup.x - field.x)).toBeLessThanOrEqual(1);
+  expect(field.width).toBeGreaterThan(NARROW_LIST_PX);
+
+  await rowNamed(page, PRIMARY).first().click();
+  await expect(
+    page.getByTestId("people-chip").filter({ hasText: PRIMARY }),
+  ).toBeVisible();
+  // Open for the next pick, over what stands under the field.
+  await expect(list(page)).toBeVisible();
+  await screenshot(page, "picker-names-button-beside-the-list");
+
+  /*
+   * One press, on the button's middle: Playwright does not press a button
+   * that something else covers there.
+   */
+  await page
+    .getByRole("dialog", { name: "Edit Escalation Rule" })
+    .getByRole("button", { name: /^Save Changes/ })
+    .click({ timeout: 5000 });
+  await expect(
+    page.getByRole("dialog", { name: "Edit Escalation Rule" }),
+  ).toBeHidden();
+  await expect(list(page)).toBeHidden();
+});
+
+test("the list grows for a long name a search brings, and gets no narrower until it closes", async ({
+  page,
+}: {
+  page: Page;
+}) => {
+  const widthOf: () => Promise<number> = async (): Promise<number> => {
+    return Math.round((await boxOf(list(page))).width);
+  };
+
+  await openPage(page, LAPTOP, "&names=usual");
+  await openResponders(page);
+  expect(await widthOf()).toBe(NARROW_LIST_PX);
+
+  await page.getByTestId("people-search-input").fill("customer");
+  await expectWholeNames(page, [LONGEST]);
+  await expectAsWideAsItsField(page, LAPTOP);
+
+  await page.getByTestId("people-search-input").fill("");
+  await expectWholeNames(page, [PRIMARY, SECONDARY]);
+  await expect(rowNamed(page, LONGEST)).toHaveCount(0);
+  await expectAsWideAsItsField(page, LAPTOP);
+
+  await page.keyboard.press("Escape");
+  await expect(list(page)).toBeHidden();
+  await page.getByTestId("people-picker-add-button").click();
+  await expect(rowNamed(page, PRIMARY).first()).toBeVisible();
+  expect(await widthOf()).toBe(NARROW_LIST_PX);
+});
+
 for (const size of SIZES) {
-  test(`${size.name}: the list is as wide as its field, and every name is whole`, async ({
+  test(`${size.name}: the list is as wide as its field for a long name, and every name is whole`, async ({
     page,
   }: {
     page: Page;

@@ -15,11 +15,8 @@ import {
   DOCS_LANGUAGES,
   DocsLink,
   listPages,
-  readPage,
   scanPage,
-  TRANSLATED_LANGUAGES,
 } from "./DocsContentSupport";
-import { PairedLine, pairedLines } from "./DocsLinePairing";
 import PageMap from "../../../FeatureSet/Dashboard/src/Utils/PageMap";
 import { beforeAll, describe, expect, it } from "@jest/globals";
 import fs from "fs";
@@ -29,8 +26,7 @@ import path from "path";
  * THE DOCS' SHOT LIST (#6823, Docs/Screens/DocsScreenList.ts): every shot
  * names a fixture and a Dashboard page that exist, reaches its state with
  * the Dashboard's own words, and is shown by a docs page; every screenshot
- * a docs page shows is on the list, and the page it stands on reads in its
- * own language, the picture's description included.
+ * a docs page shows is on the list, and described in the page's language.
  *
  * RouteMap is imported late, with a browser stub: it pulls in
  * Common/UI/Config, which reads `window` as it loads.
@@ -152,41 +148,6 @@ const SCREEN_IMAGE: RegExp = /!\[((?:\\.|[^\]\\])*)\]\(\s*screen:[^)\s]*\s*\)/;
 // The words a page's line describes its screenshot with.
 function screenAltOn(line: string): string {
   return (line.match(SCREEN_IMAGE)?.[1] || "").trim();
-}
-
-const INLINE_CODE: RegExp = /`[^`]*`/g;
-const LINK_TARGET: RegExp = /\]\([^)]*\)/g;
-const ENGLISH_WORD: RegExp = /(?<![A-Za-z])[a-z][a-z']+/g;
-// Fewer are a name, a menu path or a quote that every language keeps.
-const WORDS_OF_A_SENTENCE: number = 7;
-
-/*
- * The lines of a translation that are the English page's sentence, word for
- * word: an English sentence added to every language at once, where the
- * reader's own language stood before (#21483 did so to a step beside a
- * screenshot, in all sixteen). Code reads alike in every language.
- */
-function sentencesLeftInEnglish(
-  english: Array<string>,
-  translated: Array<string>,
-): Array<number> {
-  return pairedLines(english, translated)
-    .filter((paired: PairedLine): boolean => {
-      const words: Array<string> =
-        paired.text
-          .replace(INLINE_CODE, " ")
-          .replace(LINK_TARGET, " ")
-          .match(ENGLISH_WORD) || [];
-
-      return (
-        !paired.code &&
-        paired.text === paired.english &&
-        words.length >= WORDS_OF_A_SENTENCE
-      );
-    })
-    .map((paired: PairedLine): number => {
-      return paired.line + 1;
-    });
 }
 
 describe("the docs' shot list", () => {
@@ -449,52 +410,6 @@ describe("the screenshots the docs show", () => {
     }
 
     expect(wrong).toEqual([]);
-  });
-
-  it.each(TRANSLATED_LANGUAGES)(
-    "stand on pages with no sentence left in English (%s)",
-    (lang: string) => {
-      const pages: Array<string> = listPages(lang).filter(
-        (page: string): boolean => {
-          return screenLinksOf(lang, page).length > 0;
-        },
-      );
-
-      expect(pages.length).toBeGreaterThanOrEqual(10);
-      expect(
-        pages.flatMap((page: string): Array<string> => {
-          return sentencesLeftInEnglish(
-            readPage("en", page).split("\n"),
-            readPage(lang, page).split("\n"),
-          ).map((line: number): string => {
-            return `${lang}/${page}:${line}`;
-          });
-        }),
-      ).toEqual([]);
-    },
-  );
-
-  it("are read for what a translation left in English: its sentences, not its code or the names it keeps", () => {
-    const english: Array<string> = [
-      "# Know when your website is down",
-      "",
-      "- As a member, who may not set up paging, you own the monitor.",
-      "- Everyone you pick is emailed when the website goes down.",
-      "Run `oneuptime monitors list` with **OneUptime AI** on.",
-      "```bash",
-      "# this line says how to start the probe on your own server",
-      "```",
-    ];
-
-    expect(
-      sentencesLeftInEnglish(english, [
-        "# Wissen, wann Ihre Website ausfällt",
-        "",
-        english[2]!,
-        "- Alle, die Sie auswählen, erhalten eine E-Mail.",
-        ...english.slice(4),
-      ]),
-    ).toEqual([3]);
   });
 
   it("are read for their descriptions as Markdown writes them", () => {

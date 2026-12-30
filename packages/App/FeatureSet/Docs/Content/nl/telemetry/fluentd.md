@@ -190,7 +190,7 @@ Deze configuratie ontvangt records via het forward-protocol van Fluentd op poort
 
 Met `bind 0.0.0.0` en zonder sectie `<security>` kan iedereen die poort `24224` bereikt logs naar OneUptime sturen onder je ingestiesleutel. Om records van Fluentd of Fluent Bit op andere hosts te ontvangen, luister je op elk adres, vraag je elke afzender om een gedeelde sleutel en gebruik je TLS. Vervang de sectie `<source>` van het volledige voorbeeld door:
 
-```text title="fluentd.conf on this host"
+```text title="fluentd.conf op deze host"
 <source>
   @type forward
   port 24224
@@ -208,7 +208,7 @@ Met `bind 0.0.0.0` en zonder sectie `<security>` kan iedereen die poort `24224` 
 
 `cert_path` en `private_key_path` zijn een certificaat voor de naam van deze host, hier `fluentd.example.com`, en de sleutel ervan, die de gebruiker van Fluentd moet kunnen lezen. Fluentd waarschuwt als de sleutel geen wachtwoordzin heeft; `private_key_passphrase` stelt er een in. Vervang `YOUR_SHARED_KEY` door een lang willekeurig geheim, zoals een uit `openssl rand -base64 32`, en geef elke afzender hetzelfde:
 
-```text title="fluentd.conf on each sender"
+```text title="fluentd.conf op elke afzender"
 <match **>
   @type forward
   transport tls

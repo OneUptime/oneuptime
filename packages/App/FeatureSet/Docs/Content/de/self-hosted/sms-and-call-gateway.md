@@ -47,7 +47,7 @@ Jede SMS und jeder Anruf ist eine `POST`-Anfrage mit einem JSON-Body und diesen 
 | `X-OneUptime-Signature` | `sha256=`, gefolgt vom HMAC-SHA256 des Bodys in Hex, mit dem Signaturgeheimnis als Schlüssel |
 | `User-Agent` | `OneUptime-CallAndSmsGateway/1.0` |
 
-```json title="An on-call page by SMS"
+```json title="Ein Bereitschaftsalarm per SMS"
 {
   "version": 1,
   "event": "sms",
@@ -89,7 +89,7 @@ Ein Anruf wird beschrieben, nicht als Skript vorgegeben: `message` ist das, was 
 
 Ein Anruf an jemanden, der OneUptime in einer anderen Sprache nutzt, enthält seine Worte zweimal: auf Englisch in `message`, wie jeder Anruf, und in der Sprache der Person in `inLanguage`. Ihr Gateway wählt die Stimme, daher kann OneUptime nicht wissen, welche Sprachen es spricht. Hat Ihr Gateway eine Stimme der Sprache `inLanguage.language`, sprechen Sie `inLanguage.message` mit ihr. Hat es keine, sprechen Sie stattdessen `message` auf Englisch. Geben Sie die Worte einer Sprache nie der Stimme einer anderen Sprache: Niemand würde sie verstehen. Ein Gateway, das nur `message` liest, funktioniert weiter wie bisher und spricht Englisch.
 
-```json title="A call to someone who reads German"
+```json title="Ein Anruf an jemanden, der Deutsch liest"
 {
   "event": "call",
   "message": "This is a call from OneUptime. Your verification code is 4  8  2  9  1  3. …",
@@ -126,7 +126,7 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 
 Wenn die Person in einem Anruf oder mit einer Antwort reagiert, sendet Ihr Gateway eine `POST`-Anfrage an den passenden Link in `actions`. Die Links funktionieren wie die eines benutzerdefinierten Kanals: Sie brauchen keinen API-Schlüssel, jeder trägt ein Token nur für diesen einen Alarm, das 7 Tage gültig ist, und die Aktion wird als von der alarmierten Person ausgeführt erfasst. Unter [Auf einen Alarm reagieren](/docs/self-hosted/custom-notification-channels#auf-einen-alarm-reagieren) finden Sie jede Aktion und die Antwort.
 
-```bash title="Acknowledge a page"
+```bash title="Einen Alarm bestätigen"
 curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/acknowledge?token=…"
 ```
 

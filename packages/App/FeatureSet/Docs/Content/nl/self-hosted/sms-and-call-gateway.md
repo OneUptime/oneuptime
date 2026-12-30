@@ -47,7 +47,7 @@ Elke sms en elke oproep is één `POST`-verzoek met een JSON-body en deze header
 | `X-OneUptime-Signature` | `sha256=` gevolgd door de HMAC-SHA256 van de body in hex, met het ondertekeningsgeheim als sleutel |
 | `User-Agent` | `OneUptime-CallAndSmsGateway/1.0` |
 
-```json title="An on-call page by SMS"
+```json title="Een bereikbaarheidsmelding per sms"
 {
   "version": 1,
   "event": "sms",
@@ -89,7 +89,7 @@ Een oproep wordt beschreven, niet als script uitgeschreven: `message` is wat hij
 
 Een oproep aan iemand die OneUptime in een andere taal gebruikt, bevat zijn woorden twee keer: in het Engels, in `message`, zoals elke oproep, en in de taal van de persoon, in `inLanguage`. Uw gateway kiest de stem, dus OneUptime kan niet weten welke talen hij spreekt. Heeft uw gateway een stem van `inLanguage.language`, laat die stem dan `inLanguage.message` uitspreken. Heeft hij er geen, spreek dan in plaats daarvan `message` in het Engels uit. Geef de woorden van de ene taal nooit aan de stem van een andere taal: ze zouden niet worden begrepen. Een gateway die alleen `message` leest, blijft werken zoals voorheen en spreekt Engels.
 
-```json title="A call to someone who reads German"
+```json title="Een oproep aan iemand die Duits leest"
 {
   "event": "call",
   "message": "This is a call from OneUptime. Your verification code is 4  8  2  9  1  3. …",
@@ -126,7 +126,7 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 
 Wanneer de persoon reageert tijdens een oproep of met een antwoord, stuurt uw gateway een `POST`-verzoek naar de bijbehorende link in `actions`. De links werken zoals die van een aangepast kanaal: ze hebben geen API-sleutel nodig, elke link draagt een token voor alleen die ene melding dat 7 dagen geldig is, en de actie wordt vastgelegd als uitgevoerd door de persoon die werd opgeroepen. Zie [Op een oproep reageren](/docs/self-hosted/custom-notification-channels#op-een-oproep-reageren) voor elke actie en het antwoord.
 
-```bash title="Acknowledge a page"
+```bash title="Een melding bevestigen"
 curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/acknowledge?token=…"
 ```
 

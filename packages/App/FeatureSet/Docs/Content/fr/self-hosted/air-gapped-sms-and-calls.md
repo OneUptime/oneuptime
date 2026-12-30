@@ -134,7 +134,7 @@ L'image de conteneur embarque à la fois le binaire de synthèse vocale neuronal
 
 1. Téléchargez les paires de packs vocaux sur un poste de préparation connecté à Internet (chaque modèle `.onnx` nécessite son fichier compagnon `.onnx.json`) :
 
-```bash title="Stage multilingual Piper voices"
+```bash title="Préparer des voix Piper multilingues"
 mkdir -p ./piper-voices
 # French (fr_FR), German (de_DE), and English (en_US) medium neural voices
 curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx
@@ -225,7 +225,7 @@ Quand une passerelle interne de SMS ou de voix interdit les clés API statiques 
 
 Les jetons sont gardés en cache pour chaque configuration de fournisseur et renouvelés 30 secondes avant leur expiration. Quand beaucoup d'alertes arrivent en même temps, elles partagent une seule demande de jeton, et si le point de terminaison des SMS ou des appels répond par un HTTP `401`, le jeton gardé est écarté automatiquement et une nouvelle tentative est faite, une seule fois. Toutes les demandes de jeton respectent `customCaPem` et le `ssl.trustedCaBundle` du cluster, et les secrets client comme les jetons émis sont retirés des journaux et des messages d'erreur.
 
-```json title="Keycloak OAuth 2.0 client_credentials example (providerConfig)"
+```json title="Exemple de Keycloak OAuth 2.0 client_credentials (providerConfig)"
 {
   "url": "https://sms-api.internal.example.com/v1/messages",
   "tokenAuthMode": "oauth2-client-credentials",
@@ -237,7 +237,7 @@ Les jetons sont gardés en cache pour chaque configuration de fournisseur et ren
 }
 ```
 
-```json title="Wazo wazo-auth custom-login example (providerConfig)"
+```json title="Exemple de Wazo wazo-auth custom-login (providerConfig)"
 {
   "url": "https://wazo.internal.example.com/api/chatd/1.0/sms",
   "authUsername": "oneuptime-bot",

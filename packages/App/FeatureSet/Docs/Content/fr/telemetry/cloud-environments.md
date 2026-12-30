@@ -71,7 +71,7 @@ Il existe un environnement par combinaison de trois attributs de ressource :
 
 OneUptime joint les trois avec `|` pour former la **clé d'environnement**, et nomme l'environnement d'après les mêmes valeurs, par exemple _AWS ECS · us-east-1 · 123456789012_ :
 
-```text title="Environment keys"
+```text title="Clés d'environnement"
 aws_ecs|123456789012|us-east-1
 gcp_cloud_run|my-project|us-central1
 azure_container_apps|00000000-0000-0000-0000-000000000000|eastus

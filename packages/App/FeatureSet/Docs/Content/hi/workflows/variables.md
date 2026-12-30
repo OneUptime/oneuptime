@@ -225,7 +225,7 @@ JSON फ़ील्ड में — रिकॉर्ड घटकों प�
 
 उदाहरण के लिए, यह **संदेश टेक्स्ट** किसी वेबहुक के भेजे हर अलर्ट की सूची बनाता है:
 
-```text title="Message Text"
+```text title="संदेश टेक्स्ट"
 {{#each local.components.ci-webhook.returnValues.request-body.alerts}}
 - {{@index}}: {{name}} is {{status}}
 {{/each}}
@@ -269,7 +269,7 @@ PagerDuty कॉल करने वाला एक वर्कफ़्लो
 
 `ApiKey` हेडर के साथ `PUT /api/workflow-variable/<variable-id>` भेजें और — यहीं लोग गलती करते हैं — जो फ़ील्ड बदलने हैं उन्हें **एक `data` ऑब्जेक्ट में लपेटकर**:
 
-```json title="Request Body"
+```json title="अनुरोध बॉडी"
 {
   "data": {
     "content": "{{local.components.get-token.returnValues.response-body.access_token}}"

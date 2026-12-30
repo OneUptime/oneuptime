@@ -445,7 +445,7 @@ Construisez d'abord le flux de travail qui reçoit :
 Activez-le, puis faites-le appeler par Jira, depuis une règle d'automatisation ou depuis un webhook :
 
 :::tabs
-@tab Automation rule
+@tab Règle d'automatisation
 1. Dans Jira, ouvrez l'automatisation du projet : **Space settings → Automation**, ou **Project settings → Automation** sur les sites plus anciens. Pour plusieurs projets, utilisez **Settings → System → Global automation**.
 2. Créez une règle avec le déclencheur **Work item transitioned** (**Issue transitioned** sur les sites plus anciens), réglée pour s'exécuter quand le statut passe à **Done**. Le déclencheur **Work item updated** laisse de côté les changements de statut.
 3. Ajoutez l'action **Send web request** : **Web request URL** l'URL du flux de travail, **HTTP method** `POST`, un en-tête `Content-Type: application/json` et un corps **Custom data** :
@@ -465,7 +465,7 @@ Activez-le, puis faites-le appeler par Jira, depuis une règle d'automatisation 
 Pour être sûr qu'une requête vient de votre règle, ajoutez un second en-tête, `X-OneUptime-Secret`, avec une valeur que vous inventez, et utilisez l'option **Hide** de l'action sur cet en-tête. Dans le flux de travail, placez un bloc **Si / Sinon** avant la mise à jour : **Valeur à vérifier** `{{local.components.webhook-1.returnValues.request-headers.x-oneuptime-secret}}`, **Comparaison** **est égal à** et **Comparer avec** la même valeur, gardée dans une variable globale secrète.
 
 Send web request n'appelle que les ports 80, 8080, 443, 6017, 8443, 8444, 7990, 8090, 8085, 8060, 8900 et 9900. Jira Cloud compte les exécutions de règles sur un quota mensuel qui dépend de votre offre, donc une règle sur chaque transition d'un projet chargé finit par peser.
-@tab Jira webhook
+@tab Webhook Jira
 1. En tant qu'administrateur Jira, allez dans **Settings → System → WebHooks** (sous **Advanced**) et cliquez sur **Create a WebHook**.
 2. Collez l'URL du flux de travail, cochez **Issue updated** et saisissez un filtre JQL, par exemple `project = OPS AND labels = oneuptime`.
 3. Dans le flux de travail, lisez la charge utile propre à Jira : `issue` contient le ticket, et `changelog.items` contient chaque champ modifié, avant et après. Pour un changement de statut, prenez l'élément dont le `field` est `status`. Un bloc **Exécuter du JavaScript personnalisé** est le moyen le plus simple de la lire.

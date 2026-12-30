@@ -54,7 +54,7 @@ Rapporten teller hva som ble opprettet og ikke overført, og viser hvert element
 
 | I StatusCake | I OneUptime | Hvordan |
 | --- | --- | --- |
-| Uptime, SSL and heartbeat checks | Monitorer | Hver kontroll blir en monitor av samme type, med samme adresse, intervall, tidsavbrudd og teksten en side skal, eller ikke skal, inneholde. |
+| Oppetids-, SSL- og heartbeat-kontroller | Monitorer | Hver kontroll blir en monitor av samme type, med samme adresse, intervall, tidsavbrudd og teksten en side skal, eller ikke skal, inneholde. |
 
 - **HTTP- og HEAD-kontroller** blir nettstedmonitorer, eller API-monitorer når de sender data eller headere. StatusCake oppgir statuskodene som utløser et varsel: Enhver annen kode regnes som oppe også i OneUptime.
 - **Ping- og TCP-kontroller** blir ping- og portmonitorer. **SMTP- og SSH-kontroller** blir portmonitorer på porten sin: OneUptime kontrollerer at porten svarer, ikke samtalen på den.

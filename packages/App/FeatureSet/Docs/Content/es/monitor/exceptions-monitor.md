@@ -160,8 +160,8 @@ Un monitor de excepciones creado mediante la API o Terraform solo tiene los crit
 
 | Criterio | Filtro | Efecto |
 | --- | --- | --- |
-| Check if … has exceptions | **Número de excepciones** **Mayor que** `0` | Pone el monitor fuera de línea y declara un incidente que se resuelve solo |
-| Check if … has no exceptions | **Número de excepciones** **Igual a** `0` | Pone el monitor en línea |
+| Comprobar si … tiene excepciones | **Número de excepciones** **Mayor que** `0` | Pone el monitor fuera de línea y declara un incidente que se resuelve solo |
+| Comprobar si … no tiene excepciones | **Número de excepciones** **Igual a** `0` | Pone el monitor en línea |
 
 ## Excepciones nuevas, que vuelven y en aumento
 

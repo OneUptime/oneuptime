@@ -864,7 +864,7 @@ kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 Chartet kjører `browser-runner` i poden til hver sonde. Når poden ikke har den containeren, er `probes.<name>.browserRunner.enabled` `false` i Helm-verdiene dine: Sett den til `true`, og kjør deretter `helm upgrade`. En sonde du kjører selv, trenger sin egen: se [Kjør syntetiske monitorer](/docs/probe/custom-probe#kjør-syntetiske-monitorer).
 :::
 
-A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.
+En sonde som er eldre enn 18.8, kjører nettleserne selv. Oppdater den, eller gi den Chromium og minst 512 MiB `/dev/shm`.
 
 ### Sondereplika-tilstand
 

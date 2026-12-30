@@ -197,7 +197,7 @@ OneUptime aggiunge automaticamente i seguenti attributi a ogni voce di log:
 | `syslog.structured.raw` | I dati strutturati RFC 5424, così come inviati | `[env@32473 host="web-01"]` |
 | `syslog.structured.*` | Ogni parametro dei dati strutturati, appiattito | `syslog.structured.env_32473.host` = `web-01` |
 | `syslog.raw` | Il messaggio originale, per la tracciabilità | l'intera riga |
-| `syslog.deviceTime` | The device's own time, when the log is not stored at it | — |
+| `syslog.deviceTime` | L'ora propria del dispositivo, quando il log non viene salvato con quell'ora | — |
 
 Questi attributi diventano ricercabili nell'explorer **Prodotti → Log**, ad esempio `@syslog.severity.name:error` o `@syslog.hostname:web-01`. Vedi [Sintassi di ricerca](/docs/telemetry/search-syntax).
 
@@ -216,7 +216,7 @@ Il messaggio in sé resta nel corpo del log. Un messaggio nel formato di un prod
 
 Un messaggio senza timestamp viene salvato con l'ora in cui OneUptime l'ha ricevuto.
 
-An RFC 5424 time names its zone, and the log keeps it however late the message arrives. An RFC 3164 time, such as `Feb  5 17:32:18`, names neither a year nor a zone. OneUptime reads it as UTC, in the year that puts it nearest to when the message arrived. If the two are more than 5 minutes apart, as with a device that is set to its local time, the log is stored at the time the message arrived, and the device's time is kept in `syslog.deviceTime`. So let a relay that holds messages back send them as RFC 5424, as the rsyslog templates above do.
+Un timestamp RFC 5424 indica il proprio fuso orario, e il log mantiene quell'ora per quanto tardi arrivi il messaggio. Un timestamp RFC 3164, come `Feb  5 17:32:18`, non indica né l'anno né il fuso orario. OneUptime lo legge come UTC, nell'anno che lo colloca più vicino al momento in cui è arrivato il messaggio. Se i due momenti distano più di 5 minuti, come con un dispositivo impostato sulla sua ora locale, il log viene salvato con l'ora in cui è arrivato il messaggio, e l'ora del dispositivo viene conservata in `syslog.deviceTime`. Perciò fai in modo che un relay che trattiene i messaggi li invii come RFC 5424, come fanno i modelli rsyslog qui sopra.
 
 ### Servizio
 

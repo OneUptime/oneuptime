@@ -249,7 +249,7 @@ OpenStack-Helm 提供 Prometheus、Alertmanager 和导出器的 chart，是否�
 
 如果您运行它的 prometheus-alertmanager chart，请在 chart 的 values 中的 `conf.alertmanager` 下添加接收器，并把您的路由指向它：
 
-```yaml title="prometheus-alertmanager values"
+```yaml title="prometheus-alertmanager 的 values"
 conf:
   alertmanager: |
     global:
@@ -270,7 +270,7 @@ conf:
 
 若要让这些服务的日志也出现在该云的 **日志** 页面上，并且每个堆栈追踪作为一条记录，请在代理的 values 中指定云的名称，以及其服务所运行的命名空间：
 
-```yaml title="Kubernetes agent values"
+```yaml title="Kubernetes 代理的 values"
 logs:
   openStack:
     cloudName: prod-eu
@@ -282,7 +282,7 @@ logs:
 
 Keystone 的审计轨迹和每个 API 上的审计过滤器，进入[安全事件](/docs/telemetry/openstack#谁做了什么)。它们各自写入服务自己的日志，总线上没有消费者。开启 **在日志中查找安全事件**（位于 **安全事件 → 连接** 下）后，OneUptime 会从那里读取它们。Kubernetes 代理从 pod 的日志中读取这两者，云的名称在其 values 中指定。
 
-```yaml title="keystone's values.yaml"
+```yaml title="keystone 的 values.yaml"
 conf:
   keystone:
     DEFAULT:
@@ -296,7 +296,7 @@ conf:
 
 chart 的 `logging.conf` 将根日志记录器保持在 `WARNING`，而 log 驱动写入的是它自己的日志记录器，所以如果没有为它配置，就不会写入任何内容。values 中的列表会替换 chart 自带的列表，所以 `keys` 要包含 chart 原有的内容，再加上下面这些：
 
-```yaml title="keystone's values.yaml"
+```yaml title="keystone 的 values.yaml"
 conf:
   logging:
     loggers:
@@ -314,7 +314,7 @@ conf:
 
 对于通过 Nova、Neutron 和 Cinder 完成的操作，它们 chart 的 `conf.paste` 已在每条管道中包含审计过滤器，只需要告诉它写到哪里。每个都需要在 `conf.logging` 中配置同样的日志记录器。Glance 的 chart 有映射文件，但管道中既没有过滤器，也没有放置它的位置：请把两者都添加到它的 `conf.paste`。
 
-```yaml title="nova's values.yaml"
+```yaml title="nova 的 values.yaml"
 conf:
   nova:
     audit_middleware_notifications:
@@ -329,7 +329,7 @@ Atmosphere 运行带有自己警报规则的 kube-prometheus-stack，并用 Loki
 
 Atmosphere 附带的警报规则曾真正呼叫过值班人员，因此从第一个小时起就有效。把接收器添加到您的 Atmosphere 配置中，放在您已有的其他接收器旁边，然后部署：
 
-```yaml title="Atmosphere configuration"
+```yaml title="Atmosphere 配置"
 kube_prometheus_stack_helm_values:
   alertmanager:
     config:
@@ -348,7 +348,7 @@ kube_prometheus_stack_helm_values:
 
 若要让这些服务的日志也出现在该云的 **日志** 页面上，并且每个堆栈追踪作为一条记录，请在代理的 values 中指定云的名称，以及其服务所运行的命名空间：
 
-```yaml title="Kubernetes agent values"
+```yaml title="Kubernetes 代理的 values"
 logs:
   openStack:
     cloudName: prod-eu
@@ -360,7 +360,7 @@ logs:
 
 Keystone 的审计轨迹和每个 API 上的审计过滤器，进入[安全事件](/docs/telemetry/openstack#谁做了什么)。它们各自写入服务自己的日志，总线上没有消费者。开启 **在日志中查找安全事件**（位于 **安全事件 → 连接** 下）后，OneUptime 会从那里读取它们。Kubernetes 代理从 pod 的日志中读取这两者，云的名称在其 values 中指定。
 
-```yaml title="your inventory's variables"
+```yaml title="您的 inventory 中的变量"
 keystone_helm_values:
   conf:
     keystone:
@@ -375,7 +375,7 @@ keystone_helm_values:
 
 对于通过 Nova、Neutron 和 Cinder 完成的操作，Atmosphere 部署的 chart 已在每条管道中包含审计过滤器，只需要在 `nova_helm_values`、`neutron_helm_values` 和 `cinder_helm_values` 中告诉它写到哪里。Glance 的 chart 管道中既没有过滤器，也没有放置它的位置：请把两者都添加到 `glance_helm_values` 中它的 `conf.paste`。
 
-```yaml title="your inventory's variables"
+```yaml title="您的 inventory 中的变量"
 nova_helm_values:
   conf:
     nova:
@@ -458,7 +458,7 @@ spec:
 
 若要让这些服务的日志也出现在该云的 **日志** 页面上，并且每个堆栈追踪作为一条记录，请在代理的 values 中指定云的名称，以及其服务所运行的命名空间：
 
-```yaml title="Kubernetes agent values"
+```yaml title="Kubernetes 代理的 values"
 logs:
   openStack:
     cloudName: prod-eu
@@ -474,7 +474,7 @@ logs:
 
 Keystone 的审计轨迹和每个 API 上的审计过滤器，进入[安全事件](/docs/telemetry/openstack#谁做了什么)。它们各自写入服务自己的日志，总线上没有消费者。开启 **在日志中查找安全事件**（位于 **安全事件 → 连接** 下）后，OneUptime 会从那里读取它们。Kubernetes 代理从 pod 的日志中读取这两者，云的名称在其 values 中指定。
 
-```yaml title="your OpenStackControlPlane"
+```yaml title="您的 OpenStackControlPlane 资源"
 spec:
   keystone:
     template:
@@ -491,7 +491,7 @@ spec:
 
 对于通过 Nova 和 Neutron 完成的操作，两者都在各自的 `customServiceConfig` 中接受过滤器的设置，并在 `defaultConfigOverwrite` 中接受其 paste 文件。Cinder 和 Glance 的 operator 不接受 paste 文件，因此这里的内容无法到达它们。
 
-```yaml title="your OpenStackControlPlane"
+```yaml title="您的 OpenStackControlPlane 资源"
 spec:
   nova:
     template:
@@ -509,7 +509,7 @@ StackLight 已经用它自己的警报规则监视着 OpenStack 的服务、Mari
 
 StackLight 附带警报规则，因此从第一个小时起就有效。把接收器及其路由添加到您的 StackLight values 中。Mirantis 的文档展示的是其他接收器而不是 webhook，这一做法尚未在 MOSK 上运行过：
 
-```yaml title="StackLight values"
+```yaml title="StackLight 的 values"
 alertmanagerSimpleConfig:
   genericReceivers:
     - name: oneuptime
@@ -533,7 +533,7 @@ alertmanagerSimpleConfig:
 
 对于通过 Nova、Neutron、Cinder 和 Glance 完成的操作，MOSK 有自己的设置，审计过滤器已经就位。使用 log 驱动时，每个服务写入其标准输出，Kubernetes 代理从 pod 的日志中读取，云的名称在其 values 中指定。它们各自写入服务自己的日志，总线上没有消费者。开启 **在日志中查找安全事件**（位于 **安全事件 → 连接** 下）后，OneUptime 会从那里读取它们。
 
-```yaml title="your OpenStackDeployment"
+```yaml title="您的 OpenStackDeployment 资源"
 spec:
   features:
     logging:
@@ -544,7 +544,7 @@ spec:
 
 该设置不涵盖 Keystone。它自己的审计轨迹要通过 `spec:services` 设置，Mirantis 不对此进行验证，也不承担任何责任，因此请结合您的支持合同来权衡：
 
-```yaml title="your OpenStackDeployment"
+```yaml title="您的 OpenStackDeployment 资源"
 spec:
   services:
     identity:

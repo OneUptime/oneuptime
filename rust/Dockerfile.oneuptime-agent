@@ -16,7 +16,7 @@ WORKDIR /src
 COPY .cargo/ ./.cargo/
 COPY rust/ ./rust/
 WORKDIR /src/rust
-RUN cargo build --release -p oneuptime-agent
+RUN cargo build --release --locked -p oneuptime-agent
 
 # Pinned kubectl matching rust/Dockerfile.runner (version + per-arch sha256).
 # Downloaded and verified in a build stage so curl/sh never ship in distroless.

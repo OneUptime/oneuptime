@@ -123,7 +123,7 @@ Klik på **Send test** i dens række. Dit endpoint modtager en begivenhed, hvis 
 Et tilkald er en JSON-`POST` som den nedenfor. Svar med en vilkårlig `2xx`-status inden for 10 sekunder; omdirigeringer følges ikke.
 :::
 
-```json title="A page, as your endpoint receives it"
+```json title="Et tilkald, som dit endpoint modtager det"
 {
   "eventType": "on-call.incident.created",
   "timestamp": "2026-10-15T09:30:00.000Z",
@@ -179,7 +179,7 @@ Så længe en kanal er slået fra, kan ingen i projektet tilføje en metode på 
 
 ## Slet en metode
 
-Klik på **Slet** i metodens række. At slette en metode sletter hver vagtregel, der bruger den, så dialogen tæller først disse regler og nævner hver alvorlighed, som sletningen ville efterlade helt uden regel. It also says when no page would reach you any more: because no verified method is left, or because what is left is on channels that are switched off, or its last pages were not delivered.
+Klik på **Slet** i metodens række. At slette en metode sletter hver vagtregel, der bruger den, så dialogen tæller først disse regler og nævner hver alvorlighed, som sletningen ville efterlade helt uden regel. Den siger også, når intet tilkald længere ville nå dig: fordi der ikke er nogen bekræftet metode tilbage, eller fordi det, der er tilbage, er på kanaler, der er slået fra, eller dets seneste tilkald ikke blev leveret.
 
 ## Fejlfinding
 

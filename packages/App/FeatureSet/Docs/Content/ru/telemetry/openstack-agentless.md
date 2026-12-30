@@ -15,10 +15,10 @@
 
 ```mermaid
 flowchart TB
-    OU["OneUptime"] -->|"collect now,<br/>every 2 minutes"| P["Your probe"]
-    P -->|"HTTPS, read-only:<br/>Keystone, Nova, Placement,<br/>Neutron, Cinder, Glance"| OS["Your cloud"]
-    P -->|"metrics, as the<br/>OpenStack Agent<br/>sends them"| OU
-    OU --> V["OpenStack pages,<br/>monitors, alerts and AI"]
+    OU["OneUptime"] -->|"собрать сейчас,<br/>каждые 2 минуты"| P["Ваш зонд"]
+    P -->|"HTTPS, только чтение:<br/>Keystone, Nova, Placement,<br/>Neutron, Cinder, Glance"| OS["Ваше облако"]
+    P -->|"метрики, как их<br/>отправляет агент<br/>OpenStack"| OU
+    OU --> V["Страницы OpenStack,<br/>мониторы, оповещения и ИИ"]
 ```
 
 Каждые две минуты зонд опрашивает каждую службу в каждом выбранном вами регионе и отправляет найденное в OneUptime. Данные приходят точно так же, как от агента OpenStack, поэтому каждая страница OpenStack, каждый [монитор OpenStack](/docs/monitor/openstack-monitor) и каждый шаблон оповещения читают их одинаково.

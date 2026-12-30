@@ -186,8 +186,8 @@ Hash:   Payment failed for [HASHED:5e29db14e508e09a]
 Его шаблон пуст, поэтому оно ничего не очищает. Отредактируйте правило и задайте шаблон, который совпадает хотя бы с одним символом.
 :::
 
-:::details A custom scrub rule says Hides whole values
-Its pattern is not a valid regular expression, or cannot run, such as one with a back-reference like `\1`. The rule then hides every value it reads whole, so that nothing it was made for is stored. Edit the rule and give it a pattern that can run, or delete it. Values it has already hidden can't be brought back.
+:::details Пользовательское правило очистки показывает Скрывает значения целиком
+Его шаблон не является допустимым регулярным выражением или не может выполняться, например содержит обратную ссылку вроде `\1`. Тогда правило скрывает целиком каждое значение, которое читает, чтобы ничего из того, для чего оно создано, не сохранилось. Отредактируйте правило и задайте шаблон, который может выполняться, или удалите правило. Значения, которые оно уже скрыло, вернуть нельзя.
 :::
 
 :::details Старые записи все еще показывают данные, которые очищает новое правило

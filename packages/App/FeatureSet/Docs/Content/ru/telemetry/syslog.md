@@ -197,7 +197,7 @@ OneUptime автоматически добавляет к каждой запи
 | `syslog.structured.raw` | Структурированные данные RFC 5424 в том виде, в каком их отправили | `[env@32473 host="web-01"]` |
 | `syslog.structured.*` | Каждый параметр структурированных данных, развёрнутый в плоский вид | `syslog.structured.env_32473.host` = `web-01` |
 | `syslog.raw` | Исходное сообщение, для отслеживаемости | вся строка |
-| `syslog.deviceTime` | The device's own time, when the log is not stored at it | — |
+| `syslog.deviceTime` | Собственное время устройства, если лог сохранён с другим временем | — |
 
 Эти атрибуты становятся доступными для поиска в обозревателе **Продукты → Журналы** — например, `@syslog.severity.name:error` или `@syslog.hostname:web-01`. См. [Синтаксис поиска](/docs/telemetry/search-syntax).
 
@@ -216,7 +216,7 @@ OneUptime автоматически добавляет к каждой запи
 
 Сообщение без отметки времени сохраняется со временем, когда OneUptime его получил.
 
-An RFC 5424 time names its zone, and the log keeps it however late the message arrives. An RFC 3164 time, such as `Feb  5 17:32:18`, names neither a year nor a zone. OneUptime reads it as UTC, in the year that puts it nearest to when the message arrived. If the two are more than 5 minutes apart, as with a device that is set to its local time, the log is stored at the time the message arrived, and the device's time is kept in `syslog.deviceTime`. So let a relay that holds messages back send them as RFC 5424, as the rsyslog templates above do.
+Время RFC 5424 называет свой часовой пояс, и лог сохраняет это время, как бы поздно ни пришло сообщение. Время RFC 3164, например `Feb  5 17:32:18`, не называет ни года, ни часового пояса. OneUptime читает его как UTC, в том году, с которым оно ближе всего ко времени прихода сообщения. Если между ними больше 5 минут, как у устройства, на котором установлено местное время, лог сохраняется со временем прихода сообщения, а время устройства остаётся в `syslog.deviceTime`. Поэтому пусть ретранслятор, который задерживает сообщения, отправляет их как RFC 5424, как это делают шаблоны rsyslog выше.
 
 ### Служба
 

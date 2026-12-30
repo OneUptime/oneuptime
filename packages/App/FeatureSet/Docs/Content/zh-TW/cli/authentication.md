@@ -229,7 +229,7 @@ oneuptime whoami --check
 :::
 
 :::details 伺服器的憑證未被接受
-`Error: Request failed to https://... The server's certificate was not accepted` 表示 CLI 不信任伺服器出示的憑證：通常是你公司自己的憑證授權單位簽發的憑證，或檢查 TLS 的代理伺服器出示的憑證。把該單位的憑證放進一個 PEM 檔案，並把 `NODE_EXTRA_CA_CERTS` 設為它的路徑：CLI 會在系統憑證之外信任它。`NODE_TLS_REJECT_UNAUTHORIZED=0` 會關閉檢查，只應在試驗時這樣做。 The file may also hold the server's own certificate, where the server signed that itself. The error says it too when the certificate has expired or is for another name.
+`Error: Request failed to https://... The server's certificate was not accepted` 表示 CLI 不信任伺服器出示的憑證：通常是你公司自己的憑證授權單位簽發的憑證，或檢查 TLS 的代理伺服器出示的憑證。把該單位的憑證放進一個 PEM 檔案，並把 `NODE_EXTRA_CA_CERTS` 設為它的路徑：CLI 會在系統憑證之外信任它。`NODE_TLS_REJECT_UNAUTHORIZED=0` 會關閉檢查，只應在試驗時這樣做。如果伺服器的憑證是由它自己簽署的，該檔案中也可以放伺服器自己的憑證。憑證已過期或是簽發給其他名稱時，錯誤訊息也會說明這一點。
 :::
 
 ## 後續步驟

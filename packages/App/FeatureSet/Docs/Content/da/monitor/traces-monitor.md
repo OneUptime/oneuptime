@@ -137,8 +137,8 @@ En trace-monitor, der er oprettet via API'et eller Terraform, har kun de kriteri
 
 | Kriterium | Filter | Effekt |
 | --- | --- | --- |
-| Check if … is offline | **Antal spans** **Lig med** `0` | Sætter monitoren offline og erklærer en hændelse, der løses automatisk |
-| Check if … is online | **Antal spans** **Større end** `0` | Sætter monitoren online |
+| Tjek, om … er offline | **Antal spans** **Lig med** `0` | Sætter monitoren offline og erklærer en hændelse, der løses automatisk |
+| Tjek, om … er online | **Antal spans** **Større end** `0` | Sætter monitoren online |
 
 ## Gennemgået eksempel: mislykkede checkout-anmodninger
 

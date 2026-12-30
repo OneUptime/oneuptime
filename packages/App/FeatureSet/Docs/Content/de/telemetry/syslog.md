@@ -197,7 +197,7 @@ OneUptime fügt jedem Log-Eintrag automatisch die folgenden Attribute hinzu:
 | `syslog.structured.raw` | Die strukturierten Daten nach RFC 5424, wie gesendet | `[env@32473 host="web-01"]` |
 | `syslog.structured.*` | Jeder Parameter der strukturierten Daten, abgeflacht | `syslog.structured.env_32473.host` = `web-01` |
 | `syslog.raw` | Die ursprüngliche Nachricht, zur Nachverfolgung | die ganze Zeile |
-| `syslog.deviceTime` | The device's own time, when the log is not stored at it | — |
+| `syslog.deviceTime` | Die eigene Zeit des Geräts, wenn der Log nicht mit ihr gespeichert ist | — |
 
 Diese Attribute werden im Explorer unter **Produkte → Protokolle** durchsuchbar – zum Beispiel `@syslog.severity.name:error` oder `@syslog.hostname:web-01`. Siehe [Suchsyntax](/docs/telemetry/search-syntax).
 
@@ -216,7 +216,7 @@ Die Nachricht selbst bleibt im Log-Inhalt. Eine Nachricht im Format eines Netzwe
 
 Eine Nachricht ohne Zeitstempel wird mit dem Zeitpunkt gespeichert, zu dem OneUptime sie empfangen hat.
 
-An RFC 5424 time names its zone, and the log keeps it however late the message arrives. An RFC 3164 time, such as `Feb  5 17:32:18`, names neither a year nor a zone. OneUptime reads it as UTC, in the year that puts it nearest to when the message arrived. If the two are more than 5 minutes apart, as with a device that is set to its local time, the log is stored at the time the message arrived, and the device's time is kept in `syslog.deviceTime`. So let a relay that holds messages back send them as RFC 5424, as the rsyslog templates above do.
+Eine Zeit nach RFC 5424 nennt ihre Zeitzone, und der Log behält diese Zeit, wie spät die Nachricht auch ankommt. Eine Zeit nach RFC 3164, etwa `Feb  5 17:32:18`, nennt weder ein Jahr noch eine Zeitzone. OneUptime liest sie als UTC, in dem Jahr, mit dem sie der Ankunft der Nachricht am nächsten liegt. Liegen die beiden mehr als 5 Minuten auseinander, wie bei einem Gerät, das auf seine Ortszeit eingestellt ist, wird der Log mit dem Zeitpunkt gespeichert, zu dem die Nachricht ankam, und die Zeit des Geräts bleibt in `syslog.deviceTime` erhalten. Lassen Sie ein Relay, das Nachrichten zurückhält, sie daher nach RFC 5424 senden, wie es die rsyslog-Vorlagen oben tun.
 
 ### Dienst
 

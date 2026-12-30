@@ -71,7 +71,7 @@ Det finnes ett miljø for hver kombinasjon av tre ressursattributter:
 
 OneUptime setter sammen de tre med `|` til **miljønøkkelen**, og gir miljøet navn etter de samme verdiene, for eksempel _AWS ECS · us-east-1 · 123456789012_:
 
-```text title="Environment keys"
+```text title="Miljønøkler"
 aws_ecs|123456789012|us-east-1
 gcp_cloud_run|my-project|us-central1
 azure_container_apps|00000000-0000-0000-0000-000000000000|eastus

@@ -268,18 +268,18 @@ Databasstorleken fortsätter att samlas in under tiden, eftersom det är det end
 
 ## Insamlade mätvärden
 
-Fyrtioen serier i åtta kategorier. Engines anger motorerna som faktiskt kan leverera serien; på alla andra motorer saknas den helt enkelt. Group är insamlingsgruppen som serien hör till — det du slår av och på, och det som fallerar tillsammans.
+Fyrtioen serier i åtta kategorier. Kolumnen Motorer anger dem som faktiskt kan leverera serien; på alla andra motorer saknas den helt enkelt. Kolumnen Grupp anger insamlingsgruppen som serien hör till — det du slår av och på, och det som fallerar tillsammans.
 
 ### Tillgänglighet
 
-| Mätvärde | Serie | Group | Engines |
+| Mätvärde | Serie | Grupp | Motorer |
 |---|---|---|---|
 | **Drifttid** (s) | `oneuptime.monitor.database.uptime.seconds` | Anslutningar | PostgreSQL, MySQL, SQL Server |
 | **Misslyckade mätvärdesgrupper** | `oneuptime.monitor.database.metric.groups.failed` | Anslutningar | PostgreSQL, MySQL, SQL Server |
 
 ### Anslutningar
 
-| Mätvärde | Serie | Group | Engines |
+| Mätvärde | Serie | Grupp | Motorer |
 |---|---|---|---|
 | **Anslutningar** | `oneuptime.monitor.database.connections.total` | Anslutningar | PostgreSQL, MySQL, SQL Server |
 | **Aktiva anslutningar** | `oneuptime.monitor.database.connections.active` | Anslutningar | PostgreSQL, MySQL, SQL Server |
@@ -290,7 +290,7 @@ Fyrtioen serier i åtta kategorier. Engines anger motorerna som faktiskt kan lev
 
 ### Genomströmning
 
-| Mätvärde | Serie | Group | Engines |
+| Mätvärde | Serie | Grupp | Motorer |
 |---|---|---|---|
 | **Transaktioner** | `oneuptime.monitor.database.transactions.total` | Genomströmning | PostgreSQL, SQL Server |
 | **Frågor** | `oneuptime.monitor.database.queries.total` | Genomströmning | MySQL, SQL Server |
@@ -302,7 +302,7 @@ Fyrtioen serier i åtta kategorier. Engines anger motorerna som faktiskt kan lev
 
 ### Lås och blockeringar
 
-| Mätvärde | Serie | Group | Engines |
+| Mätvärde | Serie | Grupp | Motorer |
 |---|---|---|---|
 | **Blockerade sessioner** | `oneuptime.monitor.database.sessions.blocked` | Lås och blockeringar | PostgreSQL, MySQL, SQL Server |
 | **Låsväntetider** | `oneuptime.monitor.database.locks.waiting` | Lås och blockeringar | PostgreSQL, MySQL, SQL Server |
@@ -313,7 +313,7 @@ Standard-MySQL har ingen räknare för deadlocks över huvud taget, och därför
 
 ### Cache och I/O
 
-| Mätvärde | Serie | Group | Engines |
+| Mätvärde | Serie | Grupp | Motorer |
 |---|---|---|---|
 | **Träffgrad för cache** (%) | `oneuptime.monitor.database.cache.hit.percent` | Genomströmning | PostgreSQL, MySQL, SQL Server |
 | **Diskläsningar** | `oneuptime.monitor.database.disk.reads.total` | Genomströmning | PostgreSQL, MySQL, SQL Server |
@@ -327,7 +327,7 @@ PostgreSQL mäter bara läs- och skrivtid för I/O när `track_io_timing` är p�
 
 ### Lagring
 
-| Mätvärde | Serie | Group | Engines |
+| Mätvärde | Serie | Grupp | Motorer |
 |---|---|---|---|
 | **Databasstorlek** (byte) | `oneuptime.monitor.database.size.bytes` | Lagring | PostgreSQL, MySQL, SQL Server |
 | **Skrivna temporära byte** (byte) | `oneuptime.monitor.database.temp.bytes.total` | Lagring | PostgreSQL |
@@ -337,7 +337,7 @@ PostgreSQL mäter bara läs- och skrivtid för I/O när `track_io_timing` är p�
 
 ### Replikering
 
-| Mätvärde | Serie | Group | Engines |
+| Mätvärde | Serie | Grupp | Motorer |
 |---|---|---|---|
 | **Anslutna repliker** | `oneuptime.monitor.database.replica.count` | Replikering | PostgreSQL, SQL Server |
 | **Replikeringseftersläpning** (s) | `oneuptime.monitor.database.replication.lag.seconds` | Replikering | PostgreSQL, MySQL |
@@ -351,7 +351,7 @@ Fördröjningen i sekunder visar noll på en inaktiv primärserver även när en
 
 ### Underhåll
 
-| Mätvärde | Serie | Group | Engines |
+| Mätvärde | Serie | Grupp | Motorer |
 |---|---|---|---|
 | **Använda transaktions-ID:n** (%) | `oneuptime.monitor.database.transaction.id.used.percent` | Underhåll | PostgreSQL |
 | **Döda tupler** | `oneuptime.monitor.database.dead.tuples` | Underhåll | PostgreSQL |

@@ -134,7 +134,7 @@ Das Container-Image enthält sowohl die neuronale **Piper ONNX**-TTS-Binärdatei
 
 1. Laden Sie die Stimmpaket-Paare auf einem mit dem Internet verbundenen Staging-Host herunter (jedes `.onnx`-Modell benötigt seine zugehörige `.onnx.json`-Metadatendatei):
 
-```bash title="Stage multilingual Piper voices"
+```bash title="Mehrsprachige Piper-Stimmen bereitlegen"
 mkdir -p ./piper-voices
 # French (fr_FR), German (de_DE), and English (en_US) medium neural voices
 curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx
@@ -225,7 +225,7 @@ Wenn ein internes SMS- oder Sprach-Gateway keine statischen, langlebigen API-Sch
 
 Tokens werden je Anbieterkonfiguration zwischengespeichert und 30 Sekunden vor ihrem Ablauf erneuert. Kommen viele Warnungen auf einmal, teilen sie sich eine einzige Token-Anfrage, und antwortet der Endpunkt für SMS oder Anrufe mit HTTP `401`, wird das gespeicherte Token automatisch verworfen und einmal neu versucht. Alle Token-Anfragen beachten `customCaPem` und das `ssl.trustedCaBundle` des Clusters, und Client-Geheimnisse wie ausgestellte Tokens werden aus Logs und Fehlermeldungen entfernt.
 
-```json title="Keycloak OAuth 2.0 client_credentials example (providerConfig)"
+```json title="Beispiel für Keycloak OAuth 2.0 client_credentials (providerConfig)"
 {
   "url": "https://sms-api.internal.example.com/v1/messages",
   "tokenAuthMode": "oauth2-client-credentials",
@@ -237,7 +237,7 @@ Tokens werden je Anbieterkonfiguration zwischengespeichert und 30 Sekunden vor i
 }
 ```
 
-```json title="Wazo wazo-auth custom-login example (providerConfig)"
+```json title="Beispiel für Wazo wazo-auth custom-login (providerConfig)"
 {
   "url": "https://wazo.internal.example.com/api/chatd/1.0/sms",
   "authUsername": "oneuptime-bot",

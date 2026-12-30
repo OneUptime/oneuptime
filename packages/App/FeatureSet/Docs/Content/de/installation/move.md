@@ -1,6 +1,6 @@
 # OneUptime umziehen
 
-Ziehen Sie ein selbst gehostetes OneUptime mit seinen Benutzern, Monitoren, Vorfällen, gespeicherten Anmeldedaten und Sonden um: auf einen neuen Docker-Compose-Server, von Docker Compose auf Kubernetes, auf einen neuen Kubernetes-Cluster oder vom mitgelieferten PostgreSQL auf eines, das Ihr Cloud-Anbieter betreibt. Each path on this page was run end to end on OneUptime 19.0.0, its scripts and its Helm chart.
+Ziehen Sie ein selbst gehostetes OneUptime mit seinen Benutzern, Monitoren, Vorfällen, gespeicherten Anmeldedaten und Sonden um: auf einen neuen Docker-Compose-Server, von Docker Compose auf Kubernetes, auf einen neuen Kubernetes-Cluster oder vom mitgelieferten PostgreSQL auf eines, das Ihr Cloud-Anbieter betreibt. Jeder Weg auf dieser Seite wurde mit OneUptime 19.0.0, seinen Skripten und seinem Helm-Chart von Anfang bis Ende durchgeführt.
 
 :::cards
 - [Bevor Sie umziehen](#bevor-sie-umziehen): Die Reihenfolge, die jeder Umzug einhält, und warum.

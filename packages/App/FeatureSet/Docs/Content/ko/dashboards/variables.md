@@ -105,7 +105,7 @@ Custom List는 쉼표로 구분해 입력한 값을 제공합니다. Text Input�
 
 페이지의 링크는 각 변수의 선택을 `?var-<name>=<value>` 형식으로 담으며, 여러 값은 쉼표로 구분합니다. 따라서 복사한 링크는 명시적인 **전체**까지 포함해 같은 선택으로 열립니다. 다음과 같은 링크는 payments 서비스로 열립니다.
 
-```text title="A dashboard link with a variable"
+```text title="변수가 있는 대시보드 링크"
 https://oneuptime.com/dashboard/<project-id>/dashboards/<dashboard-id>?var-service=payments
 ```
 

@@ -33,16 +33,16 @@ flowchart TB
 
 شناسه‌ای که خوش‌ساخت است ولی به هیچ صفحهٔ وضعیتی تعلق ندارد، همان مسیر صفحهٔ خصوصی را می‌پیماید و پاسخ `401` می‌گیرد. اگر یک صفحهٔ عمومی `401` برگرداند، شناسه را بررسی کنید.
 
-### Reading a private status page with an API key
+### خواندن یک صفحهٔ وضعیت خصوصی با کلید API
 
-Server-side integrations and backend proxies can read a private status page by sending a project API key in the `ApiKey` header. The key must belong to the status page's project and have permission to read status pages (such as **Status Page Viewer**, **Viewer**, **Project Member**, **Project Admin**, **Project Owner**, or **Read Project Status Page**), including any label-scoped allow or block rules on the key. See [OneUptime API Reference](/docs/api-reference/api-reference).
+یکپارچه‌سازی‌های سمت سرور و پراکسی‌های بک‌اند می‌توانند با فرستادن یک کلید API پروژه در هدر `ApiKey`، یک صفحهٔ وضعیت خصوصی را بخوانند. کلید باید متعلق به پروژهٔ آن صفحهٔ وضعیت باشد و مجوز خواندن صفحه‌های وضعیت را داشته باشد (مانند **بیننده صفحات وضعیت**، **بیننده**، **عضو پروژه**، **مدیر پروژه**، **مالک پروژه** یا **Read Project Status Page**)؛ قاعده‌های مجاز یا مسدودِ محدود به برچسب روی کلید هم به حساب می‌آیند. [مرجع API OneUptime](/docs/api-reference/api-reference) را ببینید.
 
 ```bash
 curl -H "ApiKey: $ONEUPTIME_API_KEY" \
   https://oneuptime.com/status-page-api/summary/YOUR_STATUS_PAGE_ID
 ```
 
-Keep your API key on the server and never embed a project API key in client-side browser code. Private status page responses always carry `Cache-Control: no-store`.
+کلید API خود را روی سرور نگه دارید و هرگز کلید API یک پروژه را در کد سمت کلاینت مرورگر نگذارید. پاسخ‌های صفحهٔ وضعیت خصوصی همیشه `Cache-Control: no-store` را همراه دارند.
 
 ## پیش از شروع
 
@@ -420,10 +420,10 @@ for incident in incidents:
 | ------ | ---- |
 | `400` | درخواست چیزی را می‌خواهد که صفحه نشان نمی‌دهد، مانند فهرستی که خاموش است، بازهٔ زمان کارکرد بیش از ۹۰ روز است یا پیش از آغازش پایان می‌یابد، یا هدر `ApiKey` نامعتبر، منقضی یا غیرفعال است. |
 | `401` | صفحه خصوصی است و درخواست نه نشست واردشده‌ای، نه گذرواژه و نه هدر `ApiKey` برای آن دارد. شناسهٔ خوش‌ساختی که به هیچ صفحهٔ وضعیتی تعلق ندارد هم پاسخ `401` می‌گیرد. |
-| `402` | The `ApiKey` header belongs to a project whose plan does not include API keys. |
+| `402` | هدر `ApiKey` متعلق به پروژه‌ای است که طرحش کلیدهای API را در بر ندارد. |
 | `403` | فهرست مجاز IP صفحه نشانی فراخواننده را دربر ندارد. |
 | `404` | شناسه خوش‌ساخت نیست، هیچ دامنهٔ سفارشی تأییدشده‌ای جور نیست، صفحه بایگانی شده است، یا هدر `ApiKey` متعلق به پروژهٔ دیگری است. اپیزودی که هیچ‌یک از حادثه‌هایش در صفحه نیست هم پاسخ `404` می‌گیرد. |
-| `422` | The `ApiKey` header belongs to the page's project, but does not have permission to read this status page (or is excluded by label-scoped permissions or a block rule). |
+| `422` | هدر `ApiKey` متعلق به پروژهٔ همین صفحه است، اما مجوز خواندن این صفحهٔ وضعیت را ندارد (یا مجوزهای محدود به برچسب یا یک قاعدهٔ مسدود آن را کنار می‌گذارند). |
 
 ## راه‌های دیگر خواندن یک صفحهٔ وضعیت
 

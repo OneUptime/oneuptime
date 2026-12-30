@@ -187,7 +187,7 @@ Em modelos com várias etapas, o que cada monitor mantém é associado pelos IDs
 
 Cada etapa de modelo aceita um array `doNotSyncFields` no seu objeto `MonitorStep.value`. Para um monitor de API, proteja o destino e toda a coleção de cabeçalhos com:
 
-```json title="monitorSteps (excerpt)"
+```json title="monitorSteps (trecho)"
 {
   "_type": "MonitorSteps",
   "value": {

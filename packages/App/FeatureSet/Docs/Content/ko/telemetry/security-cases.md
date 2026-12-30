@@ -364,45 +364,45 @@ OneUptime은 케이스가 시작해야 할 것을 케이스와 함께 보관합�
 
 | 범주 | 단계 | 하는 일 |
 | --- | --- | --- |
-| 케이스 | Assign the case | 케이스를 사람, 팀, 또는 둘 다에게 지정 |
-| 케이스 | Set the priority | 케이스의 우선순위를 올리거나 내림 |
-| 케이스 | Set the status | 케이스를 프로젝트의 다른 상태로 옮기며, 그 상태가 케이스를 닫으면 선택한 판정을 붙임 |
-| 케이스 | Add a note | 분석가를 위한 배경 정보 같은 노트를 케이스에 작성 |
-| 케이스 | Add labels | 케이스에 레이블을 붙임 |
-| 케이스 | Add tasks | 케이스의 체크리스트에 작업을 추가. 담당자에게 맡기거나 케이스를 처리하는 사람에게 남김 |
-| 조사 | Check entities against threat intel | 각 엔티티를 위협 인텔리전스에서 조회하고, 일치하면 우선순위를 올릴 수 있음 |
-| 조사 | Look up entity activity | 각 엔티티의 최근 기간 보안 이벤트를 세어 케이스에 기록 |
-| 조사 | Preserve the evidence | 케이스 탐지의 근거가 된 이벤트와 그 요청의 세션 리플레이를 보존하고, 그 트레이스와 예외를 케이스에 기록 |
-| 알림 | Email people | 케이스 요약을 케이스 링크와 함께 사용자와 팀에 이메일로 보냄 |
-| 알림 | Notify data store owners | 케이스가 다루는 각 데이터 저장소의 소유자에게 케이스 링크를 이메일로 보냄 |
-| 알림 | Post to Slack | 케이스 요약을 Slack 채널에 게시 |
-| 알림 | Post to Microsoft Teams | 케이스 요약을 Microsoft Teams 채널에 게시 |
-| 알림 | Post a status page announcement | 작성한 공지를 선택한 상태 페이지에 게시 |
-| 에스컬레이션 | Page on-call | 온콜 정책을 실행 |
-| 에스컬레이션 | Declare an incident | 케이스와 연결된 OneUptime 인시던트를 엶 |
-| 봉쇄 | Suspend the user in Okta | 케이스가 다루는 사용자를 Okta에서 일시 중지 |
-| 봉쇄 | End the user's Okta sessions | 케이스가 다루는 사용자를 Okta에서 로그아웃시키고 토큰을 폐기 |
-| 봉쇄 | Contain the host in CrowdStrike | 케이스가 다루는 호스트를 CrowdStrike Falcon으로 네트워크에서 봉쇄 |
-| 봉쇄 | Isolate the device in Microsoft Defender | 케이스가 다루는 호스트를 Microsoft Defender for Endpoint로 격리 |
-| 봉쇄 | Quarantine the container in NeuVector | 케이스가 다루는 컨테이너 또는 Kubernetes 파드를 NeuVector에서 격리해 모든 네트워크 트래픽을 차단 |
-| 봉쇄 | Disable the user in Microsoft Entra ID | 케이스가 다루는 사용자의 계정을 Microsoft Entra ID에서 비활성화 |
-| 봉쇄 | Sign the user out of Microsoft Entra ID | 케이스가 다루는 사용자를 모든 곳에서 Microsoft Entra ID 로그아웃시키고 새로 고침 토큰을 취소 |
-| 봉쇄 | Suspend the user in Google Workspace | 케이스가 다루는 사용자를 Google Workspace에서 정지 |
-| 봉쇄 | Sign the user out of Google Workspace | 케이스가 다루는 사용자를 모든 브라우저와 기기에서 Google Workspace 로그아웃 |
-| 봉쇄 | Unsuspend the user in Okta | 케이스가 다루는 사용자의 Okta 일시 중지를 해제 |
-| 봉쇄 | Lift containment in CrowdStrike | 케이스가 다루는 호스트에 대한 CrowdStrike Falcon의 네트워크 봉쇄를 해제 |
-| 봉쇄 | Release the device in Microsoft Defender | 케이스가 다루는 호스트를 Microsoft Defender for Endpoint의 격리에서 해제 |
-| 봉쇄 | Release the container in NeuVector | 케이스가 다루는 컨테이너 또는 Kubernetes 파드를 NeuVector 격리에서 해제 |
-| 봉쇄 | Enable the user in Microsoft Entra ID | 케이스가 다루는 사용자의 계정을 Microsoft Entra ID에서 다시 활성화 |
-| 봉쇄 | Unsuspend the user in Google Workspace | 케이스가 다루는 사용자의 정지를 Google Workspace에서 해제 |
+| 케이스 | 케이스 할당 | 케이스를 사람, 팀, 또는 둘 다에게 지정 |
+| 케이스 | 우선순위 설정 | 케이스의 우선순위를 올리거나 내림 |
+| 케이스 | 상태 설정 | 케이스를 프로젝트의 다른 상태로 옮기며, 그 상태가 케이스를 닫으면 선택한 판정을 붙임 |
+| 케이스 | 노트 추가 | 분석가를 위한 배경 정보 같은 노트를 케이스에 작성 |
+| 케이스 | 레이블 추가 | 케이스에 레이블을 붙임 |
+| 케이스 | 작업 추가 | 케이스의 체크리스트에 작업을 추가. 담당자에게 맡기거나 케이스를 처리하는 사람에게 남김 |
+| 조사 | 위협 인텔리전스로 엔티티 확인 | 각 엔티티를 위협 인텔리전스에서 조회하고, 일치하면 우선순위를 올릴 수 있음 |
+| 조사 | 엔티티 활동 조회 | 각 엔티티의 최근 기간 보안 이벤트를 세어 케이스에 기록 |
+| 조사 | 증거 보존 | 케이스 탐지의 근거가 된 이벤트와 그 요청의 세션 리플레이를 보존하고, 그 트레이스와 예외를 케이스에 기록 |
+| 알림 | 사람들에게 이메일 보내기 | 케이스 요약을 케이스 링크와 함께 사용자와 팀에 이메일로 보냄 |
+| 알림 | 데이터 저장소 소유자에게 알림 | 케이스가 다루는 각 데이터 저장소의 소유자에게 케이스 링크를 이메일로 보냄 |
+| 알림 | Slack에 게시 | 케이스 요약을 Slack 채널에 게시 |
+| 알림 | Microsoft Teams에 게시 | 케이스 요약을 Microsoft Teams 채널에 게시 |
+| 알림 | 상태 페이지에 공지 게시 | 작성한 공지를 선택한 상태 페이지에 게시 |
+| 에스컬레이션 | 온콜 호출 | 온콜 정책을 실행 |
+| 에스컬레이션 | 인시던트 선언 | 케이스와 연결된 OneUptime 인시던트를 엶 |
+| 봉쇄 | Okta에서 사용자 정지 | 케이스가 다루는 사용자를 Okta에서 일시 중지 |
+| 봉쇄 | 사용자의 Okta 세션 종료 | 케이스가 다루는 사용자를 Okta에서 로그아웃시키고 토큰을 폐기 |
+| 봉쇄 | CrowdStrike에서 호스트 봉쇄 | 케이스가 다루는 호스트를 CrowdStrike Falcon으로 네트워크에서 봉쇄 |
+| 봉쇄 | Microsoft Defender에서 기기 격리 | 케이스가 다루는 호스트를 Microsoft Defender for Endpoint로 격리 |
+| 봉쇄 | NeuVector에서 컨테이너 격리 | 케이스가 다루는 컨테이너 또는 Kubernetes 파드를 NeuVector에서 격리해 모든 네트워크 트래픽을 차단 |
+| 봉쇄 | Microsoft Entra ID에서 사용자 비활성화 | 케이스가 다루는 사용자의 계정을 Microsoft Entra ID에서 비활성화 |
+| 봉쇄 | Microsoft Entra ID에서 사용자 로그아웃 | 케이스가 다루는 사용자를 모든 곳에서 Microsoft Entra ID 로그아웃시키고 새로 고침 토큰을 취소 |
+| 봉쇄 | Google Workspace에서 사용자 정지 | 케이스가 다루는 사용자를 Google Workspace에서 정지 |
+| 봉쇄 | Google Workspace에서 사용자 로그아웃 | 케이스가 다루는 사용자를 모든 브라우저와 기기에서 Google Workspace 로그아웃 |
+| 봉쇄 | Okta에서 사용자 정지 해제 | 케이스가 다루는 사용자의 Okta 일시 중지를 해제 |
+| 봉쇄 | CrowdStrike에서 봉쇄 해제 | 케이스가 다루는 호스트에 대한 CrowdStrike Falcon의 네트워크 봉쇄를 해제 |
+| 봉쇄 | Microsoft Defender에서 기기 격리 해제 | 케이스가 다루는 호스트를 Microsoft Defender for Endpoint의 격리에서 해제 |
+| 봉쇄 | NeuVector에서 컨테이너 격리 해제 | 케이스가 다루는 컨테이너 또는 Kubernetes 파드를 NeuVector 격리에서 해제 |
+| 봉쇄 | Microsoft Entra ID에서 사용자 활성화 | 케이스가 다루는 사용자의 계정을 Microsoft Entra ID에서 다시 활성화 |
+| 봉쇄 | Google Workspace에서 사용자 정지 해제 | 케이스가 다루는 사용자의 정지를 Google Workspace에서 해제 |
 | 봉쇄 | 데이터 저장소에 대한 공개 액세스 차단 | 케이스가 다루는 각 버킷이나 스토리지 계정에 대한 공개 액세스를 해당 클라우드 연결을 통해 차단 |
 | 봉쇄 | 데이터 저장소 공유 취소 | 케이스가 다루는 각 데이터베이스의 스냅샷을 내 계정 밖과 공유하는 것을 해당 클라우드 연결을 통해 중지 |
 | 봉쇄 | 주소 차단 | 케이스가 다루는 주소를 차단 목록을 적용하는 모든 대상에서 차단하거나 챌린지 적용 |
 | 봉쇄 | 주소 차단 해제 | 케이스가 다루는 주소의 차단을 해제 |
-| 자동화 | Send a webhook | 케이스를 JSON으로 URL에 POST |
-| 자동화 | Run a workflow | 케이스를 입력으로 OneUptime 워크플로를 시작 |
-| 자동화 | Run a runbook | 케이스를 입력으로 OneUptime 런북 중 하나를 시작 |
-| 자동화 | Fix the code with AI | 케이스의 요청이 일으킨 예외를 고치는 풀 리퀘스트를 OneUptime AI에 요청 |
+| 자동화 | 웹훅 보내기 | 케이스를 JSON으로 URL에 POST |
+| 자동화 | 워크플로 실행 | 케이스를 입력으로 OneUptime 워크플로를 시작 |
+| 자동화 | 런북 실행 | 케이스를 입력으로 OneUptime 런북 중 하나를 시작 |
+| 자동화 | AI로 코드 수정 | 케이스의 요청이 일으킨 예외를 고치는 풀 리퀘스트를 OneUptime AI에 요청 |
 | 흐름 제어 | 실행 중지 | 그 자리에서 실행을 완료로 끝냄. 이후 단계는 실행되지 않음 |
 
 플레이북에는 단계를 최대 25개까지 둘 수 있습니다. 단계는 순서대로, 앞 단계가 끝날 때마다 하나씩 실행됩니다. 모든 단계에서 다음도 설정할 수 있습니다.
@@ -450,12 +450,12 @@ OneUptime은 케이스가 시작해야 할 것을 케이스와 함께 보관합�
 
 | 단계 | 연결 | 필요한 것 |
 | --- | --- | --- |
-| Suspend the user in Okta, End the user's Okta sessions, Unsuspend the user in Okta | Okta System Log | 사용자 관리가 허용된 API 토큰 |
-| Contain the host in CrowdStrike, Lift containment in CrowdStrike | CrowdStrike Falcon | Hosts 쓰기 범위가 있는 API 클라이언트 |
-| Isolate the device in Microsoft Defender, Release the device in Microsoft Defender | Microsoft Defender XDR | Machine.Isolate 권한이 있는 앱 |
-| Quarantine the container in NeuVector, Release the container in NeuVector | NeuVector | 컨트롤러 URL과 워크로드 조회 및 격리 권한이 있는 API 키 또는 사용자 계정 |
-| Disable the user in Microsoft Entra ID, Sign the user out of Microsoft Entra ID, Enable the user in Microsoft Entra ID | Microsoft Entra ID | User.Read.All, User.EnableDisableAccount.All, User.RevokeSessions.All 애플리케이션 권한이 있는 앱 |
-| Suspend the user in Google Workspace, Sign the user out of Google Workspace, Unsuspend the user in Google Workspace | Google Workspace | admin.directory.user 및 admin.directory.user.security 범위가 있는 도메인 전체 위임. 그 사용자를 관리하는 관리자로 동작 |
+| Okta에서 사용자 정지, 사용자의 Okta 세션 종료, Okta에서 사용자 정지 해제 | Okta System Log | 사용자 관리가 허용된 API 토큰 |
+| CrowdStrike에서 호스트 봉쇄, CrowdStrike에서 봉쇄 해제 | CrowdStrike Falcon | Hosts 쓰기 범위가 있는 API 클라이언트 |
+| Microsoft Defender에서 기기 격리, Microsoft Defender에서 기기 격리 해제 | Microsoft Defender XDR | Machine.Isolate 권한이 있는 앱 |
+| NeuVector에서 컨테이너 격리, NeuVector에서 컨테이너 격리 해제 | NeuVector | 컨트롤러 URL과 워크로드 조회 및 격리 권한이 있는 API 키 또는 사용자 계정 |
+| Microsoft Entra ID에서 사용자 비활성화, Microsoft Entra ID에서 사용자 로그아웃, Microsoft Entra ID에서 사용자 활성화 | Microsoft Entra ID | User.Read.All, User.EnableDisableAccount.All, User.RevokeSessions.All 애플리케이션 권한이 있는 앱 |
+| Google Workspace에서 사용자 정지, Google Workspace에서 사용자 로그아웃, Google Workspace에서 사용자 정지 해제 | Google Workspace | admin.directory.user 및 admin.directory.user.security 범위가 있는 도메인 전체 위임. 그 사용자를 관리하는 관리자로 동작 |
 | 데이터 저장소에 대한 공개 액세스 차단, 데이터 저장소 공유 취소 | 저장소의 클라우드 연결 | **데이터 보안 대응** 을 켜고 설정 명령을 다시 실행 |
 
 사용자나 호스트에 대한 단계는 케이스에 이름이 나오는 모든 사용자나 호스트가 아니라, 케이스가 다루는 다음 사용자나 호스트에 대해서만 동작합니다.

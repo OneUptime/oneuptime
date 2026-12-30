@@ -61,7 +61,7 @@ sequenceDiagram
 
 指令碼是一個 `async` 函式的主體：你可以在最上層使用 `await`，用 `return` 傳回結果，用 `throw` 讓檢查失敗。下面的範例會先登入，再用取得的權杖呼叫一個端點，如果回應不符合預期就失敗：
 
-```javascript title="Custom code monitor script"
+```javascript title="自訂程式碼監控指令碼"
 // 1. Log in. axios rejects a 4xx or 5xx response, which fails the check.
 const login = await axios.post("https://api.example.com/v1/login", {
   username: "monitoring@example.com",

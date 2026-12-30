@@ -105,7 +105,7 @@ Varje källa når widgetarna på sitt eget sätt:
 
 Sidans länk bär varje variabels val som `?var-<name>=<value>`, med flera värden åtskilda med kommatecken, så en länk som du kopierar öppnas med samma urval, även ett uttryckligt **Alla**. En länk som den här öppnas på tjänsten payments:
 
-```text title="A dashboard link with a variable"
+```text title="En länk till en instrumentpanel med en variabel"
 https://oneuptime.com/dashboard/<project-id>/dashboards/<dashboard-id>?var-service=payments
 ```
 

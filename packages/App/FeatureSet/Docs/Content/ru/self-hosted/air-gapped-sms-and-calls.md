@@ -134,7 +134,7 @@ callProvider:
 
 1. Скачайте пары голосовых пакетов на промежуточном хосте с доступом в интернет (для каждой модели `.onnx` требуется парный файл метаданных `.onnx.json`):
 
-```bash title="Stage multilingual Piper voices"
+```bash title="Подготовка многоязычных голосов Piper"
 mkdir -p ./piper-voices
 # French (fr_FR), German (de_DE), and English (en_US) medium neural voices
 curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx
@@ -225,7 +225,7 @@ sipVoiceGateway:
 
 Токены кэшируются для каждой конфигурации провайдера и обновляются за 30 секунд до истечения срока. Когда одновременно приходит много оповещений, они используют один общий запрос токена, а если эндпоинт SMS или звонков отвечает HTTP `401`, сохранённый токен автоматически сбрасывается и попытка повторяется один раз. Все запросы токена учитывают `customCaPem` и `ssl.trustedCaBundle` кластера, а секреты клиента и выданные токены удаляются из журналов и сообщений об ошибках.
 
-```json title="Keycloak OAuth 2.0 client_credentials example (providerConfig)"
+```json title="Пример Keycloak OAuth 2.0 client_credentials (providerConfig)"
 {
   "url": "https://sms-api.internal.example.com/v1/messages",
   "tokenAuthMode": "oauth2-client-credentials",
@@ -237,7 +237,7 @@ sipVoiceGateway:
 }
 ```
 
-```json title="Wazo wazo-auth custom-login example (providerConfig)"
+```json title="Пример Wazo wazo-auth custom-login (providerConfig)"
 {
   "url": "https://wazo.internal.example.com/api/chatd/1.0/sms",
   "authUsername": "oneuptime-bot",

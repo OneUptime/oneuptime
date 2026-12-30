@@ -107,9 +107,9 @@ callProvider:
 > [!NOTE]
 > Helm チャートでは、インラインで指定した `smsProvider.secretsJson` と `callProvider.secretsJson` の値は平文の Pod 環境変数ではなく、`<release>-integrations` Secret に保存されて `secretKeyRef` 経由で注入されます。本番クラスターでは、`existingSecret.name` を使って外部管理の Secret を渡してください。
 
-### OAuth 2.0 and Token-Exchange Authentication for HTTP Templates
+### HTTP テンプレートの OAuth 2.0 とトークン交換による認証
 
-For sovereign or regulated REST SMS and voice gateways that require short-lived tokens (such as **Keycloak** OAuth 2.0 `client_credentials` or **Wazo `wazo-auth`** login tokens), configure `tokenAuthMode` (`oauth2-client-credentials` or `custom-login`), `tokenUrl`, `oauth2ClientId` / `oauth2ClientSecret`, `tokenResponseJsonPath`, and `tokenHeaderName` under **Advanced** on the **HTTP Template** provider. See [Air-Gapped SMS and Voice Calls](/docs/self-hosted/air-gapped-sms-and-calls#oauth2-and-token-exchange-authentication-http-template) for complete JSON examples.
+短期間だけ有効なトークン（**Keycloak** の OAuth 2.0 `client_credentials` や **Wazo `wazo-auth`** のログイントークンなど）を必要とする、ソブリンまたは規制対象の REST SMS・音声ゲートウェイでは、**HTTP テンプレート** プロバイダーの **詳細** で、`tokenAuthMode`（`oauth2-client-credentials` または `custom-login`）、`tokenUrl`、`oauth2ClientId` / `oauth2ClientSecret`、`tokenResponseJsonPath`、`tokenHeaderName` を設定します。完全な JSON の例は、[エアギャップ環境のSMSと通話](/docs/self-hosted/air-gapped-sms-and-calls#oauth2-とトークン交換による認証http-テンプレート) を参照してください。
 
 ## 配信コールバック
 
@@ -126,7 +126,7 @@ For sovereign or regulated REST SMS and voice gateways that require short-lived 
 | Sinch | `/notification/sms/sinch-status-callback/<id>/<token>` | `/notification/call/sinch-voice-callback` |
 | SIP Voice Gateway | 該当なし | `/notification/call/sip-status-callback/<id>/<token>` |
 
-For **AWS End User Messaging / SNS** and **Azure Communication Services**, OneUptime generates the delivery report secret (`<token>`) automatically when you save the provider (or you can set a custom **Delivery Report Secret** under **Advanced**). Open the saved provider's settings to copy the finished callback URL, or pass `webhookVerifyToken` (AWS) / `webhookSecret` (Azure) in `GLOBAL_SMS_PROVIDER_SECRETS_JSON`.
+**AWS End User Messaging / SNS** と **Azure Communication Services** では、プロバイダーを保存すると、OneUptime が配信レポートシークレット（`<token>`）を自動的に生成します（**詳細** で独自の **配信レポートシークレット** を設定することもできます）。保存したプロバイダーの設定を開いて完成したコールバック URL をコピーするか、`GLOBAL_SMS_PROVIDER_SECRETS_JSON` で `webhookVerifyToken`（AWS）/ `webhookSecret`（Azure）を渡します。
 
 Admin Dashboard は、サーバー自身のプロバイダーについてこれらの報告を読み取ります。プロバイダーが受け付けたにもかかわらず、1 時間以内に 3 つ以上の番号への SMS が 5 件配信されなかった場合、同じ番号からの SMS が配信されるまで、SMS が失敗中と表示されます。接続できなかった通話も同じように数えます。Twilio ではエラーコードも考慮されます。[配信とコールバックを別々にテストする](/docs/self-hosted/twilio-integration#4-配信とコールバックを別々にテストする) をご覧ください。
 

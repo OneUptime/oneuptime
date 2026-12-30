@@ -123,7 +123,7 @@ OneUptime хранит метрики так, как это принято в Op
 
 Любой другой клиент Prometheus работает так же. С curl:
 
-```bash title="Query OneUptime's Prometheus API"
+```bash title="Запрос к API Prometheus в OneUptime"
 curl -H "Authorization: Bearer $ONEUPTIME_API_KEY" \
   "https://oneuptime.com/api/prometheus/api/v1/query?query=up"
 ```

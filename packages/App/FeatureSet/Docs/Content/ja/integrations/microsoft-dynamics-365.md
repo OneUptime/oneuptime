@@ -152,7 +152,7 @@ Dynamics 365 → OneUptime のテンプレート (インシデント用 3 つ、
 各テンプレートが知る必要があるのは、どの行が変更されたかだけです。何かを行う前にその行を Dynamics 365 から読み直すため、サポート案件のタイトル、ステータス、リンクをリクエストから取ることはなく、どちらの方法で送られても動作します。
 
 :::tabs
-@tab Power Automate flow
+@tab Power Automate のフロー
 [Power Automate](https://make.powerautomate.com) で、**Microsoft Dataverse** のトリガー **When a row is added, modified or deleted** を使う **Automated cloud flow** を作成し、下のように設定して、**Scope** を **Organization** にします。組み込みの **HTTP** アクションを追加し、**Method** に `POST`、**URI** にワークフローの URL、`Content-Type: application/json` ヘッダー、下の本文を設定します。行の ID はトリガーの動的コンテンツから選びます。
 
 | テンプレート | Change type | Table name | Select columns | Body |
@@ -162,7 +162,7 @@ Dynamics 365 → OneUptime のテンプレート (インシデント用 3 つ、
 | サポート案件のメモを非公開メモとしてインシデント / アラートに追加 | Added | Notes | | `{"PrimaryEntityId": "<Note>"}` |
 
 一部のサポート案件だけを送るには、トリガーの **Filter rows** を使います。たとえば優先度が高いサポート案件なら `prioritycode eq 1` です。本文では、Dataverse の Webhook と同じように、行を `PrimaryEntityId` で指定します。テンプレートは行そのものを Dynamics 365 から読み直します。
-@tab Dataverse webhook
+@tab Dataverse の Webhook
 [Plug-in Registration Tool](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/register-web-hook) で URL を登録します: **Register New WebHook** を、**HttpHeader** 認証と独自のヘッダーで登録します。URL 自体がシークレットです。次に、下の各イベントについて、**Event Pipeline Stage of Execution** を **PostOperation**、**Execution Mode** を **Asynchronous** にしたステップをその Webhook に登録します。
 
 | テンプレート | Message | Primary Entity | Filtering Attributes |
@@ -369,14 +369,14 @@ URL は書かれたとおりに送信されるため、`$filter` のスペース
 オンにしてから、Dynamics 365 から呼び出されるようにします:
 
 :::tabs
-@tab Power Automate flow
+@tab Power Automate のフロー
 1. [Power Automate](https://make.powerautomate.com) で、**Microsoft Dataverse** のトリガー **When a row is added, modified or deleted** を使う **Automated cloud flow** を作成します: **Change type** は `Modified`、**Table name** は `Cases`、**Scope** は `Organization`、**Select columns** は `statecode,statuscode` にして、ステータスの変更時だけ発火するようにします。
 2. トリガーの行 ID を使って、`Cases` に対する **Get a row by ID** を追加します。更新には変更された列しか含まれないためです。
 3. 組み込みの **HTTP** アクションを追加します: **Method** に `POST`、**URI** にワークフローの URL、`Content-Type: application/json` と `X-OneUptime-Secret: <your secret>` のヘッダー、そして行から組み立てた本文を設定します。`oneuptimeIncidentId` は `oneuptime-incident-` を除いたリンク列で、`replace(<link column>, 'oneuptime-incident-', '')` のように作り、`ticketnumber` と `statecode` と並べます。
 4. フローを保存し、オンにします。
 
 Microsoft Dataverse コネクタはプレミアムです。フローの所有者にライセンスが必要で、ライセンスが切れるとフローは停止します。配信には通常数秒かかります。
-@tab Dataverse webhook
+@tab Dataverse の Webhook
 1. [Plug-in Registration Tool](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/register-web-hook) でワークフローの URL を登録します: **Register New WebHook** を、**HttpHeader** 認証と `X-OneUptime-Secret` ヘッダーで登録します。
 2. `incident` に対する **Update** メッセージのステップを、必要な列に限定した **Filtering Attributes**、**PostOperation**、**Asynchronous** で登録します。
 3. ワークフローでペイロードを読み取ります。これはプラグインの実行コンテキストで、`InputParameters` は `{key, value}` のペアのリスト、変更された行は `Target` の下にあります。読み取るには **カスタム JavaScript を実行** ブロックが最も簡単です。

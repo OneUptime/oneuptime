@@ -27,8 +27,8 @@ Agenten består av två fastlåsta uppströmsprogram och deras konfiguration, p�
 ```mermaid title="Från ett moln till OneUptime"
 flowchart TB
     apis["Keystone, Nova, Neutron, Cinder,<br/>Glance, Placement"]
-    exporter["openstack-exporter"] -->|"reads with<br/>your credential"| apis
-    collector["Collector"] -->|"one service at a time,<br/>every 2 or 5 minutes"| exporter
+    exporter["openstack-exporter"] -->|"läser med din<br/>autentiseringsuppgift"| apis
+    collector["Collector"] -->|"en tjänst i taget,<br/>var 2:a eller 5:e minut"| exporter
     collector -->|"OTLP"| oneuptime["OneUptime"]
 ```
 
@@ -134,7 +134,7 @@ Varje OneUptime serverar agentens installationsskript och filer för sin egen ve
 Välj den nivå du valde. Var och en skapar en applikationsautentiseringsuppgift, som skriver ut ett `id` och en `secret`: hemligheten visas bara en gång. Ge den ett utgångsdatum och aldrig `--unrestricted`, som skulle låta den skapa fler autentiseringsuppgifter.
 
 :::tabs
-@tab Level 1: Full view
+@tab Nivå 1: Full vy
 Som admin, skapa ett projekt och ett konto åt agenten:
 
 ```bash
@@ -198,7 +198,7 @@ På de tjänster som ett moln kanske inte kör skiljer sig vad varje nivå fick 
 Keystone behöver ingenting. Med reglerna anpassade, `service_type` satt och API:erna omstartade svarade varje läsning `200` och varje skrivning `401`, på varje version vi har registrerat. Exportern får det en admin får, utom Keystones användare och grupper, avsiktligt. Det gäller även tjänsterna som ett moln kanske inte kör: registrerat på DevStack fick nivå 1 samma serier som en admins autentiseringsuppgift från var och en som exportern läser, och varje skrivning besvarades med `401`.
 
 Om du inte vill göra den ändringen, skapa samma autentiseringsuppgift utan `--access-rules`: en vanlig applikationsautentiseringsuppgift för admin. Den fungerar och kan skriva, så diagnostikskriptet märker den som en sådan.
-@tab Level 2: Infrastructure only
+@tab Nivå 2: Endast infrastruktur
 Som admin, skapa rollen, ett projekt som inte innehåller något och har noll kvot, och ett konto:
 
 ```bash
@@ -234,7 +234,7 @@ openstack application credential create oneuptime-agent --expiration 2027-11-01T
 ```
 
 Att ge rollen på ett riktigt projekt för att se dess volymer och routrar låter också kontot skriva där, på ett moln där Cinder har `enforce_new_defaults` avstängt. Diagnostikskriptet varnar när autentiseringsuppgiftens projekt innehåller saker.
-@tab Level 3: Project view
+@tab Nivå 3: Projektvy
 Ge ett konto den vanliga rollen `reader` på projektet och skapa sedan autentiseringsuppgiften, inloggad som det kontot på det projektet:
 
 ```bash
@@ -308,7 +308,7 @@ sudo chown 65532:65532 clouds.yaml
 sudo chmod 600 clouds.yaml
 docker compose up -d
 ```
-@tab Without Docker
+@tab Utan Docker
 På Linux (x86_64 eller arm64) med systemd 235 eller senare och glibc 2.34 eller senare kör installationsskriptet uppströmsversionerna av samma två program som systemd-tjänster. RHEL 8 och dess släktingar har en äldre glibc, som exporterns version inte kan köras på: skriptet säger det och ändrar ingenting, så använd Docker där.
 
 ```bash

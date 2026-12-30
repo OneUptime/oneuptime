@@ -47,7 +47,7 @@ flowchart TB
 | `X-OneUptime-Signature` | `sha256=` 后跟用签名密钥计算出的请求体 HMAC-SHA256 十六进制值 |
 | `User-Agent` | `OneUptime-CallAndSmsGateway/1.0` |
 
-```json title="An on-call page by SMS"
+```json title="通过短信发送的值班呼叫"
 {
   "version": 1,
   "event": "sms",
@@ -89,7 +89,7 @@ flowchart TB
 
 打给以其他语言使用 OneUptime 的人的电话会带有两份内容：一份是英语，在 `message` 中，每通电话都有；另一份是对方的语言，在 `inLanguage` 中。语音由你的网关选择，因此 OneUptime 无法知道它会说哪些语言。如果你的网关有 `inLanguage.language` 这种语言的语音，就用该语音说出 `inLanguage.message`。如果没有，就改为用英语说出 `message`。绝不要把一种语言的内容交给另一种语言的语音：那样没人能听懂。只读取 `message` 的网关会像以前一样继续工作，并说英语。
 
-```json title="A call to someone who reads German"
+```json title="打给阅读德语的人的电话"
 {
   "event": "call",
   "message": "This is a call from OneUptime. Your verification code is 4  8  2  9  1  3. …",
@@ -126,7 +126,7 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 
 当对方在通话中或通过回复做出回应时，你的网关会向 `actions` 中对应的链接发送 `POST` 请求。这些链接的工作方式与自定义渠道的链接相同：不需要 API 密钥，每个链接都带有仅适用于该次呼叫、有效期 7 天的令牌，并且操作会记录为由被呼叫的人执行。每个操作及其响应请参阅 [处理呼叫](/docs/self-hosted/custom-notification-channels#处理呼叫)。
 
-```bash title="Acknowledge a page"
+```bash title="确认呼叫"
 curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/acknowledge?token=…"
 ```
 

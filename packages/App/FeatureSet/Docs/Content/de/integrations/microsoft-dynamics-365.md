@@ -152,7 +152,7 @@ Die Vorlagen von Dynamics 365 zu OneUptime, drei für Vorfälle und drei für Wa
 Jeder Vorlage muss nur gesagt werden, welche Zeile sich geändert hat. Sie liest diese Zeile aus Dynamics 365 zurück, bevor sie etwas tut, übernimmt also nie Titel, Status oder Verknüpfung eines Falls aus der Anfrage, und es ist ihr gleich, welcher der beiden sie sendet.
 
 :::tabs
-@tab Power Automate flow
+@tab Power-Automate-Flow
 Legen Sie in [Power Automate](https://make.powerautomate.com) einen **Automated cloud flow** mit dem **Microsoft Dataverse**-Trigger **When a row is added, modified or deleted** an, eingestellt wie unten, mit **Scope** auf **Organization**. Fügen Sie die eingebaute Aktion **HTTP** hinzu: **Method** `POST`, **URI** die URL des Workflows, ein Header `Content-Type: application/json` und der Body unten, mit der ID der Zeile aus dem dynamischen Inhalt des Triggers.
 
 | Vorlage | Change type | Table name | Select columns | Body |
@@ -162,7 +162,7 @@ Legen Sie in [Power Automate](https://make.powerautomate.com) einen **Automated 
 | Fallnotizen als private Notizen zum Vorfall / zur Warnung hinzufügen | Added | Notes | | `{"PrimaryEntityId": "<Note>"}` |
 
 Um nur manche Fälle zu senden, nutzen Sie **Filter rows** des Triggers, etwa `prioritycode eq 1` nur für Fälle mit hoher Priorität. Der Text nennt die Zeile als `PrimaryEntityId`, wie es ein Dataverse-Webhook tut: Die Vorlagen lesen die Zeile selbst aus Dynamics 365 zurück.
-@tab Dataverse webhook
+@tab Dataverse-Webhook
 Registrieren Sie die URL mit dem [Plug-in Registration Tool](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/register-web-hook): **Register New WebHook**, mit der Authentifizierung **HttpHeader** und einem eigenen Header; die URL selbst ist das Geheimnis. Registrieren Sie dann für jedes Ereignis unten einen Schritt darauf, mit **Event Pipeline Stage of Execution** auf **PostOperation** und **Execution Mode** auf **Asynchronous**.
 
 | Vorlage | Message | Primary Entity | Filtering Attributes |
@@ -369,14 +369,14 @@ Bauen Sie zuerst den empfangenden Workflow:
 Schalten Sie ihn ein und lassen Sie Dynamics 365 ihn dann aufrufen:
 
 :::tabs
-@tab Power Automate flow
+@tab Power-Automate-Flow
 1. Legen Sie in [Power Automate](https://make.powerautomate.com) einen **Automated cloud flow** mit dem **Microsoft Dataverse**-Trigger **When a row is added, modified or deleted** an: **Change type** `Modified`, **Table name** `Cases`, **Scope** `Organization` und **Select columns** `statecode,statuscode`, damit er nur bei Statusänderungen auslöst.
 2. Fügen Sie **Get a row by ID** auf `Cases` hinzu, mit der ID der Zeile aus dem Trigger: Eine Aktualisierung trägt nur die geänderten Spalten.
 3. Fügen Sie die eingebaute Aktion **HTTP** hinzu: **Method** `POST`, **URI** die URL des Workflows, die Header `Content-Type: application/json` und `X-OneUptime-Secret: <your secret>` und ein aus der Zeile gebauter Body: `oneuptimeIncidentId` ist die Verknüpfungsspalte ohne `oneuptime-incident-`, etwa mit `replace(<link column>, 'oneuptime-incident-', '')`, neben `ticketnumber` und `statecode`.
 4. Speichern Sie den Flow und schalten Sie ihn ein.
 
 Der Microsoft-Dataverse-Connector ist Premium: Der Besitzer des Flows braucht die Lizenz, und der Flow hält an, wenn sie abläuft. Die Zustellung dauert meist Sekunden.
-@tab Dataverse webhook
+@tab Dataverse-Webhook
 1. Registrieren Sie die URL des Workflows mit dem [Plug-in Registration Tool](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/register-web-hook): **Register New WebHook**, mit der Authentifizierung **HttpHeader** und dem Header `X-OneUptime-Secret`.
 2. Registrieren Sie einen Schritt für die Nachricht **Update** auf `incident`, mit **Filtering Attributes** auf die Spalten beschränkt, die Sie brauchen, **PostOperation** und **Asynchronous**.
 3. Lesen Sie im Workflow die Nutzlast: Sie ist der Ausführungskontext des Plug-ins, in dem `InputParameters` eine Liste von `{key, value}`-Paaren ist und die geänderte Zeile unter `Target` steht. Ein **Eigenes JavaScript ausführen**-Baustein ist der einfachste Weg, sie zu lesen.

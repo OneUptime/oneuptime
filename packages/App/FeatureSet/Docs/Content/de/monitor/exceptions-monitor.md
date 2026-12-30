@@ -160,8 +160,8 @@ Ein über die API oder Terraform angelegter Ausnahmen-Monitor hat nur die Kriter
 
 | Kriterium | Filter | Wirkung |
 | --- | --- | --- |
-| Check if … has exceptions | **Anzahl der Ausnahmen** **Größer als** `0` | Setzt den Monitor auf offline und eröffnet einen Vorfall, der automatisch behoben wird |
-| Check if … has no exceptions | **Anzahl der Ausnahmen** **Gleich** `0` | Setzt den Monitor auf online |
+| Prüfen, ob bei … Ausnahmen auftreten | **Anzahl der Ausnahmen** **Größer als** `0` | Setzt den Monitor auf offline und eröffnet einen Vorfall, der automatisch behoben wird |
+| Prüfen, ob bei … keine Ausnahmen auftreten | **Anzahl der Ausnahmen** **Gleich** `0` | Setzt den Monitor auf online |
 
 ## Neue, zurückgekommene und sprunghaft steigende Ausnahmen
 

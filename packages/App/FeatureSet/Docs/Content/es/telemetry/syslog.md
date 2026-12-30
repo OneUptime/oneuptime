@@ -197,7 +197,7 @@ OneUptime añade automáticamente los siguientes atributos a cada entrada de reg
 | `syslog.structured.raw` | Los datos estructurados de RFC 5424, tal como se enviaron | `[env@32473 host="web-01"]` |
 | `syslog.structured.*` | Cada parámetro de los datos estructurados, aplanado | `syslog.structured.env_32473.host` = `web-01` |
 | `syslog.raw` | El mensaje original, para la trazabilidad | la línea completa |
-| `syslog.deviceTime` | The device's own time, when the log is not stored at it | — |
+| `syslog.deviceTime` | La hora propia del dispositivo, cuando el registro no se guarda con ella | — |
 
 Estos atributos se pueden buscar en el explorador de **Productos → Registros**, por ejemplo `@syslog.severity.name:error` o `@syslog.hostname:web-01`. Consulta [Sintaxis de búsqueda](/docs/telemetry/search-syntax).
 
@@ -216,7 +216,7 @@ El mensaje en sí queda en el cuerpo del registro. Un mensaje en el formato de u
 
 Un mensaje sin marca de tiempo se guarda con la hora a la que OneUptime lo recibió.
 
-An RFC 5424 time names its zone, and the log keeps it however late the message arrives. An RFC 3164 time, such as `Feb  5 17:32:18`, names neither a year nor a zone. OneUptime reads it as UTC, in the year that puts it nearest to when the message arrived. If the two are more than 5 minutes apart, as with a device that is set to its local time, the log is stored at the time the message arrived, and the device's time is kept in `syslog.deviceTime`. So let a relay that holds messages back send them as RFC 5424, as the rsyslog templates above do.
+Una marca de tiempo RFC 5424 indica su zona horaria, y el registro conserva esa hora por muy tarde que llegue el mensaje. Una marca de tiempo RFC 3164, como `Feb  5 17:32:18`, no indica ni el año ni la zona. OneUptime la lee como UTC, en el año que la sitúa más cerca del momento en que llegó el mensaje. Si los dos momentos están separados por más de 5 minutos, como con un dispositivo puesto en su hora local, el registro se guarda con la hora a la que llegó el mensaje, y la hora del dispositivo se conserva en `syslog.deviceTime`. Por eso, haz que un relé que retiene mensajes los envíe como RFC 5424, como hacen las plantillas de rsyslog de arriba.
 
 ### Servicio
 

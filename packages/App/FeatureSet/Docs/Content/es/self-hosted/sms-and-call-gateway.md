@@ -47,7 +47,7 @@ Cada SMS y cada llamada es una solicitud `POST` con un cuerpo JSON y estos encab
 | `X-OneUptime-Signature` | `sha256=` seguido del HMAC-SHA256 del cuerpo en hexadecimal, con el secreto de firma como clave |
 | `User-Agent` | `OneUptime-CallAndSmsGateway/1.0` |
 
-```json title="An on-call page by SMS"
+```json title="Un aviso de guardia por SMS"
 {
   "version": 1,
   "event": "sms",
@@ -89,7 +89,7 @@ Una llamada se describe en lugar de guionizarse: `message` es lo que dice, sin e
 
 Una llamada a alguien que usa OneUptime en otro idioma lleva sus palabras dos veces: en inglés, en `message`, como toda llamada, y en su idioma, en `inLanguage`. Tu pasarela elige la voz, así que OneUptime no puede saber qué idiomas habla. Cuando tu pasarela tenga una voz de `inLanguage.language`, haz que esa voz diga `inLanguage.message`. Cuando no tenga ninguna, haz que diga `message` en inglés. Nunca des las palabras de un idioma a la voz de otro idioma: no se entenderían. Una pasarela que solo lee `message` sigue funcionando como antes y habla en inglés.
 
-```json title="A call to someone who reads German"
+```json title="Una llamada a alguien que lee en alemán"
 {
   "event": "call",
   "message": "This is a call from OneUptime. Your verification code is 4  8  2  9  1  3. …",
@@ -126,7 +126,7 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 
 Cuando la persona responde durante una llamada o con una respuesta, tu pasarela envía una solicitud `POST` al enlace correspondiente de `actions`. Los enlaces funcionan como los de un canal personalizado: no necesitan clave de API, cada uno lleva un token solo para ese aviso, válido durante 7 días, y la acción queda registrada como hecha por la persona a la que se avisó. Consulta [Actuar sobre un aviso](/docs/self-hosted/custom-notification-channels#actuar-sobre-un-aviso) para ver cada acción y la respuesta.
 
-```bash title="Acknowledge a page"
+```bash title="Reconocer un aviso"
 curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/acknowledge?token=…"
 ```
 

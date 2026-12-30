@@ -75,7 +75,7 @@ sequenceDiagram
 
 指令碼是一個 `async` 函式的主體。`page` 是一個已經開啟、與 Playwright 相容的頁面；操作它，用 `return` 傳回結果，用 `throw`（或讓某個 Playwright 呼叫逾時）讓執行失敗。下面的範例會先登入，再檢查儀表板是否載入：
 
-```javascript title="Synthetic monitor script"
+```javascript title="合成監控指令碼"
 await page.goto("https://app.example.com/login");
 screenshots["login-page"] = await page.screenshot();
 

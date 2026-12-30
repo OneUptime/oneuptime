@@ -445,7 +445,7 @@ Bouw eerst de ontvangende workflow:
 Zet hem aan en laat Jira hem daarna aanroepen, vanuit een automatiseringsregel of vanuit een webhook:
 
 :::tabs
-@tab Automation rule
+@tab Automatiseringsregel
 1. Open in Jira de automatisering van het project: **Space settings → Automation**, of **Project settings → Automation** op oudere sites. Gebruik voor meerdere projecten **Settings → System → Global automation**.
 2. Maak een regel met de trigger **Work item transitioned** (**Issue transitioned** op oudere sites), ingesteld om te draaien wanneer de status naar **Done** gaat. De trigger **Work item updated** laat statuswijzigingen weg.
 3. Voeg de actie **Send web request** toe: **Web request URL** de URL van de workflow, **HTTP method** `POST`, een `Content-Type: application/json`-header en een **Custom data**-body:
@@ -465,7 +465,7 @@ Zet hem aan en laat Jira hem daarna aanroepen, vanuit een automatiseringsregel o
 Om zeker te weten dat een verzoek van je regel komt, voeg je een tweede header toe, `X-OneUptime-Secret`, met een waarde die je zelf bedenkt, en gebruik je daarop de optie **Hide** van de actie. Zet in de workflow een **Als / Anders**-blok vóór de update: **Te controleren waarde** `{{local.components.webhook-1.returnValues.request-headers.x-oneuptime-secret}}`, **Vergelijking** **is gelijk aan** en **Vergelijken met** dezelfde waarde, bewaard in een geheime globale variabele.
 
 Send web request roept alleen de poorten 80, 8080, 443, 6017, 8443, 8444, 7990, 8090, 8085, 8060, 8900 en 9900 aan. Jira Cloud telt regeluitvoeringen af van een maandelijks tegoed dat van je abonnement afhangt, dus een regel op elke transitie van een druk project loopt flink op.
-@tab Jira webhook
+@tab Jira-webhook
 1. Ga als Jira-beheerder naar **Settings → System → WebHooks** (onder **Advanced**) en klik op **Create a WebHook**.
 2. Plak de URL van de workflow, vink **Issue updated** aan en vul een JQL-filter in, zoals `project = OPS AND labels = oneuptime`.
 3. Lees in de workflow de eigen payload van Jira: `issue` bevat het issue, en `changelog.items` bevat elk gewijzigd veld, voor en na. Neem voor een statuswijziging het item waarvan het `field` `status` is. Een **Eigen JavaScript uitvoeren**-blok is de eenvoudigste manier om het te lezen.

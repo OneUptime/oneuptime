@@ -146,7 +146,7 @@ app.post("/circuit-breaker", (req, res) => {
 
 API 블록의 **요청 헤더**:
 
-```json title="Request Headers"
+```json title="요청 헤더"
 {
   "Authorization": "Bearer {{global.variables.AGENT_KILL_TOKEN}}",
   "Content-Type": "application/json"
@@ -155,7 +155,7 @@ API 블록의 **요청 헤더**:
 
 그리고 **요청 본문**:
 
-```json title="Request Body"
+```json title="요청 본문"
 {
   "source": "oneuptime-circuit-breaker",
   "alertId": "{{local.components.alert-on-create-1.returnValues.model._id}}",
