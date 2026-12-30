@@ -9,7 +9,11 @@ import { preparePageAlarm } from "./pageAlarm";
 import { NOTIFICATION_CATEGORIES, RETIRED_CATEGORIES } from "./categories";
 import logger from "../utils/logger";
 
-// Show notifications when app is in foreground
+/*
+ * A notification that arrives while the app is open is shown. An iPhone asks
+ * this of every push. An Android phone has drawn a push before it asks
+ * (modules/page-alarm), so that none waits for this app to start.
+ */
 Notifications.setNotificationHandler({
   handleNotification: async () => {
     return {

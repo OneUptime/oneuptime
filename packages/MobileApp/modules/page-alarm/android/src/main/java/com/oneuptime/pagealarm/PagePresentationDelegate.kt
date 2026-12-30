@@ -36,8 +36,11 @@ internal class PagePresentationDelegate(context: Context) : ExpoPresentationDele
     CoroutineScope(Dispatchers.IO).launch { present(notification, behavior) }
   }
 
-  /** Draws [notification] and posts it before it returns, or throws. */
+  /** Draws [notification], unless it has been drawn already, and posts it before it returns, or throws. */
   suspend fun present(notification: Notification, behavior: NotificationBehaviorRecord?) {
+    if (ArrivedPush.isDrawn(notification)) {
+      return
+    }
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
       post(notification, createNotification(notification, behavior))
       return
