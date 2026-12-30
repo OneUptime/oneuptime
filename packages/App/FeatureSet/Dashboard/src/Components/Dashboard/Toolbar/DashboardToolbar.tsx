@@ -77,6 +77,10 @@ export const DASHBOARD_TOOLBAR_END_TEST_ID: string = "dashboard-toolbar-end";
 export const DASHBOARD_TOOLBAR_CONTROLS_TEST_ID: string =
   "dashboard-toolbar-controls";
 
+// Cancel and Save Changes while editing, and the saving notice in their place.
+export const DASHBOARD_TOOLBAR_COMMIT_TEST_ID: string =
+  "dashboard-toolbar-commit";
+
 // Beside the name while editing: Editing, or Unsaved changes once the board differs.
 export const DASHBOARD_TOOLBAR_EDIT_STATE_TEST_ID: string =
   "dashboard-toolbar-edit-state";
@@ -107,10 +111,84 @@ export const DASHBOARD_TOOLBAR_SQUARE_BUTTON_CLASS_NAME: string =
 
 /*
  * The block that holds the icon and the name: a container, so the line in
- * it lays itself out by the block's width, not the window's.
+ * it lays itself out by the block's width, not the window's. How much of
+ * the row it keeps beside what follows it: 15rem while viewing, and 9rem
+ * beside Cancel, Save Changes and Full Screen, which leave it no more in a
+ * 1024px window next to the side menu.
  */
 export const DASHBOARD_TOOLBAR_NAME_BLOCK_CLASS_NAME: string =
-  "flex min-w-0 flex-1 basis-0 items-center gap-3 sm:basis-60 [container-type:inline-size]";
+  "flex min-w-0 flex-1 basis-0 items-center gap-3 [container-type:inline-size]";
+const NAME_BLOCK_WIDTH_VIEWING_CLASS_NAME: string = "sm:basis-60";
+const NAME_BLOCK_WIDTH_EDITING_CLASS_NAME: string = "sm:basis-36";
+
+/*
+ * The boxes after the name. While viewing, the controls and the ⋯ menu are
+ * together in one box at the row's end: beside the name, or under it where
+ * they do not fit.
+ *
+ * While editing there is twice as much to hold, and that box took three
+ * lines of its own under the name in a 1280px window (issue #22194). So the
+ * row is two lines, each with a job: the name, with Cancel, Save Changes and
+ * Full Screen at its end; under it the variables and the time range, with
+ * Undo, Redo and what builds the board at its end. On a phone the name and
+ * Full Screen share the first line, and Cancel and Save Changes have the
+ * last. In a wide window, where all of it fits beside the name, it is the
+ * one line it always was: from 1700px without variables, from 1900px with
+ * one.
+ *
+ * By the window's width and not the card's: as a container the card would
+ * hold the toolbar's menus under the board in browsers that still make one a
+ * stacking context (DashboardStackingLayers).
+ */
+interface ToolbarRowClassNames {
+  end: string;
+  controls: string;
+  // Cancel and Save Changes, then the screen's buttons.
+  last: string;
+}
+
+const VIEWING_ROW_CLASS_NAMES: ToolbarRowClassNames = {
+  end: "max-sm:contents sm:ms-auto sm:flex sm:flex-wrap sm:items-center sm:justify-end sm:gap-1.5",
+  controls:
+    "flex flex-wrap items-center gap-1.5 max-sm:order-last max-sm:w-full sm:justify-end",
+  last: "contents",
+};
+
+const EDITING_ROW_CLASS_NAMES: ToolbarRowClassNames = {
+  end: "contents",
+  controls: "order-last flex w-full flex-wrap items-center gap-x-3 gap-y-2",
+  last: "max-sm:contents sm:ms-auto sm:flex sm:items-center sm:gap-2",
+};
+
+type GetEditingRowClassNamesFunction = (data: {
+  variableCount: number;
+}) => ToolbarRowClassNames;
+
+const getEditingRowClassNames: GetEditingRowClassNamesFunction = (data: {
+  variableCount: number;
+}): ToolbarRowClassNames => {
+  if (data.variableCount > 1) {
+    return EDITING_ROW_CLASS_NAMES;
+  }
+
+  const wide: string =
+    data.variableCount === 0 ? "min-[1700px]" : "min-[1900px]";
+
+  return {
+    end: `${EDITING_ROW_CLASS_NAMES.end} ${wide}:ms-auto ${wide}:flex ${wide}:flex-wrap ${wide}:items-center ${wide}:justify-end ${wide}:gap-2`,
+    controls: `${EDITING_ROW_CLASS_NAMES.controls} ${wide}:order-none ${wide}:w-auto ${wide}:justify-end`,
+    last: EDITING_ROW_CLASS_NAMES.last,
+  };
+};
+
+/*
+ * The icons of what builds the board: they give way to the words. Below
+ * 1700px only Add Widget has its plus, so a variable and the time range
+ * still fit beside the three in a 1280px window, and on a phone, where "Add
+ * Widget" broke over two lines, none has one.
+ */
+const ADD_WIDGET_ICON_CLASS_NAME: string = "max-sm:hidden";
+const OTHER_TOOL_ICON_CLASS_NAME: string = "max-[1700px]:hidden";
 
 /*
  * The name and the editing chip. Where the block is narrower than 26rem - a
@@ -662,14 +740,16 @@ const DashboardToolbar: FunctionComponent<ComponentProps> = (
 
   /*
    * What the controls hold: the time range, the auto-refresh and the
-   * variables while viewing a dashboard with widgets, the editing actions
-   * while editing, or the saving notice. An empty dashboard being viewed
-   * has none of them, only the ⋯ menu.
+   * variables while viewing a dashboard with widgets, and what builds the
+   * board while editing. An empty dashboard being viewed has none of them,
+   * only the ⋯ menu, and one being saved only the notice that it is.
    */
+  const isBuilding: boolean = isEditMode && props.canEditDashboard && !isSaving;
   const hasControls: boolean =
-    (hasComponents && !isEditMode) ||
-    (!isSaving && isEditMode && props.canEditDashboard) ||
-    isSaving;
+    isBuilding || (hasComponents && !isEditMode && !isSaving);
+  const rowClassNames: ToolbarRowClassNames = isEditMode
+    ? getEditingRowClassNames({ variableCount: props.variables?.length || 0 })
+    : VIEWING_ROW_CLASS_NAMES;
 
   /*
    * Inset from the board's sides beside the side menu; below md, where the
@@ -695,14 +775,21 @@ const DashboardToolbar: FunctionComponent<ComponentProps> = (
          * the ⋯ menu's box is display: contents, so each is a part of the
          * row. The row used to be one line that never wrapped, on a page at
          * least 1000px wide, so on a phone the controls sat past the right
-         * edge of the screen.
+         * edge of the screen. While editing it is laid out for what it
+         * holds then (EDITING_ROW_CLASS_NAMES).
          */}
         <div
           className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2.5"
           data-testid={DASHBOARD_TOOLBAR_ROW_TEST_ID}
         >
           {/* Left: Icon + Title + Description */}
-          <div className={DASHBOARD_TOOLBAR_NAME_BLOCK_CLASS_NAME}>
+          <div
+            className={`${DASHBOARD_TOOLBAR_NAME_BLOCK_CLASS_NAME} ${
+              isEditMode
+                ? NAME_BLOCK_WIDTH_EDITING_CLASS_NAME
+                : NAME_BLOCK_WIDTH_VIEWING_CLASS_NAME
+            }`}
+          >
             <div className="flex-shrink-0 w-8 h-8 rounded-lg bg-indigo-50 flex items-center justify-center">
               <Icon
                 icon={IconProp.Layout}
@@ -774,19 +861,19 @@ const DashboardToolbar: FunctionComponent<ComponentProps> = (
             </div>
           </div>
 
-          {/* Right: the controls, then the ⋯ menu */}
+          {/* The controls, then the ⋯ menu, or Cancel and Save Changes */}
           <div
-            className="max-sm:contents sm:ms-auto sm:flex sm:flex-wrap sm:items-center sm:justify-end sm:gap-1.5"
+            className={rowClassNames.end}
             data-testid={DASHBOARD_TOOLBAR_END_TEST_ID}
           >
             {/* Time range + Auto-refresh + Variables + Actions */}
             {hasControls ? (
               <div
-                className="flex flex-wrap items-center gap-1.5 max-sm:order-last max-sm:w-full sm:justify-end"
+                className={rowClassNames.controls}
                 data-testid={DASHBOARD_TOOLBAR_CONTROLS_TEST_ID}
               >
                 {/* Time range + variables (live in both view and edit modes) */}
-                {hasComponents && !isSaving && (
+                {hasComponents && (
                   <>
                     {/* Template variables */}
                     {props.variables &&
@@ -799,10 +886,13 @@ const DashboardToolbar: FunctionComponent<ComponentProps> = (
                           />
                           {/*
                            * Between the variables and the time range on one
-                           * line; on a phone they wrap, and a rule would hang
-                           * at the end of a line.
+                           * line; on a phone, and beside all there is while
+                           * editing, they wrap, and a rule would hang at the
+                           * end of a line.
                            */}
-                          <div className="w-px h-5 bg-gray-200 mx-0.5 max-sm:hidden"></div>
+                          {!isEditMode && (
+                            <div className="w-px h-5 bg-gray-200 mx-0.5 max-sm:hidden"></div>
+                          )}
                         </>
                       )}
 
@@ -903,9 +993,9 @@ const DashboardToolbar: FunctionComponent<ComponentProps> = (
                   </>
                 )}
 
-                {/* Edit mode actions */}
-                {!isSaving && isEditMode && props.canEditDashboard && (
-                  <div className="flex flex-wrap items-center gap-2 sm:justify-end">
+                {/* What builds the board, at the end of its line */}
+                {isBuilding && (
+                  <div className="max-sm:contents sm:ms-auto sm:flex sm:flex-wrap sm:items-center sm:gap-2">
                     {/* Undo / Redo group */}
                     {props.onUndoClick && props.onRedoClick && (
                       <div
@@ -975,7 +1065,9 @@ const DashboardToolbar: FunctionComponent<ComponentProps> = (
                         }}
                         title={translator.translateText("Add Widget")}
                       >
-                        <Icon icon={IconProp.Add} className="w-3.5 h-3.5" />
+                        <span className={ADD_WIDGET_ICON_CLASS_NAME}>
+                          <Icon icon={IconProp.Add} className="w-3.5 h-3.5" />
+                        </span>
                         <span>{translator.translateText("Add Widget")}</span>
                       </button>
 
@@ -988,10 +1080,12 @@ const DashboardToolbar: FunctionComponent<ComponentProps> = (
                           }}
                           title={translator.translateText("Variables")}
                         >
-                          <Icon
-                            icon={IconProp.Variable}
-                            className="w-3.5 h-3.5"
-                          />
+                          <span className={OTHER_TOOL_ICON_CLASS_NAME}>
+                            <Icon
+                              icon={IconProp.Variable}
+                              className="w-3.5 h-3.5"
+                            />
+                          </span>
                           <span>{translator.translateText("Variables")}</span>
                           {props.variables && props.variables.length > 0 && (
                             <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-indigo-100 text-indigo-700 text-xs font-semibold">
@@ -1009,7 +1103,12 @@ const DashboardToolbar: FunctionComponent<ComponentProps> = (
                           title={translator.translateText("Version History")}
                           data-testid="dashboard-version-history-button"
                         >
-                          <Icon icon={IconProp.Clock} className="w-3.5 h-3.5" />
+                          <span className={OTHER_TOOL_ICON_CLASS_NAME}>
+                            <Icon
+                              icon={IconProp.Clock}
+                              className="w-3.5 h-3.5"
+                            />
+                          </span>
                           <span>{translator.translateText("History")}</span>
                           {props.versionCount && props.versionCount > 0 ? (
                             <span className="text-xs font-medium text-gray-500 tabular-nums">
@@ -1021,47 +1120,6 @@ const DashboardToolbar: FunctionComponent<ComponentProps> = (
                         </button>
                       )}
                     </div>
-
-                    {/* Commit actions */}
-                    <div className="flex items-center gap-2">
-                      <Button
-                        title="Cancel"
-                        buttonStyle={ButtonStyleType.OUTLINE}
-                        buttonSize={ButtonSize.Small}
-                        onClick={() => {
-                          if (props.hasUnsavedChanges === false) {
-                            props.onCancelEditClick();
-                            return;
-                          }
-
-                          setShowCancelModal(true);
-                        }}
-                      />
-                      <Button
-                        title="Save Changes"
-                        icon={IconProp.Check}
-                        buttonStyle={ButtonStyleType.PRIMARY}
-                        buttonSize={ButtonSize.Small}
-                        /*
-                         * Keep the shortcut hint visible throughout edit mode so
-                         * Save Changes keeps a constant width when the first
-                         * edit flips Editing to Unsaved changes (#7403).
-                         */
-                        shortcutHint={historyShortcuts.save}
-                        isShortcutHintVisualOnly={true}
-                        ariaKeyShortcuts={historyShortcuts.saveAriaKeyShortcut}
-                        onClick={props.onSaveClick}
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {isSaving && (
-                  <div className="flex items-center gap-2">
-                    <Loader />
-                    <span className="text-xs text-gray-500">
-                      {translator.translateText("Saving...")}
-                    </span>
                   </div>
                 )}
               </div>
@@ -1069,155 +1127,221 @@ const DashboardToolbar: FunctionComponent<ComponentProps> = (
               <></>
             )}
 
-            {/*
-             * The screen's controls, then the ⋯ menu: last of the row, in
-             * view and edit mode alike, and on a phone beside the name.
-             * Full Screen is a square like the ⋯ menu's, and its words are
-             * in the menu too. Full screen, the way back says its words -
-             * Exit Full Screen, with the Escape that does the same - and
-             * Fill the Screen asks for the browser's own full screen where
-             * the browser could and has not yet.
-             */}
-            <div
-              className="flex shrink-0 items-center gap-1.5"
-              data-testid={DASHBOARD_TOOLBAR_SCREEN_TEST_ID}
-            >
-              {props.isFullScreen ? (
-                <>
-                  {props.canFillScreen && props.onFillScreenClick ? (
-                    <button
-                      type="button"
-                      className={DASHBOARD_TOOLBAR_SQUARE_BUTTON_CLASS_NAME}
-                      title={translator.translateText("Fill the Screen")}
-                      aria-label={translator.translateText("Fill the Screen")}
-                      onClick={props.onFillScreenClick}
-                      data-testid={DASHBOARD_FILL_SCREEN_BUTTON_TEST_ID}
-                    >
-                      <Icon
-                        icon={IconProp.Expand}
-                        className="w-4 h-4 text-gray-500"
-                      />
-                    </button>
-                  ) : (
-                    <></>
-                  )}
-                  <Button
-                    title="Exit Full Screen"
-                    icon={IconProp.Collapse}
-                    buttonStyle={ButtonStyleType.NORMAL}
-                    buttonSize={ButtonSize.Small}
-                    shortcutHint="Esc"
-                    isTitleHiddenOnPhone={true}
-                    onClick={props.onExitFullScreenClick}
-                    dataTestId={DASHBOARD_EXIT_FULL_SCREEN_BUTTON_TEST_ID}
-                  />
-                </>
-              ) : (
-                <button
-                  type="button"
-                  className={DASHBOARD_TOOLBAR_SQUARE_BUTTON_CLASS_NAME}
-                  title={translator.translateText("Full Screen")}
-                  aria-label={translator.translateText("Full Screen")}
-                  onClick={props.onFullScreenClick}
-                  data-testid={DASHBOARD_FULL_SCREEN_BUTTON_TEST_ID}
+            <div className={rowClassNames.last}>
+              {/* Commit actions, on a phone the row's last line */}
+              {isBuilding && (
+                <div
+                  className="flex items-center gap-2 max-sm:order-last max-sm:w-full"
+                  data-testid={DASHBOARD_TOOLBAR_COMMIT_TEST_ID}
+                  /*
+                   * They are drawn where Edit was, so the second click of a
+                   * double click on Edit lands on them and would end the
+                   * editing it began: only a click of its own, or a key,
+                   * saves or cancels.
+                   */
+                  onClickCapture={(
+                    event: React.MouseEvent<HTMLDivElement>,
+                  ): void => {
+                    if (event.detail > 1) {
+                      event.stopPropagation();
+                    }
+                  }}
                 >
-                  <Icon
-                    icon={IconProp.Expand}
-                    className="w-4 h-4 text-gray-500"
+                  <Button
+                    title="Cancel"
+                    buttonStyle={ButtonStyleType.OUTLINE}
+                    buttonSize={ButtonSize.Small}
+                    onClick={() => {
+                      if (props.hasUnsavedChanges === false) {
+                        props.onCancelEditClick();
+                        return;
+                      }
+
+                      setShowCancelModal(true);
+                    }}
                   />
-                </button>
+                  <Button
+                    title="Save Changes"
+                    icon={IconProp.Check}
+                    buttonStyle={ButtonStyleType.PRIMARY}
+                    buttonSize={ButtonSize.Small}
+                    /*
+                     * Keep the shortcut hint visible throughout edit mode so
+                     * Save Changes keeps a constant width when the first
+                     * edit flips Editing to Unsaved changes (#7403).
+                     */
+                    shortcutHint={historyShortcuts.save}
+                    isShortcutHintVisualOnly={true}
+                    ariaKeyShortcuts={historyShortcuts.saveAriaKeyShortcut}
+                    onClick={props.onSaveClick}
+                  />
+                </div>
+              )}
+
+              {isSaving && (
+                <div
+                  className="flex items-center gap-2 max-sm:order-last max-sm:w-full"
+                  data-testid={DASHBOARD_TOOLBAR_COMMIT_TEST_ID}
+                >
+                  <Loader />
+                  <span className="text-xs text-gray-500">
+                    {translator.translateText("Saving...")}
+                  </span>
+                </div>
               )}
 
               {/*
-               * More menu: Edit, Share, Full Screen and Open in New Tab, in
-               * view mode.
+               * The screen's controls, then the ⋯ menu: last of the row, in
+               * view and edit mode alike, and on a phone beside the name.
+               * Full Screen is a square like the ⋯ menu's, and its words are
+               * in the menu too. Full screen, the way back says its words -
+               * Exit Full Screen, with the Escape that does the same - and
+               * Fill the Screen asks for the browser's own full screen where
+               * the browser could and has not yet.
                */}
-              {!isEditMode && (
-                <MoreMenu
-                  menuIcon={IconProp.EllipsisHorizontal}
-                  elementToBeShownInsteadOfButton={
-                    <button
-                      type="button"
-                      className={DASHBOARD_TOOLBAR_SQUARE_BUTTON_CLASS_NAME}
-                      title={translator.translateText("More dashboard options")}
-                      aria-label={translator.translateText(
-                        "More dashboard options",
-                      )}
-                    >
-                      <Icon
-                        icon={IconProp.EllipsisHorizontal}
-                        className="w-4 h-4 text-gray-500"
-                      />
-                    </button>
-                  }
-                >
-                  {props.canEditDashboard ||
-                  props.editDashboardDisabledReason ? (
-                    <MoreMenuItem
-                      text={"Edit Dashboard"}
-                      icon={IconProp.Pencil}
-                      key={"edit"}
-                      isDisabled={!props.canEditDashboard}
-                      tooltip={
-                        props.canEditDashboard
-                          ? undefined
-                          : props.editDashboardDisabledReason
-                      }
-                      isTooltipTranslated={true}
-                      onClick={props.onEditClick}
-                    />
-                  ) : (
-                    <></>
-                  )}
-                  {props.onShareClick ? (
-                    <MoreMenuItem
-                      text={"Share"}
-                      icon={IconProp.Share}
-                      key={"share"}
-                      onClick={props.onShareClick}
-                    />
-                  ) : (
-                    <></>
-                  )}
-                  {props.onVersionHistoryClick ? (
-                    <MoreMenuItem
-                      text={"Version History"}
-                      icon={IconProp.Clock}
-                      key={"version-history"}
-                      onClick={props.onVersionHistoryClick}
-                    />
-                  ) : (
-                    <></>
-                  )}
-                  {props.isFullScreen ? (
-                    <MoreMenuItem
-                      text={"Exit Full Screen"}
+              <div
+                className="flex shrink-0 items-center gap-1.5"
+                data-testid={DASHBOARD_TOOLBAR_SCREEN_TEST_ID}
+              >
+                {props.isFullScreen ? (
+                  <>
+                    {props.canFillScreen && props.onFillScreenClick ? (
+                      <button
+                        type="button"
+                        className={DASHBOARD_TOOLBAR_SQUARE_BUTTON_CLASS_NAME}
+                        title={translator.translateText("Fill the Screen")}
+                        aria-label={translator.translateText("Fill the Screen")}
+                        onClick={props.onFillScreenClick}
+                        data-testid={DASHBOARD_FILL_SCREEN_BUTTON_TEST_ID}
+                      >
+                        <Icon
+                          icon={IconProp.Expand}
+                          className="w-4 h-4 text-gray-500"
+                        />
+                      </button>
+                    ) : (
+                      <></>
+                    )}
+                    <Button
+                      title="Exit Full Screen"
                       icon={IconProp.Collapse}
-                      key={"exit-full-screen"}
-                      onClick={() => {
-                        props.onExitFullScreenClick?.();
-                      }}
+                      buttonStyle={ButtonStyleType.NORMAL}
+                      buttonSize={ButtonSize.Small}
+                      shortcutHint="Esc"
+                      isTitleHiddenOnPhone={true}
+                      onClick={props.onExitFullScreenClick}
+                      dataTestId={DASHBOARD_EXIT_FULL_SCREEN_BUTTON_TEST_ID}
                     />
-                  ) : (
-                    <MoreMenuItem
-                      text={"Full Screen"}
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className={DASHBOARD_TOOLBAR_SQUARE_BUTTON_CLASS_NAME}
+                    title={translator.translateText("Full Screen")}
+                    aria-label={translator.translateText("Full Screen")}
+                    onClick={props.onFullScreenClick}
+                    data-testid={DASHBOARD_FULL_SCREEN_BUTTON_TEST_ID}
+                  >
+                    <Icon
                       icon={IconProp.Expand}
-                      key={"fullscreen"}
-                      onClick={props.onFullScreenClick}
+                      className="w-4 h-4 text-gray-500"
                     />
-                  )}
-                  {props.onOpenInNewTabClick ? (
-                    <MoreMenuItem
-                      text={"Open in New Tab"}
-                      icon={IconProp.ExternalLink}
-                      key={"open-in-new-tab"}
-                      onClick={props.onOpenInNewTabClick}
-                    />
-                  ) : (
-                    <></>
-                  )}
-                </MoreMenu>
-              )}
+                  </button>
+                )}
+
+                {/*
+                 * More menu: Edit, Share, Full Screen and Open in New Tab, in
+                 * view mode.
+                 */}
+                {!isEditMode && (
+                  <MoreMenu
+                    menuIcon={IconProp.EllipsisHorizontal}
+                    elementToBeShownInsteadOfButton={
+                      <button
+                        type="button"
+                        className={DASHBOARD_TOOLBAR_SQUARE_BUTTON_CLASS_NAME}
+                        title={translator.translateText(
+                          "More dashboard options",
+                        )}
+                        aria-label={translator.translateText(
+                          "More dashboard options",
+                        )}
+                      >
+                        <Icon
+                          icon={IconProp.EllipsisHorizontal}
+                          className="w-4 h-4 text-gray-500"
+                        />
+                      </button>
+                    }
+                  >
+                    {props.canEditDashboard ||
+                    props.editDashboardDisabledReason ? (
+                      <MoreMenuItem
+                        text={"Edit Dashboard"}
+                        icon={IconProp.Pencil}
+                        key={"edit"}
+                        isDisabled={!props.canEditDashboard}
+                        tooltip={
+                          props.canEditDashboard
+                            ? undefined
+                            : props.editDashboardDisabledReason
+                        }
+                        isTooltipTranslated={true}
+                        onClick={props.onEditClick}
+                      />
+                    ) : (
+                      <></>
+                    )}
+                    {props.onShareClick ? (
+                      <MoreMenuItem
+                        text={"Share"}
+                        icon={IconProp.Share}
+                        key={"share"}
+                        onClick={props.onShareClick}
+                      />
+                    ) : (
+                      <></>
+                    )}
+                    {props.onVersionHistoryClick ? (
+                      <MoreMenuItem
+                        text={"Version History"}
+                        icon={IconProp.Clock}
+                        key={"version-history"}
+                        onClick={props.onVersionHistoryClick}
+                      />
+                    ) : (
+                      <></>
+                    )}
+                    {props.isFullScreen ? (
+                      <MoreMenuItem
+                        text={"Exit Full Screen"}
+                        icon={IconProp.Collapse}
+                        key={"exit-full-screen"}
+                        onClick={() => {
+                          props.onExitFullScreenClick?.();
+                        }}
+                      />
+                    ) : (
+                      <MoreMenuItem
+                        text={"Full Screen"}
+                        icon={IconProp.Expand}
+                        key={"fullscreen"}
+                        onClick={props.onFullScreenClick}
+                      />
+                    )}
+                    {props.onOpenInNewTabClick ? (
+                      <MoreMenuItem
+                        text={"Open in New Tab"}
+                        icon={IconProp.ExternalLink}
+                        key={"open-in-new-tab"}
+                        onClick={props.onOpenInNewTabClick}
+                      />
+                    ) : (
+                      <></>
+                    )}
+                  </MoreMenu>
+                )}
+              </div>
             </div>
           </div>
         </div>
