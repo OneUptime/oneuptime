@@ -30,7 +30,11 @@ export const COLLAPSIBLE_SECTION_BORDERED_FLUSH_ON_PHONES_FRAME_CLASS_NAME: stri
 
 export interface ComponentProps {
   title: string;
-  // Under the title while the section is open.
+  /*
+   * Under the title while the section is open. It wraps: cut to one line, an
+   * HTML widget's "The widget always runs isolated from the rest of
+   * OneUptime." could not be read on a phone (issue #22194).
+   */
   description?: string | ReactElement | undefined;
   /*
    * Under the title while the section is folded: what is inside, or what it
@@ -197,7 +201,10 @@ const CollapsibleSection: FunctionComponent<ComponentProps> = (
               )}
             </div>
             {props.description && !isCollapsed && (
-              <p className="text-xs text-gray-500 mt-0.5 truncate">
+              <p
+                className="text-xs text-gray-500 mt-0.5 break-words"
+                data-testid="collapsible-section-description"
+              >
                 {translateValue(props.description)}
               </p>
             )}
