@@ -232,6 +232,12 @@ De downtime die het doel van een SLO toestaat: bij 99,9% over 30 dagen is dat 43
 
 Zie [Foutbudgetten](/docs/slo/error-budget).
 
+### Servicetijden
+
+De uren waarin u uw klanten belooft dat een service werkt. Een SLO of een statuspagina met servicetijden wordt alleen daarover gemeten, terwijl controles, incidenten en waarschuwingen de klok rond doorgaan.
+
+Ook wel: **Kantooruren**, **Openingstijden**. Zie [SLO's – Overzicht](/docs/slo/introduction#servicetijden).
+
 ## Aan een probleem werken
 
 ### Status

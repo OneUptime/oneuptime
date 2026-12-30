@@ -131,7 +131,7 @@ En cada festivo, desde el inicio del día hasta su final en el reloj de la progr
 - Quien se une a la capa más tarde queda sin guardia en los festivos desde el primer momento, sin tener que añadir nada para esa persona.
 - La tarjeta de la capa nombra el calendario, y la capa, la programación final, la **Cronología de la programación** y los feeds de calendario dejan fuera los festivos.
 
-Por ejemplo, una capa de guardia de lunes a viernes de 08:00 a 16:00 en Europe/Copenhagen, sin guardia en un calendario que incluye el 25 de diciembre, no tiene a nadie de guardia el viernes 25 de diciembre de 2026, y vuelve a estar de guardia desde las 08:00 del lunes 28 de diciembre. Una regla de guardia que solo avisa en horario laboral puede dejar fuera los mismos festivos: consulta [Reglas y ajustes de alertas](/docs/alerts/settings) y [Configuración y automatización de incidentes](/docs/incidents/settings).
+Por ejemplo, una capa de guardia de lunes a viernes de 08:00 a 16:00 en Europe/Copenhagen, sin guardia en un calendario que incluye el 25 de diciembre, no tiene a nadie de guardia el viernes 25 de diciembre de 2026, y vuelve a estar de guardia desde las 08:00 del lunes 28 de diciembre. Una regla de guardia que solo avisa en horario laboral puede dejar fuera los mismos festivos: consulta [Reglas y ajustes de alertas](/docs/alerts/settings) y [Configuración y automatización de incidentes](/docs/incidents/settings). También puede hacerlo el [horario de servicio](/docs/slo/introduction#horario-de-servicio) de un SLO o de una página de estado.
 
 ## Horario de guardia
 

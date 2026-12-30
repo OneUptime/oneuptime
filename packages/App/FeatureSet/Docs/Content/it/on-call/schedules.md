@@ -131,7 +131,7 @@ In ogni festività, dall'inizio del giorno alla sua fine sull'orologio della pia
 - Chi entra nel livello in seguito è libero nelle festività fin da subito, senza dover aggiungere nulla per quella persona.
 - La scheda del livello nomina il calendario, e il livello, la pianificazione finale, la **Cronologia delle reperibilità** e i feed del calendario escludono le festività.
 
-Per esempio, un livello reperibile dal lunedì al venerdì dalle 08:00 alle 16:00 in Europe/Copenhagen, non reperibile nelle festività di un calendario che contiene il 25 dicembre, non ha nessuno reperibile venerdì 25 dicembre 2026, e torna reperibile dalle 08:00 di lunedì 28 dicembre. Una regola di reperibilità che chiama solo durante l'orario di lavoro può escludere le stesse festività: vedi [Regole e impostazioni degli avvisi](/docs/alerts/settings) e [Impostazioni e automazione degli incidenti](/docs/incidents/settings).
+Per esempio, un livello reperibile dal lunedì al venerdì dalle 08:00 alle 16:00 in Europe/Copenhagen, non reperibile nelle festività di un calendario che contiene il 25 dicembre, non ha nessuno reperibile venerdì 25 dicembre 2026, e torna reperibile dalle 08:00 di lunedì 28 dicembre. Una regola di reperibilità che chiama solo durante l'orario di lavoro può escludere le stesse festività: vedi [Regole e impostazioni degli avvisi](/docs/alerts/settings) e [Impostazioni e automazione degli incidenti](/docs/incidents/settings). Può farlo anche l'[orario di servizio](/docs/slo/introduction#orario-di-servizio) di uno SLO o di una pagina di stato.
 
 ## Orari di reperibilità
 

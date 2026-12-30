@@ -87,7 +87,7 @@ Endpointene følger sidens egne indstillinger i kortet **Hvad din statusside vis
 
 Oversigten er én request for hele siden. Det er de samme data, som statussiden tegner, og de er højst 15 sekunder gamle.
 
-Oppetidsbjælkernes dage er UTC-dage, medmindre du angiver en tidszone: tilføj `?timezone=Asia/Shanghai` til en `GET`, eller send `{"timezone": "Asia/Shanghai"}` som body i en `POST`, så deles `uptimeDailyAggregate` og `monitorGroupUptimeDailyAggregate` op i den zones dage, sådan som statussiden beder om for hver besøgende. En zone, serveren ikke kender, er UTC, og begge fortæller i deres `timezone`, hvilken zone de blev delt op i.
+Oppetidsbjælkernes dage er UTC-dage, medmindre du angiver en tidszone: tilføj `?timezone=Asia/Shanghai` til en `GET`, eller send `{"timezone": "Asia/Shanghai"}` som body i en `POST`, så deles `uptimeDailyAggregate` og `monitorGroupUptimeDailyAggregate` op i den zones dage, sådan som statussiden beder om for hver besøgende. En zone, serveren ikke kender, er UTC, og begge fortæller i deres `timezone`, hvilken zone de blev delt op i. På en side med [servicetid](/docs/status-pages/resources-and-groups#oppetidsprocenter-og-historikdiagrammer) er det altid dagene i servicetidens tidszone.
 
 `monitorStatusTimelines` indeholder statusændringerne for sidens monitorer i oppetidsbjælkernes periode, de nyeste først, højst 10.000: på en side, hvis monitorer blafrer, størstedelen af svaret. Statussiden tegner intet ud fra dem og beder om oversigten uden dem, og det kan du også: tilføj `?monitorStatusTimelines=false` til en `GET`, eller send `{"monitorStatusTimelines": false}` som body i en `POST`. Bjælkerne og oppetidsprocenterne læses fra `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate` og `monitorGroupMergedDowntime`, som serveren måler ud fra hver statusændring.
 
@@ -145,14 +145,14 @@ Den samlede status er den værste aktuelle status blandt sidens monitorer og mon
 | Nøgle | Hvad den indeholder |
 | --- | ------------- |
 | `overallStatus` | Sidens samlede status, en monitorstatus som ovenfor. En side uden noget på får projektets status med den laveste prioritet, og en side, hvis ressourcer alle er **Ikke overvåget**, får `null`. |
-| `statusPage` | Sidens offentlige indstillinger: titel, beskrivelse, branding og hvad den viser. |
+| `statusPage` | Sidens offentlige indstillinger: titel, beskrivelse, branding og hvad den viser. På en side med [servicetid](/docs/status-pages/resources-and-groups#oppetidsprocenter-og-historikdiagrammer) også `serviceHours` og `serviceHoursTimezone`, og `serviceHoursExceptHolidays` når helligdage er udeladt. |
 | `statusPageResources` | Hver ressource: visningsnavn, beskrivelse, gruppe, monitor eller monitorgruppe og visningsindstillinger. |
 | `resourceGroups` | Grupperne, med `parentStatusPageGroupId` for indlejrede grupper. |
 | `monitorStatuses` | Alle projektets monitorstatusser, fra den laveste prioritet til den højeste. |
 | `monitorGroupCurrentStatuses`, `monitorsInGroup` | Den aktuelle status for hver monitorgruppe på siden og monitorerne i den. |
 | `notMonitoredResourceIds` | ID'erne for de ressourcer, siden viser som **Ikke overvåget**: en monitor med overvågning slået fra, eller en monitorgruppe, hvor alle monitorer har den slået fra. Den lister også ressourcerne i `notMonitoredYetResourceIds`. De afgør ingen status, og sådan en gruppe har ingen post i `monitorGroupCurrentStatuses`. |
 | `notMonitoredYetResourceIds` | ID'erne for de ressourcer, siden viser som **Ikke overvåget endnu**: en monitor, som intet har tjekket endnu, stadig med den status i drift, som hver monitor starter med, eller en monitorgruppe, hvor ingen af monitorerne er blevet tjekket endnu. |
-| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Det, oppetidsbjælkerne tegnes ud fra, og sidens farveregler for bjælkerne. |
+| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Det, oppetidsbjælkerne tegnes ud fra, og sidens farveregler for bjælkerne. På en side med servicetid siger hver dag i `serviceSeconds`, hvor mange af dens sekunder servicetiden dækker: `0` på en lukket dag. |
 | `monitorStatusTimelines` | Statusændringerne for sidens monitorer i oppetidsbjælkernes periode, de nyeste først, højst 10.000. Udelades, når du beder om oversigten uden dem. |
 | `activeIncidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates` | De uløste hændelser, siden viser, deres offentlige noter og tilstandsskift samt projektets hændelsestilstande. |
 | `timelineIncidents` | Hændelserne i oppetidsbjælkernes tidsvindue, løste hændelser medregnet, til bjælkernes værktøjstip. |
@@ -353,7 +353,7 @@ Svaret:
 | `currentStatus` | `null`, når ressourcen eller gruppen ikke viser sin aktuelle status. |
 | `isMonitored` | `false`, når siden viser ressourcen som **Ikke overvåget**, og for en gruppe, når hver ressource under den er det. Dens `currentStatus` er så `null`. |
 
-Tid tæller som nedetid, når dens monitorstatus er en af sidens statusser under **Tæller som nedetid**.
+Tid tæller som nedetid, når dens monitorstatus er en af sidens statusser under **Tæller som nedetid**. På en side med servicetid tæller kun tiden i den, og svaret angiver den med de samme nøgler som oversigtens `statusPage`.
 
 ## Hændelser, episoder, vedligeholdelse og meddelelser
 

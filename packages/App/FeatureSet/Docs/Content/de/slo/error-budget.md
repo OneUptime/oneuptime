@@ -37,6 +37,10 @@ Im Modus **Durchschnitt der Monitorsekunden** wird das Budget in Monitorsekunden
 
 Ein Kalendermonat-SLO hat vom ersten Tag an das Budget des ganzen Monats: Ein SLO mit 99,9 % in einem Monat mit 31 Tagen hat am 1. seine vollen 44 Min., 38 Sek. zur Verfügung. Das Budget wird nicht nach dem bereits vergangenen Teil des Monats anteilig berechnet, ein einminütiger Ausfall am Morgen des 1. verbraucht also eine Minute des Monatsbudgets.
 
+### Das Budget der Servicezeiten
+
+Ein SLO mit [Servicezeiten](/docs/slo/introduction#servicezeiten) hat nur ein Budget für seine Servicezeiten: `(100% − target) × service hours in the window`. In 30 Tagen liegen etwa 170 Stunden Servicezeit von Montag bis Freitag von 09:00 bis 17:00, sodass ein Ziel von 99,9 % darin etwa 10 Minuten Ausfallzeit erlaubt und nicht 43. Ausfallzeit außerhalb davon verbraucht nichts. Wie viele Stunden ein Zeitfenster enthält, ändert sich mit seinen Wochenenden und Feiertagen, deshalb geben die **Einstellungen** das Budget als Anteil an: „0,1 % der Servicezeiten“.
+
 ## Verbleibendes Budget
 
 Während sich Ausfallzeit ansammelt, zeigt die **Übersicht** das verbleibende Budget auf ihrer Kachel **Verbleibendes Fehlerbudget**:
@@ -68,7 +72,7 @@ runway = budget left ÷ (burn rate × (100% − target))
 
 Bei Kalendermonat-SLOs sagt die Kachel außerdem, wann das Budget zurückgesetzt wird.
 
-Die Reichweite ist eine gerade Linie. In einem rollierenden Zeitfenster gibt herausfallende alte Ausfallzeit Budget zurück, was die Linie nicht berücksichtigt, lesen Sie sie also als die kürzeste Zeit, die Ihnen bleibt. Sie wird vor der ersten Auswertung nicht angezeigt, ebenso wenig für SLOs im Modus **Durchschnitt der Monitorsekunden**, deren Budget in Monitorsekunden statt in Uhrzeit gezählt wird.
+Die Reichweite ist eine gerade Linie. In einem rollierenden Zeitfenster gibt herausfallende alte Ausfallzeit Budget zurück, was die Linie nicht berücksichtigt, lesen Sie sie also als die kürzeste Zeit, die Ihnen bleibt. Sie wird vor der ersten Auswertung nicht angezeigt, ebenso wenig für SLOs im Modus **Durchschnitt der Monitorsekunden**, deren Budget in Monitorsekunden statt in Uhrzeit gezählt wird. Bei einem SLO mit [Servicezeiten](/docs/slo/introduction#servicezeiten) wird sie in Servicezeit gezählt: 16 Stunden sind zwei Tage von 09:00 bis 17:00.
 
 ## Fehlerbudget-Burn-down
 

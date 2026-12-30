@@ -37,6 +37,10 @@ No modo **Média de segundos dos monitores**, o orçamento é contado em segundo
 
 Um SLO de mês do calendário tem o orçamento do mês inteiro desde o primeiro dia: um SLO de 99,9% em um mês de 31 dias tem todos os seus 44 min 38 s no dia 1. O orçamento não é proporcional à parte do mês que já passou, então uma queda de um minuto na manhã do dia 1 gasta um minuto do orçamento do mês.
 
+### O orçamento do horário de serviço
+
+Um SLO com [horário de serviço](/docs/slo/introduction#horário-de-serviço) tem somente o orçamento do seu horário de serviço: `(100% − target) × service hours in the window`. Trinta dias contêm cerca de 170 horas de serviço de segunda a sexta-feira, das 09:00 às 17:00, então uma meta de 99,9% permite nelas cerca de 10 minutos de indisponibilidade, não 43. A indisponibilidade fora delas não gasta nada. Quantas horas uma janela contém muda com seus fins de semana e feriados, por isso as **Configurações** dão o orçamento como uma parte: "0,1% do horário de serviço".
+
 ## Orçamento restante
 
 À medida que a indisponibilidade se acumula, a **Visão geral** mostra o orçamento restante no bloco **Orçamento de erros restante**:
@@ -68,7 +72,7 @@ runway = budget left ÷ (burn rate × (100% − target))
 
 Para SLOs de mês do calendário, o bloco também diz quando o orçamento é zerado.
 
-A autonomia é uma projeção em linha reta. Em uma janela móvel, a indisponibilidade antiga que sai da janela devolve orçamento, o que a projeção ignora: leia-a como o tempo mínimo que você tem. Ela não é mostrada antes da primeira avaliação, nem para SLOs no modo **Média de segundos dos monitores**, cujo orçamento é contado em segundos-monitor e não em tempo real.
+A autonomia é uma projeção em linha reta. Em uma janela móvel, a indisponibilidade antiga que sai da janela devolve orçamento, o que a projeção ignora: leia-a como o tempo mínimo que você tem. Ela não é mostrada antes da primeira avaliação, nem para SLOs no modo **Média de segundos dos monitores**, cujo orçamento é contado em segundos-monitor e não em tempo real. Para um SLO com [horário de serviço](/docs/slo/introduction#horário-de-serviço), ela é contada em horas de serviço: 16 horas são dois dias das 09:00 às 17:00.
 
 ## Consumo do orçamento de erros
 

@@ -37,6 +37,10 @@ En modo **Promedio de segundos del monitor**, el presupuesto se cuenta en segund
 
 Un SLO de mes natural tiene el presupuesto de todo el mes desde el primer día: un SLO al 99,9 % en un mes de 31 días tiene sus 44 min 38 s completos el día 1. El presupuesto no se prorratea según la parte del mes que ha pasado, así que una caída de un minuto la mañana del día 1 gasta un minuto del presupuesto del mes.
 
+### El presupuesto del horario de servicio
+
+Un SLO con [horario de servicio](/docs/slo/introduction#horario-de-servicio) tiene solo el presupuesto de ese horario: `(100% − target) × service hours in the window`. Treinta días contienen unas 170 horas de servicio de lunes a viernes de 09:00 a 17:00, así que un objetivo del 99,9 % permite en ellas unos 10 minutos de inactividad, no 43. La inactividad fuera de ellas no gasta nada. Cuántas horas contiene una ventana cambia con sus fines de semana y festivos, por eso los **Ajustes** dan el presupuesto como una parte: «0,1 % del horario de servicio».
+
 ## Presupuesto restante
 
 A medida que se acumula el tiempo de inactividad, la **Vista general** muestra el presupuesto restante en su mosaico **Presupuesto de errores restante**:
@@ -68,7 +72,7 @@ runway = budget left ÷ (burn rate × (100% − target))
 
 En los SLO de mes natural, el mosaico también indica cuándo se reinicia el presupuesto.
 
-La autonomía es una línea recta. En una ventana móvil, el tiempo de inactividad antiguo que sale devuelve presupuesto, cosa que la línea ignora, así que tómala como el tiempo mínimo que te queda. No se muestra antes de la primera evaluación, ni en los SLO en modo **Promedio de segundos del monitor**, cuyo presupuesto se cuenta en segundos-monitor y no en tiempo de reloj.
+La autonomía es una línea recta. En una ventana móvil, el tiempo de inactividad antiguo que sale devuelve presupuesto, cosa que la línea ignora, así que tómala como el tiempo mínimo que te queda. No se muestra antes de la primera evaluación, ni en los SLO en modo **Promedio de segundos del monitor**, cuyo presupuesto se cuenta en segundos-monitor y no en tiempo de reloj. En un SLO con [horario de servicio](/docs/slo/introduction#horario-de-servicio) se cuenta en horas de servicio: 16 horas son dos días de 09:00 a 17:00.
 
 ## Consumo del presupuesto de errores
 

@@ -232,6 +232,12 @@ Den nedetid, et SLO's mål tillader: ved 99,9 % over 30 dage er det 43 minutter 
 
 Se [Fejlbudgetter](/docs/slo/error-budget).
 
+### Servicetid
+
+De timer, hvor du lover dine kunder, at en tjeneste virker. Et SLO eller en statusside med servicetid måles kun i den, mens tjek, hændelser og advarsler kører videre døgnet rundt.
+
+Også kaldet: **Forretningstid**, **Åbningstid**. Se [SLO'er – Oversigt](/docs/slo/introduction#servicetid).
+
 ## Arbejdet med et problem
 
 ### Tilstand

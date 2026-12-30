@@ -102,6 +102,7 @@ OneUptime counts each SLO's good and total requests in 5-minute steps and keeps 
 - A new SLO starts with the last 6 hours. Each evaluation after that counts up to a day of older requests, newest first, until the window is covered.
 - Only requests still within your [telemetry retention](/docs/telemetry/data-retention#how-long-telemetry-is-kept) can be counted. Counted steps are kept for 400 days, longer than any compliance window, so a window longer than the retention fills as the SLO ages.
 - Changing what the SLO measures, its services, its latency threshold or its request filter counts its requests again from the start. A longer compliance window is filled by counting further back.
+- An SLO with [service hours](/docs/slo/introduction#service-hours) still has all its requests counted, and is measured from the steps that start in its service hours. So changing them needs no new count.
 
 While the counts cover only part of the compliance window, the **Overview** says so with a **Window 23% full** chip, and the **Error budget left** tile repeats it under its number. Both go once the counts cover the whole window.
 

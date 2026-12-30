@@ -87,7 +87,7 @@ Keep your API key on the server and never embed a project API key in client-side
 
 概要は、ページ全体を 1 回で取得するリクエストです。ステータスページが描画するのと同じデータで、古くても 15 秒前のものです。
 
-稼働率バーの日は、タイムゾーンを指定しない限り UTC の日です。`GET` に `?timezone=Asia/Shanghai` を付けるか、`POST` の本文として `{"timezone": "Asia/Shanghai"}` を送ると、ステータスページが訪問者ごとに求めるのと同じように、`uptimeDailyAggregate` と `monitorGroupUptimeDailyAggregate` がそのタイムゾーンの日で区切られます。サーバーが知らないタイムゾーンは UTC になり、どちらも区切りに使ったタイムゾーンを `timezone` で示します。
+稼働率バーの日は、タイムゾーンを指定しない限り UTC の日です。`GET` に `?timezone=Asia/Shanghai` を付けるか、`POST` の本文として `{"timezone": "Asia/Shanghai"}` を送ると、ステータスページが訪問者ごとに求めるのと同じように、`uptimeDailyAggregate` と `monitorGroupUptimeDailyAggregate` がそのタイムゾーンの日で区切られます。サーバーが知らないタイムゾーンは UTC になり、どちらも区切りに使ったタイムゾーンを `timezone` で示します。[サービス提供時間](/docs/status-pages/resources-and-groups#稼働率と履歴チャート) のあるページでは、常にサービス提供時間のタイムゾーンでの日になります。
 
 `monitorStatusTimelines` には、稼働率バーの期間におけるページのモニターのステータス変化が、新しい順に最大 10,000 件入ります。モニターのステータスが頻繁に切り替わるページでは、これがレスポンスの大半を占めます。ステータスページはここから何も描画せず、これを除いた概要を求めます。同じことができます。`GET` に `?monitorStatusTimelines=false` を付けるか、`POST` の本文として `{"monitorStatusTimelines": false}` を送ってください。バーと稼働率は、サーバーがすべてのステータス変化から測る `uptimeDailyAggregate`、`monitorGroupUptimeDailyAggregate`、`monitorGroupMergedDowntime` から読み取られます。
 
@@ -145,14 +145,14 @@ print((overview.get("overallStatus") or {}).get("name"))  # Operational
 | キー | 内容 |
 | --- | ------------- |
 | `overallStatus` | ページ全体のステータス。上と同じモニターのステータスで、ページに何もない場合は、プロジェクトで優先度が最も低いステータス。リソースがすべて **未監視** のページでは `null`。 |
-| `statusPage` | ページの公開設定: タイトル、説明、ブランディング、表示する内容。 |
+| `statusPage` | ページの公開設定: タイトル、説明、ブランディング、表示する内容。[サービス提供時間](/docs/status-pages/resources-and-groups#稼働率と履歴チャート) のあるページでは `serviceHours` と `serviceHoursTimezone` も、休日を除く場合は `serviceHoursExceptHolidays` も含みます。 |
 | `statusPageResources` | 各リソース: 表示名、説明、グループ、モニターまたはモニターグループ、表示オプション。 |
 | `resourceGroups` | グループ。入れ子のグループには `parentStatusPageGroupId` が付きます。 |
 | `monitorStatuses` | プロジェクトのすべてのモニターのステータス。優先度の低いものから高いものの順。 |
 | `monitorGroupCurrentStatuses`、`monitorsInGroup` | ページ上の各モニターグループの現在のステータスと、そのグループ内のモニター。 |
 | `notMonitoredResourceIds` | ページが **未監視** と表示するリソースの ID。監視がオフのモニターや、すべてのモニターで監視がオフのモニターグループです。`notMonitoredYetResourceIds` のリソースもここに含まれます。どのステータスも左右せず、そのようなグループは `monitorGroupCurrentStatuses` に含まれません。 |
 | `notMonitoredYetResourceIds` | ページが **まだ監視されていません** と表示するリソースの ID。まだ何にもチェックされておらず、どのモニターも最初に置かれる稼働中のステータスのままのモニターや、どのモニターもまだチェックされていないモニターグループです。 |
-| `uptimeDailyAggregate`、`monitorGroupUptimeDailyAggregate`、`monitorGroupMergedDowntime`、`statusPageHistoryChartBarColorRules` | 稼働率バーを描く元データと、ページのバーの色ルール。 |
+| `uptimeDailyAggregate`、`monitorGroupUptimeDailyAggregate`、`monitorGroupMergedDowntime`、`statusPageHistoryChartBarColorRules` | 稼働率バーを描く元データと、ページのバーの色ルール。サービス提供時間のあるページでは、各日の `serviceSeconds` が、その日の何秒がサービス提供時間かを示します。定休日は `0` です。 |
 | `monitorStatusTimelines` | 稼働率バーの期間におけるページのモニターのステータス変化。新しい順に最大 10,000 件。これを除いた概要を求めると含まれません。 |
 | `activeIncidents`、`incidentPublicNotes`、`incidentStateTimelines`、`incidentStates` | ページが表示する未解決のインシデント、その公開メモと状態の変化、そしてプロジェクトのインシデントの状態。 |
 | `timelineIncidents` | 稼働率バーの期間内のインシデント (解決済みを含む)。バーのツールチップ用です。 |
@@ -353,7 +353,7 @@ for group in uptime["groupUptimes"]:
 | `currentStatus` | リソースやグループが現在のステータスを表示しない場合は `null`。 |
 | `isMonitored` | ページがリソースを **未監視** と表示する場合、またグループの場合はその下のすべてのリソースがそうである場合に `false`。そのとき `currentStatus` は `null`。 |
 
-モニターのステータスが、ページの **ダウンタイムとしてカウント** のステータスのいずれかである時間は、ダウンタイムとして数えられます。
+モニターのステータスが、ページの **ダウンタイムとしてカウント** のステータスのいずれかである時間は、ダウンタイムとして数えられます。サービス提供時間のあるページでは、その中の時間だけが数えられ、応答は概要の `statusPage` と同じキーでサービス提供時間を示します。
 
 ## インシデント、エピソード、メンテナンス、お知らせ
 

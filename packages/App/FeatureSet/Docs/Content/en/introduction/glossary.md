@@ -232,6 +232,12 @@ The downtime an SLO's target allows: at 99.9% over 30 days, 43 minutes and 12 se
 
 See [Error Budgets](/docs/slo/error-budget).
 
+### Service Hours
+
+The hours you promise your customers that a service works. An SLO or a status page with service hours is measured over them alone, while checks, incidents and alerts go on around the clock.
+
+Also called: **Business Hours**, **Opening Hours**. See [SLOs Overview](/docs/slo/introduction#service-hours).
+
 ## Working on a problem
 
 ### State

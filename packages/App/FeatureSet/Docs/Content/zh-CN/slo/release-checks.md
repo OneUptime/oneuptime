@@ -46,6 +46,8 @@ sequenceDiagram
 - [基于指标的 SLO](/docs/slo/request-slos#基于指标的-slo) 根据其指标在窗口内的事件评判，这些事件按其 SLI 的方式计数，因此 `minimumRequestCount`、`goodRequestCount` 和 `totalRequestCount` 都是事件数。带上 `serviceVersion` 时，只计入 `service.version` 资源属性为该值的指标数据点：OpenTelemetry SDK 会像在 span 上一样，在其指标上设置该属性。
 - 监视器可用率 SLO 根据其监视器在窗口内的状态时间线评判。`minimumRequestCount` 不适用于这类 SLO，带有 `serviceVersion` 的检查会被拒绝：监视器没有版本。
 
+无论 SLO 的 [服务时间](/docs/slo/introduction#服务时间) 如何，发布检查都会全天候读取其窗口：夜间上线的发布也会被评判。
+
 ## 开始之前
 
 您需要一个衡量发布所影响内容的 SLO。所发布服务的请求 SLO 最适合评判金丝雀版本，因为它读取的正是该服务自己的请求。

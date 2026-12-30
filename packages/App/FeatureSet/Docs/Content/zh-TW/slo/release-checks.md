@@ -46,6 +46,8 @@ sequenceDiagram
 - [基於指標的 SLO](/docs/slo/request-slos#基於指標的-slo) 依據其指標在時間窗內的事件來評判，這些事件以其 SLI 的方式計數，因此 `minimumRequestCount`、`goodRequestCount` 和 `totalRequestCount` 都是事件數。加上 `serviceVersion` 時，只計入 `service.version` 資源屬性為該值的指標資料點：OpenTelemetry SDK 會像在 span 上一樣，在其指標上設定這個屬性。
 - 監測器可用率 SLO 依據其監測器在時間窗內的狀態時間軸來評判。`minimumRequestCount` 不適用於它，帶有 `serviceVersion` 的檢查則會被拒絕：監測器沒有版本。
 
+無論 SLO 的 [服務時間](/docs/slo/introduction#服務時間) 如何，發布檢查都會全天候讀取其時間窗：夜間上線的發布也會被評判。
+
 ## 開始之前
 
 您需要一個衡量此次發布會影響之對象的 SLO。您所發布服務的請求 SLO 最適合評判金絲雀版本，因為它讀取的是該服務自己的請求。

@@ -232,6 +232,12 @@ Le temps d'indisponibilité que permet l'objectif d'un SLO : à 99,9 % sur 30 jo
 
 Voir [Budgets d'erreur](/docs/slo/error-budget).
 
+### Heures de service
+
+Les heures pendant lesquelles vous promettez à vos clients qu'un service fonctionne. Un SLO ou une page de statut avec des heures de service n'est mesuré que sur celles-ci, tandis que les vérifications, les incidents et les alertes continuent 24 h/24.
+
+Autres noms : **Heures ouvrées**, **Heures d'ouverture**. Voir [Vue d'ensemble des SLO](/docs/slo/introduction#heures-de-service).
+
 ## Traiter un problème
 
 ### État

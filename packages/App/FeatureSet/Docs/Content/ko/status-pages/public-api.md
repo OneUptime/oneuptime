@@ -87,7 +87,7 @@ Keep your API key on the server and never embed a project API key in client-side
 
 개요는 페이지 전체를 위한 요청 하나입니다. 상태 페이지가 그리는 것과 같은 데이터이며, 길어야 15초 전 데이터입니다.
 
-가동률 막대의 날짜는 시간대를 지정하지 않으면 UTC 기준 날짜입니다. `GET`에 `?timezone=Asia/Shanghai`를 붙이거나 `POST`의 본문으로 `{"timezone": "Asia/Shanghai"}`를 보내면, 상태 페이지가 방문자마다 요청하는 것처럼 `uptimeDailyAggregate`와 `monitorGroupUptimeDailyAggregate`가 그 시간대의 날짜로 나뉩니다. 서버가 모르는 시간대는 UTC가 되며, 둘 다 어느 시간대로 나뉘었는지를 `timezone`에 표시합니다.
+가동률 막대의 날짜는 시간대를 지정하지 않으면 UTC 기준 날짜입니다. `GET`에 `?timezone=Asia/Shanghai`를 붙이거나 `POST`의 본문으로 `{"timezone": "Asia/Shanghai"}`를 보내면, 상태 페이지가 방문자마다 요청하는 것처럼 `uptimeDailyAggregate`와 `monitorGroupUptimeDailyAggregate`가 그 시간대의 날짜로 나뉩니다. 서버가 모르는 시간대는 UTC가 되며, 둘 다 어느 시간대로 나뉘었는지를 `timezone`에 표시합니다. [서비스 제공 시간](/docs/status-pages/resources-and-groups#가동-시간-비율과-기록-차트)이 있는 페이지에서는 항상 서비스 제공 시간의 시간대 기준 날짜입니다.
 
 `monitorStatusTimelines`에는 가동률 막대 기간 동안 페이지 모니터의 상태 변경이 최신순으로 최대 10,000개 들어 있습니다. 모니터 상태가 자주 바뀌는 페이지에서는 이것이 응답의 대부분을 차지합니다. 상태 페이지는 여기서 아무것도 그리지 않으며 이것을 뺀 개요를 요청하고, 여러분도 그렇게 할 수 있습니다. `GET`에 `?monitorStatusTimelines=false`를 붙이거나 `POST`의 본문으로 `{"monitorStatusTimelines": false}`를 보내세요. 막대와 가동률은 서버가 모든 상태 변경에서 측정하는 `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`에서 읽습니다.
 
@@ -145,14 +145,14 @@ print((overview.get("overallStatus") or {}).get("name"))  # Operational
 | 키 | 담긴 내용 |
 | --- | ------------- |
 | `overallStatus` | 페이지의 전체 상태. 위와 같은 모니터 상태이며, 페이지에 아무것도 없으면 프로젝트에서 우선순위가 가장 낮은 상태. 리소스가 모두 **모니터링되지 않음**인 페이지는 `null`. |
-| `statusPage` | 페이지의 공개 설정: 제목, 설명, 브랜딩, 표시하는 내용. |
+| `statusPage` | 페이지의 공개 설정: 제목, 설명, 브랜딩, 표시하는 내용. [서비스 제공 시간](/docs/status-pages/resources-and-groups#가동-시간-비율과-기록-차트)이 있는 페이지에서는 `serviceHours` 와 `serviceHoursTimezone` 도, 휴일을 뺄 때는 `serviceHoursExceptHolidays` 도 들어 있습니다. |
 | `statusPageResources` | 각 리소스: 표시 이름, 설명, 그룹, 모니터 또는 모니터 그룹, 표시 옵션. |
 | `resourceGroups` | 그룹. 중첩된 그룹에는 `parentStatusPageGroupId`가 있습니다. |
 | `monitorStatuses` | 프로젝트의 모든 모니터 상태. 우선순위가 낮은 것부터 높은 것 순. |
 | `monitorGroupCurrentStatuses`, `monitorsInGroup` | 페이지에 있는 각 모니터 그룹의 현재 상태와 그 안의 모니터. |
 | `notMonitoredResourceIds` | 페이지가 **모니터링되지 않음**으로 표시하는 리소스의 ID. 모니터링이 꺼진 모니터나, 모든 모니터에서 모니터링이 꺼진 모니터 그룹입니다. `notMonitoredYetResourceIds` 의 리소스도 여기에 포함됩니다. 어떤 상태도 결정하지 않으며, 그런 그룹은 `monitorGroupCurrentStatuses` 에 항목이 없습니다. |
 | `notMonitoredYetResourceIds` | 페이지가 **아직 모니터링되지 않음**으로 표시하는 리소스의 ID. 아직 아무것도 확인하지 않아 모든 모니터가 시작하는 정상 상태에 그대로 있는 모니터나, 어떤 모니터도 아직 확인되지 않은 모니터 그룹입니다. |
-| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | 가동률 막대를 그리는 데이터와 페이지의 막대 색상 규칙. |
+| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | 가동률 막대를 그리는 데이터와 페이지의 막대 색상 규칙. 서비스 제공 시간이 있는 페이지에서는 각 날의 `serviceSeconds` 가 그날 중 몇 초가 서비스 제공 시간인지 알려 줍니다. 쉬는 날은 `0` 입니다. |
 | `monitorStatusTimelines` | 가동률 막대 기간 동안 페이지 모니터의 상태 변경. 최신순, 최대 10,000개. 이것을 뺀 개요를 요청하면 빠집니다. |
 | `activeIncidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates` | 페이지가 보여 주는 해결되지 않은 인시던트, 그 공개 메모와 상태 변경, 프로젝트의 인시던트 상태. |
 | `timelineIncidents` | 가동률 막대 기간 안의 인시던트(해결된 것 포함). 막대의 툴팁에 쓰입니다. |
@@ -353,7 +353,7 @@ for group in uptime["groupUptimes"]:
 | `currentStatus` | 리소스나 그룹이 현재 상태를 표시하지 않으면 `null`. |
 | `isMonitored` | 페이지가 리소스를 **모니터링되지 않음**으로 표시할 때, 그룹은 그 아래의 모든 리소스가 그럴 때 `false`. 이때 `currentStatus` 는 `null`. |
 
-모니터 상태가 페이지의 **다운타임으로 계산** 상태 중 하나인 시간은 다운타임으로 계산됩니다.
+모니터 상태가 페이지의 **다운타임으로 계산** 상태 중 하나인 시간은 다운타임으로 계산됩니다. 서비스 제공 시간이 있는 페이지에서는 그 안의 시간만 세며, 응답은 개요의 `statusPage` 와 같은 키로 그 시간을 알려 줍니다.
 
 ## 인시던트, 에피소드, 유지 관리, 공지
 

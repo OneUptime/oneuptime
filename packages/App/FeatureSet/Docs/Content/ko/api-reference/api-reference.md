@@ -342,6 +342,8 @@ restrictionTimes.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:0
 workingHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the rule's time zone, but its startDay is Monday. A window of working hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
 ```
 
+SLO와 상태 페이지의 `serviceHours` 도 같은 시간대를 담으며, `serviceHoursTimezone` 에서 지정한 요일과 맞아야 합니다. `null` 은 24시간 측정하며, 한 번도 열리지 않는 시간은 거부됩니다.
+
 ### 프로젝트를 구매한 곳
 
 프로젝트의 리셀러, 리셀러 플랜, 리셀러 라이선스(`resellerId`, `resellerPlanId`, `resellerLicenseId`, 그리고 관계 `reseller`와 `resellerPlan`)는 OneUptime만 설정합니다. 리셀러의 프로모션 코드로 프로젝트를 만들 때와 리셀러가 플랜을 바꿀 때입니다. 이 중 하나를 보내는 프로젝트의 만들기나 변경은 누가 보내든 필드를 알려 주는 `400`으로 거부됩니다.

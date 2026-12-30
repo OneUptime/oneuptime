@@ -87,7 +87,7 @@ Endepunktene følger sidens egne innstillinger, i kortet **Hva statussiden din v
 
 Oversikten er én request for hele siden. Det er de samme dataene statussiden tegner, og de er høyst 15 sekunder gamle.
 
-Dagene i oppetidsstolpene er UTC-dager med mindre du oppgir en tidssone: legg til `?timezone=Asia/Shanghai` i en `GET`, eller send `{"timezone": "Asia/Shanghai"}` som body i en `POST`, så deles `uptimeDailyAggregate` og `monitorGroupUptimeDailyAggregate` opp i dagene i den sonen, slik statussiden ber om for hver besøkende. En sone serveren ikke kjenner, er UTC, og begge sier i sin `timezone` hvilken sone de ble delt opp i.
+Dagene i oppetidsstolpene er UTC-dager med mindre du oppgir en tidssone: legg til `?timezone=Asia/Shanghai` i en `GET`, eller send `{"timezone": "Asia/Shanghai"}` som body i en `POST`, så deles `uptimeDailyAggregate` og `monitorGroupUptimeDailyAggregate` opp i dagene i den sonen, slik statussiden ber om for hver besøkende. En sone serveren ikke kjenner, er UTC, og begge sier i sin `timezone` hvilken sone de ble delt opp i. På en side med [servicetid](/docs/status-pages/resources-and-groups#oppetidsprosenter-og-historikkdiagrammer) er det alltid dagene i tidssonen til servicetiden.
 
 `monitorStatusTimelines` inneholder statusendringene for sidens monitorer i oppetidsstolpenes periode, de nyeste først, høyst 10 000: på en side der monitorene flakser, mesteparten av svaret. Statussiden tegner ingenting ut fra dem og ber om oversikten uten dem, og det kan du også: legg til `?monitorStatusTimelines=false` i en `GET`, eller send `{"monitorStatusTimelines": false}` som body i en `POST`. Stolpene og oppetidsprosentene leses fra `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate` og `monitorGroupMergedDowntime`, som serveren måler ut fra hver statusendring.
 
@@ -145,14 +145,14 @@ Den samlede statusen er den verste nåværende statusen blant monitorene og moni
 | Nøkkel | Hva den inneholder |
 | --- | ------------- |
 | `overallStatus` | Sidens samlede status, en monitorstatus som over. En side uten noe på får prosjektets status med lavest prioritet, og en side der alle ressursene er **Ikke overvåket**, får `null`. |
-| `statusPage` | Sidens offentlige innstillinger: tittel, beskrivelse, merkevare og hva den viser. |
+| `statusPage` | Sidens offentlige innstillinger: tittel, beskrivelse, merkevare og hva den viser. På en side med [servicetid](/docs/status-pages/resources-and-groups#oppetidsprosenter-og-historikkdiagrammer) også `serviceHours` og `serviceHoursTimezone`, og `serviceHoursExceptHolidays` når helligdager er utelatt. |
 | `statusPageResources` | Hver ressurs: visningsnavn, beskrivelse, gruppe, monitor eller monitorgruppe og visningsvalg. |
 | `resourceGroups` | Gruppene, med `parentStatusPageGroupId` for nestede grupper. |
 | `monitorStatuses` | Alle monitorstatusene i prosjektet, fra lavest prioritet til høyest. |
 | `monitorGroupCurrentStatuses`, `monitorsInGroup` | Nåværende status for hver monitorgruppe på siden, og monitorene i den. |
 | `notMonitoredResourceIds` | ID-ene til ressursene siden viser som **Ikke overvåket**: en monitor med overvåking slått av, eller en monitorgruppe der alle monitorene har den slått av. Listen tar også med ressursene i `notMonitoredYetResourceIds`. De avgjør ingen status, og en slik gruppe har ingen oppføring i `monitorGroupCurrentStatuses`. |
 | `notMonitoredYetResourceIds` | ID-ene til ressursene siden viser som **Ikke overvåket ennå**: en monitor som ingenting har sjekket ennå, fortsatt med statusen i drift som hver monitor starter med, eller en monitorgruppe der ingen av monitorene er sjekket ennå. |
-| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Det oppetidsstolpene tegnes ut fra, og sidens fargeregler for stolpene. |
+| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Det oppetidsstolpene tegnes ut fra, og sidens fargeregler for stolpene. På en side med servicetid sier hver dag i `serviceSeconds` hvor mange av sekundene dens servicetiden dekker: `0` på en stengt dag. |
 | `monitorStatusTimelines` | Statusendringene for sidens monitorer i oppetidsstolpenes periode, de nyeste først, høyst 10 000. Utelates når du ber om oversikten uten dem. |
 | `activeIncidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates` | De uløste hendelsene siden viser, deres offentlige notater og tilstandsendringer, og prosjektets hendelsestilstander. |
 | `timelineIncidents` | Hendelsene i tidsvinduet til oppetidsstolpene, løste hendelser medregnet, for verktøytipsene til stolpene. |
@@ -353,7 +353,7 @@ Svaret:
 | `currentStatus` | `null` når ressursen eller gruppen ikke viser sin nåværende status. |
 | `isMonitored` | `false` når siden viser ressursen som **Ikke overvåket**, og for en gruppe når hver ressurs under den er det. `currentStatus` er da `null`. |
 
-Tid teller som nedetid når monitorstatusen er en av sidens statuser under **Teller som nedetid**.
+Tid teller som nedetid når monitorstatusen er en av sidens statuser under **Teller som nedetid**. På en side med servicetid teller bare tiden i den, og svaret oppgir den med de samme nøklene som `statusPage` i oversikten.
 
 ## Hendelser, episoder, vedlikehold og kunngjøringer
 
