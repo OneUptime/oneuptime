@@ -1565,7 +1565,17 @@ const LineageGraph: FunctionComponent<ComponentProps> = (
     }
   }, [layout, props.growth]);
 
-  // The canvas settling into its width, or the window resized: looked at afresh, until the reader moves it.
+  // Looked at afresh, for the size the canvas has now, until the reader moves it.
+  const lookAfresh: () => void = useCallback((): void => {
+    const viewport: LineageViewport | null = readViewportRef.current();
+
+    if (viewport && flowRef.current && !hasReaderMovedRef.current) {
+      flowRef.current.setViewport(viewport);
+      viewportRef.current = viewport;
+    }
+  }, []);
+
+  // The canvas settling into its width, or the window resized. A changed drawing too: a new observer tells at once.
   useEffect(() => {
     const canvas: HTMLDivElement | null = canvasRef.current;
 
@@ -1573,14 +1583,7 @@ const LineageGraph: FunctionComponent<ComponentProps> = (
       return;
     }
 
-    const observer: ResizeObserver = new ResizeObserver((): void => {
-      const viewport: LineageViewport | null = readViewport();
-
-      if (viewport && flowRef.current && !hasReaderMovedRef.current) {
-        flowRef.current.setViewport(viewport);
-        viewportRef.current = viewport;
-      }
-    });
+    const observer: ResizeObserver = new ResizeObserver(lookAfresh);
 
     observer.observe(canvas);
 
@@ -1642,6 +1645,11 @@ const LineageGraph: FunctionComponent<ComponentProps> = (
           fitViewOptions={FIT_VIEW_OPTIONS}
           onInit={(instance: ReactFlowInstance): void => {
             flowRef.current = instance;
+            /*
+             * A canvas that took another width while the drawing was being
+             * made - a phone turned, a scrollbar - could tell nobody.
+             */
+            lookAfresh();
           }}
           onMoveStart={(event: MouseEvent | TouchEvent | null): void => {
             // Only the reader's own moves carry an event.

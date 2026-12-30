@@ -758,19 +758,24 @@ test.describe("an alert's Lineage card", () => {
         contrastRatio(drawn.text, drawn.background),
       ).toBeGreaterThanOrEqual(AA_TEXT_CONTRAST);
 
-      // The drawing opens with the whole label in view, on a phone too.
-      const [canvas, opened] = await boxesInOneFrame([
-        page.getByTestId("lineage-graph"),
-        label,
-      ]);
-      expect(opened!.x).toBeGreaterThanOrEqual(canvas!.x);
-      expect(opened!.x + opened!.width).toBeLessThanOrEqual(
-        canvas!.x + canvas!.width,
-      );
-      expect(opened!.y).toBeGreaterThanOrEqual(canvas!.y);
-      expect(opened!.y + opened!.height).toBeLessThanOrEqual(
-        canvas!.y + canvas!.height,
-      );
+      /*
+       * The drawing opens with the whole label in view, on a phone too: once
+       * it has moved for the canvas's new width, a frame or two after it.
+       */
+      await expect
+        .poll(async (): Promise<Record<string, boolean>> => {
+          const [canvas, opened] = await boxesInOneFrame([
+            page.getByTestId("lineage-graph"),
+            label,
+          ]);
+          return {
+            left: opened!.x >= canvas!.x,
+            right: opened!.x + opened!.width <= canvas!.x + canvas!.width,
+            top: opened!.y >= canvas!.y,
+            bottom: opened!.y + opened!.height <= canvas!.y + canvas!.height,
+          };
+        }, "the sides of the drawing its label keeps inside of")
+        .toEqual({ left: true, right: true, top: true, bottom: true });
 
       await fs.mkdir(SCREENSHOTS, { recursive: true });
       await label.scrollIntoViewIfNeeded();
