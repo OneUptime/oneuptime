@@ -8,7 +8,7 @@ import DashboardBaseComponent from "Common/Types/Dashboard/DashboardComponents/D
 import DashboardClockComponentType from "Common/Types/Dashboard/DashboardComponents/DashboardClockComponent";
 import { getClockLabel } from "Common/Utils/Dashboard/ClockWidgetFormat";
 import { getValueTileSidePaddingInPx } from "Common/Utils/Dashboard/ValueWidgetLayout";
-import { DashboardWidgetIdContext } from "./DashboardWidgetColumns";
+import { DashboardWidgetIdContext } from "./DashboardWidgetId";
 import { DashboardWidgetPreviewProvider } from "./DashboardWidgetPreview";
 import {
   DashboardWidgetRoomProvider,
@@ -40,7 +40,6 @@ import Icon from "Common/UI/Components/Icon/Icon";
 import Tooltip from "Common/UI/Components/Tooltip/Tooltip";
 import IconProp from "Common/Types/Icon/IconProp";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
-import { getWidgetTypeBadgeText } from "../Toolbar/WidgetCatalog";
 import { DashboardWidgetSortColumns } from "Common/Types/Dashboard/DashboardWidgetSort";
 import DataSourceTableResult from "Common/Types/DataSource/DataSourceTableResult";
 import {
@@ -147,6 +146,17 @@ export interface DashboardBaseComponentProps {
     | undefined;
 }
 
+/*
+ * A widget's type in the reader's words: its name in the widget catalog
+ * (Toolbar/WidgetCatalog, getWidgetTypeBadgeText). Handed in by the page a
+ * board is edited on, not imported here: a public dashboard draws this
+ * frame too, is never edited, and loaded the whole catalog for it (#22197).
+ */
+export type GetWidgetTypeText = (
+  componentType: unknown,
+  translator: Translator,
+) => string;
+
 export interface ComponentProps extends DashboardBaseComponentProps {
   onClick: () => void;
   /** Set while THIS widget is being dragged or resized. */
@@ -171,6 +181,8 @@ export interface ComponentProps extends DashboardBaseComponentProps {
    */
   onDuplicateWidgetClick?: (() => void) | undefined;
   onDeleteWidgetClick?: (() => void) | undefined;
+  // What its drag bar and its badge call its type while the board is edited.
+  getWidgetTypeText?: GetWidgetTypeText | undefined;
 }
 
 /*
@@ -1033,13 +1045,11 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
       return <></>;
     }
 
-    const typeBadgeText: string = getWidgetTypeBadgeText(
-      component.componentType,
-      translator,
-    );
+    const typeText: string =
+      props.getWidgetTypeText?.(component.componentType, translator) || "";
     const barLabel: string = getWidgetBarLabel(
       component,
-      typeBadgeText,
+      typeText,
       props.dashboardComponentHeightInPx,
     );
 
@@ -1208,12 +1218,10 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
       return <></>;
     }
 
-    const typeBadgeText: string = getWidgetTypeBadgeText(
-      component.componentType,
-      translator,
-    );
+    const typeText: string =
+      props.getWidgetTypeText?.(component.componentType, translator) || "";
 
-    if (!typeBadgeText) {
+    if (!typeText) {
       return <></>;
     }
 
@@ -1238,7 +1246,7 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
           }}
           data-testid={WIDGET_TYPE_BADGE_TEST_ID}
         >
-          {typeBadgeText}
+          {typeText}
         </span>
       </div>
     );
