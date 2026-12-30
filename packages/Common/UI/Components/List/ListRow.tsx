@@ -4,7 +4,10 @@ import Detail from "../Detail/Detail";
 import Field from "../Detail/Field";
 import DragHandle from "../Table/DragHandle";
 import GenericObject from "../../../Types/GenericObject";
-import React, { ReactElement, useState, useEffect } from "react";
+import useIsBelowWidth, {
+  PHONE_BELOW_WIDTH_IN_PX,
+} from "../../Utils/UseIsBelowWidth";
+import React, { ReactElement } from "react";
 // Type-only: List hands down the library it loaded (DragAndDropLoader).
 import type {
   DraggableProvided,
@@ -45,21 +48,8 @@ type ListRowFunction = <T extends GenericObject>(
 const ListRow: ListRowFunction = <T extends GenericObject>(
   props: ComponentProps<T>,
 ): ReactElement => {
-  // Track mobile view for responsive behavior
-  const [isMobile, setIsMobile] = useState<boolean>(false);
-
-  useEffect(() => {
-    const checkMobile: () => void = (): void => {
-      setIsMobile(window.innerWidth < 768); // md breakpoint
-    };
-
-    checkMobile();
-    window.addEventListener("resize", checkMobile);
-
-    return () => {
-      window.removeEventListener("resize", checkMobile);
-    };
-  }, []);
+  // A phone leaves out the actions marked hideOnMobile, from its first frame on.
+  const isPhone: boolean = useIsBelowWidth(PHONE_BELOW_WIDTH_IN_PX);
 
   type GetRowFunction = (
     provided?: DraggableProvided,
@@ -113,7 +103,7 @@ const ListRow: ListRowFunction = <T extends GenericObject>(
           <RowActions<T>
             item={props.item}
             actionButtons={props.actionButtons}
-            isMobile={isMobile}
+            isMobile={isPhone}
             className="justify-start"
           />
         </div>
