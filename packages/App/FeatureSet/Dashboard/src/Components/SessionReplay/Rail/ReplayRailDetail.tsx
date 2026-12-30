@@ -9,6 +9,7 @@ import {
   formatReplayOffsetInLanguage,
   formatReplayOffsetPreciseInLanguage,
   formatReplayWallClockInLanguage,
+  writeReplayMeasureInLanguage,
 } from "../ReplayTimeFormat";
 import { replayDurationValue } from "../ReplayTimelineMath";
 import {
@@ -324,7 +325,9 @@ const BackendForRequest: FunctionComponent<{
           {trace.rootName}
         </Fact>
         {trace.serviceName && <Fact label="Service">{trace.serviceName}</Fact>}
-        <Fact label="Duration">{formatSignalDuration(trace.durationMs)}</Fact>
+        <Fact label="Duration">
+          {formatSignalDuration(trace.durationMs, translator)}
+        </Fact>
         <Fact label="Status">{describeTraceStatus(translator, trace)}</Fact>
         <Fact label="Spans">
           {translator.formatNumber(trace.spanCount)}
@@ -483,10 +486,10 @@ function describeRequestBytes(
   const hasResponse: boolean = isFiniteNumber(detail.responseBytes);
   const hasRequest: boolean = isFiniteNumber(detail.requestBytes);
   const response: string = hasResponse
-    ? formatSignalBytes(detail.responseBytes as number)
+    ? formatSignalBytes(detail.responseBytes as number, translator)
     : "";
   const request: string = hasRequest
-    ? formatSignalBytes(detail.requestBytes as number)
+    ? formatSignalBytes(detail.requestBytes as number, translator)
     : "";
 
   if (hasResponse && hasRequest) {
@@ -608,9 +611,12 @@ const NetworkDetail: FunctionComponent<{
               <span>
                 {detail.isSlow
                   ? translator.translateTemplate("{{duration}} (slow)", {
-                      duration: formatSignalDuration(detail.durationMs),
+                      duration: formatSignalDuration(
+                        detail.durationMs,
+                        translator,
+                      ),
                     })
-                  : formatSignalDuration(detail.durationMs)}
+                  : formatSignalDuration(detail.durationMs, translator)}
               </span>
             </div>
           ) : (
@@ -917,6 +923,7 @@ const InteractionDetail: FunctionComponent<{
                 {
                   duration: formatSignalDuration(
                     errorAfter.offsetMs - props.signal.offsetMs,
+                    translator,
                   ),
                   title: errorAfter.title,
                 },
@@ -1018,12 +1025,17 @@ const PerformanceDetail: FunctionComponent<{
       {isFiniteNumber(detail.value) && (
         <Fact label="Value">
           {detail.metric === "CLS"
-            ? detail.value
-            : formatSignalDuration(detail.value)}
+            ? writeReplayMeasureInLanguage(
+                String(detail.value),
+                translator.language,
+              )
+            : formatSignalDuration(detail.value, translator)}
         </Fact>
       )}
       {isFiniteNumber(detail.durationMs) && (
-        <Fact label="Duration">{formatSignalDuration(detail.durationMs)}</Fact>
+        <Fact label="Duration">
+          {formatSignalDuration(detail.durationMs, translator)}
+        </Fact>
       )}
       {isFiniteNumber(detail.budgetMs) && (
         <Fact label="Budget">
@@ -1031,7 +1043,7 @@ const PerformanceDetail: FunctionComponent<{
             detail.isOverBudget
               ? "{{duration}} (over)"
               : "{{duration}} (within)",
-            { duration: formatSignalDuration(detail.budgetMs) },
+            { duration: formatSignalDuration(detail.budgetMs, translator) },
           )}
         </Fact>
       )}
@@ -1107,17 +1119,17 @@ const PerformanceDetail: FunctionComponent<{
        */}
       {isFiniteNumber(detail.inputDelayMs) && (
         <Fact label="Input delay">
-          {formatSignalDuration(detail.inputDelayMs)}
+          {formatSignalDuration(detail.inputDelayMs, translator)}
         </Fact>
       )}
       {isFiniteNumber(detail.processingDurationMs) && (
         <Fact label="Processing time">
-          {formatSignalDuration(detail.processingDurationMs)}
+          {formatSignalDuration(detail.processingDurationMs, translator)}
         </Fact>
       )}
       {isFiniteNumber(detail.presentationDelayMs) && (
         <Fact label="Presentation delay">
-          {formatSignalDuration(detail.presentationDelayMs)}
+          {formatSignalDuration(detail.presentationDelayMs, translator)}
         </Fact>
       )}
     </dl>
@@ -1416,7 +1428,9 @@ const TraceDetail: FunctionComponent<{
         {detail.serviceName && (
           <Fact label="Service">{detail.serviceName}</Fact>
         )}
-        <Fact label="Duration">{formatSignalDuration(detail.durationMs)}</Fact>
+        <Fact label="Duration">
+          {formatSignalDuration(detail.durationMs, translator)}
+        </Fact>
         <Fact label="Status">{describeTraceStatus(translator, detail)}</Fact>
         <Fact label="Trace" mono={true}>
           {detail.traceId}
@@ -1490,7 +1504,7 @@ const TraceDetail: FunctionComponent<{
                 />
               </div>
               <span className="w-12 shrink-0 text-end font-mono text-xs text-gray-500">
-                {formatSignalDuration(span.durationMs)}
+                {formatSignalDuration(span.durationMs, translator)}
               </span>
               {/*
                * "Open span", not "open": alone the word is a status in

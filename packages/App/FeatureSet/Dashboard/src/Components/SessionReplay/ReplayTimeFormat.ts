@@ -49,12 +49,7 @@ function pad2(value: number): string {
 
 const decimalSignCache: Map<string, string> = new Map<string, string>();
 
-/*
- * The decimal sign a figure the player wrote takes in `language`: the
- * point it has always written wherever the digits are Latin, and the
- * language's own sign (Intl's) where the digits are the language's own -
- * Persian's "٫", since a point beside Persian's "۰" reads as a zero.
- */
+// The decimal sign `language` writes, Intl's: "," in German, "٫" in Persian.
 function getDecimalSignOf(language: string): string {
   const cached: string | undefined = decimalSignCache.get(language);
 
@@ -64,17 +59,15 @@ function getDecimalSignOf(language: string): string {
 
   let sign: string = ".";
 
-  if (getDigitsOf(language)[0] !== "0") {
-    try {
-      sign =
-        new Intl.NumberFormat(getNumberLocale(language))
-          .formatToParts(0.5)
-          .find((part: Intl.NumberFormatPart): boolean => {
-            return part.type === "decimal";
-          })?.value || ".";
-    } catch {
-      sign = ".";
-    }
+  try {
+    sign =
+      new Intl.NumberFormat(getNumberLocale(language))
+        .formatToParts(0.5)
+        .find((part: Intl.NumberFormatPart): boolean => {
+          return part.type === "decimal";
+        })?.value || ".";
+  } catch {
+    sign = ".";
   }
 
   decimalSignCache.set(language, sign);
@@ -83,10 +76,20 @@ function getDecimalSignOf(language: string): string {
 }
 
 /*
+ * The decimal sign a clock takes in `language`: the point it has always
+ * written wherever the digits are Latin, and the language's own sign where
+ * the digits are the language's own - Persian's "٫", since a point beside
+ * Persian's "۰" reads as a zero.
+ */
+function getClockDecimalSignOf(language: string): string {
+  return getDigitsOf(language)[0] === "0" ? "." : getDecimalSignOf(language);
+}
+
+/*
  * A figure the player wrote itself - a clock, a size - in the digits
- * `language` writes, its decimal point as getDecimalSignOf says: "۱:۰۲٫۳"
- * and "۱۲۰۰x۷۶۰" in Persian, unchanged in a language that writes Latin
- * digits, and unchanged with no language. Never for text someone else
+ * `language` writes, its decimal point as getClockDecimalSignOf says:
+ * "۱:۰۲٫۳" and "۱۲۰۰x۷۶۰" in Persian, unchanged in a language that writes
+ * Latin digits, and unchanged with no language. Never for text someone else
  * wrote (a page's address, a log line): its digits are theirs.
  */
 export function writeReplayFigureInLanguage(
@@ -103,9 +106,28 @@ export function writeReplayFigureInLanguage(
     return figure;
   }
 
-  const sign: string = getDecimalSignOf(language);
+  const sign: string = getClockDecimalSignOf(language);
 
   return sign === "." ? written : written.split(".").join(sign);
+}
+
+/*
+ * A measure the player wrote itself - "1.2KB", "2.4s", a layout shift's
+ * "0.105" - with its decimal sign in every language, those that write Latin
+ * digits among them: "1,2KB" in German, "۱٫۲KB" in Persian (#22160). A clock
+ * keeps its point there, as writeReplayFigureInLanguage leaves it.
+ */
+export function writeReplayMeasureInLanguage(
+  measure: string,
+  language: string | undefined,
+): string {
+  if (!language) {
+    return measure;
+  }
+
+  return writeDigitsInLocale(measure, language)
+    .split(".")
+    .join(getDecimalSignOf(language));
 }
 
 /*

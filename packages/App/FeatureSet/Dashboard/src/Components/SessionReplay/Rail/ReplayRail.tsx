@@ -36,7 +36,7 @@ import { ReplayTimelineEventKind } from "../ReplayTimelineTypes";
 import {
   formatReplayOffsetInLanguage,
   formatReplayOffsetPreciseInLanguage,
-  writeReplayFigureInLanguage,
+  writeReplayMeasureInLanguage,
 } from "../ReplayTimeFormat";
 import {
   ReplayButtonGroup,
@@ -1253,7 +1253,7 @@ const ReplayRailComponent: React.ForwardRefRenderFunction<
 
   const alignmentNote: string = describeClockAlignment(alignment, translator);
   // "±3s" in the reader's digits, as the row's time beside it (#6516).
-  const uncertaintyLabel: string = writeReplayFigureInLanguage(
+  const uncertaintyLabel: string = writeReplayMeasureInLanguage(
     formatAlignmentUncertainty(alignment),
     translator.language,
   );

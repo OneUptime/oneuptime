@@ -749,9 +749,7 @@ describe("the rail detail in German and Arabic", () => {
       }),
     );
     expect(shown(detail)).toContain(
-      worded(DE, "{{response}} response", {
-        response: formatSignalBytes(1229),
-      }),
+      worded(DE, "{{response}} response", { response: "1,2KB" }),
     );
     expect(shown(detail)).toContain(
       worded(DE, "Bodies and headers are never recorded."),
@@ -1632,7 +1630,7 @@ describe("a row's own words in the reader's language", () => {
     // A signal of the application's own keeps its name, as it was named.
     expect(tap.title).toBe("Payment failed");
     expect(tap.subtitle).toBe(worded(DE, "Your signal: a tap"));
-    expect(plainly(vital.title)).toBe(`LCP 4.2s ${worded(DE, "poor")}`);
+    expect(plainly(vital.title)).toBe(`LCP 4,2s ${worded(DE, "poor")}`);
     expect(plainly(longTask.title)).toBe(
       worded(DE, "{{measure}} (budget {{duration}})", {
         measure: `${worded(DE, "Long task")} 412ms`,
