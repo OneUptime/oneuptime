@@ -119,10 +119,9 @@ export const TABLE_FOLDED_MAIN_ALIGNED_AS_THE_PAGE_CLASS_NAMES: Record<
 };
 
 /*
- * What a cell draws while its value is still on its way (OwnersCell's
- * "Loading..."): folded under another value, it draws no line, so the rows
- * of a list do not grow by a line of "Loading..." each and shrink back as
- * the owners come in.
+ * What a cell draws while its value is still on its way (OwnersCell's bar):
+ * folded under another value, it draws no line, so the rows of a list do not
+ * grow by a line each and shrink back as the owners come in.
  */
 export const TABLE_VALUE_LOADING_ATTRIBUTE: string = "data-table-loading";
 
