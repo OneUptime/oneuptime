@@ -380,7 +380,7 @@ describeRuntime(
     });
 
     // Beside Chromium, Playwright installs a second one of its own accord, its
-    // headless shell of 261 MB, which no check runs in.
+    // headless shell of about 300 MB, which no check runs in.
     test("has the browsers that checks run in, and no other", () => {
       const installed = docker([
         "exec",
